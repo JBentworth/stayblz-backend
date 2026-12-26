@@ -182,7 +182,8 @@ test("an older saved target such as Otago is hydrated from stored data on read",
 
   const listed = await call("/api/claim-game/targets");
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
-  const row = listed.data.items.find((item) => item.horseName === "Otago");
+  // Main lists a target whose race date has passed under pastTargets, not items.
+  const row = [...listed.data.items, ...(listed.data.pastTargets ?? [])].find((item) => item.horseName === "Otago");
   assert.ok(row, JSON.stringify(listed.data));
   assert.equal(row.sire, "Otago Sire");
   assert.equal(row.dam, "Otago Dam");

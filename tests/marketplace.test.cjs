@@ -63,6 +63,9 @@ const names = (r) => r.data.listings.map((l) => l.name);
 let aliceListing;
 
 test("guests cannot browse or list", async () => {
+  const root = await call(null, "/api/marketplace");
+  assert.equal(root.status, 401);
+  assert.equal(root.data.error, "Sign in to continue.");
   assert.equal((await call(null, "/api/marketplace/listings")).status, 401);
   assert.equal((await call(null, "/api/marketplace/listings", { body: horse() })).status, 401);
 });
@@ -92,6 +95,9 @@ test("members list horses; the seller's account id is never returned", async () 
   assert.deepEqual(names(r), ["Yearling Hope", "Quiet Mare", "Northern Ledger"]);
   assert.equal(r.data.more, false);
   assert.equal(r.data.listings.find((l) => l.name === "Northern Ledger").mine, false);
+  const root = await call(bob, "/api/marketplace");
+  assert.equal(root.status, 200);
+  assert.deepEqual(names(root), names(r));
 });
 
 test("listings are checked: choices, whole numbers, ranges and plain text", async () => {

@@ -45,7 +45,7 @@ async function privateNote(viewer: string, ownerId: string, horseId: string, nam
  * Private notes are a separate read and are refused unless the viewer is the owner or someone that owner granted.
  */
 /** GET /api/catalog/recent Pages opened lately. A signed-out caller gets the same public list. */
-const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 };
+const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 2_500, keepLast: true };
 
 router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Response) => {
   try {
@@ -60,7 +60,7 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
       const found = await query;
       if (found.error) throw found.error;
       const rows = (found.data ?? []).filter((row) => qhCatalogsOn() || (row.breed !== "QH" && !isQhHouse(String(row.house ?? ""))));
-      return rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
+      const recent = rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
         hipIndexId: row.id,
         catalogPageId: row.id,
         displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
@@ -69,12 +69,23 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
         saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
         sire: row.sire,
         dam: row.dam,
+        damSire: "",
         foalingYear: row.foaling_year,
         officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
         source: "index",
         identity: row.registered_name ? "exact" : "suggested",
         matchReason: "name",
       }));
+      const hips = [...new Set(recent.map((row) => row.hip).filter(Boolean))];
+      if (!hips.length) return recent;
+      // Hip numbers repeat across sales. The hip index (when applied) keeps this IN read cheap;
+      // matching sale/sire/dam still happens in memory. A failed damsire fill leaves the list intact.
+      const foundSearch = await supabase.from("auction_catalog_search").select("hip,sale_name,sire,dam,damsire").in("hip", hips).limit(80);
+      const searchRows = foundSearch.data ?? [];
+      return recent.map((row) => {
+        const match = searchRows.find((item) => item.hip === row.hip && (!row.sale || item.sale_name === row.sale) && (!row.sire || item.sire === row.sire) && (!row.dam || item.dam === row.dam));
+        return match?.damsire ? { ...row, damSire: String(match.damsire) } : row;
+      });
     });
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
     res.json({ recent });

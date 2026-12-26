@@ -392,3 +392,36 @@ test("a stale catalog answers meetings when FormFav hangs", async () => {
   assert.equal(meetings.meetings[0].races[0].name, "Maiden");
   formFav.setFormFavFetch(down);
 });
+
+test("catalog meetings keep stored conditions and the computed sexRestriction", async () => {
+  await db.query("delete from racing_runners where race_id in (select id from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))))");
+  await db.query("delete from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ')))");
+  await db.query("delete from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))");
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, conditions, distance, field_size, last_seen_at)
+     values
+       ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Allowance', 'ALW', 'Fillies & Mares | 3 Year Olds And Up', '6f', 8, $2::timestamptz),
+       ('gallops', $1::date, 'gulfstream-park', 2, 'us', 'Gulfstream Park', 'Maiden', 'MDN', null, '6f', 7, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(() => new Promise(() => undefined));
+  const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  const races = meetings.meetings.find((meeting) => meeting.slug === "gulfstream-park").races;
+  assert.equal(races[0].conditions, "Fillies & Mares | 3 Year Olds And Up");
+  assert.equal(races[0].sexRestriction, "Fillies & Mares");
+  assert.equal(races[0].name, "Allowance");
+  assert.equal(races[1].conditions, null);
+  assert.equal(races[1].sexRestriction, null);
+  formFav.setFormFavFetch(down);
+});

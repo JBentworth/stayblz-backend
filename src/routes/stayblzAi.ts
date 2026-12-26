@@ -36,7 +36,10 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      res.json(publicStatus(await rememberUser(user.id, "ai-status", () => loadStatus(user))));
+      const started = Date.now();
+      const body = publicStatus(await rememberUser(user.id, "ai-status", () => loadStatus(user), 30_000));
+      res.set("Server-Timing", `ai-status;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

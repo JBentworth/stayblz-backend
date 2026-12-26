@@ -438,17 +438,25 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   const horseNameAsk = !!phrase && !ask.sire && !ask.dam && !ask.hip && (!!ask.name || looksLikeHorseName(phrase));
   if (phrase && !ask.sire && !ask.dam && !ask.hip) {
     const key = auctionNameKey(phrase);
-    if (key.length >= 3) {
-      let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
-      if (breed) namedQuery = namedQuery.eq("breed", breed);
-      const named = await namedQuery;
-      if (!named.error && named.data?.length) {
-        take(named.data as unknown as IndexRow[]);
-        if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
-      }
-    }
-  }
-  if (phrase) {
+    const named = likeFor(phrase);
+    // Exact name and the like scans used to wait on each other. They are independent reads.
+    const exact = key.length >= 3
+      ? (async () => {
+          let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
+          if (breed) namedQuery = namedQuery.eq("breed", breed);
+          const found = await namedQuery;
+          return !found.error && found.data ? (found.data as unknown as IndexRow[]) : [];
+        })()
+      : Promise.resolve([] as IndexRow[]);
+    const [, exactRows] = await Promise.all([
+      takeAll([
+        ...(horseNameAsk ? [] : [byKey("sire_key", phrase, breed), byKey("dam_key", phrase, breed)]),
+        ...(named ? [indexRows("name_key", named, 20, breed)] : []),
+      ]),
+      exact,
+    ]);
+    take(exactRows);
+  } else if (phrase) {
     const named = likeFor(phrase);
     await takeAll([
       ...(horseNameAsk ? [] : [byKey("sire_key", phrase, breed), byKey("dam_key", phrase, breed)]),

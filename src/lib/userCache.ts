@@ -14,6 +14,11 @@ function cacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
 }
 
+/** Tests and background fills: whether per-person answers are being kept. */
+export function userCacheOn() {
+  return cacheOn();
+}
+
 function store(slotKey: string, value: unknown) {
   slots.set(slotKey, { at: Date.now(), value });
   while (slots.size > MAX_SLOTS) {

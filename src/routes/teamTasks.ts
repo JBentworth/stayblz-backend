@@ -29,6 +29,8 @@ import {
   requireBoard,
   touch,
   unavailable,
+  rememberTeamTaskRead,
+  dropTeamTaskReads,
   type CheckItem,
 } from "../lib/teamTasks";
 import boardRoutes, { loadGroups } from "./teamTaskBoard";
@@ -43,6 +45,10 @@ import boardRoutes, { loadGroups } from "./teamTaskBoard";
 const router = Router();
 const body = express.json({ limit: "48kb" });
 router.use(requireAuth, requireBoard);
+router.use((req, _res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") dropTeamTaskReads();
+  next();
+});
 router.use(boardRoutes);
 
 export { STATUSES, PRIORITIES, KINDS };
@@ -87,6 +93,25 @@ async function openFile(path: string, range?: string): Promise<{ stream: Readabl
     }
   }
   return { body: await supabaseStore.download(path) };
+}
+
+async function loadTaskActivityCounts(): Promise<{ comments: Map<string, number>; files: Map<string, number> }> {
+  const comments = new Map<string, number>();
+  const files = new Map<string, number>();
+  const rpc = await supabase.rpc("team_task_board_counts");
+  if (!rpc.error && rpc.data && typeof rpc.data === "object") {
+    const payload = rpc.data as { comments?: Record<string, number>; files?: Record<string, number> };
+    for (const [id, n] of Object.entries(payload.comments ?? {})) comments.set(id, Number(n) || 0);
+    for (const [id, n] of Object.entries(payload.files ?? {})) files.set(id, Number(n) || 0);
+    return { comments, files };
+  }
+  const [commentRows, fileRows] = await Promise.all([
+    allRows<{ task_id: string }>((a, b) => supabase.from("team_task_comments").select("task_id,id").order("id").range(a, b)),
+    allRows<{ task_id: string }>((a, b) => supabase.from("team_task_files").select("task_id,id").order("id").range(a, b)),
+  ]);
+  for (const row of commentRows) comments.set(row.task_id, (comments.get(row.task_id) ?? 0) + 1);
+  for (const row of fileRows) files.set(row.task_id, (files.get(row.task_id) ?? 0) + 1);
+  return { comments, files };
 }
 
 /** Every row of a read, page by page: Supabase answers at most 1000 rows per request (max_rows). */
@@ -280,42 +305,42 @@ router.get(
   asyncRoute(async (req, res) => {
     const mine = me(req);
     try {
-      const [taskRows, assigneeRows, commentRows, fileRows, seenRows, people, projects] = await Promise.all([
-        allRows<TaskRow>((a, b) => supabase.from("team_tasks").select(TASK_COLUMNS).order("updated_at", { ascending: false }).order("id").range(a, b), 5000),
-        allRows<{ task_id: string; account_id: string }>((a, b) =>
-          supabase.from("team_task_assignees").select("task_id,account_id,added_at").order("added_at", { ascending: true }).order("task_id").order("account_id").range(a, b),
-        ),
-        allRows<{ task_id: string }>((a, b) => supabase.from("team_task_comments").select("task_id,id").order("id").range(a, b)),
-        allRows<{ task_id: string }>((a, b) => supabase.from("team_task_files").select("task_id,id").order("id").range(a, b)),
-        allRows<{ task_id: string; seen_at: string }>((a, b) => supabase.from("team_task_seen").select("task_id,seen_at").eq("account_id", mine).order("task_id").range(a, b)),
-        boardPeople(),
-        loadGroups(),
-      ]);
-      const count = (rows: { task_id: string }[] | null) => {
-        const map = new Map<string, number>();
-        for (const r of rows ?? []) map.set(r.task_id, (map.get(r.task_id) ?? 0) + 1);
-        return map;
-      };
-      const c = count(commentRows);
-      const f = count(fileRows);
-      const who = new Map<string, string[]>();
-      for (const r of assigneeRows)
-        who.set(r.task_id, [...(who.get(r.task_id) ?? []), r.account_id]);
-      const seenAt = new Map(seenRows.map((r) => [r.task_id, Date.parse(r.seen_at)]));
-      res.json({
-        tasks: taskRows.map((t) => {
-          const ids = who.get(t.id) ?? [];
-          // "New activity" only on tasks you're part of: you reported it or it's yours.
-          const involved = t.created_by === mine || ids.includes(mine);
-          const last = seenAt.get(t.id);
-          const unseen = involved && (last === undefined ? t.created_by !== mine : Date.parse(t.updated_at) > last + 1000);
-          return toTask(t, { assigneeIds: ids, comments: c.get(t.id) ?? 0, files: f.get(t.id) ?? 0, unseen });
-        }),
-        people,
-        projects,
-        fileLimits: taskFileLimits(),
-        canManage: (req as AuthenticatedRequest).user.role === "admin" || (req as AuthenticatedRequest).user.role === "superadmin",
+      const body = await rememberTeamTaskRead(mine, async () => {
+        const [taskRows, assigneeRows, countRows, seenRows, people, projects] = await Promise.all([
+          allRows<TaskRow>((a, b) => supabase.from("team_tasks").select(TASK_COLUMNS).order("updated_at", { ascending: false }).order("id").range(a, b), 5000),
+          allRows<{ task_id: string; account_id: string }>((a, b) =>
+            supabase.from("team_task_assignees").select("task_id,account_id,added_at").order("added_at", { ascending: true }).order("task_id").order("account_id").range(a, b),
+          ),
+          loadTaskActivityCounts(),
+          allRows<{ task_id: string; seen_at: string }>((a, b) => supabase.from("team_task_seen").select("task_id,seen_at").eq("account_id", mine).order("task_id").range(a, b)),
+          boardPeople(),
+          loadGroups(),
+        ]);
+        const who = new Map<string, string[]>();
+        for (const r of assigneeRows)
+          who.set(r.task_id, [...(who.get(r.task_id) ?? []), r.account_id]);
+        const seenAt = new Map(seenRows.map((r) => [r.task_id, Date.parse(r.seen_at)]));
+        return {
+          tasks: taskRows.map((t) => {
+            const ids = who.get(t.id) ?? [];
+            // "New activity" only on tasks you're part of: you reported it or it's yours.
+            const involved = t.created_by === mine || ids.includes(mine);
+            const last = seenAt.get(t.id);
+            const unseen = involved && (last === undefined ? t.created_by !== mine : Date.parse(t.updated_at) > last + 1000);
+            return toTask(t, {
+              assigneeIds: ids,
+              comments: countRows.comments.get(t.id) ?? 0,
+              files: countRows.files.get(t.id) ?? 0,
+              unseen,
+            });
+          }),
+          people,
+          projects,
+          fileLimits: taskFileLimits(),
+          canManage: (req as AuthenticatedRequest).user.role === "admin" || (req as AuthenticatedRequest).user.role === "superadmin",
+        };
       });
+      res.json(body);
     } catch {
       unavailable(res);
     }

@@ -36,8 +36,11 @@ router.get(
   asyncRoute(async (req, res) => {
     const id = (req as AuthenticatedRequest).user.id;
     try {
+      const started = Date.now();
       res.set("Cache-Control", "no-store");
-      res.json(await rememberUser(id, "growth", () => growthFor(id)));
+      const body = await rememberUser(id, "growth", () => growthFor(id));
+      res.set("Server-Timing", `dashboard-growth;dur=${Date.now() - started}`);
+      res.json(body);
     } catch {
       console.warn("[dashboard] growth read failed");
       res.json(emptyGrowth(id));

@@ -490,7 +490,7 @@ async function loadStoredSources(items: Row[]) {
     ? await storedRunnerFacts(items.map((item) => ({ name: String(item.horseName), sire: text(item.sire, 120), dam: text(item.dam, 120) })))
     : new Map<string, StoredRunnerFacts>();
   const black = names.length ? await readHorseBlackType(names) : new Map();
-  return { board: peekClaimBoardEntries(), valueRows, formEntries, cards, facts, black };
+  return { board: await peekClaimBoardEntries(), valueRows, formEntries, cards, facts, black };
 }
 
 function cardFor(form: Row | null, cards: Row[]) {
@@ -575,4 +575,45 @@ export async function persistTargetSnapshot(userId: string, item: Row) {
 
 export async function listHydratedTargets(userId: string, listWatchlist: (userId: string) => Promise<Row[]>) {
   return hydrateTargetItems(await listWatchlist(userId));
+}
+
+function missingValue(value: unknown) {
+  return value == null || value === "" || (Array.isArray(value) && value.length === 0);
+}
+
+/** Keep every field the live My Targets enrichment already filled; add snapshot fields only where it left a gap. */
+function fillGaps(live: Row, snapshot: Row): Row {
+  const out: Row = { ...live };
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (missingValue(out[key]) && !missingValue(value)) out[key] = value;
+  }
+  return out;
+}
+
+async function hydrateTargetRows(rows: unknown): Promise<Row[]> {
+  const items = Array.isArray(rows) ? (rows as Row[]) : [];
+  if (!items.length) return items;
+  const hydrated = await hydrateTargetItems(items);
+  return items.map((item, index) => {
+    const snapshot = (hydrated[index] ?? item) as Row;
+    const merged = fillGaps(item, snapshot);
+    const liveEntry = item.entry && typeof item.entry === "object" ? (item.entry as Row) : {};
+    const snapEntry = snapshot.entry && typeof snapshot.entry === "object" ? (snapshot.entry as Row) : {};
+    merged.entry = fillGaps(liveEntry, snapEntry);
+    return merged;
+  });
+}
+
+/** Hydrate the My Targets page from main's listMyTargets without changing its active/past split. */
+export async function hydrateTargetsPage<T extends { items?: unknown; pastTargets?: unknown; archivedTargets?: unknown }>(page: T): Promise<T> {
+  try {
+    const items = await hydrateTargetRows(page.items);
+    const pastTargets = Array.isArray(page.pastTargets) ? await hydrateTargetRows(page.pastTargets) : page.pastTargets;
+    const archivedTargets = Array.isArray(page.archivedTargets)
+      ? (pastTargets === page.pastTargets ? await hydrateTargetRows(page.archivedTargets) : pastTargets)
+      : page.archivedTargets;
+    return { ...page, items, pastTargets, archivedTargets };
+  } catch {
+    return page;
+  }
 }

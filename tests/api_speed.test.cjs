@@ -170,7 +170,7 @@ test("public photos send ETag, honor If-None-Match, and reuse cached bytes", asy
 test("public racing search and other public GETs send short shared caching", async () => {
   const search = await fetch(origin + "/api/public/racing/search?q=flightline");
   assert.equal(search.status, 200);
-  assert.equal(search.headers.get("cache-control"), "public, max-age=30, stale-while-revalidate=60");
+  assert.equal(search.headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
   const body = await search.json();
   assert.ok(Array.isArray(body.horses));
   for (const path of [
@@ -181,7 +181,10 @@ test("public racing search and other public GETs send short shared caching", asy
   ]) {
     const res = await fetch(origin + path);
     assert.equal(res.status, 200, path);
-    assert.equal(res.headers.get("cache-control"), "public, max-age=30, stale-while-revalidate=60", path);
+    const expected = path === "/api/public/racing-overview"
+      ? "public, max-age=60, stale-while-revalidate=300"
+      : "public, max-age=30, stale-while-revalidate=60";
+    assert.equal(res.headers.get("cache-control"), expected, path);
   }
 });
 

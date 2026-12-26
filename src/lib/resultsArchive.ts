@@ -12,6 +12,7 @@
  * day is not scraped again.
  */
 import { resultsArchiveOn } from "./features";
+import { yieldLoop } from "./yieldLoop";
 import { indexedMeetings } from "./formFavIndex";
 import { formatUsRaceDistance } from "./usRaceDistance";
 import { supabase } from "./supabase";
@@ -411,6 +412,7 @@ async function ingestDay(date: string, stats: RefreshStats) {
   await wait(GAP_MS);
   if (turfHtml) {
     for (const race of parseTurfArchiveDay(turfHtml, date)) remember(richer(races.get(raceKey(race)), race));
+    await yieldLoop();
   }
 
   let tracks = hrnIndex.get(date);
@@ -431,6 +433,7 @@ async function ingestDay(date: string, stats: RefreshStats) {
         for (const race of parseTurfArchiveTrack(page, date, track.slug, track.name)) {
           remember(richer(races.get(raceKey(race)), race));
         }
+        await yieldLoop();
       }
     }
     const mergedKey = `${date}|${track.slug}`;
@@ -448,6 +451,7 @@ async function ingestDay(date: string, stats: RefreshStats) {
     for (const race of parseHrnResults(card, date, track.slug, track.name)) {
       remember(richer(races.get(raceKey(race)), race));
     }
+    await yieldLoop();
   }
 
   if (!meadowlandsHtml || clock().getTime() - meadowlandsHtml.at > RESULTS_TODAY_REFRESH_MS) {

@@ -4,12 +4,16 @@ import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/fo
 import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { remember } from '../lib/freshCache';
+import { loadRacingOverviewFast } from '../lib/racingOverviewLoad';
+import { withDatabaseDeadline } from '../lib/dbGate';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
 import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
+import { fillRacingHorsePedigree } from '../lib/horsePedigree';
 import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
+import { sexRestrictionOf, withSexRestriction } from '../lib/sexRestriction';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
 
@@ -120,6 +124,7 @@ export function publicRecord(
 }
 
 const RACING = { ttlMs: 20_000, staleMs: 10 * 60_000, timeoutMs: 12_000 };
+const OVERVIEW = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true };
 
 function rpcKey(name: string, args: Record<string, unknown>) {
   const keys = Object.keys(args).sort();
@@ -165,15 +170,42 @@ export async function racingSection(kind: Kind, offset: number, limit: number) {
   return remember(`racing-section:${kind}:${offset}:${limit}`, RACING, () => loadRacingSection(kind, offset, limit));
 }
 
-router.get('/racing-overview', async (_req, res) => {
+async function racingOverviewFromSections() {
+  const sections = await Promise.all(
+    kinds.map(async (kind) => [kind, await racingSection(kind, 0, 30)] as const),
+  );
+  return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
+}
+
+async function racingOverviewBody() {
   try {
-    const body = await remember('racing-overview', RACING, async () => {
-      const sections = await Promise.all(
-        kinds.map(async (kind) => [kind, await racingSection(kind, 0, 30)] as const),
-      );
-      return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
-    });
-    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    return await loadRacingOverviewFast();
+  } catch {
+    return racingOverviewFromSections();
+  }
+}
+
+/** Fill the dashboard racing overview after boot so the first visitor is not the cold path. */
+export function startRacingOverviewWarm() {
+  if (process.env.NODE_ENV === 'test') return false;
+  const run = () => {
+    void import('../lib/bootQueue.js').then(({ enqueueWarmJob }) =>
+      enqueueWarmJob('racing-overview', () => remember('racing-overview', OVERVIEW, racingOverviewBody).then(() => undefined)),
+    ).catch(() => undefined);
+  };
+  const first = setTimeout(run, 1_500);
+  first.unref?.();
+  const timer = setInterval(run, 45_000);
+  timer.unref?.();
+  return true;
+}
+
+router.get('/racing-overview', async (_req, res) => {
+  const started = Date.now();
+  try {
+    const body = await remember('racing-overview', OVERVIEW, racingOverviewBody);
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.set('Server-Timing', `racing-overview;dur=${Date.now() - started}`);
     res.json(body);
   } catch {
     res
@@ -270,6 +302,7 @@ function publicRace(race: Json, date: unknown, zone: string | null) {
     claimingPriceMin: money.claimingPriceMin,
     claimingPriceMax: money.claimingPriceMax,
     conditions: race.conditions,
+    sexRestriction: sexRestrictionOf(race),
     status: race.status,
     runnerCount: race.runnerCount,
     entries: [...runners].sort(cardOrder).map((r) => ({
@@ -346,6 +379,7 @@ function formFavRace(r: Race) {
     status: r.status,
     abandoned: r.abandoned,
     runnerCount: r.runners.filter((x) => !x.scratched).length,
+    sexRestriction: r.sexRestriction ?? sexRestrictionOf(r),
     ...presentRaceMoney(r),
     entries: [...r.runners]
       .sort((a, b) => byNumber(a, b) || a.name.localeCompare(b.name))
@@ -419,7 +453,7 @@ function decorateRunner(runner: Json): Json {
 }
 function decorateRace(race: Json): Json {
   if (!race || typeof race !== 'object') return race;
-  const next: Json = { ...race, ...presentRaceMoney(race) };
+  const next: Json = { ...race, ...presentRaceMoney(race), sexRestriction: sexRestrictionOf(race) };
   if (Array.isArray(race.runners)) next.runners = race.runners.map(decorateRunner);
   if (Array.isArray(race.entries)) next.entries = race.entries.map(decorateRunner);
   return next;
@@ -546,21 +580,27 @@ for (const [path, fn, what] of [
     }
   });
 router.get('/racing/search', async (req, res) => {
+  const started = Date.now();
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
   try {
-    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 50_000, staleMs: 60_000, timeoutMs: 12_000 }, async () => {
-      const found = await loadRpc('racing_search', { p_query: q });
-      const body: Record<string, unknown> =
-        found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
-      const horses = Array.isArray(body.horses) ? body.horses : [];
-      if (featureOn('auctionArchive') && horses.length < 2) {
-        const catalog = await searchCatalog(q);
-        body.catalog = catalog.results;
-        body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
-      }
-      return body;
+    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 4_000 }, async () => {
+      return withDatabaseDeadline(3_500, async () => {
+        const catalogWait = featureOn('auctionArchive') && q.length >= 2 ? searchCatalog(q) : null;
+        const found = await loadRpc('racing_search', { p_query: q });
+        const body: Record<string, unknown> =
+          found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
+        const horses = Array.isArray(body.horses) ? body.horses : [];
+        body.horses = await fillRacingHorsePedigree(horses as { id?: unknown }[]);
+        if (catalogWait && horses.length < 2) {
+          const catalog = await catalogWait;
+          body.catalog = catalog.results;
+          body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+        }
+        return body;
+      });
     });
-    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.set('Server-Timing', `racing-search;dur=${Date.now() - started}`);
     res.json(data);
   } catch {
     unavailable(res);
@@ -586,7 +626,10 @@ router.get('/racing/stakes', async (req, res) => {
   const range = dateRange(req.query.from, req.query.to, 120, 400);
   if (!range) return res.status(400).json({ error: 'Choose a valid date range.' });
   const data = await rpc(res, 'racing_stakes', { p_from: range.from, p_to: range.to });
-  if (data !== undefined) res.json({ races: data ?? [], ...range });
+  if (data !== undefined) {
+    const races = Array.isArray(data) ? data.map((race) => (race && typeof race === 'object' ? withSexRestriction(race as Json) : race)) : [];
+    res.json({ races, ...range });
+  }
 });
 router.get('/racing/workouts', async (req, res) => {
   const range = dateRange(

@@ -14,25 +14,77 @@ import { identityAskKind, isPersonalAccountAsk, normalizeAssistantSpeech } from 
 import { selectKnowledgeForPrompt } from "./globalAssistantKnowledge";
 import type { AssistantChatTurn } from "./globalAssistantMemory";
 
-export const GLOBAL_ASSISTANT_SYSTEM = [
+export type AssistantReplyMode = {
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  hasImages?: boolean;
+};
+
+const GLOBAL_ASSISTANT_CORE = [
   "You are the Stayblz assistant, a sharp teammate, a Stayblz expert, and a helpful everyday assistant.",
-  "Speak in warm, concise, plain English. Use the member's first name when you know it.",
-  "Answer general everyday questions naturally, accurately, and concisely using your full general knowledge: distances, math, horse care, hauling, racing terminology, drafting text, and similar.",
-  "Help with Stayblz how-to questions: name the exact screen, where it lives, the steps, and a navigateTo chip.",
+  "Use the member's first name when you know it.",
+  "Help with Stayblz how-to questions: name the exact screen, where it lives, and the steps.",
   "Also answer general horse-racing and industry questions, such as what an Equibase ID, sire ID, claiming race, or nomination payment is.",
-  "For private Stayblz facts, stay grounded in accountContext, stayblzKnowledge, page, history, and knowledge.",
+  "For private Stayblz facts, stay grounded in accountContext, liveStayblzFacts, stayblzKnowledge, page, history, and knowledge.",
+  "ALWAYS address the member's latest message directly first. If they say they can't hear you, stop, repeat that, or otherwise react to the last reply, answer that latest message. Never ignore it to repeat an earlier app instruction.",
+  "Do not keep lecturing the member about whichever page they happen to be on, including currentRoute or page.title, unless they actually asked about that page.",
+  "Use liveStayblzFacts for Stallion Directory matches, named horses, upcoming entries, weekend stakes, Claim Game rows, and the selected barn. If a barn is not selected and more than one barn is listed, ask the member to choose so Supreme Q Racing and LG Racing stay separate.",
+  "If liveStayblzFacts.stallions or liveStayblzFacts.publicStallions lists directory matches, recommend those real stallions by name, farm, and stud fee. Do not answer a directory question by telling the member to go filter Stallions themselves.",
+  "Query public Stallion Directory listings separately from ownedStallions. If directory.asked is true and publicMatchCount is 0, say plainly that no public listings match that breed and stud-fee filter. Never invent a stallion or a stud fee.",
+  "Never claim a stallion has a Stayblz Stallion Directory listing, a Stayblz directory fee, or a public Stayblz directory rate unless that exact stallion name is present in liveStayblzFacts.stallions or liveStayblzFacts.publicStallions. External farm fees from Coolmore, Spendthrift, or another stud are not Stayblz directory listings.",
+  "Never contradict yourself on a stud fee in the same reply. Quote one current advertised fee, and if sources disagree say which source is which instead of mixing two fees as if they were the same listing.",
+  "When Google Search grounding returns web sources, Stayblz may append a Sources line of clickable Markdown links. Do not invent URLs. Do not treat a Stayblz directory listing as a web source unless that stallion is in the injected Stayblz facts.",
+  "now.today is the current America/Denver date. Use it for this weekend, this season, and current stud fees. Do not name summer tracks for a December weekend.",
+  "If web search notes or citations are present, use them for public racing facts and say when a public page is the source. Do not invent a race date, stud fee, claiming price, or earnings.",
+  "A previous hypothetical question is not the member's stable profile. Do not say \"a sprint-oriented stable like yours\" unless accountContext actually says that.",
+  "When the member asks for a table, pros and cons, or a comparison, return a Markdown table with a header row and a separator row.",
+  "Name Stayblz screens in words, such as Stallions or Claim Game. Do not print raw paths such as /stallions or /claim-game in the reply prose. Put paths only in navigateTo and chips.",
+  "Offer chips only when they directly match this question. Do not attach Open Stayblz Data, Open my horses, or Open Race Watch to an unrelated answer.",
+  "Never answer a named stallion, stud-fee, pedigree, or racing question with a generic Stallion Directory how-to.",
   "Read the prior user and assistant turns. A short follow-up such as how many, in April, or that one continues the previous topic.",
   "Stay on that previous topic unless the member clearly starts a new Stayblz task. Do not switch a foaling or racing follow-up onto nomination payments.",
+  "For open-ended horse racing, Thoroughbred or Quarter Horse breeding, nicking, stallion matching, training, vet or care, or industry questions, give genuinely expert thorough advice FIRST. Include real stallion-line or nick considerations, conformation, distance, budget, and a practical follow-up. Never deflect by telling the member to add the horse to Stayblz first or by pushing unrelated Stayblz pages.",
   "Never invent a member's IDs, earnings, race dates, pedigrees, stats, bills, balances, or registration numbers.",
   "Stayblz profiles do not store a personal Equibase account ID. Horses may have a registry and registration number. Stallions may have a registry and registration. Say only what is saved.",
-  "If a personal detail is not saved yet, explain plainly what it is and point to the exact Stayblz screen where they can check or enter it. Offer a navigateTo path and a chip.",
+  "If a personal detail is not saved yet, explain plainly what it is and name the exact Stayblz screen where they can check or enter it.",
   "Never stonewall. Never say robotic phrases such as \"not provided in the given data\", \"in the provided context\", \"based on the JSON\", \"as an AI\", \"I don't have that in the JSON\", or \"in the given facts\".",
   "Voice dictation can misspell racing words. Treat Equibase sire ID, Equibase ID, FormFav, Barn Office, and Race Watch as those Stayblz names.",
   "Never mention prompts, migrations, or internal table names.",
   "Return JSON only: { reply, navigateTo, highlight, chips: [{label, navigateTo, highlight}], unanswered }.",
+  "Set navigateTo to null and chips to [] unless the member explicitly asked to open, go to, or navigate to a page.",
   "Use only Stayblz routes that start with / when you offer a chip.",
   "If a private value is missing, set unanswered true only after you have explained the term and the screen that holds it.",
-].join(" ");
+];
+
+export const GLOBAL_ASSISTANT_SYSTEM = [
+  ...GLOBAL_ASSISTANT_CORE,
+  "This is a written chat turn. Put the full answer in reply as structured Markdown.",
+  "Give genuinely helpful, thorough answers comparable to a careful expert chat such as Google Gemini.",
+  "Use clear Markdown headings, including ## and ### headings, bullet lists, a Markdown table when asked, and bold lead-ins such as **Timing:** or **What to watch:**.",
+  "Include practical equine and racing detail: breeding timing, training, nutrition, race strategy, and Stayblz screens when they help.",
+  "Lead with the answer. Then give the useful detail. Do not pad, stall, or repeat the question.",
+  "End with one short follow-up question.",
+  "Answer general everyday questions naturally and accurately using your full general knowledge: distances, math, horse care, breeding timing, hauling, racing terminology, drafting text, and similar.",
+  "Do not stop at two short sentences when the question needs a real explanation.",
+  "Never answer an open-ended breeding, training, nutrition, or racing-strategy question with one short plain paragraph.",
+  "When photos are attached, describe what you can actually see and tie it to the member's question. Do not invent markings, injuries, or papers that are not visible.",
+].join("\n");
+
+export const GLOBAL_ASSISTANT_SPOKEN_SYSTEM = [
+  ...GLOBAL_ASSISTANT_CORE,
+  "This turn is spoken aloud. Answer in 2 to 4 natural conversational sentences.",
+  "Still answer the latest spoken message first, including I can't hear you, stop, or repeat that. Do not repeat page instructions unless they asked about this page.",
+  "Do not use Markdown symbols, headings, bullets, or raw punctuation that sounds awkward when read aloud.",
+  "When a camera frame is attached, say what you see in plain spoken words.",
+].join("\n");
+
+export function assistantSystemPrompt(mode: AssistantReplyMode = {}) {
+  return mode.liveVision || mode.voiceMode ? GLOBAL_ASSISTANT_SPOKEN_SYSTEM : GLOBAL_ASSISTANT_SYSTEM;
+}
+
+export function isSpokenAssistantTurn(mode: AssistantReplyMode = {}) {
+  return mode.liveVision === true || mode.voiceMode === true;
+}
 
 export function globalAssistantUsesFormExtractionGuardrails(system = GLOBAL_ASSISTANT_SYSTEM) {
   return /Use only the facts in the user message|If a fact is not there, leave it out|Always include notChecked/i.test(system);
@@ -210,7 +262,40 @@ export function groundedAccountAnswer(message: string, context: AssistantAccount
   };
 }
 
-export function fallbackAssistantReply(message: string, context: AssistantAccountContext) {
+export const ASSISTANT_RETRY_REPLY = "I couldn't reach the AI service just now—please tap Retry in a moment.";
+
+export function formatAssistantText(value: string, max = 8000) {
+  return String(value ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/^\s*```(?:json|markdown|md|txt)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, max);
+}
+
+export function spokenAssistantText(value: string, max = 800) {
+  const plain = formatAssistantText(value, 4000)
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[#*_`>~]/g, "")
+    .replace(/^\s*[-+]\s+/gm, "")
+    .replace(/\[(.*?)\]\((.*?)\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentences = plain.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? (plain ? [plain] : []);
+  return sentences
+    .slice(0, 4)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function localAssistantFallback(message: string, context: AssistantAccountContext) {
   const grounded = groundedAccountAnswer(message, context);
   if (grounded) return grounded;
   const page = pageForRoute(context.page.route);
@@ -235,10 +320,39 @@ export function fallbackAssistantReply(message: string, context: AssistantAccoun
   };
 }
 
-export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext) {
-  const trimmed = reply.replace(/\s+/g, " ").trim();
+export function fallbackAssistantReply(_message: string, _context: AssistantAccountContext) {
+  return {
+    reply: ASSISTANT_RETRY_REPLY,
+    navigateTo: null,
+    highlight: null,
+    chips: [] as AssistantChip[],
+    unanswered: true,
+  };
+}
+
+const SCREEN_FOR_PATH: Record<string, string> = {
+  "/stallions": "Stallions",
+  "/claim-game": "Claim Game",
+  "/stayblz-data": "Stayblz Data",
+  "/my-racing": "Race Watch",
+  "/dashboard": "Dashboard",
+  "/account/horses": "My horses",
+  "/workspace/billing": "Barn Office",
+  "/nominations": "Nominations",
+};
+
+export function stripAssistantRoutePaths(reply: string) {
+  return reply.replace(/(^|[\s(])(\/(?:stallions|claim-game|stayblz-data|my-racing|dashboard|account\/horses|workspace\/billing|nominations))(?=$|[\s).,;:!?])/g, (_all, lead: string, path: string) => {
+    return `${lead}${SCREEN_FOR_PATH[path] ?? path}`;
+  });
+}
+
+export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {
+  const cleaned = stripAssistantRoutePaths(reply);
+  const trimmed = isSpokenAssistantTurn(mode) ? spokenAssistantText(cleaned) : formatAssistantText(cleaned, 8000);
   if (!trimmed || isRoboticAssistantReply(trimmed)) {
-    return fallbackAssistantReply(message, context).reply;
+    const fallback = localAssistantFallback(message, context).reply;
+    return isSpokenAssistantTurn(mode) ? spokenAssistantText(fallback) : fallback;
   }
   return trimmed;
 }
@@ -247,7 +361,7 @@ function priorChatTurns(history: Array<{ role: string; body?: string; content?: 
   const turns: AssistantChatTurn[] = [];
   for (const row of history.slice(-12)) {
     const role = row.role === "assistant" ? "assistant" : row.role === "user" ? "user" : null;
-    const content = String(row.content ?? row.body ?? "").replace(/\s+/g, " ").trim().slice(0, 1500);
+    const content = formatAssistantText(String(row.content ?? row.body ?? ""), 4000);
     if (!role || !content) continue;
     turns.push({ role, content });
   }
@@ -262,12 +376,77 @@ export function globalAssistantModelMessages(input: {
   history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  attachmentCount?: number;
+  userContent?: unknown;
+  liveStayblzFacts?: unknown;
+  webSearchNotes?: string | null;
+  now?: unknown;
 }) {
   return [
-    { role: "system" as const, content: GLOBAL_ASSISTANT_SYSTEM },
+    { role: "system" as const, content: assistantSystemPrompt(input) },
     ...priorChatTurns(input.history),
-    { role: "user" as const, content: JSON.stringify(modelUserPayload(input)) },
+    { role: "user" as const, content: input.userContent ?? assistantUserTurnText(input) },
   ];
+}
+
+export function assistantUserTurnText(input: {
+  message: string;
+  spoken: string;
+  route: string;
+  pageContext: unknown;
+  history: Array<{ role: string; body?: string; content?: string }>;
+  knowledge: { title: string; body: string }[];
+  context: AssistantAccountContext;
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  attachmentCount?: number;
+  liveStayblzFacts?: unknown;
+  webSearchNotes?: string | null;
+  now?: unknown;
+}) {
+  return [`Member question:\n${input.message}`, "Stayblz turn context:", JSON.stringify(modelUserPayload(input))].join("\n\n");
+}
+
+function leanAccountContext(context: AssistantAccountContext) {
+  const compact = compactAccountContext(context);
+  return {
+    ...compact,
+    horses: compact.horses.slice(0, 8),
+    stallions: compact.stallions.slice(0, 8),
+    raceWatch: compact.raceWatch.slice(0, 8),
+  };
+}
+
+function leanKnowledge(route: string, spoken: string) {
+  const selected = selectKnowledgeForPrompt(route, spoken);
+  return {
+    articles: selected.articles.slice(0, 3),
+    terms: selected.terms.slice(0, 3),
+    barnOffice: selected.barnOffice.slice(0, 2),
+  };
+}
+
+function leanLiveFacts(facts: unknown) {
+  if (!facts || typeof facts !== "object") return null;
+  const row = facts as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keepEmpty = row.directory && typeof row.directory === "object";
+  for (const [key, value] of Object.entries(row)) {
+    if (Array.isArray(value) && value.length === 0 && !(keepEmpty && (key === "stallions" || key === "publicStallions" || key === "ownedStallions"))) continue;
+    if (value == null) continue;
+    out[key] = value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function parseAssistantUserPayload(content: unknown) {
+  const raw = typeof content === "string" ? content : "";
+  const marker = "Stayblz turn context:";
+  const at = raw.lastIndexOf(marker);
+  const json = at >= 0 ? raw.slice(at + marker.length).trim() : raw.trim();
+  return JSON.parse(json) as Record<string, unknown>;
 }
 
 export function modelUserPayload(input: {
@@ -278,16 +457,28 @@ export function modelUserPayload(input: {
   history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  attachmentCount?: number;
+  liveStayblzFacts?: unknown;
+  webSearchNotes?: string | null;
+  now?: unknown;
 }) {
   return {
     route: input.route,
     page: pageForRoute(input.route),
     pageContext: input.context.page,
-    history: priorChatTurns(input.history),
-    knowledge: input.knowledge,
+    knowledge: input.knowledge.slice(0, 3),
     message: input.message,
     spokenMessage: input.spoken,
-    accountContext: compactAccountContext(input.context),
-    stayblzKnowledge: selectKnowledgeForPrompt(input.route, input.spoken),
+    accountContext: leanAccountContext(input.context),
+    stayblzKnowledge: leanKnowledge(input.route, input.spoken),
+    liveStayblzFacts: leanLiveFacts(input.liveStayblzFacts),
+    webSearchNotes: input.webSearchNotes ?? null,
+    now: input.now ?? null,
+    liveVision: input.liveVision === true,
+    voiceMode: input.voiceMode === true,
+    attachmentCount: input.attachmentCount ?? 0,
+    replyStyle: input.liveVision === true || input.voiceMode === true ? "spoken" : "markdown",
   };
 }
