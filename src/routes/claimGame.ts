@@ -15,7 +15,6 @@ import {
   deleteWatch,
   filtersFromQuery,
   listReports,
-  listWatchlist,
   claimLookupId,
   loadBoard,
   loadEntriesScan,
@@ -30,7 +29,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
-import { forgetClaimPicks, loadClaimPicks, parsePicksWindow, picksLimit } from "../lib/claimPicks";
+import { forgetClaimPicks, listMyTargets, loadClaimPicks, parsePicksWindow, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
@@ -100,6 +99,29 @@ router.get(
       const prefs = await prefsPending;
       if (!prefs.ok) throw prefs.error;
       res.set("Server-Timing", `claim-preferences;dur=${Date.now() - started}`);
+      res.json(prefs.body);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/scout-rules",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      const started = Date.now();
+      const statusPending = statusFor(user);
+      const prefsPending = loadPreferences(user.id).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const prefs = await prefsPending;
+      if (!prefs.ok) throw prefs.error;
+      res.set("Server-Timing", `claim-scout-rules;dur=${Date.now() - started}`);
       res.json(prefs.body);
     } catch (error) {
       if (fail(error, res)) return;
@@ -206,27 +228,27 @@ router.get(
   }),
 );
 
-router.get(
-  "/board",
-  asyncRoute(async (req, res) => {
-    try {
-      const user = me(req as AuthenticatedRequest);
-      const filters = filtersFromQuery(req.query as Record<string, unknown>);
-      if ("error" in filters) {
-        res.status(400).json(filters);
-        return;
-      }
-      const started = Date.now();
-      assertUnlocked(await statusFor(user));
-      const body = await loadBoard(user.id, filters);
-      res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
-      res.json(body);
-    } catch (error) {
-      if (fail(error, res)) return;
-      throw error;
+const sendBoard = asyncRoute(async (req, res) => {
+  try {
+    const user = me(req as AuthenticatedRequest);
+    const filters = filtersFromQuery(req.query as Record<string, unknown>);
+    if ("error" in filters) {
+      res.status(400).json(filters);
+      return;
     }
-  }),
-);
+    const started = Date.now();
+    assertUnlocked(await statusFor(user));
+    const body = await loadBoard(user.id, filters);
+    res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
+    res.json(body);
+  } catch (error) {
+    if (fail(error, res)) return;
+    throw error;
+  }
+});
+
+router.get("/board", sendBoard);
+router.get("/entries", sendBoard);
 
 router.get(
   "/profile",
@@ -268,15 +290,16 @@ router.get(
       const user = me(req as AuthenticatedRequest);
       const started = Date.now();
       const statusPending = statusFor(user);
-      const itemsPending = rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)).then(
-        (items) => ({ ok: true as const, items }),
+      const includePast = ["1", "true", "yes"].includes(String(req.query.includePast ?? "").trim().toLowerCase());
+      const itemsPending = rememberUser(user.id, includePast ? "claim-watch:past" : "claim-watch", () => listMyTargets(user.id, includePast)).then(
+        (page) => ({ ok: true as const, page }),
         (error: unknown) => ({ ok: false as const, error }),
       );
       assertUnlocked(await statusPending);
       const loaded = await itemsPending;
       if (!loaded.ok) throw loaded.error;
       res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
-      res.json({ items: loaded.items });
+      res.json(loaded.page);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

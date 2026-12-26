@@ -45,6 +45,10 @@ export interface FollowedHorse {
   name: string;
   code: IndexCode | null;
   racingId: string | null;
+  raceDate?: string | null;
+  track?: string | null;
+  raceNumber?: number | null;
+  watchlist?: boolean;
 }
 
 type RaceLoader = (now: number) => Promise<PreRaceCard[]> | PreRaceCard[];
@@ -363,17 +367,81 @@ async function loadFollowedHorses(): Promise<FollowedHorse[]> {
       });
     }
   }
+  out.push(...(await loadClaimWatchFollows()));
   return out;
 }
 
-function followersForRunner(follows: FollowedHorse[], runnerName: string, code: IndexCode) {
+function trackKey(value: string | null | undefined) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function watchMatchesCard(follow: FollowedHorse, card: PreRaceCard) {
+  if (!follow.watchlist) return true;
+  if (follow.raceDate && follow.raceDate !== card.date) return false;
+  if (follow.raceNumber != null && follow.raceNumber !== card.raceNumber) return false;
+  if (follow.track) {
+    const wanted = trackKey(follow.track);
+    const slug = trackKey(card.slug);
+    const track = trackKey(card.track);
+    if (wanted && wanted !== slug && wanted !== track && !track.includes(wanted) && !wanted.includes(slug)) return false;
+  }
+  return true;
+}
+
+function followersForRunner(follows: FollowedHorse[], runnerName: string, card: PreRaceCard) {
   const ids = new Set<string>();
   for (const follow of follows) {
     if (!namesMatch(follow.name, runnerName)) continue;
-    if (follow.code && follow.code !== code) continue;
+    if (follow.code && follow.code !== card.code) continue;
+    if (!watchMatchesCard(follow, card)) continue;
     ids.add(follow.userId);
   }
   return [...ids];
+}
+
+async function loadClaimWatchFollows(): Promise<FollowedHorse[]> {
+  try {
+    const { data, error } = await supabase
+      .from("claim_game_watchlist")
+      .select("user_id,horse_name,race_date,track_name,race_number,alert_before_post")
+      .eq("alert_before_post", true)
+      .limit(4000);
+    if (error) {
+      if (!schemaMissing(error)) warnOnce("pre-race-claim-watch", "[pre-race] Claim Game watchlist alerts skipped");
+      return [];
+    }
+    const out: FollowedHorse[] = [];
+    for (const row of data ?? []) {
+      const name = String(row.horse_name ?? "").trim();
+      if (!name || !isUuid(row.user_id)) continue;
+      const raceNumber = Number(row.race_number);
+      const raceDate = row.race_date instanceof Date
+        ? row.race_date.toISOString().slice(0, 10)
+        : typeof row.race_date === "string"
+          ? row.race_date.slice(0, 10)
+          : null;
+      out.push({
+        userId: row.user_id,
+        name,
+        code: null,
+        racingId: null,
+        raceDate,
+        track: row.track_name ? String(row.track_name) : null,
+        raceNumber: Number.isInteger(raceNumber) && raceNumber > 0 ? raceNumber : null,
+        watchlist: true,
+      });
+    }
+    return out;
+  } catch (error) {
+    if (!schemaMissing(error as { code?: string; message?: string })) {
+      warnOnce("pre-race-claim-watch", "[pre-race] Claim Game watchlist alerts skipped");
+    }
+    return [];
+  }
 }
 
 async function followerLabels(userIds: string[]) {
@@ -408,6 +476,39 @@ async function sendPersonal(card: PreRaceCard, horseName: string, userIds: strin
   });
   await notifySettled();
   return userIds.length;
+}
+
+function dayOfRef(card: Pick<PreRaceCard, "code" | "slug" | "date" | "raceNumber">, horseName: string) {
+  return `prerace-day:${raceRef(card)}:${foldHorseName(horseName)}`.slice(0, 160);
+}
+
+async function sendDayOf(card: PreRaceCard, horseName: string, userIds: string[]) {
+  if (!userIds.length) return 0;
+  const title = `${horseName} races today`;
+  const body = `${horseName} races today at ${card.track}, race ${card.raceNumber}.`;
+  const link = horseLink(horseName, card.code) || raceLink(card);
+  notify({
+    kind: "pre_race_followed",
+    to: userIds,
+    actor: null,
+    title,
+    body,
+    link,
+    ref: dayOfRef(card, horseName),
+  });
+  await notifySettled();
+  return userIds.length;
+}
+
+function watchFollowersForRunner(follows: FollowedHorse[], runnerName: string, card: PreRaceCard) {
+  const ids = new Set<string>();
+  for (const follow of follows) {
+    if (!follow.watchlist) continue;
+    if (!namesMatch(follow.name, runnerName)) continue;
+    if (!watchMatchesCard(follow, card)) continue;
+    ids.add(follow.userId);
+  }
+  return [...ids];
 }
 
 async function sendCommunity(card: PreRaceCard, followerIds: string[], horseNames: string[], now: number) {
@@ -461,13 +562,26 @@ export async function runPreRaceAlerts(now = Date.now()) {
   running = true;
   let sent = 0;
   try {
-    const cards = dueRaces(await loadPreRaceCards(now), now);
-    if (!cards.length) return 0;
+    const loaded = await loadPreRaceCards(now);
+    const cards = dueRaces(loaded, now);
     const follows = await loadFollowedHorses();
+    if (personalOn) {
+      for (const card of loaded) {
+        if (!raceIsOpen(card)) continue;
+        const startMs = raceInstantMs(card.startTime, card.date, card.slug, card.country);
+        if (startMs != null && startMs <= now) continue;
+        if (card.date !== raceDay(now) && (startMs == null || startMs - now > DAY_MS)) continue;
+        for (const runner of activeRunners(card)) {
+          const watchers = watchFollowersForRunner(follows, runner.name, card);
+          if (watchers.length) sent += await sendDayOf(card, runner.name, watchers);
+        }
+      }
+    }
+    if (!cards.length) return sent;
     for (const card of cards) {
       const matched: Array<{ name: string; followers: string[] }> = [];
       for (const runner of activeRunners(card)) {
-        const followers = followersForRunner(follows, runner.name, card.code);
+        const followers = followersForRunner(follows, runner.name, card);
         if (!followers.length) continue;
         matched.push({ name: runner.name, followers });
         if (personalOn) sent += await sendPersonal(card, runner.name, followers);
