@@ -500,6 +500,8 @@ const MIGRATIONS = [
   "202701010001_session_avatar_catalog_reads.sql",
   // Not applied to production. Foaling day-rate boarding stays and billing_charges link.
   "202701010002_repro_boarding_stays.sql",
+  // Not applied to production. Client Foaling Tracker shares, scoped to one client's mares.
+  "202612310011_repro_client_foaling_shares.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
