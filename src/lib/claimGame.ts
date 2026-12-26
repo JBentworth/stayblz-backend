@@ -936,6 +936,30 @@ export function publicStatus(status: ClaimGameStatus) {
 
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
+  if (complimentary) {
+    const probe = await supabase.from("claim_game_consents").select("id").eq("user_id", userId).limit(1);
+    if (probe.error) {
+      if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+      return statusFrom({
+        available: false,
+        hasConsent: false,
+        hasPaymentMethod: false,
+        includedInPro: false,
+        interval: "month",
+        billingDown: false,
+        complimentary,
+      });
+    }
+    return statusFrom({
+      available: true,
+      hasConsent: true,
+      hasPaymentMethod: false,
+      includedInPro: false,
+      interval: "month",
+      billingDown: false,
+      complimentary,
+    });
+  }
   const [payment, pro, probe] = await Promise.all([
     paymentOnFile(userId),
     proSubscription(userId),
@@ -2505,9 +2529,13 @@ export function forgetClaimMemberOverlay(userId: string) {
 export function forgetClaimBriefs() {
   briefCache.clear();
   briefInflight.clear();
-  boardCache.clear();
-  boardInflight.clear();
   forgetPresentedBoards();
+  if (!claimCacheOn()) {
+    boardCache.clear();
+    boardInflight.clear();
+    return;
+  }
+  for (const slot of boardCache.values()) slot.at = 0;
 }
 
 export function clearClaimBoardCache() {
@@ -2606,8 +2634,11 @@ function startBoardBuild(
           entries: shared.entries,
         });
       }
-    } else boardCache.delete(cacheKey);
-    return shared;
+    } else {
+      const previous = boardCache.get(cacheKey);
+      if (!previous || previous.entries.length === 0) boardCache.delete(cacheKey);
+    }
+    return boardCache.get(cacheKey) ?? shared;
   }).finally(() => {
     if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
   });
@@ -2615,7 +2646,7 @@ function startBoardBuild(
   return job;
 }
 
-/** Put yesterday's saved board in memory so a restart does not wait on a cold build. */
+/** Put the last saved board in memory so a restart or date rollover does not wait on a cold build. */
 export function restoreClaimBoardSnapshot() {
   if (!claimCacheOn()) return false;
   const today = utahToday();
@@ -2625,8 +2656,11 @@ export function restoreClaimBoardSnapshot() {
   if (cached && cached.entries.length > 0) return true;
   const snapshot = readClaimBoardSnapshot();
   if (!snapshot) return false;
-  if (snapshot.today !== today || snapshot.through !== through) return false;
-  const entries = snapshot.entries as BoardEntry[];
+  const entries = (snapshot.entries as BoardEntry[]).filter((entry) => {
+    const raceDate = dayOf(entry.raceDate);
+    return !!raceDate && raceDate >= today && raceDate <= through;
+  });
+  if (!entries.length) return false;
   if (boardNeedsPickCards(entries)) {
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
@@ -2655,10 +2689,12 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
   if (cached && cached.entries.length > 0) {
-    void runAsBackground(() => startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow)).catch(() => undefined);
+    void runAsBackground(() => startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow)).catch(() => undefined);
     return cached;
   }
-  return startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
+  const pending = boardInflight.get(cacheKey);
+  if (pending) return pending;
+  return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
 }
 
 function peekSharedBoard(today: string, through: string, reportId: string | null) {
@@ -2805,8 +2841,7 @@ export async function prewarmClaimBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   restoreClaimBoardSnapshot();
-  await warmPostedResults(today, through);
-  await warmSharedBoard();
+  await Promise.all([warmPostedResults(today, through), warmSharedBoard()]);
 }
 
 export function startClaimBoardWarm() {
@@ -2821,7 +2856,7 @@ export function startClaimBoardWarm() {
     });
   };
   run();
-  const timer = setInterval(run, 5 * 60_000);
+  const timer = setInterval(run, 60_000);
   if (typeof timer.unref === "function") timer.unref();
   return true;
 }
@@ -3586,7 +3621,30 @@ function overlayEntry(
     scoutBriefId: next.scoutBriefId,
     status: next.status ?? watchPipelineStatus(watch) ?? "watching",
   }) : null;
-  const brief = briefByKey.get(next.horseKey) ?? null;
+  const brief = briefByKey.get(next.horseKey) ?? briefByKey.get(looseWatch) ?? null;
+  if (brief) {
+    if (!next.sire) next.sire = blank(brief.sire, 120);
+    if (!next.dam) next.dam = blank(brief.dam, 120);
+    if (!next.damSire) next.damSire = blank(brief.dam_sire, 120);
+    if (!next.trackName) next.trackName = shownTrackName(blank(brief.track_name, 120), null);
+    if (!next.raceNumber && brief.race_number != null) next.raceNumber = Number(brief.race_number);
+    if (!next.postTime) next.postTime = blank(brief.post_time, 40);
+    if (!next.equibaseUrl) next.equibaseUrl = blank(brief.equibase_url, 500);
+    next.summaryNotes = blank(brief.summary_notes, 8000) ?? next.summaryNotes;
+    next.crossNotes = blank(brief.cross_notes, 2000) ?? next.crossNotes;
+    next.scoutAgentName = blank(brief.scout_agent_name, 40) ?? next.scoutAgentName ?? "Danny";
+    next.scoutBriefId = String(brief.id);
+    next.reportId = brief.report_id ? String(brief.report_id) : next.reportId;
+    if (!next.value) next.reviewStatus = blank(brief.review_status, 20) ?? next.reviewStatus ?? "new";
+    if (brief.claiming_label) next.claimingLabel = String(brief.claiming_label);
+    if (brief.is_optional_claiming === true) {
+      next.isOptionalClaiming = true;
+      next.optionalClaimingNote = next.optionalClaimingNote ?? OPTIONAL_NOTE;
+    }
+    if (brief.re_entered === true) next.reEntered = true;
+    if (blank(brief.re_entered_note, 500)) next.reEnteredNote = blank(brief.re_entered_note, 500);
+    if (!next.managerNotes) next.managerNotes = blank(brief.manager_notes, 4000);
+  }
   if (next.value) {
     let tokens = [...next.value.notChecked];
     if (watch?.sales_checked === true) tokens = tokens.filter((item) => item !== "sales");

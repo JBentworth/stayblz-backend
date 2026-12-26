@@ -91,13 +91,19 @@ async function readPages(build: (from: number, to: number) => PromiseLike<{ data
 async function readIn(table: string, column: string, values: string[], fields: string) {
   const rows: Row[] = [];
   const unique = [...new Set(values.filter((value) => value.length >= 2))];
-  for (let index = 0; index < unique.length; index += IN_BATCH) {
-    const chunk = unique.slice(index, index + IN_BATCH);
-    const page = await readPages((from, to) =>
-      supabase.from(table).select(fields).in(column, chunk).order(column).range(from, to),
-    );
-    if (page.error) return { rows, error: page.error };
-    rows.push(...page.rows);
+  const chunks: string[][] = [];
+  for (let index = 0; index < unique.length; index += IN_BATCH) chunks.push(unique.slice(index, index + IN_BATCH));
+  for (let index = 0; index < chunks.length; index += 3) {
+    const group = chunks.slice(index, index + 3);
+    const pages = await Promise.all(group.map((chunk) =>
+      readPages((from, to) =>
+        supabase.from(table).select(fields).in(column, chunk).order(column).range(from, to),
+      ),
+    ));
+    for (const page of pages) {
+      if (page.error) return { rows, error: page.error };
+      rows.push(...page.rows);
+    }
   }
   return { rows, error: null };
 }

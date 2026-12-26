@@ -43,7 +43,7 @@ router.use(requireAuth);
 const me = (req: AuthenticatedRequest) => req.user;
 
 function statusFor(user: AuthenticatedRequest["user"]) {
-  return rememberUser(user.id, `claim-status:${user.role}`, () => loadStatus(user.id, user));
+  return rememberUser(user.id, `claim-status:${user.role}`, () => loadStatus(user.id, user), 60_000);
 }
 
 function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {

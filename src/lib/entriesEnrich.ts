@@ -703,12 +703,24 @@ const nameIndexInflight = new Map<string, Promise<Array<Record<string, unknown>>
 
 async function pageTable(table: string, fields: string, order: string) {
   const rows: Array<Record<string, unknown>> = [];
-  for (let from = 0; from < 50_000; from += 1000) {
-    const result = await supabase.from(table).select(fields).order(order).range(from, from + 999);
-    if (result.error) throw result.error;
-    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-    rows.push(...page);
-    if (page.length < 1000) break;
+  const first = await supabase.from(table).select(fields).order(order).range(0, 999);
+  if (first.error) throw first.error;
+  const firstPage = (first.data ?? []) as unknown as Array<Record<string, unknown>>;
+  rows.push(...firstPage);
+  if (firstPage.length < 1000) return rows;
+  for (let from = 1000; from < 50_000; from += 3000) {
+    const starts = [from, from + 1000, from + 2000].filter((start) => start < 50_000);
+    const pages = await Promise.all(starts.map(async (start) => {
+      const result = await supabase.from(table).select(fields).order(order).range(start, start + 999);
+      if (result.error) throw result.error;
+      return (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    }));
+    let done = false;
+    for (const page of pages) {
+      rows.push(...page);
+      if (page.length < 1000) done = true;
+    }
+    if (done) break;
   }
   return rows;
 }
