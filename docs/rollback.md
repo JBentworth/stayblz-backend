@@ -1,8 +1,14 @@
 # Foaling Watch photo check-ins
 
-Pre-merge `main` is `f58ae0a`. Mares can store a collar number, profile photo, and Foaling Watch flag. Staff upload bag or mare photos and submit daily check-ins. `GET /api/workspace/reproduction/foaling-watch` lists mares on watch or due within 14 days. Migration `202612310010_foaling_watch_checkins.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `3788b3e`. Mares can store a collar number, profile photo, and Foaling Watch flag. Staff upload bag or mare photos and submit daily check-ins. `GET /api/workspace/reproduction/foaling-watch` lists mares on watch or due within 14 days. Migration `202612310010_foaling_watch_checkins.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`. Leave the new columns and `repro_foaling_checkins` in place unless a down migration is approved. Rollback SHA: `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`.
+To roll this back, revert the squash-merge, or deploy `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Leave the new columns and `repro_foaling_checkins` in place unless a down migration is approved. Rollback SHA: `3788b3e07a588dfbd3906da61be4dfce13ce69f3`.
+
+# Foaling alert recipients and daily Stayblz Chat DM summaries
+
+Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.
+
+To roll this back, revert the squash-merge, or deploy `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`. Leave the new tables in place unless a down migration is approved. Rollback SHA: `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`.
 
 # Foaling day-rate boarding and service billing
 

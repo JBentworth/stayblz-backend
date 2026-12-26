@@ -482,6 +482,8 @@ const MIGRATIONS = [
   "202612310006_reproduction_hybrid.sql",
   // Not applied to production. Foaling Watch photo check-ins, collar numbers, and mare photos.
   "202612310010_foaling_watch_checkins.sql",
+  // Not applied to production. Foaling alert recipients and daily Stayblz Chat DM summaries.
+  "202612310010_repro_alert_recipients.sql",
   // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
   "202612310002_chunk4_read_speed.sql",
   // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
