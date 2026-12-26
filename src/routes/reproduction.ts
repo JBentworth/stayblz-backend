@@ -20,6 +20,7 @@ import {
   BILLING_PRESETS,
   MAX_ULTRASOUND_BYTES,
   REPRO_IMAGE_TYPES,
+  applyMareReproduction,
   asBool,
   asDay,
   asInt,
@@ -31,6 +32,7 @@ import {
   clientCheckOut,
   clip,
   cycleOut,
+  emptyMareSummary,
   ensurePregnancy,
   etOut,
   foalingOut,
@@ -41,17 +43,22 @@ import {
   icsiSessionOut,
   ICSI_STATUSES,
   insertMilestones,
+  loadMareFoaling,
+  loadMareSummaries,
   loadStableHorse,
   mareOut,
   mediaOut,
   missingSchema,
   newShareToken,
   notFound,
+  parseBreedDates,
+  parseMareReproWrite,
   pregnancyOut,
   reminderOut,
   resolveBillingClient,
   shareIsActive,
   shareOut,
+  syncPregnancyCycle,
   unavailable,
   watchOut,
   writeWithHybridFallback,
@@ -200,8 +207,15 @@ staff.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).order("updated_at", { ascending: false }).limit(500);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
-    const horses = await horsesById(st(req).id, (data ?? []).map((row) => row.member_horse_id as string));
-    res.json({ mares: (data ?? []).map((row) => mareOut(row as Record<string, unknown>, horses.get(row.member_horse_id as string))) });
+    const mares = (data ?? []) as Record<string, unknown>[];
+    const horses = await horsesById(st(req).id, mares.map((row) => row.member_horse_id as string));
+    const summaries = await loadMareSummaries(st(req).id, mares);
+    if (summaries.error) return missingSchema(res, summaries.error) ? undefined : unavailable(res);
+    res.json({
+      mares: mares.map((row) =>
+        mareOut(row, horses.get(row.member_horse_id as string), summaries.data.get(row.member_horse_id as string) ?? emptyMareSummary()),
+      ),
+    });
   }),
 );
 
@@ -259,16 +273,34 @@ staff.get(
     const { data, error } = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That mare profile");
-    const [cycles, checks, pregnancy] = await Promise.all([
+    const [cycles, checks, pregnancy, foaledPregnancy, summaries] = await Promise.all([
       supabase.from("repro_cycles").select("*").eq("member_horse_id", horse.id).eq("stable_id", st(req).id).order("season_year", { ascending: false }).limit(20),
       supabase.from("repro_mare_checks").select("*").eq("member_horse_id", horse.id).eq("stable_id", st(req).id).order("checked_at", { ascending: false }).limit(20),
       supabase.from("repro_pregnancies").select("*").eq("carrying_horse_id", horse.id).eq("stable_id", st(req).id).in("status", ["in_foal", "foal_watch"]).maybeSingle(),
+      supabase
+        .from("repro_pregnancies")
+        .select("*")
+        .eq("carrying_horse_id", horse.id)
+        .eq("stable_id", st(req).id)
+        .eq("status", "foaled")
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      loadMareSummaries(st(req).id, [data as Record<string, unknown>]),
     ]);
+    const firstError = [cycles, checks, pregnancy, foaledPregnancy].find((row) => row.error)?.error ?? summaries.error;
+    if (firstError) return missingSchema(res, firstError) ? undefined : unavailable(res);
+    const visiblePregnancy = (pregnancy.data as Record<string, unknown> | null) ?? ((data as Record<string, unknown>).reproductive_status === "foaled" ? (foaledPregnancy.data as Record<string, unknown> | null) : null);
+    const foaling = await loadMareFoaling(st(req).id, horse.id as string, (visiblePregnancy?.id as string | undefined) ?? null);
+    if (foaling.error) return missingSchema(res, foaling.error) ? undefined : unavailable(res);
+    const summary = summaries.data.get(horse.id as string) ?? emptyMareSummary();
     res.json({
-      mare: mareOut(data as Record<string, unknown>, horse),
+      mare: mareOut(data as Record<string, unknown>, horse, summary),
       cycles: (cycles.data ?? []).map((row) => cycleOut(row as Record<string, unknown>)),
       checks: (checks.data ?? []).map((row) => checkOut(row as Record<string, unknown>)),
-      pregnancy: pregnancy.data ? pregnancyOut(pregnancy.data as Record<string, unknown>) : null,
+      pregnancy: visiblePregnancy ? pregnancyOut(visiblePregnancy) : null,
+      foaling: foaling.data ? foalingOut(foaling.data as Record<string, unknown>) : null,
+      breedDates: summary.breedDates,
     });
   }),
 );
@@ -279,6 +311,11 @@ staff.patch(
     const horse = await requireHorse(req, res, req.params.horseId);
     if (!horse) return;
     const b = bodyOf(req);
+    const parsedRepro = parseMareReproWrite(b);
+    if ("error" in parsedRepro) return bad(res, parsedRepro.error);
+    const current = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
+    if (current.error) return missingSchema(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That mare profile");
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof b.role === "string") patch.role = b.role;
     if (typeof b.reproductiveStatus === "string") patch.reproductive_status = b.reproductiveStatus;
@@ -297,7 +334,21 @@ staff.patch(
     );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That mare profile");
-    res.json({ mare: mareOut(data as Record<string, unknown>, horse) });
+    const resultingStatus = typeof data.reproductive_status === "string" ? data.reproductive_status : String(current.data.reproductive_status);
+    const applied = await applyMareReproduction({
+      stableId: st(req).id,
+      horseId: horse.id as string,
+      horseName: horseName(horse.inventory),
+      userId: me(req).id,
+      status: resultingStatus,
+      fields: parsedRepro.fields,
+    });
+    if (applied.error) return missingSchema(res, applied.error) ? undefined : unavailable(res);
+    const summaries = await loadMareSummaries(st(req).id, [data as Record<string, unknown>]);
+    if (summaries.error) return missingSchema(res, summaries.error) ? undefined : unavailable(res);
+    res.json({
+      mare: mareOut(data as Record<string, unknown>, horse, summaries.data.get(horse.id as string) ?? emptyMareSummary()),
+    });
   }),
 );
 
@@ -1509,6 +1560,10 @@ staff.post(
       .select("*")
       .single();
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    const mare = await supabase.from("repro_mares").select("reproductive_status").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
+    if (mare.data && mare.data.reproductive_status !== "foal_watch") {
+      await supabase.from("repro_mares").update({ reproductive_status: "in_foal", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", horse.id);
+    }
     await insertMilestones({ stableId: st(req).id, horseId: horse.id as string, horseName: horseName(horse.inventory), kind: "pregnancy", at: new Date(`${conception}T12:00:00Z`), pregnancyId: data.id as string, cycleId: data.cycle_id as string | null, userId: me(req).id });
     res.status(201).json({ pregnancy: pregnancyOut(data as Record<string, unknown>) });
   }),
@@ -1537,17 +1592,54 @@ staff.patch(
   "/pregnancies/:id",
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const current = await supabase.from("repro_pregnancies").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (current.error) return missingSchema(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That pregnancy");
     const b = bodyOf(req);
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof b.status === "string") patch.status = b.status;
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
     if (b.stallionName !== undefined) patch.stallion_name = clip(b.stallionName, 120);
-    if (asDay(b.expectedFoalingDate)) patch.expected_foaling_date = asDay(b.expectedFoalingDate);
-    if (asDay(b.foalWatchStartDate)) patch.foal_watch_start_date = asDay(b.foalWatchStartDate);
+    if (b.stallionId !== undefined) {
+      if (b.stallionId !== null && b.stallionId !== "" && !asUuid(b.stallionId)) return bad(res, "Choose a stallion.");
+      patch.stallion_id = b.stallionId === null || b.stallionId === "" ? null : asUuid(b.stallionId);
+    }
+    const conception = b.conceptionDate !== undefined ? asDay(b.conceptionDate) : null;
+    if (b.conceptionDate !== undefined && !conception) return bad(res, "Give the conception date as YYYY-MM-DD.");
+    if (conception) patch.conception_date = conception;
+    const expected = b.expectedFoalingDate !== undefined ? asDay(b.expectedFoalingDate) : null;
+    if (b.expectedFoalingDate !== undefined && !expected) return bad(res, "Give the expected foaling date as YYYY-MM-DD.");
+    if (expected) patch.expected_foaling_date = expected;
+    const watch = b.foalWatchStartDate !== undefined ? asDay(b.foalWatchStartDate) : null;
+    if (b.foalWatchStartDate !== undefined && !watch) return bad(res, "Give the foal watch start date as YYYY-MM-DD.");
+    if (watch) patch.foal_watch_start_date = watch;
+    if (conception && !expected) {
+      const dates = pregnancyDates(conception);
+      patch.expected_foaling_date = dates.expectedFoalingDate;
+      if (!watch) patch.foal_watch_start_date = dates.foalWatchStartDate;
+    }
+    let breedDates: string[] | undefined;
+    if (b.breedDates !== undefined) {
+      const parsed = parseBreedDates(b.breedDates);
+      if ("error" in parsed) return bad(res, parsed.error);
+      breedDates = parsed.dates;
+    }
     const { data, error } = await supabase.from("repro_pregnancies").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That pregnancy");
-    res.json({ pregnancy: pregnancyOut(data as Record<string, unknown>) });
+    const synced = await syncPregnancyCycle({
+      stableId: st(req).id,
+      horseId: data.carrying_horse_id as string,
+      userId: me(req).id,
+      pregnancyId: data.id as string,
+      cycleId: (data.cycle_id as string | null) ?? null,
+      stallionName: b.stallionName !== undefined ? clip(b.stallionName, 120) : undefined,
+      stallionId: b.stallionId !== undefined ? ((patch.stallion_id as string | null) ?? null) : undefined,
+      breedDates,
+    });
+    if (synced.error) return missingSchema(res, synced.error) ? undefined : unavailable(res);
+    const refreshed = await supabase.from("repro_pregnancies").select("*").eq("id", data.id).eq("stable_id", st(req).id).maybeSingle();
+    res.json({ pregnancy: pregnancyOut((refreshed.data ?? data) as Record<string, unknown>) });
   }),
 );
 

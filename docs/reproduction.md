@@ -11,10 +11,10 @@ Public client reports stay closed until staff creates a share. The token is the 
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
 | GET | `/overview` | | `{ activeMares, maresDueForCheckToday, openSyncedRecips, activeEmbryoTransfers, inFoalCount, foalWatchCount, frozenEmbryosInStorage, upcomingReminders }` |
-| GET | `/mares` | | `{ mares: Mare[] }` |
+| GET | `/mares` | | `{ mares: Mare[] }` with pregnancy/cycle/foaling summary fields |
 | POST | `/mares` | `{ memberHorseId, role?, reproductiveStatus?, recipStatus?, recipSyncDate?, recipNotes?, notes?, billingClientId?, serviceMode?, providerName?, locationName? }` | `{ mare }` |
-| GET | `/mares/:horseId` | | `{ mare, cycles, checks, pregnancy }` |
-| PATCH | `/mares/:horseId` | mare fields | `{ mare }` |
+| GET | `/mares/:horseId` | | `{ mare, cycles, checks, pregnancy, foaling, breedDates }` |
+| PATCH | `/mares/:horseId` | mare fields plus optional `inFoalTo`/`stallionName`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, `foaledAt` | `{ mare }` with the same summary fields as `GET /mares` |
 | DELETE | `/mares/:horseId` | | `{ ok: true }` archives |
 | GET | `/recips` | | `{ recips: Mare[] }` |
 | GET | `/cycles` | `?memberHorseId=` | `{ cycles: Cycle[] }` |
@@ -45,13 +45,15 @@ Public client reports stay closed until staff creates a share. The token is the 
 | POST | `/reminders/:id/complete` `/dismiss` | | `{ reminder }` |
 | GET | `/billing/presets` | | `{ presets }` |
 | POST | `/billing/charge` | owner/manager; `{ memberHorseId, presetId?, description?, unitCents?, checkId?, embryoTransferId?, foalingRecordId?, billingClientId? }` | `{ charge }` |
-| GET/POST | `/pregnancies` | | `{ pregnancies }` / `{ pregnancy }` |
-| GET/PATCH | `/pregnancies/:id` | | `{ pregnancy, watchLogs, foaling }` |
+| GET/POST | `/pregnancies` | POST also sets the carrying mare `in_foal` unless she is already `foal_watch` | `{ pregnancies }` / `{ pregnancy }` |
+| GET/PATCH | `/pregnancies/:id` | PATCH accepts `conceptionDate`, `stallionId`, `stallionName`, `breedDates`, `expectedFoalingDate`, `foalWatchStartDate` | `{ pregnancy, watchLogs, foaling }` |
 | GET/POST | `/pregnancies/:id/watch-logs` | | `{ watchLogs }` / `{ watchLog }` |
 | POST | `/pregnancies/:id/foal` | foaling fields | `{ foaling }` |
 | POST | `/foalings/:id/create-foal` | `{ name? }` | `{ horse, foaling }` |
 | GET/POST | `/shares` | `?memberHorseId=`; create body below | `{ shares }` / `{ share, sharePath, emailSent, smsSent }` |
 | POST | `/shares/:id/revoke` | | `{ share }` |
+
+Each mare on `GET /mares`, `GET /mares/:horseId`, and `PATCH /mares/:horseId` includes `pregnancyId`, `inFoalTo`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, and `foaledAt`. Marking a mare `in_foal` or `foal_watch` creates or updates the active pregnancy and stores breed dates on the linked cycle. Expected foaling is conception plus 340 days unless `expectedFoalingDate` is sent. A pregnant or twin check copies the stallion from the linked cycle onto the pregnancy it opens.
 
 `serviceMode` is `in_house` or `outsourced` and defaults to `in_house` on mares, cycles, checks, and transfers. ICSI sessions default to `outsourced`. `providerName` is the clinic, lab, or outside vet. `locationName` is the current physical place, such as `At Ranch` or `At EMS Clinic`.
 
