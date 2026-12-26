@@ -36,6 +36,14 @@ export const ICSI_STATUSES = ["scheduled", "aspirated", "in_lab", "embryos_froze
 export type IcsiStatus = (typeof ICSI_STATUSES)[number];
 
 const HYBRID_COLUMNS = ["service_mode", "provider_name", "location_name", "billing_client_id", "clinic_name", "lab_name", "icsi_session_id"] as const;
+const FOALING_WATCH_MARE_COLUMNS = ["collar_number", "mare_photo_url", "foaling_watch_active"] as const;
+
+/** True when 202612310010 is not on the database yet. Existing reproduction tables can still be read. */
+export function foalingWatchSchemaGap(error: { code?: string; message?: string } | null | undefined) {
+  if (!error) return false;
+  const message = String(error.message ?? "");
+  return /repro_foaling_checkins|collar_number|mare_photo_url|foaling_watch_active|bag_photo_url/i.test(message);
+}
 
 /** True when 202612310006 is not on the database yet. Existing reproduction tables can still be read. */
 export function hybridSchemaGap(error: { code?: string; message?: string } | null | undefined) {
@@ -54,6 +62,12 @@ export function hybridSchemaGap(error: { code?: string; message?: string } | nul
 export function stripHybrid(row: Record<string, unknown>) {
   const next = { ...row };
   for (const key of HYBRID_COLUMNS) delete next[key];
+  return next;
+}
+
+export function stripFoalingWatchMare(row: Record<string, unknown>) {
+  const next = { ...row };
+  for (const key of FOALING_WATCH_MARE_COLUMNS) delete next[key];
   return next;
 }
 
@@ -94,14 +108,22 @@ export function hybridWrite(
 
 type WriteResult = { data: any; error: { code?: string; message?: string } | null };
 
-/** Insert or update a reproduction row. If hybrid columns are missing, retry without them. */
+/** Insert or update a reproduction row. If hybrid or foaling-watch columns are missing, retry without them. */
 export async function writeWithHybridFallback(
   run: (row: Record<string, unknown>) => PromiseLike<WriteResult>,
   row: Record<string, unknown>,
 ): Promise<WriteResult> {
   const first = await run(row);
-  if (!first.error || !hybridSchemaGap(first.error)) return first;
-  return run(stripHybrid(row));
+  if (!first.error) return first;
+  if (foalingWatchSchemaGap(first.error)) {
+    const retry = await run(stripFoalingWatchMare(row));
+    if (!retry.error || !hybridSchemaGap(retry.error)) return retry;
+    return run(stripHybrid(stripFoalingWatchMare(row)));
+  }
+  if (!hybridSchemaGap(first.error)) return first;
+  const retry = await run(stripHybrid(row));
+  if (!retry.error || !foalingWatchSchemaGap(retry.error)) return retry;
+  return run(stripFoalingWatchMare(stripHybrid(row)));
 }
 
 export function unavailable(res: Response) {
@@ -154,6 +176,16 @@ export function dayOut(value: unknown) {
   if (value == null || value === "") return null;
   const text = String(value);
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text;
+}
+
+function marePhotoOut(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const text = value.trim();
+  const file = text.slice(text.lastIndexOf("/") + 1);
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/i.test(file)) {
+    return `/api/workspace/reproduction/foaling-watch/photos/${file.toLowerCase()}`;
+  }
+  return text.slice(0, 500);
 }
 
 export function horseName(inventory: unknown) {
@@ -328,6 +360,9 @@ export function mareOut(row: Record<string, unknown>, horse?: Record<string, unk
     recipSyncDate: dayOut(row.recip_sync_date),
     recipNotes: row.recip_notes,
     notes: row.notes,
+    collarNumber: nullableClip(row.collar_number, 40),
+    marePhotoUrl: marePhotoOut(row.mare_photo_url),
+    foalingWatchActive: row.foaling_watch_active === true,
     billingClientId: row.billing_client_id ?? own.billingClientId,
     ...hybridOut(row),
     createdAt: row.created_at,

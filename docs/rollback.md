@@ -1,3 +1,9 @@
+# Foaling Watch photo check-ins
+
+Pre-merge `main` is `6e8e162`. Mares can store a collar number, profile photo, and Foaling Watch flag. Staff upload bag or mare photos and submit daily check-ins. `GET /api/workspace/reproduction/foaling-watch` lists mares on watch or due within 14 days. Migration `202612310010_foaling_watch_checkins.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Leave the new columns and `repro_foaling_checkins` in place unless a down migration is approved. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
 # Claim Game career comps after snapshot restore
 
 Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.

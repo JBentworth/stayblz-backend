@@ -1,6 +1,6 @@
 # Reproduction and foaling API
 
-Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql` and then `migrations/202612310006_reproduction_hybrid.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied.
+Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310010_foaling_watch_checkins.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310010` is applied, mare routes keep working and return `collarNumber: null`, `marePhotoUrl: null`, and `foalingWatchActive: false`. Foaling Watch photo and check-in routes answer `503` `schema_pending` until that third file is applied.
 
 Staff routes live at `/api/workspace/reproduction`. The same handlers are also mounted at `/api/reproduction` for the companion frontend contract. `/transfers` aliases `/embryo-transfers`. `/embryos` aliases `/frozen-embryos`.
 
@@ -10,12 +10,18 @@ Public client reports stay closed until staff creates a share. The token is the 
 
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
-| GET | `/overview` | | `{ activeMares, maresDueForCheckToday, openSyncedRecips, activeEmbryoTransfers, inFoalCount, foalWatchCount, frozenEmbryosInStorage, upcomingReminders }` |
-| GET | `/mares` | | `{ mares: Mare[] }` with pregnancy/cycle/foaling summary fields |
-| POST | `/mares` | `{ memberHorseId, role?, reproductiveStatus?, recipStatus?, recipSyncDate?, recipNotes?, notes?, billingClientId?, serviceMode?, providerName?, locationName? }` | `{ mare }` |
+| GET | `/overview` | | `{ activeMares, maresDueForCheckToday, openSyncedRecips, activeEmbryoTransfers, inFoalCount, foalWatchCount, frozenEmbryosInStorage, upcomingReminders, foalingWatch }` |
+| GET | `/mares` | | `{ mares: Mare[] }` with pregnancy/cycle/foaling summary fields plus `collarNumber`, `marePhotoUrl`, `foalingWatchActive` |
+| POST | `/mares` | `{ memberHorseId, role?, reproductiveStatus?, recipStatus?, recipSyncDate?, recipNotes?, notes?, collarNumber?, marePhotoUrl?, foalingWatchActive?, billingClientId?, serviceMode?, providerName?, locationName? }` | `{ mare }` |
 | GET | `/mares/:horseId` | | `{ mare, cycles, checks, pregnancy, foaling, breedDates }` |
-| PATCH | `/mares/:horseId` | mare fields plus optional `inFoalTo`/`stallionName`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, `foaledAt` | `{ mare }` with the same summary fields as `GET /mares` |
+| PATCH | `/mares/:horseId` | mare fields plus optional `collarNumber`, `marePhotoUrl`, `foalingWatchActive`, `inFoalTo`/`stallionName`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, `foaledAt` | `{ mare }` with the same summary fields as `GET /mares` |
+| POST | `/mares/:id/photo` | raw JPG/PNG/WebP, or `{ imageBase64, mimeType?, collarNumber? }` | `{ mare }` |
+| GET | `/mares/:id/foaling-checkins` | | `{ checkins: Checkin[] }` newest first |
 | DELETE | `/mares/:horseId` | | `{ ok: true }` archives |
+| POST | `/foaling-watch/upload-photo` | raw JPG/PNG/WebP, or `{ imageBase64, mimeType? }` | `201 { url, photoUrl, contentType, sizeBytes }` |
+| GET | `/foaling-watch/photos/:file` | | image bytes |
+| GET | `/foaling-watch` | `?windowDays=14` | `{ windowDays, summary, mares }` Foaling Watch board |
+| POST | `/foaling-watch/checkins` | check-in fields plus optional bag/mare photo data URL or uploaded `url` | `201 { checkin }` |
 | GET | `/recips` | | `{ recips: Mare[] }` |
 | GET | `/cycles` | `?memberHorseId=` | `{ cycles: Cycle[] }` |
 | POST | `/cycles` | cycle fields plus optional `serviceMode`, `providerName`, `locationName` | `{ cycle }` |
@@ -53,7 +59,7 @@ Public client reports stay closed until staff creates a share. The token is the 
 | GET/POST | `/shares` | `?memberHorseId=`; create body below | `{ shares }` / `{ share, sharePath, emailSent, smsSent }` |
 | POST | `/shares/:id/revoke` | | `{ share }` |
 
-Each mare on `GET /mares`, `GET /mares/:horseId`, and `PATCH /mares/:horseId` includes `pregnancyId`, `inFoalTo`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, and `foaledAt`. Marking a mare `in_foal` or `foal_watch` creates or updates the active pregnancy and stores breed dates on the linked cycle. Expected foaling is conception plus 340 days unless `expectedFoalingDate` is sent. A pregnant or twin check copies the stallion from the linked cycle onto the pregnancy it opens.
+Each mare on `GET /mares`, `GET /mares/:horseId`, and `PATCH /mares/:horseId` includes `pregnancyId`, `inFoalTo`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, `foaledAt`, `collarNumber`, `marePhotoUrl`, and `foalingWatchActive`. `GET /foaling-watch` lists mares with `foalingWatchActive` or an active pregnancy due within `windowDays` (overdue included). Each row has `checkedInToday`, `latestCheckin`, `recentCheckins` (up to 10), and `alertLevel` (`bring_inside`, `imminent`, `missing_checkin`, or `ok`). Check-in `urgencyLevel` is `bring_inside` when the mare is still outside and waxing, dripping, or due in 3 days or less. Marking a mare `in_foal` or `foal_watch` creates or updates the active pregnancy and stores breed dates on the linked cycle. Expected foaling is conception plus 340 days unless `expectedFoalingDate` is sent. A pregnant or twin check copies the stallion from the linked cycle onto the pregnancy it opens.
 
 `serviceMode` is `in_house` or `outsourced` and defaults to `in_house` on mares, cycles, checks, and transfers. ICSI sessions default to `outsourced`. `providerName` is the clinic, lab, or outside vet. `locationName` is the current physical place, such as `At Ranch` or `At EMS Clinic`.
 

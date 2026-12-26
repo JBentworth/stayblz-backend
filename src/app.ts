@@ -210,6 +210,12 @@ app.use((req, res, next) => {
   // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
   if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
     return next();
+  // Foaling Watch camera photos (raw image or base64 JSON) are larger than the 32 KB JSON cap.
+  if (
+    req.method === "POST" &&
+    /^\/api\/(?:workspace\/)?reproduction\/(foaling-watch\/(upload-photo|checkins)|mares\/[0-9a-f-]{36}\/photo)$/.test(req.path)
+  )
+    return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
