@@ -1,6 +1,6 @@
 # Reproduction and foaling API
 
-Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310011_repro_foaling_cameras.sql`, then `migrations/202701010002_repro_boarding_stays.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310011` is applied, `/cameras` routes answer `503` `schema_pending`. Until `202701010002` is applied, `/foaling-billing` routes answer `503` `schema_pending`.
+Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310010_repro_alert_recipients.sql`, then `migrations/202612310011_repro_foaling_cameras.sql`, then `migrations/202701010002_repro_boarding_stays.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310010` is applied, alert-recipient routes answer `503` `schema_pending`, reminder pushes still go to barn memberships, and the daily summary job skips quietly. Until `202612310011` is applied, `/cameras` routes answer `503` `schema_pending`. Until `202701010002` is applied, `/foaling-billing` routes answer `503` `schema_pending`.
 
 Staff routes live at `/api/workspace/reproduction`. The same handlers are also mounted at `/api/reproduction` for the companion frontend contract. `/transfers` aliases `/embryo-transfers`. `/embryos` aliases `/frozen-embryos`.
 
@@ -59,6 +59,13 @@ Public client reports stay closed until staff creates a share. The token is the 
 | POST | `/foalings/:id/create-foal` | `{ name? }` | `{ horse, foaling }` |
 | GET/POST | `/shares` | `?memberHorseId=`; create body below | `{ shares }` / `{ share, sharePath, emailSent, smsSent }` |
 | POST | `/shares/:id/revoke` | | `{ share }` |
+| GET | `/alert-recipients` | | `{ recipients }` with display name, email, phone, backup flags, `pushEnabled`, and `pushReady` |
+| POST | `/alert-recipients` | owner/manager; `{ userId? , email?, role?, pushReminders?, dailyDm?, dmSenderId?, sendHourLocal?, timezone?, summaryWindowDays?, enabled?, emailBackup?, smsBackup?, backupEmail?, backupPhone? }` | `201 { recipient }` |
+| PATCH | `/alert-recipients/:id` | owner/manager; same fields | `{ recipient }` |
+| DELETE | `/alert-recipients/:id` | owner/manager | `{ ok: true }` |
+| GET | `/alert-deliveries` | | `{ deliveries }` proof of push, DM, email, and SMS attempts |
+| POST | `/alert-recipients/:id/test-alert` | owner/manager | `{ push, dm, email, sms }` each `{ ok, status, detail }` |
+| POST | `/alert-recipients/:id/test-summary` | owner/manager | `{ ok: true, preview, conversationId }` sends a one-off DM and does not change `lastDailyDmDate` |
 | GET | `/cameras/recommended` | | `{ cameras, brands }` recommended barn cameras and supported brands |
 | GET/POST | `/cameras` | POST accepts direct URLs or brand + host/login | `{ cameras }` / `{ camera }` with masked stream URLs |
 | PATCH/DELETE | `/cameras/:id` | assign mare, watch hours, sensitivity | `{ camera }` / `{ ok: true }` |
@@ -85,3 +92,5 @@ Foaling board stays live in `repro_boarding_stays`. Day-rate board and one-off f
 | GET | `/api/reproduction/share/:token/media/:mediaId` | image bytes only if that media id is on the share |
 
 Share create body: `{ memberHorseId, reportType, title?, customNote?, includedCheckIds?, includedMediaIds?, pregnancyId?, foalingRecordId?, billingClientId?, recipientName?, recipientEmail?, recipientPhone?, expiresAt?, sendEmail?, sendSms? }`. Frontend path: `/repro/share/:token`.
+
+Due `repro_reminders` notify barn memberships and enabled `repro_alert_recipients` with `pushReminders`, deduplicated by user id, using `ref` `repro-reminder:<id>`. Designated recipients also get independent email and SMS backups when those flags are on. A missing push subscription does not block email or SMS. The daily summary job runs every 15 minutes unless `REPRO_REMINDERS=off` or `REPRO_DAILY_SUMMARY=off`. After `sendHourLocal` in the recipient timezone it sends one Stayblz Chat DM per local day when a pregnancy is due within `summaryWindowDays` (including overdue) or a pending reminder is due today or in the next 3 days, then fans out the same independent push, email, and SMS backups. Off-season stables are skipped. Each attempt is written to `repro_alert_deliveries`.

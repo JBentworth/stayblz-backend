@@ -54,6 +54,7 @@ async function startLightSchedulers() {
     { startChallengeSchedule },
     { startReproReminders },
     { startReproCameraMonitor },
+    { startReproDailySummary },
   ] = await Promise.all([
     import('./lib/workoutTranscode.js'),
     import('./lib/push.js'),
@@ -90,6 +91,7 @@ async function startLightSchedulers() {
     import('./lib/challenge/sync.js'),
     import('./lib/reproReminders.js'),
     import('./lib/reproCameraMonitor.js'),
+    import('./lib/reproDailySummary.js'),
   ]);
 
   logFfmpeg();
@@ -129,6 +131,7 @@ async function startLightSchedulers() {
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
   if (startReproReminders()) console.log('Reproduction reminders on.');
   if (startReproCameraMonitor()) console.log('AI foaling camera watch on.');
+  if (startReproDailySummary()) console.log('Reproduction daily foaling summaries on.');
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');

@@ -64,6 +64,9 @@ import {
   watchOut,
   writeWithHybridFallback,
 } from "../lib/repro";
+import { sendDailySummary, validTimeZone, type RecipientRow } from "../lib/reproDailySummary";
+import { channelResult } from "../lib/reproAlertDelivery";
+import { normalizePhoneE164 } from "../lib/sms";
 import {
   FOALING_SERVICE_PRESETS,
   billStayThrough,
@@ -150,12 +153,102 @@ function managerOnly(req: Request, res: Response) {
   return true;
 }
 
+function alertManagerOnly(req: Request, res: Response) {
+  if (!["owner", "manager"].includes(st(req).role)) {
+    res.status(403).json({ error: "Only this stable's owner and managers can change foaling alert recipients.", code: "repro_alert_staff_only" });
+    return false;
+  }
+  return true;
+}
+
 function foalingBillingOnly(req: Request, res: Response) {
   if (!["owner", "manager"].includes(st(req).role)) {
     res.status(403).json({ error: "Only this stable's owner and managers can log foaling board and services.", code: "billing_staff_only" });
     return false;
   }
   return true;
+}
+
+const alertRecipientWrite = z.object({
+  userId: z.string().uuid().optional(),
+  email: z.string().trim().email().max(254).optional(),
+  role: z.string().trim().min(1).max(40).optional(),
+  pushReminders: z.boolean().optional(),
+  dailyDm: z.boolean().optional(),
+  dmSenderId: z.string().uuid().nullable().optional(),
+  sendHourLocal: z.number().int().min(0).max(23).optional(),
+  timezone: z.string().trim().min(1).max(80).optional(),
+  summaryWindowDays: z.number().int().min(1).max(90).optional(),
+  enabled: z.boolean().optional(),
+  emailBackup: z.boolean().optional(),
+  smsBackup: z.boolean().optional(),
+  backupEmail: z.string().trim().email().max(254).nullable().optional(),
+  backupPhone: z.string().trim().max(20).nullable().optional(),
+});
+
+function recipientOut(row: Record<string, unknown>, account?: Record<string, unknown> | null, pushReady = false) {
+  const first = typeof account?.first_name === "string" ? account.first_name : "";
+  const last = typeof account?.last_name === "string" ? account.last_name : "";
+  return {
+    id: row.id,
+    userId: row.user_id,
+    role: row.role,
+    pushReminders: row.push_reminders === true,
+    dailyDm: row.daily_dm === true,
+    dmSenderId: row.dm_sender_id ?? null,
+    sendHourLocal: row.send_hour_local,
+    timezone: row.timezone,
+    summaryWindowDays: row.summary_window_days,
+    enabled: row.enabled === true,
+    lastDailyDmDate: row.last_daily_dm_date ? String(row.last_daily_dm_date).slice(0, 10) : null,
+    emailBackup: row.email_backup !== false,
+    smsBackup: row.sms_backup !== false,
+    backupEmail: typeof row.backup_email === "string" ? row.backup_email : null,
+    backupPhone: typeof row.backup_phone === "string" ? row.backup_phone : null,
+    displayName: `${first} ${last}`.trim() || (typeof account?.email === "string" ? account.email : "Member"),
+    email: typeof account?.email === "string" ? account.email : "",
+    phone: typeof account?.phone_e164 === "string" ? account.phone_e164 : "",
+    pushEnabled: account?.push_enabled === true,
+    pushReady,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function loadRecipientAccounts(userIds: string[]) {
+  const unique = [...new Set(userIds.filter(Boolean))];
+  if (!unique.length) return { accounts: new Map<string, Record<string, unknown>>(), ready: new Set<string>() };
+  const [{ data: accounts }, { data: devices }] = await Promise.all([
+    supabase.from("accounts").select("id,email,first_name,last_name,push_enabled,phone_e164,status").in("id", unique),
+    supabase.from("push_subscriptions").select("user_id").in("user_id", unique),
+  ]);
+  return {
+    accounts: new Map((accounts ?? []).map((row) => [row.id as string, row as Record<string, unknown>])),
+    ready: new Set((devices ?? []).map((row) => row.user_id as string)),
+  };
+}
+
+async function resolveRecipientUser(input: { userId?: string; email?: string }) {
+  if (input.userId) {
+    const { data, error } = await supabase.from("accounts").select("id,email,status").eq("id", input.userId).maybeSingle();
+    if (error) return { error };
+    if (!data || data.status !== "active") return { missing: true as const };
+    return { id: data.id as string };
+  }
+  const email = (input.email ?? "").trim().toLowerCase();
+  if (!email) return { missing: true as const };
+  const { data, error } = await supabase.from("accounts").select("id,email,status").eq("email", email).maybeSingle();
+  if (error) return { error };
+  if (!data || data.status !== "active") return { missing: true as const };
+  return { id: data.id as string };
+}
+
+async function senderOk(senderId: string | null | undefined) {
+  if (senderId == null) return { ok: true as const };
+  const { data, error } = await supabase.from("accounts").select("id,status").eq("id", senderId).maybeSingle();
+  if (error) return { error };
+  if (!data || data.status !== "active") return { missing: true as const };
+  return { ok: true as const };
 }
 
 function boardingMissing(res: Response, error: { code?: string; message?: string } | null | undefined) {
@@ -2151,6 +2244,220 @@ staff.post(
       horse: { id: created.data.id, ...inventory, ownerHorseId },
       foaling: foalingOut({ ...foaling.data, created_member_horse_id: created.data.id, created_owner_horse_id: ownerHorseId } as Record<string, unknown>),
     });
+  }),
+);
+
+staff.get(
+  "/alert-recipients",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase
+      .from("repro_alert_recipients")
+      .select("*")
+      .eq("stable_id", st(req).id)
+      .order("created_at", { ascending: true })
+      .limit(200);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    const loaded = await loadRecipientAccounts(rows.map((row) => String(row.user_id)));
+    res.json({
+      recipients: rows.map((row) => recipientOut(row, loaded.accounts.get(String(row.user_id)), loaded.ready.has(String(row.user_id)))),
+    });
+  }),
+);
+
+staff.post(
+  "/alert-recipients",
+  asyncRoute(async (req, res) => {
+    if (!alertManagerOnly(req, res)) return;
+    const parsed = alertRecipientWrite.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the foaling alert recipient fields.");
+    if (!parsed.data.userId && !parsed.data.email) return bad(res, "Choose a Stayblz account by user id or email.");
+    if (parsed.data.timezone && !validTimeZone(parsed.data.timezone)) return bad(res, "Choose a valid timezone.");
+    const user = await resolveRecipientUser(parsed.data);
+    if ("error" in user) return missingSchema(res, user.error) ? undefined : unavailable(res);
+    if ("missing" in user) return notFound(res, "That Stayblz account");
+    const sender = await senderOk(parsed.data.dmSenderId);
+    if ("error" in sender) return unavailable(res);
+    if ("missing" in sender) return notFound(res, "That DM sender");
+    if (parsed.data.backupPhone && !normalizePhoneE164(parsed.data.backupPhone)) return bad(res, "Enter a valid backup phone number.");
+    const inserted = await supabase
+      .from("repro_alert_recipients")
+      .insert({
+        stable_id: st(req).id,
+        user_id: user.id,
+        role: parsed.data.role ?? "foaling_manager",
+        push_reminders: parsed.data.pushReminders ?? true,
+        daily_dm: parsed.data.dailyDm ?? true,
+        dm_sender_id: parsed.data.dmSenderId ?? null,
+        send_hour_local: parsed.data.sendHourLocal ?? 7,
+        timezone: parsed.data.timezone ?? "America/Denver",
+        summary_window_days: parsed.data.summaryWindowDays ?? 30,
+        enabled: parsed.data.enabled ?? true,
+        email_backup: parsed.data.emailBackup ?? true,
+        sms_backup: parsed.data.smsBackup ?? true,
+        backup_email: parsed.data.backupEmail ?? null,
+        backup_phone: parsed.data.backupPhone ? normalizePhoneE164(parsed.data.backupPhone) : null,
+      })
+      .select("*")
+      .maybeSingle();
+    if (inserted.error) {
+      if (inserted.error.code === "23505" || /duplicate key|unique/i.test(inserted.error.message ?? "")) {
+        return bad(res, "That person is already a foaling alert recipient.", "already_exists");
+      }
+      return missingSchema(res, inserted.error) ? undefined : unavailable(res);
+    }
+    const loaded = await loadRecipientAccounts([user.id]);
+    res.status(201).json({
+      recipient: recipientOut(inserted.data as Record<string, unknown>, loaded.accounts.get(user.id), loaded.ready.has(user.id)),
+    });
+  }),
+);
+
+staff.get(
+  "/alert-deliveries",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase
+      .from("repro_alert_deliveries")
+      .select("*")
+      .eq("stable_id", st(req).id)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({
+      deliveries: (data ?? []).map((row) => ({
+        id: row.id,
+        recipientId: row.recipient_id,
+        userId: row.user_id,
+        alertKind: row.alert_kind,
+        refId: row.ref_id,
+        channel: row.channel,
+        status: row.status,
+        errorMessage: row.error_message,
+        createdAt: row.created_at,
+      })),
+    });
+  }),
+);
+
+staff.post(
+  "/alert-recipients/:id/test-alert",
+  asyncRoute(async (req, res) => {
+    if (!alertManagerOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That recipient");
+    const { data, error } = await supabase
+      .from("repro_alert_recipients")
+      .select("*")
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That recipient");
+    const row = data as RecipientRow;
+    const sent = await sendDailySummary(
+      { ...row, last_daily_dm_date: row.last_daily_dm_date ? String(row.last_daily_dm_date).slice(0, 10) : null },
+      { test: true },
+    );
+    const channels = sent.channels ?? {};
+    res.json({
+      push: channels.push ?? channelResult("failed", sent.ok ? "Push was not attempted." : sent.detail),
+      dm: channels.dm ?? (sent.ok ? channelResult("sent", "Stayblz Chat DM sent.") : channelResult("failed", sent.detail)),
+      email: channels.email ?? channelResult("failed", sent.ok ? "Email was not attempted." : sent.detail),
+      sms: channels.sms ?? channelResult("failed", sent.ok ? "SMS was not attempted." : sent.detail),
+    });
+  }),
+);
+
+staff.post(
+  "/alert-recipients/:id/test-summary",
+  asyncRoute(async (req, res) => {
+    if (!alertManagerOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That recipient");
+    const { data, error } = await supabase
+      .from("repro_alert_recipients")
+      .select("*")
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That recipient");
+    const row = data as RecipientRow;
+    const sent = await sendDailySummary(
+      { ...row, last_daily_dm_date: row.last_daily_dm_date ? String(row.last_daily_dm_date).slice(0, 10) : null },
+      { test: true },
+    );
+    if (!sent.ok) return bad(res, sent.detail, "summary_not_sent");
+    res.json({ ok: true, preview: sent.body, conversationId: sent.conversationId });
+  }),
+);
+
+staff.patch(
+  "/alert-recipients/:id",
+  asyncRoute(async (req, res) => {
+    if (!alertManagerOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That recipient");
+    const parsed = alertRecipientWrite.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the foaling alert recipient fields.");
+    if (parsed.data.timezone && !validTimeZone(parsed.data.timezone)) return bad(res, "Choose a valid timezone.");
+    const sender = await senderOk(parsed.data.dmSenderId);
+    if ("error" in sender) return unavailable(res);
+    if ("missing" in sender) return notFound(res, "That DM sender");
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (parsed.data.role !== undefined) patch.role = parsed.data.role;
+    if (parsed.data.pushReminders !== undefined) patch.push_reminders = parsed.data.pushReminders;
+    if (parsed.data.dailyDm !== undefined) patch.daily_dm = parsed.data.dailyDm;
+    if (parsed.data.dmSenderId !== undefined) patch.dm_sender_id = parsed.data.dmSenderId;
+    if (parsed.data.sendHourLocal !== undefined) patch.send_hour_local = parsed.data.sendHourLocal;
+    if (parsed.data.timezone !== undefined) patch.timezone = parsed.data.timezone;
+    if (parsed.data.summaryWindowDays !== undefined) patch.summary_window_days = parsed.data.summaryWindowDays;
+    if (parsed.data.enabled !== undefined) patch.enabled = parsed.data.enabled;
+    if (parsed.data.emailBackup !== undefined) patch.email_backup = parsed.data.emailBackup;
+    if (parsed.data.smsBackup !== undefined) patch.sms_backup = parsed.data.smsBackup;
+    if (parsed.data.backupEmail !== undefined) patch.backup_email = parsed.data.backupEmail;
+    if (parsed.data.backupPhone !== undefined) {
+      patch.backup_phone = parsed.data.backupPhone ? normalizePhoneE164(parsed.data.backupPhone) : null;
+      if (parsed.data.backupPhone && !patch.backup_phone) return bad(res, "Enter a valid backup phone number.");
+    }
+    if (parsed.data.userId || parsed.data.email) {
+      const user = await resolveRecipientUser(parsed.data);
+      if ("error" in user) return missingSchema(res, user.error) ? undefined : unavailable(res);
+      if ("missing" in user) return notFound(res, "That Stayblz account");
+      patch.user_id = user.id;
+    }
+    const updated = await supabase
+      .from("repro_alert_recipients")
+      .update(patch)
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .maybeSingle();
+    if (updated.error) {
+      if (updated.error.code === "23505" || /duplicate key|unique/i.test(updated.error.message ?? "")) {
+        return bad(res, "That person is already a foaling alert recipient.", "already_exists");
+      }
+      return missingSchema(res, updated.error) ? undefined : unavailable(res);
+    }
+    if (!updated.data) return notFound(res, "That recipient");
+    const userId = String((updated.data as Record<string, unknown>).user_id);
+    const loaded = await loadRecipientAccounts([userId]);
+    res.json({ recipient: recipientOut(updated.data as Record<string, unknown>, loaded.accounts.get(userId), loaded.ready.has(userId)) });
+  }),
+);
+
+staff.delete(
+  "/alert-recipients/:id",
+  asyncRoute(async (req, res) => {
+    if (!alertManagerOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That recipient");
+    const removed = await supabase
+      .from("repro_alert_recipients")
+      .delete()
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("id")
+      .maybeSingle();
+    if (removed.error) return missingSchema(res, removed.error) ? undefined : unavailable(res);
+    if (!removed.data) return notFound(res, "That recipient");
+    res.json({ ok: true });
   }),
 );
 

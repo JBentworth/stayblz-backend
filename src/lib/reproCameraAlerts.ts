@@ -191,11 +191,11 @@ export async function loadAlertRecipients(stableId: string, alertAllTeam: boolea
       if (!missingAlertTable(extra.error)) warnOnce("repro-alert-recipients", "[repro] extra foaling alert recipients could not be read.");
     } else {
       for (const row of extra.data ?? []) {
-        if (row.active === false || row.is_active === false) continue;
+        if (row.enabled === false || row.active === false || row.is_active === false) continue;
         add({
           userId: isUuid(row.user_id) ? row.user_id : null,
-          email: typeof row.email === "string" ? row.email : null,
-          phone: typeof row.phone === "string" ? row.phone : typeof row.phone_e164 === "string" ? row.phone_e164 : null,
+          email: typeof row.backup_email === "string" ? row.backup_email : typeof row.email === "string" ? row.email : null,
+          phone: typeof row.backup_phone === "string" ? row.backup_phone : typeof row.phone === "string" ? row.phone : typeof row.phone_e164 === "string" ? row.phone_e164 : null,
           name: typeof row.name === "string" ? row.name : typeof row.display_name === "string" ? row.display_name : "Alert recipient",
         });
       }
