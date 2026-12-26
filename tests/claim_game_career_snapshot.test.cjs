@@ -197,7 +197,7 @@ test("sale parser keeps every sold price on a multi-sale catalog line", () => {
   assert.equal(prices.includes(180000), true, JSON.stringify(ocean));
 });
 
-test("a pre-career-fact version 1 disk snapshot is ignored on boot", async () => {
+test("a pre-career-fact version 1 disk snapshot is restored and re-enriched on boot", async () => {
   await seedCareerBoard();
   writeFileSync(process.env.CLAIM_BOARD_SNAPSHOT_PATH, JSON.stringify({
     version: 1,
@@ -220,8 +220,7 @@ test("a pre-career-fact version 1 disk snapshot is ignored on boot", async () =>
   }));
   game.clearClaimBoardCache();
   snapshot.clearClaimBoardSnapshotMemory();
-  assert.equal(await game.restoreClaimBoardSnapshot(), false);
-  assert.equal(snapshot.readClaimBoardSnapshot(), null);
+  assert.equal(await game.restoreClaimBoardSnapshot(), true);
 
   const weekly = await call("/api/claim-game/picks?limit=20&window=week");
   assert.equal(weekly.status, 200, JSON.stringify(weekly.data));

@@ -215,8 +215,21 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
   const ids = clients.map((client) => client.id).filter(isUuid);
   if (!ids.length) return empty;
 
+  // SB-079: the stored links, the invites, and the email/phone account match do not depend on each other,
+  // so they go out together instead of one after another.
+  const emails = [...new Set(clients.map((client) => normEmail(client.email)).filter(Boolean))];
+  const phones = [...new Set(clients.map((client) => usPhoneDigits(client.phone)).filter((phone): phone is string => !!phone))];
+  const [linkedQuery, inviteQuery, found] = await Promise.all([
+    supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId),
+    supabase
+      .from("billing_client_invites")
+      .select("id,client_id,token,channel,invited_at,accepted_at,accepted_user_id")
+      .in("client_id", ids)
+      .eq("stable_id", stableId),
+    contactsFor(emails, phones),
+  ]);
+
   let links = new Map<string, string>();
-  const linkedQuery = await supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId);
   if (linkedQuery.error) {
     if (!missingSchema(linkedQuery.error)) throw linkedQuery.error;
   } else {
@@ -228,11 +241,6 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
   }
 
   const invitesByClient = new Map<string, InviteRow[]>();
-  const inviteQuery = await supabase
-    .from("billing_client_invites")
-    .select("id,client_id,token,channel,invited_at,accepted_at,accepted_user_id")
-    .in("client_id", ids)
-    .eq("stable_id", stableId);
   if (inviteQuery.error) {
     if (!missingSchema(inviteQuery.error)) throw inviteQuery.error;
   } else {
@@ -243,9 +251,6 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
     }
   }
 
-  const emails = [...new Set(clients.map((client) => normEmail(client.email)).filter(Boolean))];
-  const phones = [...new Set(clients.map((client) => usPhoneDigits(client.phone)).filter((phone): phone is string => !!phone))];
-  const found = await contactsFor(emails, phones);
   const linkedIds = [...new Set([...links.values()].filter((id) => !found.some((row) => row.id === id)))];
   const linkedAccounts = await accountsById(linkedIds);
   const people = [...found, ...linkedAccounts].filter((row) => row.status === "active");

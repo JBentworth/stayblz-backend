@@ -634,8 +634,20 @@ export function cardIsCurrent(card: ClaimPickCard | null | undefined) {
     && card.cardVersion === CLAIM_PICK_CARD_VERSION;
 }
 
+function cardHasCareerGap(entry: EnrichableEntry, card: ClaimPickCard) {
+  if (card.commercialResolved || card.commercialValueEstimate) return false;
+  const sale = maxClaimSaleUsd(entrySaleInput(entry)) ?? entry.profileCareer?.salePriceUsd ?? null;
+  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd) ?? entry.profileCareer?.earningsUsd ?? null;
+  if ((sale ?? 0) > 0) return true;
+  if (earnings != null && ((entry.sireSaleComps ?? []).some((comp) => comp.priceUsd > 0) || (card.sireStudFeeCents ?? 0) > 0 || entry.ownBlackType === true)) {
+    return true;
+  }
+  return false;
+}
+
 function cardHasUsableCommercial(entry: EnrichableEntry, card: ClaimPickCard) {
   if (card.commercialValueEstimate) return true;
+  if (card.commercialResolved && !cardHasCareerGap(entry, card)) return true;
   const sale = maxClaimSaleUsd(entrySaleInput(entry)) ?? entry.profileCareer?.salePriceUsd ?? null;
   const sireSale = (entry.sireSaleComps ?? []).some((comp) => comp.priceUsd > 0);
   const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd) ?? entry.profileCareer?.earningsUsd ?? null;
@@ -658,7 +670,7 @@ export function cardFromEntry(entry: EnrichableEntry): ClaimPickCard {
 }
 
 function applyCard(entry: EnrichableEntry, card: ClaimPickCard) {
-  entry.pickCard = card;
+  entry.pickCard = { ...card, commercialResolved: true };
   if (card.ownStakesWinner === true) entry.ownStakesWinner = true;
   if (card.ownStakesPlaced === true) entry.ownStakesPlaced = true;
   if (card.ownStakesWinner === true || card.ownStakesPlaced === true) entry.ownBlackType = true;
@@ -669,7 +681,7 @@ export async function attachLocalPickCards(entries: EnrichableEntry[]) {
   let scored = 0;
   for (const entry of entries) {
     await yieldEvery(++scored);
-    if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard)) continue;
+    if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard) && !cardHasCareerGap(entry, entry.pickCard as ClaimPickCard)) continue;
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry)));
   }
 }

@@ -2637,8 +2637,33 @@ let boardBuildHold: Promise<void> | null = null;
 export function holdClaimBoardBuild(hold: Promise<void> | null) {
   boardBuildHold = hold;
 }
+
+let careerAttachHold: Promise<void> | null = null;
+
+/** Tests: hold career-fact attach so restore can prove it still serves the snapshot. */
+export function holdClaimCareerAttach(hold: Promise<void> | null) {
+  careerAttachHold = hold;
+}
 const BOARD_TTL_MS = 60_000;
 const BOARD_STALE_MS = 10 * 60_000;
+const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
+const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
+const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
+
+async function settleWithin<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void work.catch(() => undefined);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function claimCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
@@ -2712,6 +2737,18 @@ async function readActions(userId: string) {
 type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
 const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
 const PRESENTED_TTL_MS = 20_000;
+const PRESENTED_STALE_MS = 60_000;
+const presentedRefresh = new Map<string, Promise<PresentedBoard>>();
+type PicksBoardCache = {
+  at: number;
+  boardAt: number;
+  today: string;
+  through: string;
+  entries: BoardEntry[];
+  generation: number;
+};
+const picksBoardCache = new Map<string, PicksBoardCache>();
+const PICKS_BOARD_MS = 20_000;
 
 function presentedCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
@@ -2721,14 +2758,19 @@ function presentedKey(userId: string, filters: BoardFilters) {
   return `${userId}|${JSON.stringify(filters)}`;
 }
 
+function stampPresentedBoard(body: PresentedBoard) {
+  const generatedAt = new Date().toISOString();
+  return { ...body, generatedAt, updatedAt: generatedAt };
+}
+
 function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
   if (!presentedCacheOn()) return null;
   const hit = presentedCache.get(presentedKey(userId, filters));
   if (!hit) return null;
   if (hit.boardAt !== boardAt || hit.overlay !== claimOverlayGeneration(userId)) return null;
-  if (Date.now() - hit.at > PRESENTED_TTL_MS) return null;
-  const generatedAt = new Date().toISOString();
-  return { ...hit.body, generatedAt, updatedAt: generatedAt };
+  const age = Date.now() - hit.at;
+  if (age > PRESENTED_STALE_MS) return null;
+  return { body: stampPresentedBoard(hit.body), fresh: age <= PRESENTED_TTL_MS };
 }
 
 function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, body: PresentedBoard) {
@@ -2746,14 +2788,26 @@ function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: numb
   }
 }
 
+/** Tests: age presented board answers so expiry can be checked without waiting. */
+export function agePresentedBoardsForTest(ms: number) {
+  if (!(ms > 0)) return;
+  for (const slot of presentedCache.values()) slot.at -= ms;
+}
+
 function forgetPresentedBoards(userId?: string) {
   if (!userId) {
     presentedCache.clear();
+    presentedRefresh.clear();
+    picksBoardCache.clear();
     return;
   }
   for (const key of [...presentedCache.keys()]) {
     if (key.startsWith(`${userId}|`)) presentedCache.delete(key);
   }
+  for (const key of [...presentedRefresh.keys()]) {
+    if (key.startsWith(`${userId}|`)) presentedRefresh.delete(key);
+  }
+  picksBoardCache.delete(userId);
 }
 
 async function loadBoardOverlay(userId: string, today: string, through: string) {
@@ -2924,10 +2978,21 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
     }
   }
   if (!entries.length) return false;
+  // Serve the restored rows immediately. Career attach stays bounded so /picks
+  // and /board cannot wait on a hung value-entry read or a full rebuild.
+  boardCache.set(cacheKey, {
+    at: 0,
+    generation: snapshot.generation,
+    entries,
+    reportOnly: snapshot.reportOnly === true,
+  });
   try {
-    const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
-    const careerRows = await loadRecentCareerRows(today);
-    await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
+    await settleWithin((async () => {
+      if (careerAttachHold) await careerAttachHold;
+      const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
+      const careerRows = await loadRecentCareerRows(today);
+      await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
+    })(), CAREER_ATTACH_MS, undefined);
   } catch {
     // A career-row miss still serves the restored board; the background rebuild retries.
   }
@@ -2979,11 +3044,16 @@ export async function restoreClaimBoardSnapshot() {
   return snapshotRestore;
 }
 
+async function restoreClaimBoardForRead() {
+  if (!claimCacheOn()) return false;
+  return settleWithin(restoreClaimBoardSnapshot(), RESTORE_READ_MS, false);
+}
+
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
-  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardSnapshot();
+  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardForRead();
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
@@ -2995,14 +3065,48 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   if (pending) {
     const stale = boardCache.get(cacheKey);
     if (stale && stale.entries.length > 0) return stale;
-    return pending;
+    return waitForColdBoard(pending, cacheKey);
   }
-  return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
+  return waitForColdBoard(
+    startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow),
+    cacheKey,
+  );
+}
+
+async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: string) {
+  const cachedNow = () => {
+    const slot = boardCache.get(cacheKey);
+    return slot && slot.entries.length > 0 ? slot : null;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void pending.catch(() => undefined);
+  try {
+    const winner = await Promise.race([
+      pending.then(
+        (slot) => ({ ok: true as const, slot }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+      new Promise<{ ok: true; slot: BoardCacheSlot | null }>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: true, slot: cachedNow() }), COLD_BOARD_WAIT_MS);
+      }),
+    ]);
+    if (!winner.ok) {
+      const cached = cachedNow();
+      if (cached) return cached;
+      throw winner.error;
+    }
+    if (winner.slot && winner.slot.entries.length > 0) return winner.slot;
+    const cached = cachedNow();
+    if (cached) return cached;
+    return winner.slot ?? { at: Date.now(), generation: 0, entries: [], reportOnly: false };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function peekSharedBoard(today: string, through: string, reportId: string | null) {
   if (!claimCacheOn()) return undefined;
-  if (!reportId) await restoreClaimBoardSnapshot();
+  if (!reportId) await restoreClaimBoardForRead();
   const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), reportId);
   const cached = boardCache.get(cacheKey);
   return cached && cached.entries.length > 0 ? cached : undefined;
@@ -3049,20 +3153,9 @@ async function loadPresentedEntries(userId: string, days: number) {
   return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
 
-export async function loadBoard(userId: string, filters: BoardFilters) {
+async function presentLoadedBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const peeked = await peekSharedBoard(today, through, filters.reportId);
-  if (peeked) {
-    ensureDamBlackTypeReady(peeked.entries);
-    const cached = readPresentedBoard(userId, filters, peeked.at);
-    if (cached) {
-      void warmPostedResults(today, through);
-      return cached;
-    }
-  }
-  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
-  void warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
@@ -3072,6 +3165,40 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
   return body;
+}
+
+function refreshPresentedBoard(userId: string, filters: BoardFilters) {
+  const key = presentedKey(userId, filters);
+  const running = presentedRefresh.get(key);
+  if (running) return running;
+  const job = presentLoadedBoard(userId, filters).finally(() => {
+    if (presentedRefresh.get(key) === job) presentedRefresh.delete(key);
+  });
+  presentedRefresh.set(key, job);
+  void job.catch(() => undefined);
+  return job;
+}
+
+export async function loadBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
+  if (peeked) {
+    const cached = readPresentedBoard(userId, filters, peeked.at);
+    if (cached?.fresh) {
+      void warmPostedResults(today, through);
+      return cached.body;
+    }
+    if (cached) {
+      void warmPostedResults(today, through);
+      refreshPresentedBoard(userId, filters);
+      return cached.body;
+    }
+    ensureDamBlackTypeReady(peeked.entries);
+  }
+  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
+  void warmPostedResults(today, through);
+  return presentLoadedBoard(userId, filters);
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -3092,7 +3219,7 @@ export type ClaimPicksOverlay = {
 export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  await restoreClaimBoardSnapshot();
+  await restoreClaimBoardForRead();
   void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
@@ -3121,13 +3248,31 @@ export async function loadPicksBoard(userId: string) {
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const entries: BoardEntry[] = [];
-  let kept = 0;
-  for (const entry of shared.entries) {
-    await yieldEvery(++kept);
-    if (entry.raceDate <= through && startStillUpcoming(entry)) entries.push(entry);
+  const cached = picksBoardCache.get(userId);
+  let entries = cached
+    && cached.boardAt === shared.at
+    && cached.today === today
+    && cached.through === through
+    && Date.now() - cached.at <= PICKS_BOARD_MS
+    ? cached.entries
+    : null;
+  if (!entries) {
+    entries = [];
+    let kept = 0;
+    for (const entry of shared.entries) {
+      await yieldEvery(++kept);
+      if (entry.raceDate <= through && startStillUpcoming(entry)) entries.push(entry);
+    }
+    ensureDamBlackTypeReady(entries);
+    picksBoardCache.set(userId, {
+      at: Date.now(),
+      boardAt: shared.at,
+      today,
+      through,
+      entries,
+      generation: shared.generation,
+    });
   }
-  ensureDamBlackTypeReady(entries);
   return {
     today,
     through,
@@ -3684,7 +3829,11 @@ async function buildSharedBoard(
   built.clear();
   byDedupe.clear();
   byLoose.clear();
-  await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
+  try {
+    await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
+  } catch {
+    // Career attach is optional. The upcoming board still answers from the rows already built.
+  }
   if (imported.reportOnly) await applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);

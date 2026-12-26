@@ -13,6 +13,7 @@ import { createClientInvite } from "./clientInvites";
 import { paymentProvider } from "./billing/provider";
 import { siteOrigin } from "./site";
 import { loadPublicHorseFacts } from "./stayblzAiPublicFacts";
+import { looksLikeOwnerQuestion, isReadOnlyBillingQuery } from "./barnAssistantPlan";
 
 type Row = Record<string, unknown>;
 
@@ -64,6 +65,8 @@ export function parseHorseList(raw: string): SetupHorse[] {
     const name = line.replace(/^[\s\-*0-9.]+/, "").replace(/\s+/g, " ").trim();
     if (name.length < 2 || name.length > 80) continue;
     if (/^(horse|name|owner|client|email|share)$/i.test(name)) continue;
+    if (looksLikeOwnerQuestion(name) || isReadOnlyBillingQuery(name)) continue;
+    if (/\?/.test(name)) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -180,6 +183,15 @@ export async function continueSetup(input: {
   const message = input.message.trim();
   const lower = message.toLowerCase();
 
+  if (looksLikeOwnerQuestion(message) || isReadOnlyBillingQuery(message)) {
+    return {
+      reply: "Barn setup is still in progress. Ask the billing question again if you want the books, or send the next setup answer when you are ready.",
+      draft,
+      review: false,
+      navigateTo: null,
+    };
+  }
+
   if (/\b(photo|picture|whiteboard|paper list)\b/.test(lower)) {
     const parsed = parseHorseList(message.replace(/\b(photo|picture|whiteboard|paper list|here is|here's)\b/gi, " "));
     if (parsed.length) {
@@ -236,7 +248,7 @@ export async function continueSetup(input: {
       if (email) draft.profile.email = email.toLowerCase();
       const terms = message.match(/\b(\d{1,3})\s*days?\b/);
       if (terms) draft.profile.termsDays = Math.min(120, Number(terms[1]));
-      if (!/@/.test(message) && message.length > 2 && message.length < 100 && !/\b(set up|horse|client|owner|csv)\b/i.test(message)) {
+      if (!/@/.test(message) && message.length > 2 && message.length < 100 && !/\b(set up|horse|client|owner|csv)\b/i.test(message) && !looksLikeOwnerQuestion(message)) {
         draft.profile.legalName = message.slice(0, 100);
       }
       if (!draft.profile.legalName || !draft.profile.email) {
