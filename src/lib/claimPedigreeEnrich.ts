@@ -16,7 +16,7 @@ const GAP_MS = process.env.NODE_ENV === "test" ? 0 : 1_100;
 const MAX_HORSES = 24;
 const MIN_GAP_MS = 2 * 60_000;
 const DEBOUNCE_MS = 30_000;
-const CACHE_LIMIT = 5000;
+const CACHE_LIMIT = 50_000;
 
 export interface PedigreeFact {
   sex: string | null;
@@ -47,6 +47,12 @@ let started = false;
 
 function norm(name: string) {
   return horseNameKey(name);
+}
+
+function rememberDamAlias(name: string, fact: DamFact) {
+  rememberDamPedigree(name, fact);
+  const stripped = horseNameKey(name);
+  if (stripped && stripped !== name) rememberDamPedigree(stripped, fact);
 }
 
 function textOrNull(value: unknown) {
@@ -127,17 +133,17 @@ export function rememberHorsePedigree(name: string, fact: PedigreeFact) {
   horses.set(key, mergeFact(horses.get(key) ?? emptyFact(), fact));
   // A mare's own black type is first-dam black type for every foal on the board.
   if (fact.ownBlackType) {
-    rememberDamPedigree(name, { blackType: true, text: fact.ownBlackTypeText, sire: fact.sire });
+    rememberDamAlias(name, { blackType: true, text: fact.ownBlackTypeText, sire: fact.sire });
   }
   if (fact.dam && (fact.damBlackType || fact.damSire)) {
-    rememberDamPedigree(fact.dam, { blackType: fact.damBlackType, text: fact.damBlackTypeText, sire: fact.damSire });
+    rememberDamAlias(fact.dam, { blackType: fact.damBlackType, text: fact.damBlackTypeText, sire: fact.damSire });
   }
 }
 
 /** Horse facts plus the dam cache, so one broodmare fill covers every foal on the board. */
 export function pedigreeFactFor(name: string, dam?: string | null): PedigreeFact | null {
   const horse = horses.get(norm(name)) ?? null;
-  const damFact = dam ? dams.get(norm(dam)) ?? null : null;
+  const damFact = dam ? (dams.get(norm(dam)) ?? dams.get(horseNameKey(dam)) ?? null) : null;
   if (!horse && !damFact) return null;
   const fact = mergeFact(horse ?? emptyFact(), {
     damBlackType: damFact?.blackType === true,
@@ -221,7 +227,10 @@ async function loadPedigreeCache() {
       for (const row of fallback.rows) await rememberRow(row);
       return;
     }
-    for (const row of result.rows) await rememberRow(row);
+    for (let index = 0; index < result.rows.length; index += 1) {
+      await rememberRow(result.rows[index]!);
+      if (index > 0 && index % 400 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   } catch {
     // The cache table is optional.
   }

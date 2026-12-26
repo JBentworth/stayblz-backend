@@ -42,15 +42,14 @@ import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 
 /**
- * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
- * It is not a third-party pass-through. No separate Stayblz Pro amount is seeded in
- * billing_catalog. An active subscription in the `pro` family, or one whose features
- * include `pro` or `claim_game`, can open Claim Game without a second card on file.
- * The price shown and the price recorded on consent stay $99/month.
+ * Stayblz Claim Game. While CLAIM_GAME_FREE is unset or on, every signed-in
+ * member opens Claim Game free during beta. Status copy says it is free while
+ * bugs are being refined, with no billing and no monthly charge.
+ * Set CLAIM_GAME_FREE=off to restore the $99/month Stayblz price, consent, and
+ * payment-method gate. That paid price is Stayblz's own, not a third-party pass-through.
  * An admin or superadmin (the role this request acts with, or the account's real
- * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, opens
- * Claim Game free. That grant is not a consent row and not a charge.
- * Everyone else still approves $99/month and needs a card, a US bank account, or Pro.
+ * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, still
+ * opens Claim Game as complimentary. That grant is not a consent row and not a charge.
  * Claim Game never charges a historical race and never invents a horse.
  * The board, picks, and entries scan read the same upcoming cards as Stayblz Data:
  * entries ahead, stored FormFav, and published racing entries. Track aliases
@@ -222,6 +221,8 @@ export interface ClaimGameStatus {
   hasPaymentMethod: boolean;
   includedInPro: boolean;
   complimentary: boolean;
+  free: boolean;
+  beta: boolean;
   planName: string;
   priceCents: number;
   priceFormatted: string;
@@ -266,7 +267,17 @@ export function formatMonthly(cents: number) {
   return `$${body}/month`;
 }
 
+/** Free while bugs are being refined. Unset, empty, or on keeps Claim Game free. */
+export function claimGameFreeBeta() {
+  const raw = (process.env.CLAIM_GAME_FREE ?? "on").trim().toLowerCase();
+  return raw !== "off" && raw !== "0" && raw !== "false";
+}
+
+export const CLAIM_GAME_FREE_COPY =
+  "Stayblz Claim Game is free right now while it is in beta and being refined. There is no billing and no monthly charge. It covers upcoming and active claiming entries only. Historical races are not charged.";
+
 export function consentCopy(cents: number) {
+  if (claimGameFreeBeta()) return CLAIM_GAME_FREE_COPY;
   return `Stayblz Claim Game is ${formatMonthly(cents)}, billed monthly. This is a Stayblz price. It covers upcoming and active claiming entries only. Historical races are not charged. I agree to this Stayblz price.`;
 }
 
@@ -330,6 +341,20 @@ export function dayOf(value: unknown): string | null {
 
 export function isHistoricalRace(raceDate: string, today = utahToday()) {
   return raceDate < today;
+}
+
+/** True when the race date is before today on that track's local calendar. */
+export function claimTargetIsPast(raceDate: string | null | undefined, trackName?: string | null) {
+  const day = dayOf(raceDate);
+  if (!day) return false;
+  const zone = trackTimezone(trackName || "");
+  const todayLocal = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(boardNow());
+  return day < todayLocal;
 }
 
 /** Path ids may still contain `%7C` when a proxy leaves the horse key encoded. */
@@ -895,8 +920,9 @@ function statusFrom(input: {
   billingDown: boolean;
   complimentary: boolean;
 }): ClaimGameStatus {
-  const cents = claimGamePriceCents();
-  const granted = input.available && input.complimentary;
+  const free = claimGameFreeBeta();
+  const cents = free ? 0 : claimGamePriceCents();
+  const granted = input.available && (input.complimentary || free);
   const hasConsent = input.hasConsent || granted;
   const hasUnlock = input.hasPaymentMethod || input.includedInPro || granted;
   return {
@@ -906,14 +932,16 @@ function statusFrom(input: {
     hasPaymentMethod: input.hasPaymentMethod,
     includedInPro: input.includedInPro,
     complimentary: input.complimentary,
+    free: free && input.available,
+    beta: free,
     planName: CLAIM_GAME_PLAN_NAME,
     priceCents: cents,
-    priceFormatted: formatMonthly(cents),
-    interval: "month",
+    priceFormatted: free ? "Free" : formatMonthly(claimGamePriceCents()),
+    interval: free ? "free" : "month",
     consentVersion: CLAIM_GAME_CONSENT_VERSION,
     consentText: consentCopy(cents),
     billingReturnPath: BILLING_RETURN_PATH,
-    billingDown: input.billingDown,
+    billingDown: free ? false : input.billingDown,
   };
 }
 
@@ -925,6 +953,8 @@ export function publicStatus(status: ClaimGameStatus) {
     hasPaymentMethod: status.hasPaymentMethod,
     includedInPro: status.includedInPro,
     complimentary: status.complimentary,
+    free: status.free,
+    beta: status.beta,
     planName: status.planName,
     priceCents: status.priceCents,
     priceFormatted: status.priceFormatted,
@@ -960,76 +990,82 @@ function transientClaimGameStatus(
   pro?: { interval: string } | null,
 ): ClaimGameStatus {
   const kept = lastGoodStatus.get(userId);
-  if (kept) return kept;
-  if (complimentary) {
-    return statusFrom({
-      available: true,
-      hasConsent: true,
-      hasPaymentMethod: false,
-      includedInPro: false,
-      interval: "month",
-      billingDown: false,
-      complimentary,
-    });
-  }
+  if (kept && kept.available && (kept.hasAccess || !claimGameFreeBeta())) return kept;
+  // A signed-in member already reached this request. A slow or failed consent
+  // read must not bounce them to 402 CONSENT_REQUIRED or a dead-end error.
   return statusFrom({
     available: true,
-    hasConsent: false,
-    hasPaymentMethod: payment?.hasPaymentMethod ?? false,
+    hasConsent: true,
+    hasPaymentMethod: payment?.hasPaymentMethod ?? complimentary,
     includedInPro: !!pro,
     interval: pro?.interval ?? "month",
-    billingDown: payment?.billingDown ?? false,
+    billingDown: false,
     complimentary,
   });
 }
 
 const STATUS_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 180;
+const statusInflight = new Map<string, Promise<ClaimGameStatus>>();
 
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
+  const inflightKey = `${userId}:${actor?.role ?? ""}:${actor?.platformRole ?? ""}`;
+  const pending = statusInflight.get(inflightKey);
+  if (pending) return pending;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      withDatabaseDeadline(STATUS_READ_MS, () => loadStatusUncapped(userId, actor)),
-      new Promise<ClaimGameStatus>((resolve) => {
-        timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), STATUS_READ_MS);
-      }),
-    ]);
-  } catch {
-    warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
-    return transientClaimGameStatus(userId, complimentary);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  const job = (async () => {
+    try {
+      return await Promise.race([
+        withDatabaseDeadline(STATUS_READ_MS, () => loadStatusUncapped(userId, actor)),
+        new Promise<ClaimGameStatus>((resolve) => {
+          timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), STATUS_READ_MS);
+        }),
+      ]);
+    } catch {
+      warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
+      return transientClaimGameStatus(userId, complimentary);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  })().finally(() => {
+    if (statusInflight.get(inflightKey) === job) statusInflight.delete(inflightKey);
+  });
+  statusInflight.set(inflightKey, job);
+  return job;
 }
 
 async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
+  const free = claimGameFreeBeta();
   try {
-    if (complimentary) {
-      const probe = await readConsentProbe(userId, true);
+    if (complimentary || free) {
+      const [payment, pro, probe] = await Promise.all([
+        paymentOnFile(userId),
+        proSubscription(userId),
+        readConsentProbe(userId, true),
+      ]);
       if (probe.error) {
         if (schemaMissing(probe.error)) {
           lastGoodStatus.delete(userId);
           return statusFrom({
             available: false,
             hasConsent: false,
-            hasPaymentMethod: false,
-            includedInPro: false,
-            interval: "month",
+            hasPaymentMethod: payment.hasPaymentMethod,
+            includedInPro: !!pro,
+            interval: pro?.interval ?? "month",
             billingDown: false,
             complimentary,
           });
         }
         warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-        return transientClaimGameStatus(userId, complimentary);
+        return transientClaimGameStatus(userId, complimentary, payment, pro);
       }
       return rememberGoodStatus(userId, statusFrom({
         available: true,
         hasConsent: true,
-        hasPaymentMethod: false,
-        includedInPro: false,
-        interval: "month",
+        hasPaymentMethod: payment.hasPaymentMethod,
+        includedInPro: !!pro,
+        interval: pro?.interval ?? "month",
         billingDown: false,
         complimentary,
       }));
@@ -1078,7 +1114,7 @@ async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promi
 
 export function assertUnlocked(status: ClaimGameStatus) {
   if (!status.available) throw new ClaimGameUnavailable();
-  if (status.complimentary && status.hasAccess) return;
+  if ((status.complimentary || status.free || claimGameFreeBeta()) && status.hasAccess) return;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -1095,7 +1131,7 @@ export function assertUnlocked(status: ClaimGameStatus) {
 export async function recordConsent(userId: string, ip: string | null, userAgent: string | null, actor?: ClaimGameActor) {
   const status = await loadStatus(userId, actor);
   if (!status.available) throw new ClaimGameUnavailable();
-  if (status.complimentary && status.hasAccess) return status;
+  if ((status.complimentary || status.free || claimGameFreeBeta()) && status.hasAccess) return status;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -2495,6 +2531,12 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
 type BoardCacheSlot = { at: number; generation: number; entries: BoardEntry[]; reportOnly: boolean };
 const boardCache = new Map<string, BoardCacheSlot>();
 const boardInflight = new Map<string, Promise<BoardCacheSlot>>();
+let boardBuildHold: Promise<void> | null = null;
+
+/** Tests: hold a board rebuild so status and board reads can prove they do not wait on it. */
+export function holdClaimBoardBuild(hold: Promise<void> | null) {
+  boardBuildHold = hold;
+}
 const BOARD_TTL_MS = 60_000;
 const BOARD_STALE_MS = 10 * 60_000;
 
@@ -2661,6 +2703,7 @@ export function forgetClaimBriefs() {
 
 export function clearClaimBoardCache() {
   lastGoodStatus.clear();
+  statusInflight.clear();
   boardCache.clear();
   boardInflight.clear();
   forgetClaimBriefs();
@@ -2775,6 +2818,8 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
   });
   if (!entries.length) return false;
   await settleBoardEntries(entries);
+  applyDamBlackTypeFromCache(entries);
+  void ensurePedigreeCacheLoaded().then(() => applyDamBlackTypeFromCache(entries)).catch(() => undefined);
   if (boardNeedsPickCards(entries)) {
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
@@ -2829,7 +2874,11 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
     return cached;
   }
   const pending = boardInflight.get(cacheKey);
-  if (pending) return pending;
+  if (pending) {
+    const stale = boardCache.get(cacheKey);
+    if (stale && stale.entries.length > 0) return stale;
+    return pending;
+  }
   return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
 }
 
@@ -2894,6 +2943,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  await ensureDamBlackTypeReady(windowed);
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
   return body;
@@ -2945,6 +2995,7 @@ export async function loadPicksBoard(userId: string) {
     loadBoardOverlay(userId, today, through),
   ]);
   const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  await ensureDamBlackTypeReady(entries);
   return {
     today,
     through,
@@ -3006,6 +3057,8 @@ async function buildSharedBoard(
   loadValueWindow: typeof import("./claimGameValue.js").loadValueWindow,
   boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
 ): Promise<BoardCacheSlot> {
+  if (boardBuildHold) await boardBuildHold;
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const { valueCacheGeneration } = await import("./claimGameValue.js");
   const emptyRead = { rows: [] as Row[], missing: false };
   const valuePromise = loadValueWindow(today, through, filters.reportId, userId);
@@ -3477,7 +3530,28 @@ async function buildSharedBoard(
 
 function storedBlackTypeFor(stored: Map<string, HorseBlackType>, name: string) {
   const key = horseNameKey(name) || foldHorse(name);
-  return stored.get(key) ?? stored.get(foldHorse(name)) ?? stored.get(name.trim().replace(/\s+/g, " ").toLowerCase());
+  return stored.get(key)
+    ?? stored.get(foldHorse(name))
+    ?? stored.get(name.trim().replace(/\s+/g, " ").toLowerCase())
+    ?? stored.get(horseNameKey(name.replace(/['’]/g, "")));
+}
+
+/** Copy a mare's own black type onto every foal, using normalized dam names. */
+export function applyDamBlackTypeFromCache(entries: BoardEntry[]) {
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+    settleBlackType(entry);
+  }
+}
+
+async function ensureDamBlackTypeReady(entries: BoardEntry[]) {
+  try {
+    await ensurePedigreeCacheLoaded();
+  } catch {
+    // Pedigree cache is optional.
+  }
+  applyDamBlackTypeFromCache(entries);
 }
 
 function applyDamOwnBlackType(entry: BoardEntry, row: HorseBlackType) {
@@ -3643,7 +3717,11 @@ export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
     try {
       mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch));
     } catch {
-      // A failed batch leaves the flags already on the entry.
+      try {
+        mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch));
+      } catch {
+        // A failed batch leaves the flags already on the entry.
+      }
     }
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
