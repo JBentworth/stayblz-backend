@@ -1,3 +1,9 @@
+# Member invite V1 preview
+
+Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `d487b24f77cc8015d2ff7395d37c551105908908`. Rollback SHA: `d487b24f77cc8015d2ff7395d37c551105908908`.
+
 # SB-078 expired-session renewal budget
 
 Pre-merge `main` is `b7d0584f398f`. `/api/auth/session` and `/api/auth/refresh` stop waiting on a provider refresh after 5 s and answer 503 without clearing cookies. No migration.

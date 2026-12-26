@@ -111,6 +111,8 @@ const PUBLIC_ROUTES = [
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
   'GET /api/public/client-invites/:token',
+  // Member invite preview for /join?ref=<member id>: display name, role label, up to 4 member-visible horses; { valid: false } otherwise.
+  'GET /api/public/invite-preview',
   // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
   'GET /api/reproduction/share/:token',
   'GET /api/reproduction/share/:token/media/:mediaId',
