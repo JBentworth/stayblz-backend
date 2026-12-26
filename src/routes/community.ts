@@ -1731,6 +1731,7 @@ router.post(
       if (error.code === "23505") return res.status(409).json({ error: "That member already owns this horse or has been invited." });
       return unavailable(res, error);
     }
+    forgetUserKey(accountId, "horse-invites");
     horseAlert([accountId], viewer, horse.id, {
       title: `Co-own ${clipName(horse.name)}?`,
       body: "You've been invited to co-own this horse. Accept or decline in My horses.",
@@ -1800,6 +1801,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res, "That owner");
+    forgetUserKey(account, "horse-invites");
     await supabase
       .from("owner_horse_changes")
       .update({ status: "withdrawn", decided_at: new Date().toISOString() })
@@ -1849,41 +1851,56 @@ router.get(
   "/horse-invites",
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
-    const { data: rows, error } = await supabase
-      .from("owner_horse_members")
-      .select("horse_id,share_bps,invited_by,invited_at")
-      .eq("account_id", viewer)
-      .eq("status", "pending")
-      .order("invited_at", { ascending: false })
-      .limit(50);
-    if (error) return unavailable(res, error);
-    const ids = (rows ?? []).map((r) => r.horse_id as string);
-    if (!ids.length) return res.json({ invites: [] });
-    const { data: horses, error: horsesError } = await supabase.from("owner_horses").select("id,name,breed,owner_id,cover_image_id").in("id", ids);
-    if (horsesError) return unavailable(res, horsesError);
-    const leads = [...new Set((horses ?? []).map((h) => h.owner_id as string))];
-    const { data: accounts, error: accountsError } = await supabase
-      .from("accounts")
-      .select("id,first_name,last_name,status")
-      .in("id", leads);
-    if (accountsError) return unavailable(res, accountsError);
-    const lead = new Map((accounts ?? []).map((a) => [a.id, a]));
-    const byId = new Map((horses ?? []).map((h) => [h.id, h]));
-    res.json({
-      invites: (rows ?? []).flatMap((r) => {
-        const h = byId.get(r.horse_id);
-        const a = h && lead.get(h.owner_id);
-        if (!h || !a || a.status !== "active") return [];
-        return [
-          {
-            horse: { id: h.id, name: h.name, breed: h.breed, coverImageId: h.cover_image_id },
-            invitedBy: { id: a.id, name: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member" },
-            invitedAt: r.invited_at,
-            shareBps: r.share_bps ?? null,
-          },
-        ];
-      }),
-    });
+    const started = Date.now();
+    try {
+      const body = await rememberUser(viewer, "horse-invites", async () => {
+        const { data: rows, error } = await supabase
+          .from("owner_horse_members")
+          .select("horse_id,share_bps,invited_by,invited_at")
+          .eq("account_id", viewer)
+          .eq("status", "pending")
+          .order("invited_at", { ascending: false })
+          .limit(50);
+        if (error) throw error;
+        const ids = (rows ?? []).map((r) => r.horse_id as string);
+        if (!ids.length) return { invites: [] };
+        const invitedBy = [...new Set((rows ?? []).map((r) => r.invited_by as string).filter(Boolean))];
+        const [{ data: horses, error: horsesError }, accountsResult] = await Promise.all([
+          supabase.from("owner_horses").select("id,name,breed,owner_id,cover_image_id").in("id", ids),
+          invitedBy.length
+            ? supabase.from("accounts").select("id,first_name,last_name,status").in("id", invitedBy)
+            : Promise.resolve({ data: [] as { id: string; first_name: string | null; last_name: string | null; status: string }[], error: null }),
+        ]);
+        if (horsesError) throw horsesError;
+        const leads = [...new Set((horses ?? []).map((h) => h.owner_id as string))];
+        const missingLeads = leads.filter((id) => !invitedBy.includes(id));
+        const extraAccounts = missingLeads.length
+          ? await supabase.from("accounts").select("id,first_name,last_name,status").in("id", missingLeads)
+          : { data: [] as { id: string; first_name: string | null; last_name: string | null; status: string }[], error: null };
+        if (accountsResult.error || extraAccounts.error) throw accountsResult.error ?? extraAccounts.error;
+        const lead = new Map([...(accountsResult.data ?? []), ...(extraAccounts.data ?? [])].map((a) => [a.id, a]));
+        const byId = new Map((horses ?? []).map((h) => [h.id, h]));
+        return {
+          invites: (rows ?? []).flatMap((r) => {
+            const h = byId.get(r.horse_id);
+            const a = h && (lead.get(r.invited_by as string) ?? lead.get(h.owner_id));
+            if (!h || !a || a.status !== "active") return [];
+            return [
+              {
+                horse: { id: h.id, name: h.name, breed: h.breed, coverImageId: h.cover_image_id },
+                invitedBy: { id: a.id, name: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member" },
+                invitedAt: r.invited_at,
+                shareBps: r.share_bps ?? null,
+              },
+            ];
+          }),
+        };
+      });
+      res.set("Server-Timing", `horse-invites;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch (error) {
+      return unavailable(res, error as DbError);
+    }
   }),
 );
 
@@ -1902,6 +1919,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res, "That invitation");
+    forgetUserKey(viewer, "horse-invites");
     let horse;
     try {
       horse = await loadCommunityHorse(viewer, req.params.id);
@@ -1935,6 +1953,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res, "That invitation");
+    forgetUserKey(viewer, "horse-invites");
     const { data: horse } = await supabase.from("owner_horses").select("id,name,owner_id").eq("id", req.params.id).maybeSingle();
     if (horse)
       horseAlert([horse.owner_id], viewer, horse.id, {

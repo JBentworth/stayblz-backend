@@ -1244,15 +1244,13 @@ export async function listWatchlist(userId: string) {
   if (!rows.length) return [];
   const keys = [...new Set(rows.map((row) => String(row.horse_key ?? "")).filter(Boolean))];
   const uuidKeys = keys.filter(looksLikeUuid);
-  const { loadBoardActions } = await import("./claimGameValue.js");
-  const [byId, byKey, actions] = await Promise.all([
+  const [byId, byKey] = await Promise.all([
     uuidKeys.length
       ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("id", uuidKeys)
       : Promise.resolve({ data: [] as Row[], error: null }),
     keys.length
       ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("entry_key", keys)
       : Promise.resolve({ data: [] as Row[], error: null }),
-    loadBoardActions(userId),
   ]);
   if (byId.error && !schemaMissing(byId.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   if (byKey.error && !schemaMissing(byKey.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
@@ -1260,6 +1258,15 @@ export async function listWatchlist(userId: string) {
   for (const row of [...((byId.data ?? []) as Row[]), ...((byKey.data ?? []) as Row[])]) {
     if (row.id) entries.set(String(row.id), row);
     if (row.entry_key) entries.set(String(row.entry_key), row);
+  }
+  const valueIds = [...new Set([...entries.values()].map((row) => String(row.id ?? "")).filter(Boolean))];
+  const actions = new Map<string, Row>();
+  if (valueIds.length) {
+    const found = await supabase.from("claim_game_value_actions").select("entry_id,review_status").eq("user_id", userId).in("entry_id", valueIds);
+    if (found.error && !schemaMissing(found.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    for (const row of (found.data ?? []) as Row[]) {
+      if (row.entry_id) actions.set(String(row.entry_id), row);
+    }
   }
   return rows.map((row) => {
     const key = String(row.horse_key ?? "");

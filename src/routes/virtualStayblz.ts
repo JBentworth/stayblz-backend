@@ -227,7 +227,7 @@ async function names(ids: (string | null)[]) {
       const viewer = me(req).id;
       const cacheKey = mode === "personal" ? "virtual-list" : `virtual-list:${stable(req).id}`;
       try {
-        const body = await rememberUser(viewer, cacheKey, () => withDatabaseDeadline(2_500, () => loadVirtualList(req)));
+        const body = await rememberUser(viewer, cacheKey, () => withDatabaseDeadline(2_500, () => loadVirtualList(req)), 30_000);
         res.set("Cache-Control", "no-store");
         res.set("Server-Timing", `workspace-virtual;dur=${Date.now() - started}`);
         res.json(body);

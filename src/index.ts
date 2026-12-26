@@ -48,10 +48,11 @@ const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535');
 }
-if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
 app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
+  // Listen first so /api/health can answer while the Claim Game snapshot and other warm-ups start.
+  if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
   if (startMeetingsWarm()) console.log('Stayblz Data meetings warm-up on.');
   if (startRacingOverviewWarm()) console.log('Racing overview warm-up on.');
   if (startUpdatesFeedWarm()) console.log('Updates feed warm-up on.');

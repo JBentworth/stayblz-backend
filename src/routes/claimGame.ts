@@ -178,12 +178,27 @@ router.get(
     try {
       const user = me(req as AuthenticatedRequest);
       assertUnlocked(await statusFor(user));
+      const started = Date.now();
+      const batch = typeof req.query.tracks === "string" ? req.query.tracks : "";
+      if (batch) {
+        const tracks = [...new Set(batch.split(",").map((value) => value.replace(/\s+/g, " ").trim()).filter(Boolean))];
+        if (!tracks.length || tracks.length > 20 || tracks.some((track) => track.length < 2 || track.length > 120)) {
+          res.status(400).json({ error: "Name the track.", code: "track_required" });
+          return;
+        }
+        const loaded = await Promise.all(tracks.map((track) => loadTrackTrainers(track)));
+        res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
+        res.json({ tracks: loaded });
+        return;
+      }
       const track = String(req.query.track ?? "").replace(/\s+/g, " ").trim();
       if (track.length < 2 || track.length > 120) {
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      res.json(await loadTrackTrainers(track));
+      const body = await loadTrackTrainers(track);
+      res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
