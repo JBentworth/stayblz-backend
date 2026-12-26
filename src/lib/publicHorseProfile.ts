@@ -331,13 +331,18 @@ async function writeCache(code: "gallops" | "harness", name: string, profile: Pu
   dropFreshPrefix(`horse-history:${code}:${name.toLowerCase()}`);
 }
 
-export async function lastKnownStartHint(code: string, name: string): Promise<CareerLookupHints["recentStarts"]> {
+export async function lastKnownStartHint(
+  code: string,
+  name: string,
+  opts?: { liveSearch?: boolean },
+): Promise<CareerLookupHints["recentStarts"]> {
   const key = horseKey(name, code);
   const stored = await quiet<Row>(() => supabase.from("formfav_horses").select("last_date").eq("horse_key", key).maybeSingle());
   const last = text(stored?.last_date, 10);
   // An upcoming entry is stored as last_date. That card has no result to match.
   if (last && pastOrToday(last)) return [{ date: last, track: null, raceNumber: null }];
-  if (process.env.NODE_ENV === "test") return [];
+  // Cold horse pages skip the live FormFav runner search. Prefetch may still ask.
+  if (opts?.liveSearch !== true || process.env.NODE_ENV === "test") return [];
   try {
     const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
     const hits = (found.results ?? []).filter((row) => namesAgree(String(row.name ?? ""), name));
@@ -896,7 +901,7 @@ export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, h
   const cached = await readCache(key);
   if (isFresh(cached)) return;
   const lookupHints: CareerLookupHints = hints ?? { name };
-  if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name);
+  if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name, { liveSearch: true });
   const running = inflight.get(key);
   const work =
     running ??

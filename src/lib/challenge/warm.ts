@@ -2,7 +2,6 @@
  * Fill the shared Challenge reads after boot so the Challenge page is not the cold path.
  * Tests skip this. A failed warm-up leaves the next visitor on the normal load.
  */
-import { runAsBackground } from "../dbGate";
 import { loadChallengeActivity } from "./activity";
 import { loadPublicFeeConfig } from "./catalog";
 import { loadPoolSummary } from "./ranking";
@@ -21,7 +20,7 @@ async function warmChallengeReads() {
 export function startChallengeWarm() {
   if (process.env.NODE_ENV === "test") return false;
   const run = () => {
-    void runAsBackground(() => warmChallengeReads()).catch(() => undefined);
+    void import("../bootQueue.js").then(({ enqueueWarmJob }) => enqueueWarmJob("challenge-warm", () => warmChallengeReads())).catch(() => undefined);
   };
   const first = setTimeout(run, 1_500);
   first.unref?.();

@@ -463,12 +463,32 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
   return out;
 }
 
+async function loadEntriesAheadCards(): Promise<Row[]> {
+  const today = nyToday();
+  const until = new Date(Date.parse(`${today}T12:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+  const cards = await remember(`entries-ahead-cards:${today}`, ENTRIES_AHEAD_CACHE, async () => {
+    const rows = await quiet<Row[]>(() =>
+      supabase
+        .from("entries_ahead_cards")
+        .select("race_date,code,track_name,races")
+        .gte("race_date", today)
+        .lte("race_date", until)
+        .limit(ENTRIES_AHEAD_LIMIT),
+    );
+    return rows ?? [];
+  });
+  return cards ?? [];
+}
+
 async function entriesAheadHistory(code: string, name: string): Promise<HistoryRace[]> {
   if (!searchUpcomingEntries1223On()) return [];
-  const cards = await quiet<Row[]>(() => supabase.from("entries_ahead_cards").select("race_date,code,track_name,races").limit(800));
+  const cards = await loadEntriesAheadCards();
   const today = nyToday();
   const out: HistoryRace[] = [];
+  let scanned = 0;
   for (const card of cards ?? []) {
+    scanned += 1;
+    if (scanned % 8 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     if (card.code && card.code !== code) continue;
     const date = day(card.race_date);
     if (!date) continue;
@@ -703,7 +723,9 @@ function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
   return notes.length ? notes.join(" ") : null;
 }
 
-const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000 };
+const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true };
+const ENTRIES_AHEAD_CACHE = { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 4_000, keepLast: true };
+const ENTRIES_AHEAD_LIMIT = 80;
 
 async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
   const key = horseKey(name, code);

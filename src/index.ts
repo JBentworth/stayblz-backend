@@ -127,45 +127,63 @@ async function startLightSchedulers() {
   if (startReproReminders()) console.log('Reproduction reminders on.');
 
   later(15_000, async () => {
-    const { startFormFavIndex } = await import('./lib/formFavIndex.js');
-    void import('./lib/formFav.js').then(({ settleRaceData }) => settleRaceData());
-    if (startFormFavIndex()) {
-      console.log('FormFav index schedule on.');
-      startFormFavSync();
-      if (startFormFavHistory()) console.log('FormFav race history on.');
-      if (startFormFavCapture()) console.log('FormFav card capture on.');
-    }
+    const { enqueueWarmJob } = await import('./lib/bootQueue.js');
+    enqueueWarmJob('formfav-index-start', async () => {
+      const { startFormFavIndex } = await import('./lib/formFavIndex.js');
+      void import('./lib/formFav.js').then(({ settleRaceData }) => settleRaceData());
+      if (startFormFavIndex()) {
+        console.log('FormFav index schedule on.');
+        startFormFavSync();
+        if (startFormFavHistory()) console.log('FormFav race history on.');
+        if (startFormFavCapture()) console.log('FormFav card capture on.');
+      }
+    });
   });
 }
 
 async function startHeavyWarmups() {
+  const { enqueueWarmJob } = await import('./lib/bootQueue.js');
   later(5_000, async () => {
-    const { startClaimBoardWarm } = await import('./lib/claimGame.js');
-    if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
+    enqueueWarmJob('claim-game-start', async () => {
+      const { startClaimBoardWarm } = await import('./lib/claimGame.js');
+      if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
+    });
   });
-  later(30_000, async () => {
-    const { startCatalogWarm } = await import('./lib/catalogWarm.js');
-    if (startCatalogWarm()) console.log('Public catalog warm-up on.');
+  later(8_000, async () => {
+    enqueueWarmJob('catalog-start', async () => {
+      const { startCatalogWarm } = await import('./lib/catalogWarm.js');
+      if (startCatalogWarm()) console.log('Public catalog warm-up on.');
+    });
   });
-  later(45_000, async () => {
-    const { startRaceBriefingScoring } = await import('./lib/stayblzAiOutcomes.js');
-    if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
+  later(11_000, async () => {
+    enqueueWarmJob('briefing-start', async () => {
+      const { startRaceBriefingScoring } = await import('./lib/stayblzAiOutcomes.js');
+      if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
+    });
   });
-  later(60_000, async () => {
-    const { startRacingOverviewWarm } = await import('./routes/publicRacing.js');
-    if (startRacingOverviewWarm()) console.log('Racing overview warm-up on.');
+  later(14_000, async () => {
+    enqueueWarmJob('racing-overview-start', async () => {
+      const { startRacingOverviewWarm } = await import('./routes/publicRacing.js');
+      if (startRacingOverviewWarm()) console.log('Racing overview warm-up on.');
+    });
   });
-  later(75_000, async () => {
-    const { startChallengeWarm } = await import('./lib/challenge/warm.js');
-    if (startChallengeWarm()) console.log('Challenge read warm-up on.');
+  later(17_000, async () => {
+    enqueueWarmJob('challenge-start', async () => {
+      const { startChallengeWarm } = await import('./lib/challenge/warm.js');
+      if (startChallengeWarm()) console.log('Challenge read warm-up on.');
+    });
   });
-  later(90_000, async () => {
-    const { startHorseCareerPrefetch } = await import('./lib/horseCareerPrefetch.js');
-    if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
+  later(20_000, async () => {
+    enqueueWarmJob('horse-career-start', async () => {
+      const { startHorseCareerPrefetch } = await import('./lib/horseCareerPrefetch.js');
+      if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
+    });
   });
-  later(105_000, async () => {
-    const { startClaimPedigreeEnrich } = await import('./lib/claimPedigreeEnrich.js');
-    if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
+  later(23_000, async () => {
+    enqueueWarmJob('pedigree-start', async () => {
+      const { startClaimPedigreeEnrich } = await import('./lib/claimPedigreeEnrich.js');
+      if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
+    });
   });
 }
 

@@ -181,9 +181,9 @@ test("background jobs cannot take every PostgREST slot", async () => {
     const held = [];
     const capped = databaseFetch(() => new Promise((resolve) => {
       held.push(() => resolve(new Response("ok", { status: 200 })));
-      if (held.length === 4) release = () => held.forEach((go) => go());
+      if (held.length === 2) release = () => held.forEach((go) => go());
     }));
-    const background = runAsBackground(() => Promise.all(Array.from({ length: 4 }, () => capped("http://db.example/rest"))));
+    const background = runAsBackground(() => Promise.all(Array.from({ length: 2 }, () => capped("http://db.example/rest"))));
     await new Promise((resolve) => setTimeout(resolve, 30));
     const started = Date.now();
     await assert.rejects(

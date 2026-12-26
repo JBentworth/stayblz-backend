@@ -168,6 +168,14 @@ test("feature_flags accepts comma or space separated allowlisted on/off pairs", 
   assert.match(spaces.stdout, /^NOMINATIONS_HUB_REFRESH=on$/m);
 });
 
+test("deploy probes upload size only after localhost /api/health is ready", () => {
+  const text = fs.readFileSync(path.join(workflowsDir, "deploy.yml"), "utf8");
+  const health = text.indexOf("curl -fsS localhost:4000/api/health >/dev/null");
+  const probe = text.indexOf("Uploads over 1 MB:");
+  assert.ok(health > 0, "deploy.yml waits for localhost /api/health");
+  assert.ok(probe > health, "the upload-size probe runs after the health readiness check");
+});
+
 test("feature_flags rejects unknown names, bad values, and repeated flags", () => {
   const text = fs.readFileSync(path.join(workflowsDir, "update-server-env.yml"), "utf8");
 

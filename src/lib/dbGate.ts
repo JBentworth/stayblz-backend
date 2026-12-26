@@ -11,6 +11,7 @@
  * A call that finds the cap full waits up to 2 seconds for a free slot, then fails. It does not sit
  * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
  * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
+ * Background jobs share a quarter of the cap so live reads, billing, and nominations keep headroom.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -58,9 +59,10 @@ export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
 function backgroundLimit(max: number) {
   if (max <= 0) return 0;
   if (process.env.NODE_ENV === "test") return max;
-  if (backgroundJobs.getStore()) return Math.max(4, Math.floor(max / 2));
   if (httpRequests.getStore()) return max;
-  return Math.max(4, Math.floor(max / 2));
+  // Background and unscoped jobs share a quarter of the pool so live reads,
+  // billing, and nominations keep headroom on the single API process.
+  return Math.max(2, Math.floor(max / 4));
 }
 
 export class DatabaseBusyError extends Error {
