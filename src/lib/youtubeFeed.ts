@@ -39,7 +39,7 @@ export interface YouTubeVideo {
   title: string;
   /** "card" = a race-card broadcast, "race" = one race's replay, "preview" = a preview/handicapping show, else "video". */
   kind: VideoKind;
-  /** Short heading for cards, e.g. "Sunday night card"; the title otherwise. */
+  /** Short heading for cards, e.g. "Sunday night card" or "Sunday day card"; the title otherwise. */
   heading: string;
   /** When YouTube published it (ISO). */
   publishedAt: string;
@@ -151,6 +151,15 @@ const RACE_RE = /\brace\s*#?\s*\d{1,2}\b|\bR\d{1,2}\b/i;
 const PREVIEW_RE = /preview|handicapping/i;
 /** Long livestreams that aren't racing: horse sales, post-position draws, press conferences. */
 const NOT_RACING_RE = /\bsales?\b|\bdraw\b|press conference|interview|podcast/i;
+/** Daytime / closing-day cards. Bare "day" is left out so "Day at the Races" stays a generic race card. */
+const DAY_CARD_RE = /\bdaytime\b|\bclosing\s+day\b|\bwinter\s+meet\b|\bday\s+card\b/i;
+
+/** Night wins when a title names both; otherwise daytime, closing-day and Winter Meet cards are day cards. */
+function cardSession(title: string): "night card" | "day card" | "race card" {
+  if (/night/i.test(title)) return "night card";
+  if (DAY_CARD_RE.test(title)) return "day card";
+  return "race card";
+}
 
 /** Sets kind and the fields that follow from it. `wasLongLive` = the Data API says it was a livestream of an hour or more. */
 export function classify(v: YouTubeVideo, wasLongLive = false): YouTubeVideo {
@@ -159,7 +168,6 @@ export function classify(v: YouTubeVideo, wasLongLive = false): YouTubeVideo {
   const preview = PREVIEW_RE.test(v.title);
   const isCard = !preview && !NOT_RACING_RE.test(v.title) && (wasLongLive || BROADCAST_RE.test(v.title) || !!strict);
   const kind: VideoKind = isCard ? "card" : preview ? "preview" : RACE_RE.test(v.title) ? "race" : "video";
-  const night = /night/i.test(v.title) ? "night card" : "race card";
   // Race count, first post and highlight only describe a card.
   const card = isCard ? strict : null;
   const races = card ? Number(card[1]) : isCard ? Number(RACES_RE.exec(desc)?.[1] ?? NaN) : NaN;
@@ -167,11 +175,60 @@ export function classify(v: YouTubeVideo, wasLongLive = false): YouTubeVideo {
   return {
     ...v,
     kind,
-    heading: kind === "card" && v.raceDay ? `${weekdayOf(v.raceDay)} ${night}` : kind === "preview" ? "Preview show" : v.title,
+    heading: kind === "card" && v.raceDay ? `${weekdayOf(v.raceDay)} ${cardSession(v.title)}` : kind === "preview" ? "Preview show" : v.title,
     races: Number.isFinite(races) && races > 0 ? races : null,
     firstPost: post ? `${post[0]} ${post[1].toUpperCase()}M` : null,
     highlight: card ? oneLine(card[4]).slice(0, 300) || null : null,
   };
+}
+
+/** Lowercased title with punctuation collapsed, so exact re-uploads share a key. */
+export function normalizeBroadcastTitle(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/**
+ * Same channel, race day, kind, heading and normalized title: one broadcast.
+ * Daytime and night cards on the same date keep different headings, so they stay separate.
+ */
+function replayKey(v: YouTubeVideo): string | null {
+  if (!v.raceDay) return null;
+  return `${v.channelId}\0${v.raceDay}\0${v.kind}\0${v.heading}\0${normalizeBroadcastTitle(v.title)}`;
+}
+
+/** Higher quality first: longer when both lengths are known, then more views, then newer, then id. */
+function preferredReplay(a: YouTubeVideo, b: YouTubeVideo): YouTubeVideo {
+  if (a.durationSec != null && b.durationSec != null && a.durationSec !== b.durationSec) return a.durationSec > b.durationSec ? a : b;
+  if (a.views != null && b.views != null && a.views !== b.views) return a.views > b.views ? a : b;
+  if (a.publishedAt !== b.publishedAt) return a.publishedAt > b.publishedAt ? a : b;
+  return a.id <= b.id ? a : b;
+}
+
+/**
+ * Drop exact re-uploads of the same broadcast. The kept copy is the highest-quality
+ * (or newest) entry; distinct same-day cards stay in the list.
+ */
+export function dedupeReplays(videos: YouTubeVideo[]): YouTubeVideo[] {
+  const winners = new Map<string, YouTubeVideo>();
+  for (const v of videos) {
+    const key = replayKey(v);
+    if (!key) continue;
+    const prev = winners.get(key);
+    winners.set(key, prev ? preferredReplay(prev, v) : v);
+  }
+  const seen = new Set<string>();
+  const out: YouTubeVideo[] = [];
+  for (const v of videos) {
+    const key = replayKey(v);
+    if (!key) {
+      out.push(v);
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(winners.get(key)!);
+  }
+  return out;
 }
 
 function channelOf(id: string, feedName: string): YouTubeChannel {
@@ -294,6 +351,6 @@ export async function youtubeReplays(env: NodeJS.ProcessEnv = process.env, now =
   return {
     failed: ids.length > 0 && ok.length === 0,
     channels: ok.map((f) => f.channel),
-    videos: ok.flatMap((f) => f.videos).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
+    videos: dedupeReplays(ok.flatMap((f) => f.videos).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))),
   };
 }

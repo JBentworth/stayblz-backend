@@ -3,6 +3,8 @@
  * Parsers only. Fetching and storage live in resultsArchive.ts.
  * Equibase is never requested.
  */
+import { htmlRows, htmlTable, htmlTables } from "./htmlScan";
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SLUG = /^[a-z0-9-]{2,80}$/;
 const FOREIGN_NAME = /^(hong kong|australia|japan|france|great britain|united kingdom|england|ireland|new zealand|germany|south africa|dubai|united arab emirates|saudi arabia|argentina|chile|brazil|korea|south korea|singapore|macau|mexico)\b/i;
@@ -316,8 +318,8 @@ function moneyFromMeta(text: string) {
 function parseTurfTote(html: string) {
   const runners: ResultRunner[] = [];
   const wps: WpsPayout[] = [];
-  const table = html.match(/<table\b[^>]*class="[^"]*\brc-tote\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  const table = htmlTable(html, (tag) => /\brc-tote\b/i.test(tag));
+  for (const row of htmlRows(table)) {
     if (/<th\b/i.test(row) && /col-fin/i.test(row) && !/h-name/i.test(row)) continue;
     const name = decodeHtml(row.match(/class="h-name">([\s\S]*?)(?:<span\b[^>]*class="[^"]*\brc-margin\b|<\/div>)/i)?.[1] ?? "");
     if (!name) continue;
@@ -343,10 +345,10 @@ function parseTurfTote(html: string) {
 }
 
 function parseTurfCalls(html: string) {
-  const table = html.match(/<table\b[^>]*class="[^"]*\brc-calls-t\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
+  const table = htmlTable(html, (tag) => /\brc-calls-t\b/i.test(tag));
   const runners: ResultRunner[] = [];
   let labels: string[] = [];
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(table)) {
     const cells = [...row.matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi)].map((item) => decodeHtml(item[1]));
     if (cells.length < 3) continue;
     if (/^fin$/i.test(cells[0] ?? "")) {
@@ -648,8 +650,8 @@ function cellText(row: string, label: string) {
 
 function parseHrnEntries(slice: string) {
   const rows: Array<{ name: string; program: string | null; post: number | null; jockey: string | null; trainer: string | null; owner: string | null; sire: string | null; odds: string | null; margin: string | null; weight: string | null; scratched: boolean }> = [];
-  const table = slice.match(/<table\b[^>]*class="[^"]*\btable-entries\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  const table = htmlTable(slice, (tag) => /\btable-entries\b/i.test(tag));
+  for (const row of htmlRows(table)) {
     const name = decodeHtml(row.match(/class="horse-link"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? row.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i)?.[1] ?? "");
     if (!name) continue;
     const people = [...(row.match(/data-label="[^"]*Trainer[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "").matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((item) => decodeHtml(item[1])).filter(Boolean);
@@ -678,9 +680,9 @@ function parseHrnEntries(slice: string) {
 }
 
 function parseHrnWps(slice: string): WpsPayout[] {
-  const table = slice.match(/<table\b[^>]*class="[^"]*\btable-payouts\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
+  const table = htmlTable(slice, (tag) => /\btable-payouts\b/i.test(tag));
   const rows: WpsPayout[] = [];
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(table)) {
     const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((item) => item[1]);
     if (cells.length < 4) continue;
     const horse = decodeHtml(cells[0]).replace(/\s*\(\d+\*?\)\s*$/, "").trim();
@@ -698,9 +700,9 @@ function parseHrnWps(slice: string): WpsPayout[] {
 }
 
 function parseHrnExotics(slice: string): ExoticPayout[] {
-  const table = slice.match(/<table\b[^>]*class="[^"]*\btable-exotic-payouts\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
+  const table = htmlTable(slice, (tag) => /\btable-exotic-payouts\b/i.test(tag));
   const rows: ExoticPayout[] = [];
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(table)) {
     const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((item) => decodeHtml(item[1]));
     if (cells.length < 3 || /^pool$/i.test(cells[0] ?? "")) continue;
     rows.push({
@@ -717,7 +719,7 @@ function parseHrnExotics(slice: string): ExoticPayout[] {
 export function parseHrnDayTracks(html: string, date: string) {
   const tracks: Array<{ slug: string; name: string; country: "us" | "ca" }> = [];
   const seen = new Set<string>();
-  for (const row of html.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(html)) {
     const href = row.match(new RegExp(`href="/entries-results/([a-z0-9-]{2,80})/${date}"`, "i"));
     if (!href) continue;
     const slug = href[1].toLowerCase();
@@ -819,9 +821,9 @@ function parseMeadowlandsRace(block: string, date: string, number: number): Resu
 }
 
 function parseMeadowlandsField(block: string): ResultRunner[] {
-  const table = block.match(/<table\b[^>]*id="myTable\d+"[\s\S]*?<\/table>/i)?.[0] ?? block.match(/<th[^>]*>H<\/th>[\s\S]*?<\/table>/i)?.[0] ?? "";
+  const table = htmlTable(block, (tag) => /\bid="myTable\d+"/i.test(tag)) || htmlTables(block).find((item) => /<th[^>]*>H<\/th>/i.test(item)) || "";
   const runners: ResultRunner[] = [];
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(table)) {
     const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((item) => decodeHtml(item[1]));
     if (cells.length < 12) continue;
     const name = cells[2];
@@ -844,10 +846,10 @@ function parseMeadowlandsField(block: string): ResultRunner[] {
 }
 
 function parseMeadowlandsWps(block: string): WpsPayout[] {
-  const table = [...block.matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((item) => item[0]).find((item) => />Win</i.test(item) && />Place</i.test(item));
+  const table = htmlTables(block).find((item) => />Win</i.test(item) && />Place</i.test(item));
   if (!table) return [];
   const rows: WpsPayout[] = [];
-  for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(table)) {
     const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((item) => decodeHtml(item[1]));
     if (cells.length < 5) continue;
     rows.push({
@@ -863,7 +865,7 @@ function parseMeadowlandsWps(block: string): WpsPayout[] {
 
 function parseMeadowlandsExotics(block: string): ExoticPayout[] {
   const rows: ExoticPayout[] = [];
-  for (const row of block.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(block)) {
     const label = decodeHtml(row.match(/<strong>([^<]+)<\/strong>/i)?.[1] ?? "");
     if (!label || /winning owner|wps pool|total race pool|live|purse|weather|off time|distance|track/i.test(label)) continue;
     if (!/exacta|trifecta|superfecta|double|pick|quinella/i.test(label)) continue;

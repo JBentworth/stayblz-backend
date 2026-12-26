@@ -10,6 +10,7 @@ const {
   looksLikeFullTin,
   validateSignatureData,
   isSignatureDocumentType,
+  DRAWN_SIGNATURE_MAX,
 } = require("../dist/lib/challenge/signatures");
 
 test("founding wave default is 50 and stallion enrollment stays uncapped", () => {
@@ -42,6 +43,12 @@ test("native e-sign hashes the document with SHA-256 and bounds signature payloa
   assert.ok(validateSignatureData("drawn", "not-an-image").error);
   const drawn = validateSignatureData("drawn", "data:image/png;base64,aaaa");
   assert.equal(drawn.data, "data:image/png;base64,aaaa");
+
+  const retina = "data:image/png;base64," + "A".repeat(400_000);
+  assert.ok(retina.length > 65_536);
+  assert.ok(retina.length < DRAWN_SIGNATURE_MAX);
+  assert.equal(validateSignatureData("drawn", retina).data, retina);
+  assert.ok(validateSignatureData("drawn", "data:image/png;base64," + "A".repeat(DRAWN_SIGNATURE_MAX)).error);
 });
 
 test("W-9 helpers reject a full SSN or EIN and keep last-four only", () => {

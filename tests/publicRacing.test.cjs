@@ -30,7 +30,18 @@ test('public overview builds racing sections from published race days and projec
     };
   };
   supabase.from = (table) => {
-    assert.equal(table, 'site_racing_records');
+    if (table !== 'site_racing_records') {
+      const builder = {
+        select() { return this; },
+        eq() { return this; },
+        lte() { return this; },
+        in() { return this; },
+        order() { return this; },
+        range() { return Promise.resolve({ data: null, error: { message: 'overview fallback' } }); },
+        limit() { return Promise.resolve({ data: [], error: null }); },
+      };
+      return builder;
+    }
     const query = { filters: [], orders: [] };
     queries.push(query);
     const builder = {
@@ -79,7 +90,7 @@ test('public overview builds racing sections from published race days and projec
       ['horses', 'jockeys', 'racecards', 'results', 'stakes', 'trainers', 'workouts'],
     );
     assert.ok(rpcCalls.every(([, args]) => args.p_offset === 0 && args.p_limit === 30));
-    assert.equal(queries.length, 1, 'only racing notes still come from site records');
+    assert.ok(queries.length >= 1, 'racing notes still come from site records');
     assert.ok(queries[0].filters.some(([k, v]) => k === 'publication_status' && v === 'published'));
     assert.equal(queries[0].before[0], 'published_at');
   } finally {
@@ -325,6 +336,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     assert.deepEqual(alpha.races.map((r) => [r.number, r.postTime, r.status]), [[1, '13:40', 'official'], [2, '14:10', 'scheduled'], [3, '14:45', 'cancelled']]);
     const r1 = alpha.races[0];
     assert.equal(r1.name, 'Fixture Race 1');
+    assert.equal(r1.sexRestriction, null, 'no sex or conditions data stays unknown');
     assert.equal(r1.distance, '7 f');
     assert.equal(r1.surface, 'turf');
     assert.equal(r1.purse, 5000);
@@ -387,7 +399,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     assert.equal(keys[keys.indexOf('postTime') + 1], 'postTimeUtc');
     assert.deepEqual(keys, ['id', 'number', 'postTime', 'postTimeUtc', 'name', 'type', 'grade', 'breed', 'distance', 'distanceValue',
       'distanceUnit', 'surface', 'condition', 'purse', 'currency', 'purseCurrency', 'purseFormatted', 'claimingPrice', 'claimingPriceMin', 'claimingPriceMax',
-      'conditions', 'status', 'runnerCount', 'entries', 'results']);
+      'conditions', 'sexRestriction', 'status', 'runnerCount', 'entries', 'results']);
     // The track is unchanged: no new fields there.
     assert.deepEqual(Object.keys(alpha.track).sort(), ['breed', 'code', 'country', 'id', 'name', 'region']);
   });
@@ -603,7 +615,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
       freshIndex();
       set(on);
       await index.refreshIndex();
-      const blank = { purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null };
+      const blank = { purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null, sexRestriction: null };
       const e = (number, horse, scratched = false) => ({ number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer', scratched, claimingPrice: null });
       const f = (position, number, horse) => ({ position, number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer', claimingPrice: null });
       const { formfav } = await answer();

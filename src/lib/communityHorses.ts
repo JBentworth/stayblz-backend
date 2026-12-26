@@ -161,20 +161,51 @@ export const imageView = (i: any) => ({
 
 export type OwnerContext = { level: "members" | "followers" | "private"; showEarnings: boolean; follows: boolean; headline: string };
 
+/** Signed-in members can see this inventory. The stored value is `members`; `public` is accepted as the same setting. */
+export const PUBLIC_INVENTORY_VISIBILITY = "members" as const;
+
+export function inventoryLevel(value: unknown): OwnerContext["level"] {
+  if (value === "public" || value === "members") return "members";
+  if (value === "followers" || value === "private") return value;
+  return PUBLIC_INVENTORY_VISIBILITY;
+}
+
+/** Whether this viewer may see the member's horse list at the inventory setting. */
+export function canSeeMemberHorses(viewer: string, owner: string, ctx: OwnerContext) {
+  if (viewer === owner) return true;
+  return ctx.level === "members" || (ctx.level === "followers" && ctx.follows);
+}
+
 export async function ownerContext(viewer: string, owner: string): Promise<OwnerContext> {
-  const [profile, follow] = await Promise.all([
-    supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", owner).maybeSingle(),
-    viewer === owner
-      ? Promise.resolve({ data: null, error: null })
-      : supabase.from("community_follows").select("follower_id").eq("follower_id", viewer).eq("followee_id", owner).maybeSingle(),
+  const contexts = await ownerContexts(viewer, [owner]);
+  return contexts.get(owner) ?? { level: "members", showEarnings: true, follows: viewer === owner, headline: "" };
+}
+
+/** Visibility settings for several owners in two queries, instead of one pair per owner. */
+export async function ownerContexts(viewer: string, owners: string[]): Promise<Map<string, OwnerContext>> {
+  const map = new Map<string, OwnerContext>();
+  const unique = [...new Set(owners.filter(Boolean))];
+  if (!unique.length) return map;
+  const others = unique.filter((owner) => owner !== viewer);
+  const [profiles, follows] = await Promise.all([
+    supabase.from("community_profiles").select("user_id,inventory_visibility,show_earnings,headline").in("user_id", unique),
+    others.length
+      ? supabase.from("community_follows").select("followee_id").eq("follower_id", viewer).in("followee_id", others)
+      : Promise.resolve({ data: [] as { followee_id: string }[], error: null }),
   ]);
-  if (profile.error || follow.error) throw profile.error ?? follow.error;
-  return {
-    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
-    showEarnings: profile.data?.show_earnings ?? true,
-    follows: !!follow.data,
-    headline: profile.data?.headline ?? "",
-  };
+  if (profiles.error || follows.error) throw profiles.error ?? follows.error;
+  const profileByOwner = new Map((profiles.data ?? []).map((row) => [row.user_id as string, row]));
+  const following = new Set((follows.data ?? []).map((row) => row.followee_id as string));
+  for (const owner of unique) {
+    const profile = profileByOwner.get(owner);
+    map.set(owner, {
+      level: inventoryLevel(profile?.inventory_visibility),
+      showEarnings: profile?.show_earnings ?? true,
+      follows: following.has(owner),
+      headline: profile?.headline ?? "",
+    });
+  }
+  return map;
 }
 
 export function canSeeHorse(viewer: string, horse: { owner_id: string; visibility: string }, ctx: OwnerContext, coOwner = false) {
@@ -238,9 +269,32 @@ export async function visibleCommunityHorseId(
 export async function loadStats(ids: string[]) {
   const map = new Map<string, Stats>();
   if (!ids.length) return map;
-  const { data, error } = await supabase.from("owner_horse_stats").select("*").in("horse_id", ids);
-  if (error) throw error;
-  for (const row of data ?? []) map.set(row.horse_id, row as Stats);
+  const unique = [...new Set(ids)];
+  const { data, error } = await supabase
+    .from("owner_horse_records")
+    .select("horse_id,finish,earnings_cents,race_date")
+    .in("horse_id", unique)
+    .limit(5000);
+  if (error) {
+    const fallback = await supabase.from("owner_horse_stats").select("*").in("horse_id", unique);
+    if (fallback.error) throw fallback.error;
+    for (const row of fallback.data ?? []) map.set(row.horse_id, row as Stats);
+    return map;
+  }
+  for (const id of unique) {
+    map.set(id, { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null });
+  }
+  for (const row of data ?? []) {
+    const current = map.get(row.horse_id as string);
+    if (!current) continue;
+    current.starts += 1;
+    if (row.finish === 1) current.wins += 1;
+    if (row.finish === 2) current.places += 1;
+    if (row.finish === 3) current.shows += 1;
+    current.earnings_cents = Number(current.earnings_cents ?? 0) + Number(row.earnings_cents ?? 0);
+    const day = row.race_date ? String(row.race_date).slice(0, 10) : null;
+    if (day && (!current.last_race || day > String(current.last_race))) current.last_race = day;
+  }
   return map;
 }
 
@@ -263,21 +317,24 @@ const fullName = (a: { first_name?: string | null; last_name?: string | null } |
  */
 export async function horseAccess(horse: { id: string; owner_id: string }, viewer: string): Promise<HorseAccess | null> {
   if (viewer === horse.owner_id) return { role: "lead", level: "owner", canBill: false };
-  const { data: member, error } = await supabase
-    .from("owner_horse_members")
-    .select("status")
-    .eq("horse_id", horse.id)
-    .eq("account_id", viewer)
-    .maybeSingle();
-  if (error) throw error;
-  if (member?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
-  const { data: grant, error: grantError } = await supabase
-    .from("care_providers")
-    .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
-    .eq("horse_id", horse.id)
-    .eq("account_id", viewer)
-    .eq("status", "active")
-    .maybeSingle();
+  const [memberResult, grantResult] = await Promise.all([
+    supabase
+      .from("owner_horse_members")
+      .select("status")
+      .eq("horse_id", horse.id)
+      .eq("account_id", viewer)
+      .maybeSingle(),
+    supabase
+      .from("care_providers")
+      .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
+      .eq("horse_id", horse.id)
+      .eq("account_id", viewer)
+      .eq("status", "active")
+      .maybeSingle(),
+  ]);
+  if (memberResult.error) throw memberResult.error;
+  if (memberResult.data?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
+  const { data: grant, error: grantError } = grantResult;
   if (grantError) throw grantError;
   if (!grant) return null;
   if (!careVisitOpen(grant)) {
@@ -401,7 +458,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (failed) throw failed;
   if (!account.data || account.data.status !== "active") return null;
   const ctx: OwnerContext = {
-    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
+    level: inventoryLevel(profile.data?.inventory_visibility),
     showEarnings: profile.data?.show_earnings ?? true,
     follows: !!follow.data,
     headline: profile.data?.headline ?? "",

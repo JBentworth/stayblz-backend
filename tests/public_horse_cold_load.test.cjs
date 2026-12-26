@@ -33,7 +33,9 @@ test("a public ff_ id carries the race code and name", () => {
 
 test("a stored past last date is the career hint, and a future entry is not", async () => {
   await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|hint horse', 'gallops', 'Hint Horse', '2026-12-18')");
-  await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|future horse', 'gallops', 'Future Horse', '2026-12-26')");
+  // A stored upcoming entry, dated after today (UTC, the day `pastOrToday` uses) so the case stays in the future.
+  const upcoming = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|future horse', 'gallops', 'Future Horse', $1)", [upcoming]);
   assert.deepEqual(await lastKnownStartHint("gallops", "Hint Horse"), [{ date: "2026-12-18", track: null, raceNumber: null }]);
   assert.deepEqual(await lastKnownStartHint("gallops", "Future Horse"), []);
 });

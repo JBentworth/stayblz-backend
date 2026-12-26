@@ -18,5 +18,7 @@ export function dropAuctionSaleReads(saleId?: string) {
     dropFreshPrefix("auction-hip-count:");
   }
   dropFreshPrefix("auction-sales:");
+  dropFreshPrefix("auction-sales-all");
+  dropFreshPrefix("auction-houses-all");
   dropFreshPrefix("auction-hip-counts:");
 }

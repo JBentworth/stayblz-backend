@@ -390,15 +390,18 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
    * onboarding finishes; then the v1 payout schedule is tried. A definite refusal is left for a later
    * status check. A timeout or outage still throws.
    */
-  async function holdPayouts(accountId: string) {
+  async function holdPayouts(accountId: string, request?: { timeout?: number; maxNetworkRetries?: number }) {
     try {
-      await stripe.balanceSettings.update({ payments: { payouts: { schedule: { interval: "manual" } } } }, { stripeAccount: accountId });
+      await stripe.balanceSettings.update(
+        { payments: { payouts: { schedule: { interval: "manual" } } } },
+        { stripeAccount: accountId, ...(request ?? {}) },
+      );
       return;
     } catch (first) {
       if (!definiteClientError(first) && !refusal(first)) throw first;
     }
     try {
-      await stripe.accounts.update(accountId, { settings: { payouts: { schedule: { interval: "manual" } } } });
+      await stripe.accounts.update(accountId, { settings: { payouts: { schedule: { interval: "manual" } } } }, request);
     } catch (second) {
       if (!definiteClientError(second) && !refusal(second)) throw second;
     }
@@ -756,8 +759,14 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async merchantStatus(merchantRef) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
-      await holdPayouts(merchantRef);
-      return merchantState(await stripe.accounts.retrieve(merchantRef));
+      // Status reads must stay inside Barn Office's load budget. Payment calls keep the client default.
+      const request = { timeout: 2_000, maxNetworkRetries: 0 };
+      // Manual payouts are a write. Run them beside the account read so a slow Balance Settings
+      // call cannot stall Connect readiness; a timeout here still leaves the last saved schedule.
+      const held = holdPayouts(merchantRef, request).catch(() => undefined);
+      const account = await stripe.accounts.retrieve(merchantRef, {}, request);
+      await held;
+      return merchantState(account);
     },
 
     async payout({ merchantRef, amountCents, idempotencyKey }) {

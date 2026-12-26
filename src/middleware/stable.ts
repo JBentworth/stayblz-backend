@@ -1,6 +1,20 @@
 import type { NextFunction, Request, Response } from "express";
 import { supabase } from "../lib/supabase";
 import type { AuthenticatedRequest } from "./auth";
+
+const MEMBERSHIP_TTL_MS = 15_000;
+const membershipCache = new Map<string, { at: number; role: "owner" | "manager" | "member" }>();
+
+function membershipCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.STABLE_CACHE === "on";
+}
+
+export function forgetStableMembership(stableId: string, userId?: string) {
+  if (userId) membershipCache.delete(`${stableId}:${userId}`);
+  else {
+    for (const key of [...membershipCache.keys()]) if (key.startsWith(`${stableId}:`)) membershipCache.delete(key);
+  }
+}
 export interface StableRequest extends AuthenticatedRequest {
   stable: {
     id: string;
@@ -96,25 +110,38 @@ export async function requireStable(
     return;
   }
   try {
-    const { data, error } = await supabase
-      .from("stable_memberships")
-      .select("role,display_name")
-      .eq("stable_id", id)
-      .eq("user_id", user.id)
-      .maybeSingle();
-    if (error) throw error;
-    if (!data || !["owner", "manager", "member"].includes(data.role)) {
-      res
-        .status(403)
-        .json({
-          error: "You do not have access to this stable.",
-          code: "stable_access_denied",
-        });
+    const cacheKey = `${id}:${user.id}`;
+    const cached = membershipCacheOn() ? membershipCache.get(cacheKey) : undefined;
+    let role: "owner" | "manager" | "member" | null =
+      cached && Date.now() - cached.at < MEMBERSHIP_TTL_MS ? cached.role : null;
+    if (!role) {
+      const { data, error } = await supabase
+        .from("stable_memberships")
+        .select("role,display_name")
+        .eq("stable_id", id)
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data || !["owner", "manager", "member"].includes(data.role)) {
+        membershipCache.delete(cacheKey);
+        res
+          .status(403)
+          .json({
+            error: "You do not have access to this stable.",
+            code: "stable_access_denied",
+          });
+        return;
+      }
+      role = data.role;
+      if (membershipCacheOn() && role) membershipCache.set(cacheKey, { at: Date.now(), role });
+    }
+    if (!role) {
+      res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
       return;
     }
     (req as StableRequest).stable = {
       id,
-      role: data.role,
+      role,
       displayName: user.displayName,
     };
     next();

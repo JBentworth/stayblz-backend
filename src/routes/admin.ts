@@ -23,6 +23,7 @@ import { forgetAccount } from "../lib/sessionCache";
 import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
 import { dropUpdatesFeedCache } from "./updates";
 import { listFormFavArchive } from "../lib/formFavArchive";
+import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
 
 const router = Router();
 // Update posts can be long; read them only once the admin check has passed.
@@ -35,16 +36,22 @@ router.get(
   "/stables",
   requireRole("admin"),
   asyncRoute(async (_req, res) => {
-    const { data, error } = await supabase
-      .from("member_stables")
-      .select("id,name,created_at")
-      .order("created_at", { ascending: false })
-      .limit(200);
-    if (error)
-      return res
-        .status(503)
-        .json({ error: "The stable directory is unavailable." });
-    res.json({ stables: data ?? [] });
+    const started = Date.now();
+    try {
+      const stables = await rememberAdminRead("stables", async () => {
+        const { data, error } = await supabase
+          .from("member_stables")
+          .select("id,name,created_at")
+          .order("created_at", { ascending: false })
+          .limit(200);
+        if (error) throw error;
+        return data ?? [];
+      });
+      res.set("Server-Timing", `admin-stables;dur=${Date.now() - started}`);
+      res.json({ stables });
+    } catch {
+      res.status(503).json({ error: "The stable directory is unavailable." });
+    }
   }),
 );
 
@@ -157,6 +164,14 @@ async function mfaByAccount() {
   }
 }
 
+async function cachedMfaByAccount() {
+  const entries = await rememberAdminRead("mfa", async () => {
+    const mfa = await mfaByAccount();
+    return mfa ? [...mfa.entries()] : null;
+  });
+  return entries ? new Map(entries) : null;
+}
+
 // Admins and superadmins: search, suspend, restore, and delete member accounts.
 router.get(
   "/accounts",
@@ -165,11 +180,15 @@ router.get(
     const q = queryText(req.query.q, ACCOUNT_SEARCH_MAX);
     if (q === null) return res.status(400).json({ error: "That search is not valid." });
     try {
-      const rows = await listAdminAccounts(q, ACCOUNT_LIST_LIMIT);
-      const mfa = await mfaByAccount();
-      res.json({
-        accounts: rows.map((row) => toAdminAccount(row, mfa ? (mfa.get(row.id) ?? false) : null)),
+      const started = Date.now();
+      const body = await rememberAdminRead(`accounts:${q ?? ""}`, async () => {
+        const [rows, mfa] = await Promise.all([listAdminAccounts(q, ACCOUNT_LIST_LIMIT), cachedMfaByAccount()]);
+        return {
+          accounts: rows.map((row) => toAdminAccount(row, mfa ? (mfa.get(row.id) ?? false) : null)),
+        };
       });
+      res.set("Server-Timing", `admin-accounts;dur=${Date.now() - started}`);
+      res.json(body);
     } catch {
       res.status(503).json({ error: "Accounts are unavailable." });
     }
@@ -206,6 +225,8 @@ router.post(
       account = await accountStore.setStatus(actor.id, subject, status, reason ?? "");
       // A suspension applies on that person's very next request (lib/sessionCache.ts).
       forgetAccount(subject);
+      dropAdminReadCache("accounts");
+      dropAdminReadCache("mfa");
     } catch (error) {
       const code = error instanceof AccountError ? error.code : "unavailable";
       res
@@ -272,6 +293,8 @@ router.delete(
       }
       await forgetDeletedAccountRow(subject);
       forgetAccount(subject);
+      dropAdminReadCache("accounts");
+      dropAdminReadCache("mfa");
       await accountStore.record("account.deleted", subject, actor.id, {
         email: snapshot.email,
         name: snapshot.name,
