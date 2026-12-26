@@ -1,12 +1,15 @@
 import {
   addDays,
+  claimTargetIsPast,
   claimingLabelFor,
   dedupeClaimEntries,
+  listWatchlist,
   loadPicksBoard,
   onClaimPicksForget,
   overlayClaimEntries,
   type BoardEntry,
 } from "./claimGame";
+import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
 import { cachedValueRow } from "./claimGameValue";
 import {
@@ -861,4 +864,83 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
   if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, body);
   console.log(`[claim-game] picks cache=miss ${Date.now() - started}ms count=${body.count} pool=${board.entries.length}`);
   return body;
+}
+
+function matchTargetEntry(item: Record<string, unknown>, entries: BoardEntry[]) {
+  const key = String(item.horseKey ?? "");
+  const name = horseNameKey(String(item.horseName ?? ""));
+  const date = String(item.raceDate ?? "");
+  const race = item.raceNumber == null || item.raceNumber === "" ? null : Number(item.raceNumber);
+  return (
+    entries.find((entry) => key && entry.horseKey === key)
+    ?? entries.find((entry) => horseNameKey(entry.horseName) === name && entry.raceDate === date && (race == null || !Number.isInteger(race) || entry.raceNumber === race))
+    ?? entries.find((entry) => horseNameKey(entry.horseName) === name && entry.raceDate === date)
+    ?? null
+  );
+}
+
+function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], briefs: Row[]) {
+  const match = matchTargetEntry(item, entries);
+  if (!match) return item;
+  const pick = buildClaimPick(match, briefs, 0);
+  const live = {
+    ownBlackType: pick.ownBlackType,
+    ownBlackTypeText: pick.ownBlackTypeText,
+    ownStakesWinner: pick.ownStakesWinner,
+    ownStakesPlaced: pick.ownStakesPlaced,
+    damBlackType: !!(pick.damBlackTypeText || match.damBlackType),
+    damBlackTypeText: pick.damBlackTypeText,
+    damStakesWinner: pick.damStakesWinner,
+    damStakesPlaced: pick.damStakesPlaced,
+    firstDamText: pick.firstDamText,
+    stakesWins: pick.stakesWins,
+    stakesPlaced: pick.stakesPlaced,
+    stakesWinsCount: pick.stakesWins.total,
+    stakesPlacedCount: pick.stakesPlaced.total,
+    highestStakesGrade: pick.highestStakesGrade,
+    scoreBreakdown: pick.scoreBreakdown,
+    commercialValueEstimate: pick.commercialValueEstimate,
+    stayblzScore: pick.stayblzScore,
+    overallScore: pick.overallScore,
+    valueTier: pick.valueTier,
+    valueTierLabel: pick.valueTierLabel,
+    sire: pick.sire ?? item.sire ?? null,
+    dam: pick.dam ?? item.dam ?? null,
+    damSire: pick.damSire ?? item.damSire ?? null,
+    sex: pick.sex,
+    age: pick.age,
+    postTime: pick.postTime,
+    postTimeLocal: pick.postTimeLocal,
+    trainer: pick.trainer,
+    jockey: pick.jockey,
+    record: pick.record,
+  };
+  return {
+    ...item,
+    ...live,
+    entry: { ...live, horseName: pick.horseName, horseKey: pick.horseKey, raceDate: pick.raceDate, trackName: pick.trackName, raceNumber: pick.raceNumber, claimingPrice: pick.claimingPrice },
+  };
+}
+
+/** My Targets uses the same live black-type, stakes, and comps fields as Top 20 Picks. */
+export async function listMyTargets(userId: string, includePast = false) {
+  const rows = (await listWatchlist(userId)) as Array<Record<string, unknown>>;
+  let entries: BoardEntry[] = [];
+  let briefs: Row[] = [];
+  try {
+    const board = await loadPicksBoard(userId);
+    entries = overlayClaimEntries(board.entries, board.overlay);
+    briefs = board.briefs;
+  } catch {
+    entries = [];
+    briefs = [];
+  }
+  const enriched = rows.map((item) => enrichTarget(item, entries, briefs));
+  const pastTargets = enriched.filter((item) => claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
+  const active = enriched.filter((item) => !claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
+  return {
+    items: includePast ? [...active, ...pastTargets] : active,
+    pastTargets,
+    archivedTargets: pastTargets,
+  };
 }

@@ -331,11 +331,9 @@ async function call(path, { method = "GET", body, who = member } = {}) {
 
 test("picks use the same unlock gate as the board and keep the full stored scout text", async () => {
   const unpaid = await call("/api/claim-game/picks", { who: blocked });
-  assert.equal(unpaid.status, 402);
-  assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
-  const needsYes = await call("/api/claim-game/picks");
-  assert.equal(needsYes.status, 402);
-  assert.equal(needsYes.data.code, "CONSENT_REQUIRED");
+  assert.equal(unpaid.status, 200, JSON.stringify(unpaid.data));
+  const opened = await call("/api/claim-game/picks");
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
   const accepted = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
 

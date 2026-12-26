@@ -117,6 +117,8 @@ export async function readHorseBlackType(names: string[]): Promise<Map<string, H
           if (item.horseKey) found.set(item.horseKey, item);
           const compact = horseNameKey(item.horseName);
           if (compact) found.set(compact, item);
+          const folded = foldHorse(item.horseName);
+          if (folded) found.set(folded, item);
         }
       }
     }
