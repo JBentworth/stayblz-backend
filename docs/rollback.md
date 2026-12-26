@@ -1,8 +1,14 @@
 # Claim Game comps, 1st-dam matching, and filtered-board speed
 
-Pre-merge `main` is `4f4f1c7`. Top Picks and My Targets parse stored sale strings into comps and a commercial estimate. 1st-dam black type is applied from the in-memory pedigree cache and shared across foals of the same dam. Filtered board reads stay on the warm board cache. Snapshot restore stays async and yielding from `#432`. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `c059e96`. Top Picks and My Targets parse stored sale strings into comps and a commercial estimate. 1st-dam black type is applied from the in-memory pedigree cache and shared across foals of the same dam. Filtered board reads stay on the warm board cache. Snapshot restore stays async and yielding from `#432`. Boot warm-ups stay on `#436`'s sequential queue. No migration. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `4f4f1c7`. Rollback SHA: `4f4f1c7`.
+To roll this back, revert the squash-merge, or deploy `c059e96`. Rollback SHA: `c059e96`.
+
+# Post-boot freeze, database_busy storm, and cold-read latency
+
+Pre-merge `main` is `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. After `91bbef6`, staggered warm-ups still overlapped and froze the event loop for about 50 seconds, background jobs filled the PostgREST pool, and cold hip, stallion, and horse-profile reads stayed slow. Boot warm-ups now share one sequential queue. Background database work keeps a quarter of the pool. FormFav saved-copy lookups back off on `database_busy`. Hip detail caches sales and houses, stallion detail is remembered for 60 seconds, and horse history bounds the entries-ahead scan. Deploy waits for `/api/health` before the upload-size probe. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. Rollback SHA: `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`.
 
 # Add Horse AI Fill sire typos and broodmares
 

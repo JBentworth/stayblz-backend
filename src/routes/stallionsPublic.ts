@@ -387,8 +387,21 @@ router.get(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Stallion not found." });
     const me = viewer(req)?.id ?? null;
-    const { data, error } = await loadProfile(req.params.id, me, staff(req));
-    if (error) return stallionsDown(res, error);
+    const isStaff = staff(req);
+    let data: any;
+    try {
+      data = await remember(
+        `stallions:profile:${req.params.id}:${me ?? ""}:${isStaff ? "1" : "0"}`,
+        { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true },
+        async () => {
+          const loaded = await loadProfile(req.params.id, me, isStaff);
+          if (loaded.error) throw loaded.error;
+          return loaded.data;
+        },
+      );
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
     if (!data) return res.status(404).json({ error: "This stallion isn't listed any more." });
     // A page visit (the page asks once per visit with ?view=1); counting never slows the page down.
     if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${visitorAddress(req)}`))

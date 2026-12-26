@@ -3040,9 +3040,19 @@ export function startClaimBoardWarm() {
   const run = () => {
     if (rebuilding) return;
     rebuilding = true;
-    void runAsBackground(() => prewarmClaimBoard()).catch(() => undefined).finally(() => {
-      rebuilding = false;
-    });
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) =>
+        enqueueWarmJob("claim-board", async () => {
+          try {
+            await prewarmClaimBoard();
+          } finally {
+            rebuilding = false;
+          }
+        }),
+      )
+      .catch(() => {
+        rebuilding = false;
+      });
   };
   run();
   const timer = setInterval(run, 60_000);

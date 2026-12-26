@@ -1018,6 +1018,7 @@ test("assistant stream sets SSE headers and emits matcher replies as delta then 
   assert.equal(streamed.headers.get("cache-control"), "no-cache, no-transform");
   assert.equal(streamed.headers.get("connection"), "keep-alive");
   assert.equal(streamed.headers.get("x-accel-buffering"), "no");
+  assert.match(streamed.text, /: connected/);
   assert.equal(streamed.events[0].event, "status");
   assert.equal(streamed.events[0].data.phase, "thinking");
   const deltas = streamed.events.filter((row) => row.event === "delta").map((row) => row.data.text).join("");

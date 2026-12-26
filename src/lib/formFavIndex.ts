@@ -24,7 +24,7 @@ const TZ = "America/New_York";
 const BACK_DAYS = 29;
 const AHEAD_DAYS = 2;
 const SETTLE_DAYS = 3;
-const PARALLEL = 4;
+const PARALLEL = 2;
 const EVERY_MS = 30 * 60_000;
 export const RACE_DAY_POLL_MS = 3 * 60_000;
 const FIRST_RUN_MS = 0;
@@ -620,7 +620,11 @@ export function startFormFavIndex(): boolean {
   if (process.env.FORMFAV_INDEX?.trim().toLowerCase() === "off") return false;
   if (!formFavKey() && !savedReadsEnabled()) return false;
   scheduleOn = true;
-  const tick = () => void refreshIndex().catch(() => undefined);
+  const tick = () => {
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) => enqueueWarmJob("formfav-index", () => refreshIndex().then(() => undefined)))
+      .catch(() => undefined);
+  };
   const raceDayTick = () => void refreshRaceDay().catch(() => undefined);
   if (FIRST_RUN_MS <= 0) tick();
   else setTimeout(tick, FIRST_RUN_MS).unref();

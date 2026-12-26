@@ -10,10 +10,11 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import {
-  applyAssistantSseHeaders,
   endAssistantSse,
   isAssistantStreamAborted,
+  prepareAssistantSse,
   startAssistantSseKeepalive,
+  stripAssistantMarkdownFences,
   watchAssistantClientClose,
   writeAssistantSse,
 } from "../lib/globalAssistantStream";
@@ -131,7 +132,8 @@ router.post(
         assistantRequestDeadlineMs(),
       );
       if (turn.reminder) forgetAssistantProactive(me(req).id);
-      res.json(turn);
+      const reply = stripAssistantMarkdownFences(turn.reply ?? "") || turn.reply;
+      res.json(reply !== turn.reply ? { ...turn, reply } : turn);
     } catch (error) {
       if ((error instanceof Error && error.name === "TimeoutError") || abort.signal.aborted) {
         return res.status(504).json({ error: ASSISTANT_TIMEOUT_REPLY, code: "assistant_timeout", unanswered: true });
@@ -154,7 +156,7 @@ router.post(
       abort.abort();
     }, deadlineMs);
     const stopWatching = watchAssistantClientClose(res, () => abort.abort());
-    applyAssistantSseHeaders(res);
+    prepareAssistantSse(req, res);
     writeAssistantSse(res, "status", { phase: "thinking" });
     const stopKeepalive = startAssistantSseKeepalive(res, assistantSseKeepaliveMs());
     const finishTimeout = (conversationId: string | null) => {
@@ -187,7 +189,9 @@ router.post(
                 if (!abort.signal.aborted) writeAssistantSse(res, "status", status);
               },
               onDelta: (text) => {
-                if (!abort.signal.aborted) writeAssistantSse(res, "delta", { text });
+                if (abort.signal.aborted) return;
+                const clean = stripAssistantMarkdownFences(text);
+                if (clean) writeAssistantSse(res, "delta", { text: clean });
               },
             },
           }),
@@ -201,9 +205,11 @@ router.post(
       }
       if (abort.signal.aborted) return;
       if (turn.reminder) forgetAssistantProactive(me(req).id);
-      const reply = turn.reply?.trim() ? turn.reply : "Stayblz AI couldn't finish that. Please tap Retry.";
+      const reply = stripAssistantMarkdownFences(turn.reply ?? "").trim()
+        ? stripAssistantMarkdownFences(turn.reply ?? "")
+        : "Stayblz AI couldn't finish that. Please tap Retry.";
       stopKeepalive();
-      if (!turn.reply?.trim()) writeAssistantSse(res, "error", { error: reply, code: "assistant_empty" });
+      if (!stripAssistantMarkdownFences(turn.reply ?? "").trim()) writeAssistantSse(res, "error", { error: reply, code: "assistant_empty" });
       writeAssistantSse(res, "done", {
         ...turn,
         reply,
