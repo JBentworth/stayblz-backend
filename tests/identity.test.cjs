@@ -326,7 +326,13 @@ test('refresh rotates cookies, and expired tokens clear cookies without a mock f
     assert.equal(r.status, 200);
     assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 2);
     fail = true;
-    r = await fetch(origin + '/api/auth/refresh', options);
+    r = await fetch(origin + '/api/auth/refresh', {
+      ...post({}),
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: 'stayblz_refresh=unknown-refresh-token',
+      },
+    });
     assert.equal(r.status, 401);
     assert.ok(
       r.headers
@@ -502,7 +508,7 @@ test('start-up session check never answers 401: visitors get user null, an ended
     assert.equal(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970')).length, 2);
     // The refresh cookie was refused too: still 200, user null, and the dead cookies are cleared.
     fail = true;
-    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=test-refresh-token');
+    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=unknown-refresh-token');
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), { user: null });
     assert.ok(r.headers.getSetCookie().every((c) => c.includes('Expires=Thu, 01 Jan 1970')));
