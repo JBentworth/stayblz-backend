@@ -730,6 +730,8 @@ export async function importValueReport(userId: string, body: unknown) {
   if (updatedReport.error || !updatedReport.data) failSave("report count", updatedReport.error);
 
   clearValueBoardCache();
+  const { refreshClaimBoardCache } = await import("./claimGame.js");
+  refreshClaimBoardCache();
   const saved = entries.length;
   return {
     report: reportView(updatedReport.data as Row, emptyReview()),
@@ -1123,7 +1125,7 @@ export async function loadValueWindow(today: string, through: string, reportId: 
     throw error;
   }
   const ids = new Set(rows.map((row) => String(row.id)));
-  const actions = ids.size ? await userActions(userId, "*") : { rows: [] as Row[], error: null };
+  const actions = ids.size && userId ? await userActions(userId, "*") : { rows: [] as Row[], error: null };
   if (actions.error) {
     if (schemaMissing(actions.error)) return { rows, actions: new Map<string, Row>(), reportOnly, missing: false };
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");

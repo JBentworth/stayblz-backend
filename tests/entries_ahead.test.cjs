@@ -336,6 +336,8 @@ test("Fillies and Fillies & Mares restrictions infer a female sex", () => {
   assert.equal(enrich.sexFromRaceConditions("Fillies | 2 Year Olds"), "filly");
   assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up"), "filly");
   assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up", 6), "mare");
+  assert.equal(enrich.sexFromRaceConditions("F & M | 3 Year Olds And Up"), "filly");
+  assert.equal(enrich.sexFromRaceConditions("Mares | 4 Year Olds And Up"), "mare");
   assert.equal(enrich.sexFromRaceConditions("Open | 3 Year Olds And Up"), null);
   const html = `<a class="race-header" id="race-1">Parx Racing Race #1</a>
     <div class="race-distance">6F, Dirt, $8,000 Claiming</div>
