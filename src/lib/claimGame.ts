@@ -934,22 +934,33 @@ export function publicStatus(status: ClaimGameStatus) {
   };
 }
 
-export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
-  const complimentary = isComplimentaryClaimGame(actor);
+const lastGoodStatus = new Map<string, ClaimGameStatus>();
+
+async function readConsentProbe(userId: string, complimentary: boolean) {
+  const columns = complimentary ? "id" : "id,consent_version,price_cents,currency";
+  const limit = complimentary ? 1 : 20;
+  try {
+    return await supabase.from("claim_game_consents").select(columns).eq("user_id", userId).limit(limit);
+  } catch (error) {
+    return { data: null, error: { message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+function rememberGoodStatus(userId: string, status: ClaimGameStatus) {
+  if (status.available) lastGoodStatus.set(userId, status);
+  else lastGoodStatus.delete(userId);
+  return status;
+}
+
+function transientClaimGameStatus(
+  userId: string,
+  complimentary: boolean,
+  payment?: { hasPaymentMethod: boolean; billingDown: boolean },
+  pro?: { interval: string } | null,
+): ClaimGameStatus {
+  const kept = lastGoodStatus.get(userId);
+  if (kept) return kept;
   if (complimentary) {
-    const probe = await supabase.from("claim_game_consents").select("id").eq("user_id", userId).limit(1);
-    if (probe.error) {
-      if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-      return statusFrom({
-        available: false,
-        hasConsent: false,
-        hasPaymentMethod: false,
-        includedInPro: false,
-        interval: "month",
-        billingDown: false,
-        complimentary,
-      });
-    }
     return statusFrom({
       available: true,
       hasConsent: true,
@@ -960,37 +971,90 @@ export async function loadStatus(userId: string, actor?: ClaimGameActor): Promis
       complimentary,
     });
   }
-  const [payment, pro, probe] = await Promise.all([
-    paymentOnFile(userId),
-    proSubscription(userId),
-    supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20),
-  ]);
-  if (probe.error) {
-    if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-    return statusFrom({
-      available: false,
-      hasConsent: false,
+  return statusFrom({
+    available: true,
+    hasConsent: false,
+    hasPaymentMethod: payment?.hasPaymentMethod ?? false,
+    includedInPro: !!pro,
+    interval: pro?.interval ?? "month",
+    billingDown: payment?.billingDown ?? false,
+    complimentary,
+  });
+}
+
+export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
+  const complimentary = isComplimentaryClaimGame(actor);
+  try {
+    if (complimentary) {
+      let probe = await readConsentProbe(userId, true);
+      if (probe.error && !schemaMissing(probe.error)) probe = await readConsentProbe(userId, true);
+      if (probe.error) {
+        if (schemaMissing(probe.error)) {
+          lastGoodStatus.delete(userId);
+          return statusFrom({
+            available: false,
+            hasConsent: false,
+            hasPaymentMethod: false,
+            includedInPro: false,
+            interval: "month",
+            billingDown: false,
+            complimentary,
+          });
+        }
+        warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+        return transientClaimGameStatus(userId, complimentary);
+      }
+      return rememberGoodStatus(userId, statusFrom({
+        available: true,
+        hasConsent: true,
+        hasPaymentMethod: false,
+        includedInPro: false,
+        interval: "month",
+        billingDown: false,
+        complimentary,
+      }));
+    }
+    const [payment, pro, firstProbe] = await Promise.all([
+      paymentOnFile(userId),
+      proSubscription(userId),
+      readConsentProbe(userId, false),
+    ]);
+    let probe = firstProbe;
+    if (probe.error && !schemaMissing(probe.error)) probe = await readConsentProbe(userId, false);
+    if (probe.error) {
+      if (schemaMissing(probe.error)) {
+        lastGoodStatus.delete(userId);
+        return statusFrom({
+          available: false,
+          hasConsent: false,
+          hasPaymentMethod: payment.hasPaymentMethod,
+          includedInPro: !!pro,
+          interval: pro?.interval ?? "month",
+          billingDown: payment.billingDown,
+          complimentary,
+        });
+      }
+      warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+      return transientClaimGameStatus(userId, complimentary, payment, pro);
+    }
+    const cents = claimGamePriceCents();
+    const rows = (probe.data ?? []) as Row[];
+    const hasConsent = rows.some(
+      (row) => row.consent_version === CLAIM_GAME_CONSENT_VERSION && Number(row.price_cents) === cents && row.currency === "usd",
+    );
+    return rememberGoodStatus(userId, statusFrom({
+      available: true,
+      hasConsent,
       hasPaymentMethod: payment.hasPaymentMethod,
       includedInPro: !!pro,
       interval: pro?.interval ?? "month",
       billingDown: payment.billingDown,
       complimentary,
-    });
+    }));
+  } catch {
+    warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
+    return transientClaimGameStatus(userId, complimentary);
   }
-  const cents = claimGamePriceCents();
-  const rows = (probe.data ?? []) as Row[];
-  const hasConsent = rows.some(
-    (row) => row.consent_version === CLAIM_GAME_CONSENT_VERSION && Number(row.price_cents) === cents && row.currency === "usd",
-  );
-  return statusFrom({
-    available: true,
-    hasConsent,
-    hasPaymentMethod: payment.hasPaymentMethod,
-    includedInPro: !!pro,
-    interval: pro?.interval ?? "month",
-    billingDown: payment.billingDown,
-    complimentary,
-  });
 }
 
 export function assertUnlocked(status: ClaimGameStatus) {
@@ -1259,10 +1323,15 @@ function watchFields(body: Row, partial: boolean) {
 }
 
 export async function listWatchlist(userId: string) {
-  const { data, error } = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  let listed = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  if (listed.error && !schemaMissing(listed.error)) {
+    listed = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  }
+  const { data, error } = listed;
   if (error) {
     if (schemaMissing(error)) throw new ClaimGameUnavailable();
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    warnOnce("claim-game-watchlist-read", "[claim-game] watchlist could not be read.");
+    return [];
   }
   const rows = (data ?? []) as Row[];
   if (!rows.length) return [];
@@ -1276,8 +1345,8 @@ export async function listWatchlist(userId: string) {
       ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("entry_key", keys)
       : Promise.resolve({ data: [] as Row[], error: null }),
   ]);
-  if (byId.error && !schemaMissing(byId.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
-  if (byKey.error && !schemaMissing(byKey.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  if (byId.error && !schemaMissing(byId.error)) warnOnce("claim-game-watch-value-id", "[claim-game] watchlist value rows could not be read.");
+  if (byKey.error && !schemaMissing(byKey.error)) warnOnce("claim-game-watch-value-key", "[claim-game] watchlist value rows could not be read.");
   const entries = new Map<string, Row>();
   for (const row of [...((byId.data ?? []) as Row[]), ...((byKey.data ?? []) as Row[])]) {
     if (row.id) entries.set(String(row.id), row);
@@ -1287,7 +1356,7 @@ export async function listWatchlist(userId: string) {
   const actions = new Map<string, Row>();
   if (valueIds.length) {
     const found = await supabase.from("claim_game_value_actions").select("entry_id,review_status").eq("user_id", userId).in("entry_id", valueIds);
-    if (found.error && !schemaMissing(found.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    if (found.error && !schemaMissing(found.error)) warnOnce("claim-game-watch-actions", "[claim-game] watchlist review rows could not be read.");
     for (const row of (found.data ?? []) as Row[]) {
       if (row.entry_id) actions.set(String(row.entry_id), row);
     }
@@ -2563,6 +2632,7 @@ export function forgetClaimBriefs() {
 }
 
 export function clearClaimBoardCache() {
+  lastGoodStatus.clear();
   boardCache.clear();
   boardInflight.clear();
   forgetClaimBriefs();
@@ -3445,27 +3515,56 @@ function applyRaceBlackType(
   if (text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = text;
 }
 
+const BLACK_TYPE_NAME_BATCH = 80;
+const BLACK_TYPE_ENRICH_BUDGET_MS = 8_000;
+
+function mergeRaceBlackType(
+  into: Map<string, { text: string; winner: boolean; placed: boolean }>,
+  found: Map<string, { text: string; winner: boolean; placed: boolean }>,
+) {
+  for (const [key, value] of found) {
+    const prev = into.get(key);
+    if (!prev) {
+      into.set(key, value);
+      continue;
+    }
+    into.set(key, {
+      text: prev.text.includes(value.text) ? prev.text : `${prev.text}; ${value.text}`.slice(0, 400),
+      winner: prev.winner || value.winner,
+      placed: prev.placed || value.placed,
+    });
+  }
+}
+
 /** Enrich upcoming runners and 1st dams from stored stakes finishes and pedigree facts. */
 export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
   if (!entries.length) return;
-  await ensurePedigreeCacheLoaded();
+  try {
+    await ensurePedigreeCacheLoaded();
+  } catch {
+    // Pedigree cache is optional. The board still answers from the facts already on each entry.
+  }
   const names = [
-    ...entries.flatMap((entry) => {
+    ...new Set(entries.flatMap((entry) => {
       const missingOwn = entry.ownBlackType !== true || !storedBlackTypeText(entry.ownBlackTypeText);
       const missingDam = !!entry.dam && (entry.damBlackType !== true || !storedBlackTypeText(entry.damBlackTypeText));
       return [
         missingOwn ? entry.horseName : null,
         missingDam ? entry.dam : null,
       ];
-    }),
-  ].filter((name): name is string => !!name);
-  let raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
-  if (names.length) {
+    }).filter((name): name is string => !!name)),
+  ];
+  const raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
+  const deadline = Date.now() + BLACK_TYPE_ENRICH_BUDGET_MS;
+  for (let index = 0; index < names.length; index += BLACK_TYPE_NAME_BATCH) {
+    if (Date.now() >= deadline) break;
+    const batch = names.slice(index, index + BLACK_TYPE_NAME_BATCH);
     try {
-      raceBlack = await storedRaceBlackType(names);
+      mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch, { deadline }));
     } catch {
-      raceBlack = new Map();
+      // A failed batch leaves the flags already on the entry.
     }
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
   for (const entry of entries) {
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
@@ -3559,13 +3658,18 @@ function applyCachedPedigree(entries: BoardEntry[]) {
 }
 
 async function applyNationwideFacts(entries: BoardEntry[]) {
-  const facts = entries.length
-    ? await storedRunnerFacts(entries.map((entry) => ({
-      name: entry.horseName,
-      sire: entry.sire,
-      dam: entry.dam,
-    })))
-    : new Map<string, StoredRunnerFacts>();
+  let facts = new Map<string, StoredRunnerFacts>();
+  if (entries.length) {
+    try {
+      facts = await storedRunnerFacts(entries.map((entry) => ({
+        name: entry.horseName,
+        sire: entry.sire,
+        dam: entry.dam,
+      })));
+    } catch {
+      facts = new Map();
+    }
+  }
   for (const entry of entries) {
     applyFact(entry, facts.get(foldHorse(entry.horseName)) ?? facts.get(horseNameKey(entry.horseName)));
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
