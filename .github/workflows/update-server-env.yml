@@ -8,6 +8,7 @@
 # This workflow writes the files, exports the new values, reloads with --update-env, and saves pm2.
 # If the start-up log still says a written name has a different value, it starts the API once with those names unset
 # so loadEnv reads the files.
+# GitHub Actions allows at most 25 workflow_dispatch inputs. Feature flags share one feature_flags string.
 name: Update server env
 
 on:
@@ -29,64 +30,8 @@ on:
         description: "FEATURE_SMS. Blank leaves it untouched. The only value that turns texting on is on."
         type: string
         default: ""
-      feature_barn_assistant:
-        description: "FEATURE_BARN_ASSISTANT. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_quickbooks_import:
-        description: "FEATURE_QUICKBOOKS_IMPORT. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_ai_collections:
-        description: "FEATURE_AI_COLLECTIONS. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_bank_link:
-        description: "FEATURE_BANK_LINK. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_guest_ach:
-        description: "FEATURE_GUEST_ACH. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_catalog_paywall:
-        description: "FEATURE_CATALOG_PAYWALL. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_hip_ai_paywall:
-        description: "FEATURE_HIP_AI_PAYWALL. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_paywall_winback:
-        description: "FEATURE_PAYWALL_WINBACK. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      nomination_checks:
-        description: "NOMINATION_CHECKS. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      nominations_bulk_verify:
-        description: "NOMINATIONS_BULK_VERIFY. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      nominations_hub_refresh:
-        description: "NOMINATIONS_HUB_REFRESH. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_nomination_mail:
-        description: "FEATURE_NOMINATION_MAIL. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_qh_catalogs:
-        description: "FEATURE_QH_CATALOGS. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      catalog_resolve_online:
-        description: "CATALOG_RESOLVE_ONLINE. Blank leaves it untouched. on or off."
-        type: string
-        default: ""
-      feature_track_photo_upload:
-        description: "FEATURE_TRACK_PHOTO_UPLOAD. Blank leaves it untouched. on or off."
+      feature_flags:
+        description: "Comma- or space-separated NAME=on or NAME=off pairs. Blank leaves every listed flag untouched. Names: FEATURE_BARN_ASSISTANT, FEATURE_QUICKBOOKS_IMPORT, FEATURE_AI_COLLECTIONS, FEATURE_BANK_LINK, FEATURE_GUEST_ACH, FEATURE_CATALOG_PAYWALL, FEATURE_HIP_AI_PAYWALL, FEATURE_PAYWALL_WINBACK, NOMINATION_CHECKS, NOMINATIONS_BULK_VERIFY, NOMINATIONS_HUB_REFRESH, FEATURE_NOMINATION_MAIL, FEATURE_QH_CATALOGS, CATALOG_RESOLVE_ONLINE, FEATURE_TRACK_PHOTO_UPLOAD. Example: FEATURE_QH_CATALOGS=on,FEATURE_TRACK_PHOTO_UPLOAD=on"
         type: string
         default: ""
       stayblz_ai_model:
@@ -154,21 +99,7 @@ jobs:
           IN_EMAIL_PROVIDER: ${{ inputs.email_provider }}
           IN_EMAIL_FROM: ${{ inputs.email_from }}
           IN_FEATURE_SMS: ${{ inputs.feature_sms }}
-          IN_FEATURE_BARN_ASSISTANT: ${{ inputs.feature_barn_assistant }}
-          IN_FEATURE_QUICKBOOKS_IMPORT: ${{ inputs.feature_quickbooks_import }}
-          IN_FEATURE_AI_COLLECTIONS: ${{ inputs.feature_ai_collections }}
-          IN_FEATURE_BANK_LINK: ${{ inputs.feature_bank_link }}
-          IN_FEATURE_GUEST_ACH: ${{ inputs.feature_guest_ach }}
-          IN_FEATURE_CATALOG_PAYWALL: ${{ inputs.feature_catalog_paywall }}
-          IN_FEATURE_HIP_AI_PAYWALL: ${{ inputs.feature_hip_ai_paywall }}
-          IN_FEATURE_PAYWALL_WINBACK: ${{ inputs.feature_paywall_winback }}
-          IN_NOMINATION_CHECKS: ${{ inputs.nomination_checks }}
-          IN_NOMINATIONS_BULK_VERIFY: ${{ inputs.nominations_bulk_verify }}
-          IN_NOMINATIONS_HUB_REFRESH: ${{ inputs.nominations_hub_refresh }}
-          IN_FEATURE_NOMINATION_MAIL: ${{ inputs.feature_nomination_mail }}
-          IN_FEATURE_QH_CATALOGS: ${{ inputs.feature_qh_catalogs }}
-          IN_CATALOG_RESOLVE_ONLINE: ${{ inputs.catalog_resolve_online }}
-          IN_FEATURE_TRACK_PHOTO_UPLOAD: ${{ inputs.feature_track_photo_upload }}
+          IN_FEATURE_FLAGS: ${{ inputs.feature_flags }}
           IN_STAYBLZ_AI_MODEL: ${{ inputs.stayblz_ai_model }}
           IN_STAYBLZ_AI_BASE_URL: ${{ inputs.stayblz_ai_base_url }}
           IN_STAYBLZ_AI_PROVIDER: ${{ inputs.stayblz_ai_provider }}
@@ -181,7 +112,7 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           command_timeout: 5m
-          envs: NEW_STRIPE_SECRET_KEY,NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_TELNYX_FROM_NUMBER,NEW_RESEND_API_KEY,NEW_XAI_API_KEY,NEW_STAYBLZ_AI_API_KEY,NEW_OPENAI_API_KEY,NEW_GEMINI_API_KEY,IN_SMS_PROVIDER,IN_EMAIL_PROVIDER,IN_EMAIL_FROM,IN_FEATURE_SMS,IN_FEATURE_BARN_ASSISTANT,IN_FEATURE_QUICKBOOKS_IMPORT,IN_FEATURE_AI_COLLECTIONS,IN_FEATURE_BANK_LINK,IN_FEATURE_GUEST_ACH,IN_FEATURE_CATALOG_PAYWALL,IN_FEATURE_HIP_AI_PAYWALL,IN_FEATURE_PAYWALL_WINBACK,IN_NOMINATION_CHECKS,IN_NOMINATIONS_BULK_VERIFY,IN_NOMINATIONS_HUB_REFRESH,IN_FEATURE_NOMINATION_MAIL,IN_FEATURE_QH_CATALOGS,IN_CATALOG_RESOLVE_ONLINE,IN_FEATURE_TRACK_PHOTO_UPLOAD,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_BASE_URL,IN_STAYBLZ_AI_PROVIDER,IN_STAYBLZ_AI_WEB_SEARCH,IN_GEMINI_MODEL,IN_STAYBLZ_AI_VISION_MODEL,IN_ROLLBACK_BACKUP
+          envs: NEW_STRIPE_SECRET_KEY,NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_TELNYX_FROM_NUMBER,NEW_RESEND_API_KEY,NEW_XAI_API_KEY,NEW_STAYBLZ_AI_API_KEY,NEW_OPENAI_API_KEY,NEW_GEMINI_API_KEY,IN_SMS_PROVIDER,IN_EMAIL_PROVIDER,IN_EMAIL_FROM,IN_FEATURE_SMS,IN_FEATURE_FLAGS,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_BASE_URL,IN_STAYBLZ_AI_PROVIDER,IN_STAYBLZ_AI_WEB_SEARCH,IN_GEMINI_MODEL,IN_STAYBLZ_AI_VISION_MODEL,IN_ROLLBACK_BACKUP
           script: |
             set -eu
             cd ~/stayblz-backend
@@ -334,6 +265,99 @@ jobs:
               echo "FEATURE_SMS must be blank or on"
               exit 1
             fi
+
+            IN_FEATURE_BARN_ASSISTANT=""
+            IN_FEATURE_QUICKBOOKS_IMPORT=""
+            IN_FEATURE_AI_COLLECTIONS=""
+            IN_FEATURE_BANK_LINK=""
+            IN_FEATURE_GUEST_ACH=""
+            IN_FEATURE_CATALOG_PAYWALL=""
+            IN_FEATURE_HIP_AI_PAYWALL=""
+            IN_FEATURE_PAYWALL_WINBACK=""
+            IN_NOMINATION_CHECKS=""
+            IN_NOMINATIONS_BULK_VERIFY=""
+            IN_NOMINATIONS_HUB_REFRESH=""
+            IN_FEATURE_NOMINATION_MAIL=""
+            IN_FEATURE_QH_CATALOGS=""
+            IN_CATALOG_RESOLVE_ONLINE=""
+            IN_FEATURE_TRACK_PHOTO_UPLOAD=""
+
+            apply_feature_flags() {
+              local raw="${IN_FEATURE_FLAGS:-}"
+              local token name value seen=""
+              case "$raw" in
+                *$'\n'*|*$'\r'*)
+                  echo "feature_flags must be a single line of NAME=on or NAME=off pairs"
+                  exit 1
+                  ;;
+              esac
+              raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+              if [ -z "$raw" ]; then
+                return 0
+              fi
+              raw=$(printf '%s' "$raw" | tr ',' ' ')
+              for token in $raw; do
+                case "$token" in
+                  *=*) ;;
+                  *)
+                    echo "feature_flags entries must be NAME=on or NAME=off"
+                    exit 1
+                    ;;
+                esac
+                name=${token%%=*}
+                value=${token#*=}
+                if [ -z "$name" ] || [ -z "$value" ]; then
+                  echo "feature_flags entries must be NAME=on or NAME=off"
+                  exit 1
+                fi
+                case "$value" in
+                  *=*)
+                    echo "feature_flags entries must be NAME=on or NAME=off"
+                    exit 1
+                    ;;
+                esac
+                case "$name" in
+                  FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD) ;;
+                  *)
+                    echo "feature_flags name $name is not an approved flag"
+                    exit 1
+                    ;;
+                esac
+                case "$value" in
+                  on|off) ;;
+                  *)
+                    echo "$name must be on or off"
+                    exit 1
+                    ;;
+                esac
+                case " $seen " in
+                  *" $name "*)
+                    echo "feature_flags repeats $name"
+                    exit 1
+                    ;;
+                esac
+                seen="$seen $name"
+                case "$name" in
+                  FEATURE_BARN_ASSISTANT) IN_FEATURE_BARN_ASSISTANT="$value" ;;
+                  FEATURE_QUICKBOOKS_IMPORT) IN_FEATURE_QUICKBOOKS_IMPORT="$value" ;;
+                  FEATURE_AI_COLLECTIONS) IN_FEATURE_AI_COLLECTIONS="$value" ;;
+                  FEATURE_BANK_LINK) IN_FEATURE_BANK_LINK="$value" ;;
+                  FEATURE_GUEST_ACH) IN_FEATURE_GUEST_ACH="$value" ;;
+                  FEATURE_CATALOG_PAYWALL) IN_FEATURE_CATALOG_PAYWALL="$value" ;;
+                  FEATURE_HIP_AI_PAYWALL) IN_FEATURE_HIP_AI_PAYWALL="$value" ;;
+                  FEATURE_PAYWALL_WINBACK) IN_FEATURE_PAYWALL_WINBACK="$value" ;;
+                  NOMINATION_CHECKS) IN_NOMINATION_CHECKS="$value" ;;
+                  NOMINATIONS_BULK_VERIFY) IN_NOMINATIONS_BULK_VERIFY="$value" ;;
+                  NOMINATIONS_HUB_REFRESH) IN_NOMINATIONS_HUB_REFRESH="$value" ;;
+                  FEATURE_NOMINATION_MAIL) IN_FEATURE_NOMINATION_MAIL="$value" ;;
+                  FEATURE_QH_CATALOGS) IN_FEATURE_QH_CATALOGS="$value" ;;
+                  CATALOG_RESOLVE_ONLINE) IN_CATALOG_RESOLVE_ONLINE="$value" ;;
+                  FEATURE_TRACK_PHOTO_UPLOAD) IN_FEATURE_TRACK_PHOTO_UPLOAD="$value" ;;
+                esac
+              done
+            }
+            apply_feature_flags
+            export IN_FEATURE_BARN_ASSISTANT IN_FEATURE_QUICKBOOKS_IMPORT IN_FEATURE_AI_COLLECTIONS IN_FEATURE_BANK_LINK IN_FEATURE_GUEST_ACH IN_FEATURE_CATALOG_PAYWALL IN_FEATURE_HIP_AI_PAYWALL IN_FEATURE_PAYWALL_WINBACK IN_NOMINATION_CHECKS IN_NOMINATIONS_BULK_VERIFY IN_NOMINATIONS_HUB_REFRESH IN_FEATURE_NOMINATION_MAIL IN_FEATURE_QH_CATALOGS IN_CATALOG_RESOLVE_ONLINE IN_FEATURE_TRACK_PHOTO_UPLOAD
 
             check_flag() {
               local name="$1"
