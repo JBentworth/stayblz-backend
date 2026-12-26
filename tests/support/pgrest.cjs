@@ -496,6 +496,8 @@ const MIGRATIONS = [
   "202612310009_stallion_stud_fee_accuracy.sql",
   // Not applied to production. Catalog recent hip-index and catalog-search hip indexes.
   "202701010001_session_avatar_catalog_reads.sql",
+  // Not applied to production. AI foaling camera watch tables.
+  "202612310011_repro_foaling_cameras.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

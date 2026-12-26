@@ -208,7 +208,7 @@ app.use((req, res, next) => {
   if (req.method === "POST" && /^\/api\/my-horses\/[^/]+\/registry-documents\/[^/]+\/papers$/.test(req.path)) return next();
   // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
   // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
-  if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
+  if (req.method === "POST" && /^\/api\/(workspace\/)?reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media|cameras\/[0-9a-f-]{36}\/analyze-frame)$/.test(req.path))
     return next();
   smallJson(req, res, next);
 });

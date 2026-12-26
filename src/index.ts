@@ -53,6 +53,7 @@ async function startLightSchedulers() {
     { startHipAnalysisPrewarm },
     { startChallengeSchedule },
     { startReproReminders },
+    { startReproCameraMonitor },
   ] = await Promise.all([
     import('./lib/workoutTranscode.js'),
     import('./lib/push.js'),
@@ -88,6 +89,7 @@ async function startLightSchedulers() {
     import('./lib/hipAnalysisPrewarm.js'),
     import('./lib/challenge/sync.js'),
     import('./lib/reproReminders.js'),
+    import('./lib/reproCameraMonitor.js'),
   ]);
 
   logFfmpeg();
@@ -126,6 +128,7 @@ async function startLightSchedulers() {
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
   if (startReproReminders()) console.log('Reproduction reminders on.');
+  if (startReproCameraMonitor()) console.log('AI foaling camera watch on.');
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');

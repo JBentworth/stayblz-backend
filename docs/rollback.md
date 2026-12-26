@@ -1,3 +1,9 @@
+# AI Foaling Camera Watch
+
+Pre-merge `main` is `50f1e4a`. Staff routes live at `/api/workspace/reproduction/cameras`. Migration `migrations/202612310011_repro_foaling_cameras.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_foaling_cameras.down.sql`. Overnight watch starts with the other pm2 schedulers. `REPRO_CAMERA_WATCH=off` turns the job off.
+
+To roll this back, revert the squash-merge, or deploy `50f1e4a`. If the migration was applied, run the down file only after the camera-watch code is gone. Rollback SHA: `50f1e4a`.
+
 # Member profiles show Virtual Stable horses
 
 Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
