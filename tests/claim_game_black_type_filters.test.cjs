@@ -109,7 +109,7 @@ test("settleBlackType keeps boolean own and dam flags when credential text is ab
 
   const plain = blankEntry({ horseName: "Plain Runner", dam: "Plain Dam" });
   game.settleBlackType(plain);
-  assert.equal(plain.ownBlackType, false);
+  assert.equal(plain.ownBlackType, null);
   assert.equal(plain.damBlackType, false);
 });
 

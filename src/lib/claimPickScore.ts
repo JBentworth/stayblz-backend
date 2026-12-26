@@ -38,7 +38,7 @@ export type ScoreFactor = {
   available: boolean;
   tier: FactorTier;
   displayValue: string;
-  note: string;
+  note: string | null;
 };
 
 export type ScoreBreakdown = {
@@ -74,9 +74,15 @@ export type RaceRecordFact = {
 
 export type WorkoutFact = {
   date: string | null;
+  track?: string | null;
+  distance?: string | null;
 };
 
+/** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
+export const CLAIM_PICK_CARD_VERSION = 2;
+
 export type ClaimPickCard = StudFeeFact & StakesCredentials & {
+  cardVersion: number;
   siblingsAvailable: false;
   siblingsNote: "Not on file";
   stayblzScore: number;
@@ -104,7 +110,7 @@ export type ClaimPickScoreInput = {
   earningsUsd: number | null;
   salePriceUsd: number | null;
   sireSalePriceUsd?: number | null;
-  ownBlackType: boolean;
+  ownBlackType: boolean | null;
   ownBlackTypeText: string | null;
   ownStakesWinner: boolean | null;
   ownStakesPlaced: boolean | null;
@@ -314,7 +320,7 @@ function missingFactor(key: FactorKey, weight: number, displayValue = "Not on fi
   };
 }
 
-function scoredFactor(key: FactorKey, weight: number, ratio: number, displayValue: string, note: string): ScoreFactor {
+function scoredFactor(key: FactorKey, weight: number, ratio: number, displayValue: string, note: string | null): ScoreFactor {
   const clamped = clamp(ratio, 0, 1);
   return {
     key,
@@ -542,12 +548,18 @@ function formFactor(input: ClaimPickScoreInput, record: RaceRecordFact | null, w
     notes.push("workout within 21 days");
   }
   ratio = clamp(ratio, 0, 1);
+  const displayValue = notes[0] ?? "Form on file";
+  const note = notes.length > 1
+    ? notes.join("; ")
+    : notes.length === 1
+      ? null
+      : "Stored form, layoff, or age/starts wear.";
   return scoredFactor(
     "form_soundness",
     weight,
     ratio,
-    notes[0] ?? "Form on file",
-    notes.length ? notes.join("; ") : "Stored form, layoff, or age/starts wear.",
+    displayValue,
+    note,
   );
 }
 
@@ -865,7 +877,7 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
     ownBlackTypeText: input.ownBlackTypeText,
     ownStakesWinner: input.ownStakesWinner,
     ownStakesPlaced: input.ownStakesPlaced,
-  });
+  }) || input.ownBlackType === true || input.ownBlackType === false;
   const studFee = input.studFee ?? emptyStudFee();
   const scoredInput = { ...input, studFee };
   const track = scoreTrackFor(input.sex);
@@ -891,6 +903,7 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
   return {
     ...studFee,
     ...credentials,
+    cardVersion: CLAIM_PICK_CARD_VERSION,
     siblingsAvailable: false,
     siblingsNote: "Not on file",
     stayblzScore: combined.stayblzScore,

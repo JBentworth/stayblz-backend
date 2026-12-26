@@ -37,7 +37,7 @@ import { listPostedResults, loadPostedResults } from "./resultsArchive";
 import { CLAIM_BOARD_SNAPSHOT_VERSION, clearClaimBoardSnapshotMemory, loadClaimBoardSnapshot, readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
 import { yieldEvery, yieldLoop } from "./yieldLoop";
 import { runAsBackground, withDatabaseDeadline } from "./dbGate";
-import { attachLocalPickCards, boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
+import { boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
 import { collectClaimSaleComps, collectSireSaleComps, saleInputFromHistory, type ClaimSaleComp } from "./claimSaleComps";
 import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
@@ -179,7 +179,7 @@ export interface BoardEntry {
   status: string | null;
   managerNotes: string | null;
   blackTypeNotes: string | null;
-  ownBlackType?: boolean;
+  ownBlackType?: boolean | null;
   ownBlackTypeText?: string | null;
   damBlackType?: boolean;
   damBlackTypeText?: string | null;
@@ -188,6 +188,7 @@ export interface BoardEntry {
   damStakesWinner?: boolean | null;
   damStakesPlaced?: boolean | null;
   pickCard?: import("./claimPickScore").ClaimPickCard | null;
+  profileCareer?: import("./claimPickEnrich").ProfileCareerFact | null;
   stayblzScore?: number | null;
   overallScore?: number | null;
   commercialValueEstimate?: import("./claimPickScore").ClaimPickCard["commercialValueEstimate"];
@@ -2052,7 +2053,7 @@ function entryBase(input: {
     status: null,
     managerNotes: null,
     blackTypeNotes: null,
-    ownBlackType: false,
+    ownBlackType: null,
     ownBlackTypeText: null,
     damBlackType: false,
     damBlackTypeText: null,
@@ -2563,7 +2564,7 @@ function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
 function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   const next: Row = {};
   for (const [key, value] of Object.entries(entry)) {
-    if (key === "value" || key === "pickCard" || key === "verifiedPhoto") continue;
+    if (key === "value" || key === "pickCard" || key === "verifiedPhoto" || key === "profileCareer") continue;
     if (REQUIREMENT_FIELDS.has(key)) {
       next[key] = value ?? (key === "matchReasons" ? [] : null);
       continue;
@@ -2935,8 +2936,7 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
   propagateDamBlackType(entries);
   void warmDamBlackTypeCache().catch(() => undefined);
   if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) {
-    await attachLocalPickCards(entries);
-    void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
+    await enrichClaimPickCards(entries);
   }
   await stampBoardScores(entries);
   if (entries.some((entry) => entry.verifiedPhoto === undefined)) {
@@ -3544,7 +3544,11 @@ async function buildSharedBoard(
           ?? sexFromRaceConditions(`${race.conditions ?? ""} ${race.restrictions ?? ""} ${race.raceClass ?? race.race_class ?? ""}`, age);
         entry.ownBlackTypeText = blackTypeCredential(runner.ownBlackTypeText ?? runner.own_black_type_text);
         entry.damBlackTypeText = blackTypeCredential(runner.damBlackTypeText ?? runner.dam_black_type_text);
-        entry.ownBlackType = !!entry.ownBlackTypeText || runner.ownBlackType === true || runner.own_black_type === true;
+        entry.ownBlackType = !!entry.ownBlackTypeText || runner.ownBlackType === true || runner.own_black_type === true
+          ? true
+          : runner.ownBlackType === false || runner.own_black_type === false
+            ? false
+            : null;
         entry.damBlackType = !!entry.damBlackTypeText || runner.damBlackType === true || runner.dam_black_type === true;
         if (entry.ownBlackTypeText) entry.ownBlackType = true;
         if (entry.damBlackTypeText) entry.damBlackType = true;
@@ -3716,7 +3720,7 @@ function entryNeedsCareerCards(entry: BoardEntry) {
 }
 
 async function stampBoardScores(entries: BoardEntry[]) {
-  if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) await attachLocalPickCards(entries);
+  if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) await enrichClaimPickCards(entries);
   for (const entry of entries) {
     const card = entry.pickCard;
     if (card && typeof card.stayblzScore === "number") {
@@ -4134,10 +4138,18 @@ export function settleBlackType(entry: BoardEntry) {
     entry.ownBlackType = true;
   } else {
     entry.ownBlackTypeText = storedBlackTypeText(entry.ownBlackTypeText);
-    entry.ownBlackType = entry.ownBlackType === true
+    if (
+      entry.ownBlackType === true
       || entry.ownStakesWinner === true
       || entry.ownStakesPlaced === true
-      || !!entry.ownBlackTypeText;
+      || !!entry.ownBlackTypeText
+    ) {
+      entry.ownBlackType = true;
+    } else if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) {
+      entry.ownBlackType = false;
+    } else {
+      entry.ownBlackType = null;
+    }
   }
   const dam = fallbackDamBlackTypeText(entry);
   if (dam) {

@@ -11,27 +11,37 @@ import { yieldEvery } from "./yieldLoop";
 import { bareHorseName, horseKey as formfavHorseKey } from "./formFavIndex";
 import {
   buildClaimPickCard,
+  CLAIM_PICK_CARD_VERSION,
   emptyStudFee,
   formatStudFeeLabel,
   type ClaimPickCard,
   type ClaimPickScoreInput,
   type StudFeeFact,
+  type WorkoutFact,
 } from "./claimPickScore";
-import type { CareerStartFact } from "./claimPickStakes";
-import { maxClaimSaleUsd, parseClaimMoney, saleInputFromHistory } from "./claimSaleComps";
+import { aggregateStakesCredentials, type CareerStartFact } from "./claimPickStakes";
+import { maxClaimSaleUsd, parseClaimMoney, parseClaimSaleUsd, saleInputFromHistory } from "./claimSaleComps";
+import { usdCareerPrize } from "./horseProfileSources";
 
 type Row = Record<string, unknown>;
+
+export type ProfileCareerFact = {
+  record: string | null;
+  earningsUsd: number | null;
+  salePriceUsd: number | null;
+};
 
 export type EnrichableEntry = {
   horseName: string;
   sire?: string | null;
+  dam?: string | null;
   sex?: string | null;
   age?: number | null;
   claimingPrice?: number | null;
   isOptionalClaiming?: boolean;
   raceDate?: string | null;
   classDrop?: boolean;
-  ownBlackType?: boolean;
+  ownBlackType?: boolean | null;
   ownBlackTypeText?: string | null;
   ownStakesWinner?: boolean | null;
   ownStakesPlaced?: boolean | null;
@@ -59,6 +69,7 @@ export type EnrichableEntry = {
     } | null;
   } | null;
   pickCard?: ClaimPickCard | null;
+  profileCareer?: ProfileCareerFact | null;
 };
 
 const START_COLUMNS = "horse_key,horse_name,race_date,track_name,race_type,finish_position,rating";
@@ -66,6 +77,10 @@ const START_COLUMNS_NAMED = `${START_COLUMNS},race_name`;
 const START_COLUMNS_LEGACY = "horse_key,horse_name,race_date,track_name,race_type,finish_position";
 const START_COLUMNS_NAMED_LEGACY = `${START_COLUMNS_LEGACY},race_name`;
 const STALLION_COLUMNS = "name,breed,season_year,fee_cents,fee_currency,fee_terms,farm,status";
+const PROFILE_COLUMNS = "horse_key,horse_name,sex,sire,dam,career_prize,details";
+const RACING_HORSE_COLUMNS = "id,name,sex,sire,dam";
+const RACING_WORKOUT_COLUMNS = "horse_id,track_id,work_date,distance_value,distance_unit";
+const FORMFAV_WORKOUT_COLUMNS = "horse_key,horse_name,work_date,track,detail";
 const PAGE = 1000;
 const IN_BATCH = 80;
 
@@ -80,6 +95,102 @@ function num(value: unknown) {
 
 function nameKey(name: string) {
   return horseNameKey(name) || name.trim().toLowerCase();
+}
+
+function objectOf(value: unknown): Row {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+}
+
+function sexGroup(value: unknown): "female" | "male" | null {
+  const sex = text(value)?.toLowerCase() ?? "";
+  if (!sex) return null;
+  if (/\b(filly|mare)\b/.test(sex) || sex === "f" || sex === "m") return "female";
+  if (/\b(colt|gelding|horse|ridgling|stallion|rig)\b/.test(sex) || sex === "c" || sex === "g" || sex === "h" || sex === "r") return "male";
+  return null;
+}
+
+function namesConflict(left: unknown, right: unknown, keyOf: (name: string) => string) {
+  const a = text(left);
+  const b = text(right);
+  if (!a || !b) return false;
+  const leftKey = keyOf(a);
+  const rightKey = keyOf(b);
+  return !!leftKey && !!rightKey && leftKey !== rightKey;
+}
+
+/** Skip a same-name profile or racing horse when sex or sire/dam disagree. */
+export function sameHorseCompatible(
+  entry: { sex?: string | null; sire?: string | null; dam?: string | null },
+  candidate: { sex?: unknown; sire?: unknown; dam?: unknown },
+) {
+  const entrySex = sexGroup(entry.sex);
+  const candidateSex = sexGroup(candidate.sex);
+  if (entrySex && candidateSex && entrySex !== candidateSex) return false;
+  if (namesConflict(entry.sire, candidate.sire, sireNameKey)) return false;
+  if (namesConflict(entry.dam, candidate.dam, (name) => horseNameKey(name) || name.trim().toLowerCase())) return false;
+  return true;
+}
+
+function recordFromCareer(starts: number | null, wins: number | null, places: number | null, shows: number | null) {
+  if (starts == null || starts <= 0 || wins == null || places == null) return null;
+  return `${starts} sts: ${wins}-${places}-${shows ?? 0}`;
+}
+
+/** Career record, earnings, and sales already stored on a horse profile row. */
+export function careerFactsFromProfile(row: Row | null | undefined): ProfileCareerFact {
+  if (!row) return { record: null, earningsUsd: null, salePriceUsd: null };
+  const details = objectOf(row.details);
+  const profile = objectOf(details.stayblzProfile);
+  const career = objectOf(profile.career);
+  const starts = num(career.starts);
+  const wins = num(career.wins);
+  const places = num(career.places);
+  const shows = num(career.shows);
+  const earnings = parseClaimMoney(career.earnings)
+    ?? usdCareerPrize(career.earnings)
+    ?? usdCareerPrize(row.career_prize)
+    ?? parseClaimMoney(row.career_prize);
+  const sale = parseClaimSaleUsd(profile.sales) ?? parseClaimMoney(profile.sales);
+  return {
+    record: recordFromCareer(starts, wins, places, shows),
+    earningsUsd: earnings != null && earnings >= 0 ? earnings : null,
+    salePriceUsd: sale != null && sale > 0 ? sale : null,
+  };
+}
+
+function mergeCareerFacts(primary: ProfileCareerFact | null | undefined, fallback: ProfileCareerFact | null | undefined): ProfileCareerFact {
+  return {
+    record: primary?.record ?? fallback?.record ?? null,
+    earningsUsd: primary?.earningsUsd ?? fallback?.earningsUsd ?? null,
+    salePriceUsd: primary?.salePriceUsd ?? fallback?.salePriceUsd ?? null,
+  };
+}
+
+function workoutDistance(value: unknown, unit: unknown) {
+  const amount = num(value);
+  const label = text(unit);
+  if (amount == null) return text(value);
+  return label ? `${amount} ${label}` : String(amount);
+}
+
+function workoutKey(workout: WorkoutFact) {
+  return `${workout.date ?? ""}|${(workout.track ?? "").trim().toLowerCase()}|${(workout.distance ?? "").trim().toLowerCase()}`;
+}
+
+export function dedupeWorkouts(workouts: WorkoutFact[]) {
+  const seen = new Set<string>();
+  const kept: WorkoutFact[] = [];
+  for (const workout of workouts) {
+    const key = workoutKey(workout);
+    if (seen.has(key)) continue;
+    const loose = kept.find((item) => item.date && item.date === workout.date
+      && (!(item.track && workout.track) || item.track.trim().toLowerCase() === workout.track.trim().toLowerCase())
+      && (!(item.distance && workout.distance) || item.distance.trim().toLowerCase() === workout.distance.trim().toLowerCase()));
+    if (loose) continue;
+    seen.add(key);
+    kept.push(workout);
+  }
+  return kept;
 }
 
 async function readPages(build: (from: number, to: number) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>) {
@@ -265,27 +376,172 @@ async function loadCareerStarts(entries: EnrichableEntry[]) {
   }
 }
 
-async function loadWorkouts(entries: EnrichableEntry[]) {
-  const byName = new Map<string, Array<{ date: string | null }>>();
-  const keys = entries.flatMap((entry) => careerKeys(entry.horseName, entry.formfavCode));
+type ProfileRow = {
+  horseKey: string;
+  horseName: string;
+  sex: string | null;
+  sire: string | null;
+  dam: string | null;
+  career: ProfileCareerFact;
+};
+
+function profileFromRow(row: Row): ProfileRow | null {
+  const horseName = text(row.horse_name);
+  const horseKey = text(row.horse_key);
+  if (!horseName || !horseKey) return null;
+  return {
+    horseKey,
+    horseName,
+    sex: text(row.sex),
+    sire: text(row.sire),
+    dam: text(row.dam),
+    career: careerFactsFromProfile(row),
+  };
+}
+
+async function loadHorseProfiles(entries: EnrichableEntry[]) {
+  const byKey = new Map<string, ProfileRow>();
+  const byName = new Map<string, ProfileRow[]>();
+  const remember = (row: Row) => {
+    const profile = profileFromRow(row);
+    if (!profile) return;
+    byKey.set(profile.horseKey, profile);
+    const key = nameKey(profile.horseName);
+    const list = byName.get(key) ?? [];
+    if (!list.some((item) => item.horseKey === profile.horseKey)) list.push(profile);
+    byName.set(key, list);
+  };
   try {
-    const keyed = await readIn("formfav_workouts", "horse_key", keys, "horse_key,horse_name,work_date");
+    const keys = entries.flatMap((entry) => careerKeys(entry.horseName, entry.formfavCode));
+    const keyed = await readIn("formfav_horse_profiles", "horse_key", keys, PROFILE_COLUMNS);
     if (keyed.error) {
-      if (!schemaMissing(keyed.error)) warnOnce("claim-pick-workouts", "[claim-game] stored workouts could not be read.");
-      return byName;
+      if (!schemaMissing(keyed.error)) warnOnce("claim-pick-profiles", "[claim-game] stored horse profiles could not be read.");
+    } else {
+      for (const row of keyed.rows) remember(row);
     }
-    for (const row of keyed.rows) {
-      const horseName = text(row.horse_name);
-      if (!horseName) continue;
-      const key = nameKey(horseName);
-      const list = byName.get(key) ?? [];
-      list.push({ date: text(row.work_date)?.slice(0, 10) ?? null });
-      byName.set(key, list);
+    const missingNames = [...new Set(entries
+      .filter((entry) => !profileForEntry(entry, byKey, byName))
+      .map((entry) => entry.horseName.trim())
+      .filter(Boolean))];
+    if (missingNames.length) {
+      const named = await readIn("formfav_horse_profiles", "horse_name", missingNames, PROFILE_COLUMNS);
+      if (!named.error) for (const row of named.rows) remember(row);
     }
-    return byName;
+    return { byKey, byName };
   } catch {
-    return byName;
+    return { byKey, byName };
   }
+}
+
+function profileForEntry(
+  entry: EnrichableEntry,
+  byKey: Map<string, ProfileRow>,
+  byName: Map<string, ProfileRow[]>,
+) {
+  for (const key of careerKeys(entry.horseName, entry.formfavCode)) {
+    const profile = byKey.get(key);
+    if (profile && sameHorseCompatible(entry, profile)) return profile;
+  }
+  const named = (byName.get(nameKey(entry.horseName)) ?? []).filter((profile) => sameHorseCompatible(entry, profile));
+  if (named.length === 1) return named[0];
+  return null;
+}
+
+function rememberWorkout(byName: Map<string, WorkoutFact[]>, horseName: string, workout: WorkoutFact) {
+  const key = nameKey(horseName);
+  const list = byName.get(key) ?? [];
+  list.push(workout);
+  byName.set(key, list);
+}
+
+async function loadFormfavWorkouts(entries: EnrichableEntry[], byName: Map<string, WorkoutFact[]>) {
+  const keys = entries.flatMap((entry) => careerKeys(entry.horseName, entry.formfavCode));
+  const keyed = await readIn("formfav_workouts", "horse_key", keys, FORMFAV_WORKOUT_COLUMNS);
+  if (keyed.error) {
+    if (!schemaMissing(keyed.error)) warnOnce("claim-pick-workouts", "[claim-game] stored workouts could not be read.");
+    return;
+  }
+  for (const row of keyed.rows) {
+    const horseName = text(row.horse_name);
+    if (!horseName) continue;
+    const detail = objectOf(row.detail);
+    rememberWorkout(byName, horseName, {
+      date: text(row.work_date)?.slice(0, 10) ?? null,
+      track: text(row.track),
+      distance: text(detail.distance) ?? text(detail.dist),
+    });
+  }
+}
+
+async function loadRacingWorkouts(entries: EnrichableEntry[], byName: Map<string, WorkoutFact[]>) {
+  const names = [...new Set(entries.map((entry) => entry.horseName.trim()).filter(Boolean))];
+  if (!names.length) return;
+  const horses = await readIn("racing_horses", "name", names, RACING_HORSE_COLUMNS);
+  if (horses.error) {
+    if (!schemaMissing(horses.error)) warnOnce("claim-pick-racing-horses", "[claim-game] stored racing horses could not be read.");
+    return;
+  }
+  const horsesByName = new Map<string, Row[]>();
+  for (const row of horses.rows) {
+    const horseName = text(row.name);
+    if (!horseName) continue;
+    const key = nameKey(horseName);
+    const list = horsesByName.get(key) ?? [];
+    list.push(row);
+    horsesByName.set(key, list);
+  }
+  const horseIds: string[] = [];
+  const horseById = new Map<string, { name: string; entry: EnrichableEntry }>();
+  for (const entry of entries) {
+    const candidates = (horsesByName.get(nameKey(entry.horseName)) ?? []).filter((row) => sameHorseCompatible(entry, row));
+    if (candidates.length !== 1) continue;
+    const id = text(candidates[0].id);
+    if (!id) continue;
+    horseIds.push(id);
+    horseById.set(id, { name: entry.horseName, entry });
+  }
+  if (!horseIds.length) return;
+  const workouts = await readIn("racing_workouts", "horse_id", horseIds, RACING_WORKOUT_COLUMNS);
+  if (workouts.error) {
+    if (!schemaMissing(workouts.error)) warnOnce("claim-pick-racing-workouts", "[claim-game] stored racing workouts could not be read.");
+    return;
+  }
+  const trackIds = [...new Set(workouts.rows.map((row) => text(row.track_id)).filter((id): id is string => !!id))];
+  const tracks = trackIds.length ? await readIn("racing_tracks", "id", trackIds, "id,name") : { rows: [] as Row[], error: null };
+  const trackName = new Map<string, string>();
+  if (!tracks.error) {
+    for (const row of tracks.rows) {
+      const id = text(row.id);
+      const name = text(row.name);
+      if (id && name) trackName.set(id, name);
+    }
+  }
+  for (const row of workouts.rows) {
+    const horseId = text(row.horse_id);
+    const matched = horseId ? horseById.get(horseId) : null;
+    if (!matched) continue;
+    rememberWorkout(byName, matched.name, {
+      date: text(row.work_date)?.slice(0, 10) ?? null,
+      track: trackName.get(text(row.track_id) ?? "") ?? null,
+      distance: workoutDistance(row.distance_value, row.distance_unit),
+    });
+  }
+}
+
+async function loadWorkouts(entries: EnrichableEntry[]) {
+  const byName = new Map<string, WorkoutFact[]>();
+  try {
+    await loadFormfavWorkouts(entries, byName);
+  } catch {
+    // Stored FormFav workouts are optional.
+  }
+  try {
+    await loadRacingWorkouts(entries, byName);
+  } catch {
+    // Stored racing workouts are optional.
+  }
+  for (const [key, list] of byName) byName.set(key, dedupeWorkouts(list));
+  return byName;
 }
 
 export async function loadStudFeeForSire(sireName: string | null | undefined, preferQh = false): Promise<StudFeeFact> {
@@ -336,22 +592,24 @@ function entrySaleInput(entry: EnrichableEntry) {
   return saleInputFromHistory(entry.value?.salesHistory ?? entry.salesHistory, entry.value?.whyValue);
 }
 
-export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: Array<{ date: string | null }> | null }): ClaimPickScoreInput {
+export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: WorkoutFact[] | null; profile?: ProfileCareerFact | null }): ClaimPickScoreInput {
   const sale = maxClaimSaleUsd(entrySaleInput(entry));
   const sireSale = (entry.sireSaleComps ?? []).find((comp) => comp.priceUsd > 0)?.priceUsd ?? null;
+  const profile = mergeCareerFacts(extras?.profile ?? entry.profileCareer, null);
   const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd)
     ?? (typeof (entry.value?.earningsUsd ?? entry.earningsUsd) === "number" ? (entry.value?.earningsUsd ?? entry.earningsUsd) as number : null);
+  const salePriceUsd = sale != null && sale > 0 ? sale : profile.salePriceUsd;
   return {
     horseName: entry.horseName,
     sex: entry.sex ?? entry.value?.sex ?? null,
     age: entry.age ?? entry.value?.age ?? null,
     claimingPrice: entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null,
     optionalClaiming: entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true,
-    record: entry.value?.record ?? null,
-    earningsUsd: earnings,
-    salePriceUsd: sale != null && sale > 0 ? sale : null,
-    sireSalePriceUsd: sale != null && sale > 0 ? null : sireSale,
-    ownBlackType: entry.ownBlackType === true,
+    record: entry.value?.record ?? profile.record ?? null,
+    earningsUsd: earnings ?? profile.earningsUsd,
+    salePriceUsd,
+    sireSalePriceUsd: salePriceUsd != null && salePriceUsd > 0 ? null : sireSale,
+    ownBlackType: entry.ownBlackType === true ? true : entry.ownBlackType === false ? false : null,
     ownBlackTypeText: entry.ownBlackTypeText ?? null,
     ownStakesWinner: entry.ownStakesWinner ?? null,
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
@@ -369,15 +627,18 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
   };
 }
 
-function cardIsCurrent(card: ClaimPickCard | null | undefined) {
-  return !!card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7;
+export function cardIsCurrent(card: ClaimPickCard | null | undefined) {
+  return !!card
+    && typeof card.stayblzScore === "number"
+    && card.scoreBreakdown?.factorsTotalCount === 7
+    && card.cardVersion === CLAIM_PICK_CARD_VERSION;
 }
 
 function cardHasUsableCommercial(entry: EnrichableEntry, card: ClaimPickCard) {
   if (card.commercialValueEstimate) return true;
-  const sale = maxClaimSaleUsd(entrySaleInput(entry));
+  const sale = maxClaimSaleUsd(entrySaleInput(entry)) ?? entry.profileCareer?.salePriceUsd ?? null;
   const sireSale = (entry.sireSaleComps ?? []).some((comp) => comp.priceUsd > 0);
-  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd);
+  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd) ?? entry.profileCareer?.earningsUsd ?? null;
   const hasSignal = (sale ?? 0) > 0
     || sireSale
     || entry.ownBlackType === true
@@ -413,10 +674,37 @@ export async function attachLocalPickCards(entries: EnrichableEntry[]) {
   }
 }
 
-/** Bulk-load stud fees, career starts, and stored workouts, then cache a scored card on every entry. */
+function confirmOwnBlackTypeFromStarts(entry: EnrichableEntry, starts: CareerStartFact[]) {
+  if (entry.ownBlackType === true || entry.ownBlackTypeText) return;
+  if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) {
+    entry.ownBlackType = false;
+    return;
+  }
+  if (!starts.length) return;
+  const credentials = aggregateStakesCredentials({
+    starts,
+    ownBlackTypeText: entry.ownBlackTypeText,
+    ownStakesWinner: entry.ownStakesWinner,
+    ownStakesPlaced: entry.ownStakesPlaced,
+  });
+  if (credentials.highestStakesGrade || credentials.stakesWins.total || credentials.stakesPlaced.total) {
+    entry.ownBlackType = true;
+    return;
+  }
+  entry.ownBlackType = false;
+  if (entry.ownStakesWinner == null) entry.ownStakesWinner = false;
+  if (entry.ownStakesPlaced == null) entry.ownStakesPlaced = false;
+}
+
+/** Bulk-load stud fees, career starts, stored profiles, and stored workouts, then cache a scored card on every entry. */
 export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
   if (!entries.length) return;
-  const [fees, starts, workouts] = await Promise.all([loadStallionFees(), loadCareerStarts(entries), loadWorkouts(entries)]);
+  const [fees, starts, workouts, profiles] = await Promise.all([
+    loadStallionFees(),
+    loadCareerStarts(entries),
+    loadWorkouts(entries),
+    loadHorseProfiles(entries),
+  ]);
   const feeIndex = indexStudFees(fees);
   let scored = 0;
   for (const entry of entries) {
@@ -424,7 +712,15 @@ export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
     const studFee = entry.sire ? pickStudFeeFromIndex(feeIndex, entry.sire, entry.formfavCode === "harness") : emptyStudFee();
     const career = starts.get(nameKey(entry.horseName)) ?? [];
     const works = workouts.get(nameKey(entry.horseName)) ?? [];
-    applyCard(entry, buildClaimPickCard(scoreInputFor(entry, { starts: career, studFee, workouts: works.length ? works : null })));
+    const profile = profileForEntry(entry, profiles.byKey, profiles.byName);
+    entry.profileCareer = profile?.career ?? entry.profileCareer ?? null;
+    confirmOwnBlackTypeFromStarts(entry, career);
+    applyCard(entry, buildClaimPickCard(scoreInputFor(entry, {
+      starts: career,
+      studFee,
+      workouts: works.length ? works : null,
+      profile: entry.profileCareer,
+    })));
   }
 }
 
