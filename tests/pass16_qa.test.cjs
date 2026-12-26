@@ -49,13 +49,20 @@ test("race and track keys collapse year-flipped titles and alias track names", (
 });
 
 test("today's stored meetings refresh after the short window, and a past day stays stored", () => {
+  process.env.FORMFAV_API_KEY = process.env.FORMFAV_API_KEY || "fk_test_only_decision";
   const now = Date.parse("2026-12-21T18:00:00.000Z");
-  const stale = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-21&race_code=gallops", { savedAt: "2026-12-16T17:47:00.000Z", body: {} }, now);
-  assert.equal(stale.use, false);
+  const aged = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-21&race_code=gallops", { savedAt: "2026-12-16T17:47:00.000Z", body: {} }, now);
+  assert.equal(aged.use, false);
+  assert.equal(aged.stale, false);
   const past = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-10&race_code=gallops", { savedAt: "2026-12-16T17:47:00.000Z", body: {} }, now);
   assert.equal(past.use, true);
-  const fresh = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-21&race_code=gallops", { savedAt: "2026-12-21T17:50:00.000Z", body: {} }, now);
-  assert.equal(fresh.use, true);
+  assert.equal(past.stale, false);
+  const aging = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-21&race_code=gallops", { savedAt: "2026-12-21T17:50:00.000Z", body: {} }, now);
+  assert.equal(aging.use, true);
+  assert.equal(aging.stale, false);
+  const tenMinutes = storedDecision("https://api.formfav.com/v1/form/meetings?date=2026-12-21&race_code=gallops", { savedAt: "2026-12-21T17:49:00.000Z", body: {} }, now);
+  assert.equal(tenMinutes.use, true);
+  assert.equal(tenMinutes.stale, false);
 });
 
 test("auction breed labels stay TB or QH", () => {

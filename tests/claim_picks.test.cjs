@@ -266,6 +266,7 @@ test("a small pool relaxes the two-per-race cap and still includes claiming hors
 test("a $0 or missing sale is omitted, and why-claim sentences start with a capital letter", () => {
   const zero = entry({ horseName: "Zero Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2, damBlackType: true });
   zero.value.salesHistory.maxSalePriceUsd = 0;
+  zero.value.salesHistory.salesPq = null;
   zero.value.earningsUsd = 60000;
   const zeroPick = picks.buildClaimPick(zero, [], 1);
   assert.equal(zeroPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
@@ -274,6 +275,7 @@ test("a $0 or missing sale is omitted, and why-claim sentences start with a capi
 
   const missing = entry({ horseName: "No Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2 });
   missing.value.salesHistory.maxSalePriceUsd = null;
+  missing.value.salesHistory.salesPq = null;
   const missingPick = picks.buildClaimPick(missing, [], 1);
   assert.equal(missingPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
   assert.doesNotMatch(missingPick.whySummary, /past auction sale/i);
@@ -331,11 +333,9 @@ async function call(path, { method = "GET", body, who = member } = {}) {
 
 test("picks use the same unlock gate as the board and keep the full stored scout text", async () => {
   const unpaid = await call("/api/claim-game/picks", { who: blocked });
-  assert.equal(unpaid.status, 402);
-  assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
-  const needsYes = await call("/api/claim-game/picks");
-  assert.equal(needsYes.status, 402);
-  assert.equal(needsYes.data.code, "CONSENT_REQUIRED");
+  assert.equal(unpaid.status, 200, JSON.stringify(unpaid.data));
+  const opened = await call("/api/claim-game/picks");
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
   const accepted = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
 
@@ -426,6 +426,7 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.exactMatchCount, 2);
   assert.deepEqual(listed.data.nearMisses, []);
   assert.equal(listed.data.picks[0].horseName, "Scout Filly");
+  assert.equal(listed.data.picks[0].photo, null);
   assert.doesNotMatch(listed.data.picks[0].firstDamText, /^Dam's record/);
   assert.match(listed.data.picks[0].firstDamText, /Miz Ida won the G3 Valley View/);
   assert.equal(listed.data.picks[0].firstDamText.length > 180, true);

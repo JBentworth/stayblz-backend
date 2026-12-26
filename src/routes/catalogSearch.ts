@@ -8,6 +8,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { remember } from "../lib/freshCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 import { ensureCatalogHorse, saveSearchAlert, searchCatalog } from "../lib/auction/catalogSearch";
 import { auctionBreed } from "../lib/auction/facts";
 import { supabase } from "../lib/supabase";
@@ -82,7 +83,11 @@ const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
     breed: breedOf(req.query.breed) || breedOf(req.query.horseBreed) || inferred,
   };
   try {
-    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 8_000 }, () => searchCatalog(fields));
+    const started = Date.now();
+    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 4_000 }, () =>
+      withDatabaseDeadline(3_500, () => searchCatalog(fields)),
+    );
+    res.set("Server-Timing", `catalog-search;dur=${Date.now() - started}`);
     res.json(body);
   } catch {
     res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });

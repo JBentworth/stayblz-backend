@@ -42,6 +42,9 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - ✔ Request bodies are capped at 32 KB except the listed upload routes and call setup signals
   (`/api/paddock/live/send`, 256 KB: a batch of WebRTC descriptions, at most 60 signals per request and a per-person
   rate limit; call chat, reactions and every other call route keep the 32 KB cap). `tests/paddock.test.cjs`.
+  Challenge e-sign (`POST /api/challenge/signatures` and `POST /api/challenge/w9`) reads up to 2 MB only after
+  sign-in, so a drawn iPhone Retina signature can be stored. Other routes keep the 32 KB cap.
+  `tests/challenge_esign_w9.test.cjs`.
 - ✔ Team tasks (`/api/team-tasks`): `requireBoard` on every route = admins (acting as admin) or accounts with
   `accounts.team_tasks` (set only by SQL `set_team_tasks_access`, which re-checks the caller is an active admin and logs
   `account_events`). Members get the board only, no other admin tool. Task files: signature-checked pictures/MP4/MOV/WebM/PDF,
@@ -59,7 +62,7 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
   (`lib/photoMetadata.ts`). Videos and PDFs are sent as uploaded.
 - Server-side permission checks on every private route (stable membership middleware, owner checks in SQL functions).
 - ✔ Answers never include raw database/provider errors or stack traces; logs never print passwords, cookies or tokens.
-- Request bodies ≤ 32 KB (admin imports read larger bodies only after the admin check); uploads checked by their real
+- Request bodies ≤ 32 KB (admin imports read larger bodies only after the admin check; Challenge e-sign reads up to 2 MB only after sign-in); uploads checked by their real
   bytes (file signatures), not only the name or type; files are served with fixed types + `nosniff` under the API's CSP.
 - Rate limits: whole API per visitor; tight limits on sign-in, sign-up, emails, 2-step codes, uploads, messages, pay links.
 - ✔ **Wrong passwords are counted per account** (2026-12-02): 10 per device per 15 min, 50 per account per hour from

@@ -1,0 +1,95 @@
+# Read-only look at the live API process, memory, and recent logs.
+# Does not reload pm2, change files, or print secrets, env vars, keys, tokens, or cookies.
+name: Read server logs
+
+on:
+  workflow_dispatch:
+    inputs:
+      pm2_lines:
+        description: Last N pm2 log lines (default 120, max 300)
+        required: false
+        default: "120"
+      nginx_lines:
+        description: Last N nginx error log lines (default 80, max 200)
+        required: false
+        default: "80"
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read recent API process and logs
+        uses: appleboy/ssh-action@v1
+        env:
+          PM2_LINES: ${{ github.event.inputs.pm2_lines }}
+          NGINX_LINES: ${{ github.event.inputs.nginx_lines }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 3m
+          envs: PM2_LINES,NGINX_LINES
+          script: |
+            set -eu
+            clamp() {
+              value=$1
+              fallback=$2
+              max=$3
+              case "$value" in
+                ''|*[!0-9]*) value=$fallback ;;
+              esac
+              if [ "$value" -lt 1 ]; then value=$fallback; fi
+              if [ "$value" -gt "$max" ]; then value=$max; fi
+              printf '%s' "$value"
+            }
+            PM2_N=$(clamp "${PM2_LINES:-120}" 120 300)
+            NGINX_N=$(clamp "${NGINX_LINES:-80}" 80 200)
+            redact() {
+              sed -E \
+                -e 's/[Aa]uthorization:[[:space:]].*/Authorization: [redacted]/g' \
+                -e 's/[Cc]ookie:[[:space:]].*/Cookie: [redacted]/g' \
+                -e 's/[Ss]et-[Cc]ookie:[[:space:]].*/Set-Cookie: [redacted]/g' \
+                -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1[redacted]/g' \
+                -e 's/(refresh_token|access_token|api[_-]?key|secret|password|passwd|token)[=:][^[:space:]]+/\1=[redacted]/Ig'
+            }
+            echo "SERVER_LOGS pm2"
+            pm2 jlist | node -e '
+              let s = "";
+              process.stdin.on("data", (d) => { s += d; });
+              process.stdin.on("end", () => {
+                try {
+                  for (const p of JSON.parse(s)) {
+                    const env = p.pm2_env || {};
+                    const monit = p.monit || {};
+                    const started = Number(env.pm_uptime);
+                    const uptime = Number.isFinite(started) && started > 0 ? Math.max(0, Date.now() - started) : null;
+                    console.log([
+                      "SERVER_LOGS pm2",
+                      "name=" + (p.name || ""),
+                      "pid=" + (p.pid || ""),
+                      "status=" + (env.status || ""),
+                      "restarts=" + (env.restart_time ?? ""),
+                      "uptime_ms=" + (uptime ?? ""),
+                      "memory=" + (monit.memory ?? ""),
+                      "exec_mode=" + (env.exec_mode || ""),
+                      "instances=" + (env.instances ?? ""),
+                    ].join(" "));
+                  }
+                } catch (e) {
+                  console.log("SERVER_LOGS pm2 unread");
+                }
+              });
+            '
+            echo "SERVER_LOGS memory"
+            free -m
+            echo "SERVER_LOGS uptime"
+            uptime
+            echo "SERVER_LOGS pm2-app last ${PM2_N}"
+            pm2 logs stayblz-api --nostream --lines "$PM2_N" 2>/dev/null | redact || true
+            echo "SERVER_LOGS nginx-error last ${NGINX_N}"
+            if [ -r /var/log/nginx/error.log ]; then
+              tail -n "$NGINX_N" /var/log/nginx/error.log | redact || true
+            else
+              echo "SERVER_LOGS nginx error log not readable"
+            fi

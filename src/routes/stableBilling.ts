@@ -24,6 +24,9 @@ import barnStatementRoutes from "./barnStatements";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
+import { merchantRefreshAnswer, merchantStatusFresh, refreshMerchantFromProcessor, refreshMerchantIfStale } from "../lib/billing/merchantRefresh";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 
@@ -109,24 +112,36 @@ async function stableName(stableId: string) {
 router.get(
   "/setup",
   handle(async (req, res) => {
-    const { data, error } = await supabase.from("billing_merchants").select("*").eq("stable_id", st(req).id).maybeSingle();
-    if (error) throw error;
-    const name = await stableName(st(req).id);
-    // The processor's ids stay on the server.
-    const merchant = data
-      ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => ({
-          ...rest,
-          passCardFees: typeof rest.pass_card_fees === "boolean" ? rest.pass_card_fees : true,
-        }))(data as Record<string, unknown>)
-      : null;
-    const p = paymentProvider();
-    res.json({
-      merchant,
-      suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
-      processor: p.publicConfig(),
-      // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
-      needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
-    });
+    const started = Date.now();
+    const stableId = st(req).id;
+    const body = await rememberUser(me(req).id, `billing-setup:${stableId}`, () =>
+      withDatabaseDeadline(2_500, async () => {
+        const [merchantRead, name] = await Promise.all([
+          supabase.from("billing_merchants").select("*").eq("stable_id", stableId).maybeSingle(),
+          stableName(stableId),
+        ]);
+        if (merchantRead.error) throw merchantRead.error;
+        const data = merchantRead.data;
+        refreshMerchantIfStale(data);
+        // The processor's ids stay on the server.
+        const merchant = data
+          ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => ({
+              ...rest,
+              passCardFees: typeof rest.pass_card_fees === "boolean" ? rest.pass_card_fees : true,
+            }))(data as Record<string, unknown>)
+          : null;
+        const p = paymentProvider();
+        return {
+          merchant,
+          suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
+          processor: p.publicConfig(),
+          // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
+          needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
+        };
+      }),
+    );
+    res.set("Server-Timing", `billing-setup;dur=${Date.now() - started}`);
+    res.json(body);
   }),
 );
 
@@ -303,6 +318,7 @@ router.put(
       p_event: current ? "merchant.updated" : "merchant.created",
       p_detail: {},
     });
+    forgetUserKey(me(req).id, `billing-setup:${st(req).id}`);
     res.json({ ok: true });
   }),
 );
@@ -369,24 +385,37 @@ router.post(
   "/setup/refresh",
   takeLimit,
   handle(async (req, res) => {
-    const provider = paymentProvider();
-    const m = { account_ref: await merchantAccount(st(req).id, { create: false }) };
-    let state;
-    try {
-      state = await provider.merchantStatus(m.account_ref as string);
-    } catch (error) {
-      logStripeSetupFailure("merchantStatus", error);
-      throw billingErrorFromStripeSetup(error);
+    const started = Date.now();
+    const stableId = st(req).id;
+    const { data: row, error } = await supabase
+      .from("billing_merchants")
+      .select("stable_id,account_ref,provider,test,status,charges_enabled,payouts_enabled,status_checked_at")
+      .eq("stable_id", stableId)
+      .maybeSingle();
+    if (error) throw error;
+    const accountRef = await merchantAccount(stableId, { create: false });
+    // A recent processor check is already on the merchant row. Serve that instead of another live Stripe round trip.
+    if (row && merchantStatusFresh(row.status_checked_at) && row.account_ref === accountRef) {
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(merchantRefreshAnswer(row));
+      return;
     }
-    const r = await rpc(supabase, "billing_merchant_status", {
-      p_provider: provider.name,
-      p_account_ref: m.account_ref,
-      p_charges: state.chargesEnabled,
-      p_payouts: state.payoutsEnabled,
-      p_requirements: state.requirements.slice(0, 20),
-      p_payout: state.payout,
-    });
-    res.json(r);
+    try {
+      const r = await refreshMerchantFromProcessor(accountRef);
+      forgetUserKey(me(req).id, `billing-setup:${stableId}`);
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(r);
+    } catch (error) {
+      // A bounded timeout must not hide a barn that already has a saved Connect state.
+      const unavailable = error instanceof BillingError && error.code === "billing_unavailable";
+      if (row?.status && unavailable) {
+        logStripeSetupFailure("merchantStatus", error);
+        res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+        res.json(merchantRefreshAnswer(row));
+        return;
+      }
+      throw error;
+    }
   }),
 );
 
@@ -423,9 +452,12 @@ router.get(
   handle(async (req, res) => {
     let q = supabase.from("billing_clients").select(CLIENT_COLUMNS).eq("stable_id", st(req).id);
     if (req.query.archived !== "1") q = q.eq("archived", false);
-    const { data, error } = await q.order("name").limit(1000);
+    // SB-079: the client rows and the open invoices they owe on do not depend on each other.
+    const [{ data, error }, { data: open }] = await Promise.all([
+      q.order("name").limit(1000),
+      supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open"),
+    ]);
     if (error) throw error;
-    const { data: open } = await supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open");
     const owed = new Map<string, { owed: number; overdue: number }>();
     const today = new Date().toISOString().slice(0, 10);
     for (const inv of open ?? []) {
@@ -455,16 +487,18 @@ router.get(
   handle(async (req, res) => {
     // The customer's page: who they are, their horses and shares, every invoice, totals, and charges waiting to be billed.
     const client = await ownClient(st(req).id, id(req));
-    const [{ data: shares }, invoices, { data: charges }] = await Promise.all([
+    // SB-079: the horse names and the Stayblz member/invite decoration used to run one after the other
+    // once the shares, invoices, and charges were back. Both now run beside those reads.
+    const [{ data: shares }, invoices, { data: charges }, horses, [shown]] = await Promise.all([
       supabase.from("billing_horse_owners").select("horse_id,share_bps").eq("client_id", client.id as string).eq("stable_id", st(req).id),
       rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: client.id, p_limit: 200, p_before: null }),
       supabase.from("billing_charges").select(CHARGE_COLUMNS).eq("stable_id", st(req).id).eq("client_id", client.id as string).eq("status", "unbilled"),
+      horseNames(st(req).id),
+      decorateClients(st(req).id, [clientOut(client)]),
     ]);
-    const horses = await horseNames(st(req).id);
     const today = new Date().toISOString().slice(0, 10);
     const issued = invoices.filter((i) => i.status !== "draft" && i.status !== "void");
     const open = invoices.filter((i) => i.status === "open");
-    const [shown] = await decorateClients(st(req).id, [clientOut(client)]);
     res.json({
       client: shown,
       horses: (shares ?? []).map((s) => ({ horseId: s.horse_id, name: horses.get(s.horse_id) ?? "Horse", shareBps: s.share_bps })),
@@ -543,8 +577,10 @@ router.post(
 
 /* ---------- Horses and who pays for them ---------- */
 
-async function horseNames(stableId: string) {
-  const { data } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId).limit(2000);
+async function horseNames(stableId: string, onlyIds?: string[]) {
+  let q = supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId);
+  if (onlyIds) q = q.in("id", onlyIds);
+  const { data } = await q.limit(2000);
   return new Map((data ?? []).map((h) => [h.id as string, String((h.inventory as { horseName?: string })?.horseName ?? "Horse")]));
 }
 

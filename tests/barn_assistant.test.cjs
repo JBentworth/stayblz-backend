@@ -88,6 +88,12 @@ test("the planner reads common barn billing requests", () => {
   assert.equal(plan.planAssistantTurn("How do I add a client?").kind, "teach");
   assert.equal(plan.planAssistantTurn("Walk me through Barn Office setup").kind, "setup");
   assert.equal(plan.planAssistantTurn("Set up my barn with Anna").kind, "setup");
+  assert.equal(plan.planAssistantTurn("What's our current billing setup status and invoice summary?").kind, "billing_status");
+  assert.equal(plan.looksLikeOwnerQuestion("What's our current billing setup status and invoice summary?"), true);
+  assert.equal(plan.shouldContinueSetupWalkthrough("What's our current billing setup status and invoice summary?", { kind: "billing_status" }), false);
+  assert.equal(plan.shouldContinueSetupWalkthrough("Golden Gate\nNight Owl", { kind: "help" }), true);
+  assert.equal(plan.shouldContinueSetupWalkthrough("board $800", { kind: "help" }), true);
+  assert.equal(plan.shouldContinueSetupWalkthrough("remind after 15 days", { kind: "remind_late", minDays: 15 }), true);
 });
 
 test("the assistant stays hidden until the flag is exactly on, and a barn only sees its own books", async () => {
@@ -326,4 +332,57 @@ test("setup invites stay on the review-card clients and skip an unrelated barn c
   assert.equal(invited.rows.some((row) => row.name === "Unrelated Owner"), false);
   assert.ok(invited.rows.length >= 1);
   assert.ok(invited.rows.every((row) => row.name === "Ada" || row.name === "Ada Lovelace"));
+});
+
+test("a billing status question at 0/6 setup is answered and is not saved as a horse", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const empty = (await db.query("insert into member_stables(name, owner_id) values ('Empty Barn', $1) returning id", [ann])).rows[0].id;
+  await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner')", [empty, ann]);
+  await db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
+    [empty, ann],
+  );
+
+  const checklist = await call("/api/workspace/billing/assistant/setup", { stable: empty });
+  assert.equal(checklist.status, 200, JSON.stringify(checklist.data));
+  assert.equal(checklist.data.done, 0);
+  assert.equal(checklist.data.total, 6);
+
+  const question = "What's our current billing setup status and invoice summary?";
+  const asked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: question } });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.match(asked.data.reply, /Barn Office setup is 0\/6/);
+  assert.match(asked.data.reply, /No open balances|You're owed|invoice/i);
+  assert.equal(/Next, the horses/i.test(asked.data.reply), false);
+  assert.equal(asked.data.reply.includes(question), false);
+  const beforeSetup = await db.query("select draft from barn_assistant_setup where stable_id=$1", [empty]);
+  if (beforeSetup.rows[0]?.draft?.horses) {
+    assert.equal(beforeSetup.rows[0].draft.horses.some((horse) => String(horse.name).includes("billing setup status")), false);
+  }
+
+  const start = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: "Set up my barn with Anna" } });
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: "Empty Barn office@example.test 15 days" } });
+  const horses = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: "Tiny Tina\nJes Golden" } });
+  assert.equal(horses.status, 200, JSON.stringify(horses.data));
+  assert.match(horses.data.reply, /Tiny Tina/);
+  assert.equal(horses.data.facts.horses.some((horse) => horse.name === "Tiny Tina"), true);
+
+  const during = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: question } });
+  assert.equal(during.status, 200, JSON.stringify(during.data));
+  assert.match(during.data.reply, /Barn Office setup is 0\/6/);
+  assert.equal(/Next, the horses/i.test(during.data.reply), false);
+  assert.match(during.data.reply, /setup is still in progress/i);
+  const saved = await db.query("select draft, step from barn_assistant_setup where stable_id=$1", [empty]);
+  const names = (saved.rows[0].draft.horses || []).map((horse) => horse.name);
+  assert.equal(names.includes(question), false);
+  assert.equal(names.some((name) => /billing setup status/i.test(name)), false);
+  assert.equal(names.includes("Tiny Tina"), true);
+  assert.equal(names.includes("Jes Golden"), true);
+
+  const more = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: empty, body: { message: "Night Owl" } });
+  assert.equal(more.status, 200, JSON.stringify(more.data));
+  assert.equal(more.data.facts.horses.some((horse) => horse.name === "Night Owl"), true);
+  assert.match(more.data.reply, /horse|Night Owl|done/i);
 });

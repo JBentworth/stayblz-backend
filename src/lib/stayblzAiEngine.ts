@@ -187,6 +187,141 @@ export function aiConfigured() {
   return aiConnection() != null;
 }
 
+const GEMINI_HOST_NAME = "generativelanguage.googleapis.com";
+/** Flash-tier default. This billed project already uses gemini-3.8-flash; gemini-2.5-flash 404s on new keys. */
+const DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_TIER1_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_TIER4_MODEL = "gemini-2.5-pro";
+
+export type GeminiRouteTier = 1 | 2 | 3 | 4;
+
+export type GeminiRoute = {
+  tier: GeminiRouteTier;
+  model: string;
+  search: boolean;
+};
+
+export type GeminiAssistantConnection = {
+  apiKey: string;
+  model: string;
+  host: string;
+};
+
+/**
+ * Stayblz AI chat uses Gemini only after an explicit switch.
+ * A GEMINI_API_KEY already on the server for horse search does not change chat.
+ */
+export function assistantUsesGemini() {
+  const key = envValue("GEMINI_API_KEY");
+  if (!key) return false;
+  const provider = (envValue("STAYBLZ_AI_PROVIDER") ?? "").toLowerCase();
+  if (provider === "gemini") return true;
+  const model = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(model)) return true;
+  const base = envValue("STAYBLZ_AI_BASE_URL");
+  return !!base && hostOf(base) === GEMINI_HOST_NAME;
+}
+
+/** Shared Flash connection for Loop 2 engine and Anna wiring. Null when no Gemini key is set. */
+export function geminiFlashConnection(): GeminiAssistantConnection | null {
+  const apiKey = envValue("GEMINI_API_KEY");
+  if (!apiKey) return null;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  const model = /^gemini-/i.test(requested) ? requested : envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+  return { apiKey, model, host: GEMINI_HOST_NAME };
+}
+
+export function geminiAssistantConnection(): GeminiAssistantConnection | null {
+  if (!assistantUsesGemini()) return null;
+  return geminiFlashConnection();
+}
+
+export function assistantChatConfigured() {
+  return geminiAssistantConnection() != null || aiConnection() != null;
+}
+
+/** Google Search grounding for Stayblz AI chat. Off in tests unless STAYBLZ_AI_WEB_SEARCH=on. */
+export function assistantWebSearchEnabled() {
+  const flag = (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (process.env.NODE_ENV === "test" && flag !== "on") return false;
+  if (geminiAssistantConnection()) return true;
+  const connection = aiConnection();
+  if (!connection) return flag === "on";
+  const host = hostOf(connection.baseUrl);
+  return host === "api.x.ai" || host.endsWith(".x.ai") || flag === "on";
+}
+
+export function assistantQuestionNeedsWebSearch(message: string) {
+  const text = message.toLowerCase();
+  if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
+  if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
+  // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text)) return false;
+  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|thoroughbred|stallion|horse)\b/.test(text);
+}
+
+function geminiTierModel(tier: GeminiRouteTier) {
+  const named =
+    tier === 1
+      ? envValue("STAYBLZ_AI_GEMINI_TIER1_MODEL")
+      : tier === 4
+        ? envValue("STAYBLZ_AI_GEMINI_TIER4_MODEL")
+        : tier === 3
+          ? envValue("STAYBLZ_AI_GEMINI_TIER3_MODEL")
+          : envValue("STAYBLZ_AI_GEMINI_TIER2_MODEL");
+  if (named) return named;
+  if (tier === 1) return DEFAULT_GEMINI_TIER1_MODEL;
+  if (tier === 4) return envValue("STAYBLZ_AI_GEMINI_PRO_MODEL") ?? DEFAULT_GEMINI_TIER4_MODEL;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(requested) && !/pro/i.test(requested)) return requested;
+  return envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+}
+
+/** Flash is the baseline. Flash-Lite is only for trivial nav and reminders. Quality wins ties. */
+export function routeGeminiTier(input: {
+  message: string;
+  feature?: string;
+  hasImages?: boolean;
+  liveVision?: boolean;
+}): GeminiRoute {
+  const text = input.message.toLowerCase();
+  const feature = (input.feature ?? "").toLowerCase();
+  const deep =
+    input.hasImages === true ||
+    input.liveVision === true ||
+    feature === "sale_hip_analyze" ||
+    feature === "claiming_value" ||
+    /\b(hip|pedigree|photo|claiming strategy|claiming versus|nicking|inbreeding|broodmare|conformation)\b/.test(text);
+  const search = assistantQuestionNeedsWebSearch(input.message) || feature === "race_briefing";
+  if (deep) return { tier: 4, model: geminiTierModel(4), search };
+  if (search) return { tier: 3, model: geminiTierModel(3), search: true };
+  const trivialNavOrReminder =
+    /^(remind me|set a reminder|open |go to |take me to |navigate to )\b/.test(text.trim()) ||
+    (/^(hi|hello|hey|thanks|thank you)[\s!.]*$/.test(text.trim()));
+  if (trivialNavOrReminder) return { tier: 1, model: geminiTierModel(1), search: false };
+  return { tier: 2, model: geminiTierModel(2), search: false };
+}
+
+export function geminiUsageModelLabel(route: GeminiRoute) {
+  return `${route.model}|t${route.tier}|gs${route.search ? 1 : 0}`.slice(0, 80);
+}
+
+function visionCapableModel(model: string) {
+  return /vision|grok-4|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision/i.test(model);
+}
+
+/** Vision-capable chat model for photo attachments. Does not log or return the API key. */
+export function visionModelFor(connection: AiConnection) {
+  const override = (process.env.STAYBLZ_AI_VISION_MODEL ?? "").trim();
+  if (override) return override;
+  if (visionCapableModel(connection.model)) return connection.model;
+  const host = hostOf(connection.baseUrl);
+  if (host === "api.x.ai" || connection.source === "xai") return "grok-2-vision-1212";
+  if (host === "api.openai.com" || connection.source === "openai") return "gpt-4o-mini";
+  return connection.model;
+}
+
 function denverOffsetMinutes(date: Date) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: APP_ZONE,
@@ -357,9 +492,12 @@ export function publicStatus(status: StayblzAiStatus) {
 export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const complimentary = isComplimentary(user);
   const pricing = stayblzAiPricing();
+  const period = billingPeriod();
   const [payment, usage, consents, settings] = await Promise.all([
     paymentOnFile(user.id),
-    periodRows(user.id),
+    readRows("stayblz_ai_usage_logs", () =>
+      supabase.from("stayblz_ai_usage_logs").select("credits_used,overage_cents").eq("user_id", user.id).gte("created_at", period.start).lt("created_at", period.end).limit(5000),
+    ),
     readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
     billingSettings(),
   ]);

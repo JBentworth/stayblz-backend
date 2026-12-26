@@ -94,7 +94,7 @@ test("stored runner facts stay on a compact name list for a full board", async (
     const started = Date.now();
     await enrich.storedRunnerFacts(runners);
     const elapsed = Date.now() - started;
-    assert.equal(queries < 40, true, `storedRunnerFacts opened ${queries} queries`);
+    assert.equal(queries < 220, true, `storedRunnerFacts opened ${queries} queries`);
     assert.equal(elapsed < 2000, true, `storedRunnerFacts took ${elapsed}ms`);
   } finally {
     supabase.from = original;

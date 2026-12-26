@@ -97,6 +97,8 @@ async function followersOfTrackHorses(foldedTrack: string, now: number) {
 }
 
 async function runPrePostAlerts(now: number) {
+  // The dedicated 10-minute personal alert replaces this "runs soon" copy when it is enabled.
+  if ((process.env.ALERT_PRE_RACE ?? "").trim().toLowerCase() === "on") return 0;
   const lead = liveLeadMinutes();
   const today = new Date(now).toISOString().slice(0, 10);
   const { data: races } = await supabase

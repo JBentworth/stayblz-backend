@@ -26,7 +26,7 @@ import { WriterError, draftDescription, writerAvailable, type WriterFacts } from
 import { chatError } from "./chat";
 import { claimAndAttach, fileIds, removeStoredKeys, storedKeys, uploadRoutes } from "./stallionFiles";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
-import { loadProfile, stallionsDown } from "./stallionsPublic";
+import { dropStallionDirectoryCache, loadProfile, stallionsDown } from "./stallionsPublic";
 import { mountBreedingReports } from "./breedingReports";
 import { rememberAuctionMatch } from "../lib/auction/match";
 
@@ -40,6 +40,14 @@ router.use((req, res, next) => {
   if (req.method !== "GET" && (req as AuthenticatedRequest).user.passwordSetupRequired) {
     res.status(403).json({ error: "Complete password setup before using Stayblz Stallions." });
     return;
+  }
+  next();
+});
+router.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.on("finish", () => {
+      if (res.statusCode < 400) dropStallionDirectoryCache();
+    });
   }
   next();
 });

@@ -2,11 +2,13 @@ import { NextFunction, Request, Response } from 'express';
 import crypto from 'crypto';
 import { User } from '../types';
 import type { User as ProviderUser } from '@supabase/supabase-js';
-import { accessToken, identity, profile, providerUnavailable, tokenAal } from '../lib/identity';
-import { accountStore, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
+import { accessToken, identity, profile, providerUnavailable, tokenAal, tokenSubject } from '../lib/identity';
+import { accountStore, peekAccount, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
 import { checkedSession, forgetAccount } from '../lib/sessionCache';
 import { withDatabaseDeadline } from '../lib/dbGate';
 import { noteLastActive } from '../lib/lastActive';
+
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Explicitly enabled local/test sessions only. Production uses verified Supabase
@@ -126,10 +128,17 @@ export async function checkSession(req: Request, allowMfaPending: boolean): Prom
     return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
   try {
     const checked = await withDatabaseDeadline(6_000, () => checkedSession(token, async () => {
+      // The account row is an indexed primary-key read. Start it beside the provider check so a
+      // cache miss waits for one ocean trip, not two in a row. The peeked row is used only after
+      // the provider confirms the same user id; a failed peek falls through to the verified load.
+      const guessed = tokenSubject(token);
+      const peek = guessed && ACCOUNT_ID.test(guessed) ? peekAccount(guessed).then((row) => row, () => null) : null;
       const { data, error } = await identity.user(token);
       if (providerUnavailable(error)) throw new Refused('unavailable');
       if (error || !data.user || !data.user.email_confirmed_at) throw new Refused('signed_out');
-      return { user: data.user, account: await accountStore.load(data.user.id) };
+      let account = peek && data.user.id === guessed ? await peek : null;
+      if (!account) account = await accountStore.load(data.user.id);
+      return { user: data.user, account };
     }));
     const { account } = checked;
     if (account.status !== 'active')

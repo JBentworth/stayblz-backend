@@ -5,6 +5,7 @@
  * One failed page or PDF returns no card for that track. Equibase is never requested.
  */
 import { extractPdfText } from "./auction/pdfText";
+import { htmlRows } from "./htmlScan";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const FETCH_MS = 20_000;
@@ -134,7 +135,7 @@ export function parseMeadowlandsEntries(html: string): { date: string | null; ra
     const number = Number(heading.match(/\brace\s*(\d{1,2})\b/i)?.[1] ?? heading.match(/^(\d{1,2})\b/)?.[1]);
     if (!Number.isInteger(number) || number < 1 || number > 20) continue;
     const runners: HarnessRunner[] = [];
-    for (const row of block.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+    for (const row of htmlRows(block)) {
       const cells = [...row.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) => decode(cell[1]));
       if (cells.length < 2 || /^pp$/i.test(cells[0]) || /^horse$/i.test(cells[1] ?? "")) continue;
       const numberCell = cells.find((cell) => /^\d{1,2}$/.test(cell));

@@ -62,15 +62,18 @@ export function mediaStore(area: string, fallback: FileStore): FileStore {
 
   return {
     async upload(path, body, contentType) {
+      if (typeof path !== "string" || typeof contentType !== "string") throw new StorageError("bad_key", "A file path and content type must be strings.");
+      if (!Buffer.isBuffer(body) || !body.length) throw new StorageError("bad_key", "A file body must be a non-empty Buffer.");
+      const bytes = Buffer.from(body);
       if (r2Ready(path)) {
         try {
-          await r2Storage.put("private", r2Path(path), body, contentType);
+          await r2Storage.put("private", r2Path(path), bytes, contentType);
           return;
         } catch (error) {
           console.warn(`[storage] R2 upload failed (${codeOf(error)}); saving to Supabase instead.`);
         }
       }
-      await fallback.upload(path, body, contentType);
+      await fallback.upload(path, bytes, contentType);
     },
 
     async download(path) {

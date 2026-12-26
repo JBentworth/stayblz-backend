@@ -97,6 +97,34 @@ test("sign-in checks do not take a PostgREST pool slot", async () => {
   }
 });
 
+test("background database calls keep headroom for live requests", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  const previousEnv = process.env.NODE_ENV;
+  const { runAsBackground } = require("../dist/lib/dbGate");
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "16";
+    resetDatabaseGate();
+    let inflight = 0;
+    let max = 0;
+    const capped = databaseFetch(async () => {
+      inflight += 1;
+      max = Math.max(max, inflight);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      inflight -= 1;
+      return new Response("ok", { status: 200 });
+    });
+    await runAsBackground(() => Promise.all(Array.from({ length: 10 }, () => capped("http://db.example/rest"))));
+    assert.equal(max <= 4, true, `background inflight ${max}`);
+    assert.ok(max >= 1);
+  } finally {
+    process.env.NODE_ENV = previousEnv;
+    restoreGate(previousGate, previousLimit);
+  }
+});
+
 test("a full database cap fails in about 2 seconds, and a slow 503 is not tried again", async () => {
   const previousGate = process.env.DB_REQUEST_GATE;
   const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;

@@ -10,7 +10,7 @@ import * as input from "../lib/billing/input";
 import { AUTOPAY_MANDATE_VERSION, listUserBillingConsents, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
-import { forgetBeforeAnswer } from "../lib/userCache";
+import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
 import ownerAnnaRoutes from "./ownerAnna";
 
 /**
@@ -29,7 +29,10 @@ router.use((req, res, next) => {
     return;
   }
   // A new card or plan opens Claim Game. Drop its remembered status before the answer goes out, so it doesn't still look locked.
-  if (req.method !== "GET") forgetBeforeAnswer((req as AuthenticatedRequest).user.id, res, "claim-status:");
+  if (req.method !== "GET") {
+    forgetBeforeAnswer((req as AuthenticatedRequest).user.id, res, "claim-status:");
+    forgetBeforeAnswer((req as AuthenticatedRequest).user.id, res, "billing-");
+  }
   next();
 });
 
@@ -68,19 +71,24 @@ router.get(
   "/overview",
   handle(async (req, res) => {
     const provider = paymentProvider();
-    const data = await rpc<{ methods?: { id: string }[] } & Record<string, unknown>>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" });
-    // Cards saved with a processor (or mode) no longer in use can't pay: they aren't offered.
-    const { data: usable } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live);
-    const ok = new Set((usable ?? []).map((m) => m.id as string));
-    const methods = (data.methods ?? []).filter((m) => ok.has(m.id));
-    res.json({
-      ...data,
-      methods,
-      hasPaymentMethodOnFile: methods.length > 0,
-      paymentMethodCount: methods.length,
-      provider: { name: provider.name, live: provider.live },
-      processor: provider.publicConfig(),
-    });
+    const body = await rememberUser(me(req).id, "billing-overview", async () => {
+      const [data, usable] = await Promise.all([
+        rpc<{ methods?: { id: string }[] } & Record<string, unknown>>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" }),
+        supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live),
+      ]);
+      const ok = new Set((usable.data ?? []).map((m) => m.id as string));
+      const methods = (data.methods ?? []).filter((m) => ok.has(m.id));
+      return {
+        ...data,
+        methods,
+        hasPaymentMethodOnFile: methods.length > 0,
+        paymentMethodCount: methods.length,
+        provider: { name: provider.name, live: provider.live },
+        processor: provider.publicConfig(),
+      };
+    }, 15_000);
+    res.set("Cache-Control", "private, max-age=10");
+    res.json(body);
   }),
 );
 
@@ -386,7 +394,9 @@ router.get(
 router.get(
   "/consents",
   handle(async (req, res) => {
-    res.json(await listUserBillingConsents(me(req).id));
+    const body = await rememberUser(me(req).id, "billing-consents", () => listUserBillingConsents(me(req).id), 15_000);
+    res.set("Cache-Control", "private, max-age=10");
+    res.json(body);
   }),
 );
 

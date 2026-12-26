@@ -2,6 +2,21 @@ import type { NextFunction, Request, Response } from "express";
 import { supabase } from "./supabase";
 import { roleRank } from "./accounts";
 import type { AuthenticatedRequest } from "../middleware/auth";
+import { dropFreshPrefix, remember } from "./freshCache";
+
+const BOARD_READ = { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 8_000 };
+
+export function teamTaskReadKey(userId: string) {
+  return `team-tasks:board:${userId}`;
+}
+
+export function rememberTeamTaskRead<T>(userId: string, load: () => Promise<T>): Promise<T> {
+  return remember(teamTaskReadKey(userId), BOARD_READ, load);
+}
+
+export function dropTeamTaskReads() {
+  dropFreshPrefix("team-tasks:");
+}
 
 /**
  * Team tasks: shared rules for routes/teamTasks.ts, routes/teamTaskBoard.ts and lib/teamTaskReminders.ts.
