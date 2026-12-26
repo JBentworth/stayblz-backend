@@ -1,8 +1,14 @@
 # Foaling Watch photo check-ins
 
-Pre-merge `main` is `6e8e162`. Mares can store a collar number, profile photo, and Foaling Watch flag. Staff upload bag or mare photos and submit daily check-ins. `GET /api/workspace/reproduction/foaling-watch` lists mares on watch or due within 14 days. Migration `202612310010_foaling_watch_checkins.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `50f1e4a`. Mares can store a collar number, profile photo, and Foaling Watch flag. Staff upload bag or mare photos and submit daily check-ins. `GET /api/workspace/reproduction/foaling-watch` lists mares on watch or due within 14 days. Migration `202612310010_foaling_watch_checkins.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Leave the new columns and `repro_foaling_checkins` in place unless a down migration is approved. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. Leave the new columns and `repro_foaling_checkins` in place unless a down migration is approved. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
 
 # Claim Game career comps after snapshot restore
 
