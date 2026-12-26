@@ -131,9 +131,15 @@ async function seedHangBoard() {
 async function writeVersion1Snapshot() {
   const warm = await call("/api/claim-game/board?days=14&limit=15&offset=0&sort=hottest");
   assert.equal(warm.status, 200, JSON.stringify(warm.data));
+  const path = process.env.CLAIM_BOARD_SNAPSHOT_PATH;
+  const started = Date.now();
+  while (!existsSync(path) && Date.now() - started < 3000) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   const saved = snapshot.readClaimBoardSnapshot()
-    ?? JSON.parse(require("node:fs").readFileSync(process.env.CLAIM_BOARD_SNAPSHOT_PATH, "utf8"));
-  writeFileSync(process.env.CLAIM_BOARD_SNAPSHOT_PATH, JSON.stringify({ ...saved, version: 1 }));
+    ?? (existsSync(path) ? JSON.parse(require("node:fs").readFileSync(path, "utf8")) : null);
+  assert.ok(saved && Array.isArray(saved.entries) && saved.entries.length > 0, "warm board did not save a snapshot");
+  writeFileSync(path, JSON.stringify({ ...saved, version: 1 }));
   game.clearClaimBoardCache();
   snapshot.clearClaimBoardSnapshotMemory();
 }
@@ -173,6 +179,7 @@ test("a version 1 snapshot answers signed-in picks and board while rebuild is he
   } finally {
     release();
     game.holdClaimBoardBuild(null);
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 });
 
