@@ -35,6 +35,7 @@ import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { claimGameTrackTrainersOn } from "../lib/features";
 import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
+import { hydrateTargetsPage, persistTargetSnapshot } from "../lib/claimGameTargets";
 import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
 
 const router = Router();
@@ -325,8 +326,9 @@ const sendTargets = asyncRoute(async (req, res) => {
       assertUnlocked(await statusPending);
       const loaded = await itemsPending;
       if (!loaded.ok) throw loaded.error;
+      const page = await hydrateTargetsPage(loaded.page);
       res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
-      res.json(loaded.page);
+      res.json({ ...page, targets: page.items });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -337,7 +339,7 @@ router.get("/watchlist", sendTargets);
 router.get("/targets", sendTargets);
 
 router.post(
-  "/watchlist",
+  ["/watchlist", "/targets"],
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
@@ -358,6 +360,9 @@ router.post(
       }
       forgetUserPrefix(user.id, "claim-watch");
       forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -367,7 +372,7 @@ router.post(
 );
 
 router.patch(
-  "/watchlist/:id",
+  ["/watchlist/:id", "/targets/:id"],
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
@@ -387,6 +392,9 @@ router.patch(
       }
       forgetUserPrefix(user.id, "claim-watch");
       forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -396,7 +404,7 @@ router.patch(
 );
 
 router.delete(
-  "/watchlist/:id",
+  ["/watchlist/:id", "/targets/:id"],
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
