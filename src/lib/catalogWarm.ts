@@ -9,7 +9,7 @@ import { auctionSalesPage, warmUpcomingHipPages } from "../routes/auction";
 import { racingDaysBody } from "../routes/publicRacing";
 import { stallionDirectory } from "../routes/stallionsPublic";
 import { yieldLoop } from "./yieldLoop";
-import { runAsBackground } from "./dbGate";
+import { enqueueWarmJob } from "./bootQueue";
 
 const EVERY_MS = 4 * 60_000;
 let warmRunning = false;
@@ -38,7 +38,7 @@ async function warmOnce() {
 export function startCatalogWarm() {
   if (process.env.NODE_ENV === "test") return false;
   const run = () => {
-    void runAsBackground(() => warmOnce()).catch(() => undefined);
+    enqueueWarmJob("catalog-warm", () => warmOnce());
   };
   run();
   const timer = setInterval(run, EVERY_MS);
