@@ -1,45 +1,22 @@
 {
   "text": [
-    {
-      "acroform": "S NAME",
-      "source": "horse.name",
-      "label": "Horse name"
-    },
-    {
-      "acroform": "REGISTRATION NUMBER",
-      "source": "horse.registration_number",
-      "label": "Registration number"
-    },
-    {
-      "acroform": "NAME OF OWNER",
-      "source": "owner.full_name",
-      "label": "Owner name"
-    },
-    {
-      "acroform": "AQHA MEMBER ID",
-      "source": "owner.member_id",
-      "label": "Owner AQHA ID"
-    },
-    {
-      "acroform": "CITY STATE",
-      "source": "owner.city_state",
-      "label": "Owner city and state"
-    },
-    {
-      "acroform": "ZIP CODE",
-      "source": "owner.zip",
-      "label": "Owner ZIP"
-    },
-    {
-      "acroform": "NAME OF LESSEE",
-      "source": "lease.lessee_name",
-      "label": "Lessee name"
-    },
-    {
-      "acroform": "AQHA MEMBER ID_2",
-      "source": "lease.lessee_member_id",
-      "label": "Lessee AQHA ID"
-    }
+    { "acroform": "S NAME", "source": "horse.name", "label": "Horse name" },
+    { "acroform": "REGISTRATION NUMBER", "source": "horse.registration_number", "label": "Registration number" },
+    { "acroform": "NAME OF OWNER", "source": "owner.full_name", "label": "Owner name" },
+    { "acroform": "AQHA MEMBER ID", "source": "owner.member_id", "label": "Owner AQHA ID" },
+    { "acroform": "ADDRESS", "source": "owner.address", "label": "Owner address" },
+    { "acroform": "CITY STATE", "source": "owner.city_state", "label": "Owner city and state" },
+    { "acroform": "ZIP CODE", "source": "owner.zip", "label": "Owner ZIP" },
+    { "acroform": "NAME OF LESSEE", "source": "lease.lessee_name", "label": "Lessee name" },
+    { "acroform": "AQHA MEMBER ID_2", "source": "lease.lessee_member_id", "label": "Lessee AQHA ID" },
+    { "acroform": "ADDRESS_2", "source": "lease.lessee_address", "label": "Lessee address" },
+    { "acroform": "CITY STATE_2", "source": "lease.lessee_city_state", "label": "Lessee city and state" },
+    { "acroform": "ZIP CODE_2", "source": "lease.lessee_zip", "label": "Lessee ZIP" },
+    { "acroform": "DATE", "source": "form.date", "label": "Owner date" },
+    { "acroform": "DATE_2", "source": "form.date", "label": "Lessee date" }
   ],
-  "checks": []
+  "checks": [
+    { "acroform": "CHECK", "source": "payment.method", "when": "check" },
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
+  ]
 }

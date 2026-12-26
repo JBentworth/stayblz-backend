@@ -1,4 +1,11 @@
+# AQHA registry documents, saved signature, and returned papers
+
+Pre-merge `main` is `b63a998`. Prefill loads the owner's billing address and AQHA ID, Horse Name Change maps ADDRESS/CITY STATE/EMAIL/DATE, and Stayblz can save one signature, email a signed PDF to the catalog AQHA address, and store returned papers on Registration & papers. Migration `migrations/202612310007_registry_account_signature.sql` is additive and is not applied by deploy. Pair: `migrations/202612310007_registry_account_signature.down.sql`. Until that file is applied, signature routes answer `503` `schema_pending` and filings still save. `FEATURE_REGISTRY_DOCUMENT_CENTER=off` hides the document routes. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `b63a998`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `b63a998`.
+
 # Race-list sex restriction on FormFav meetings
+
 
 Pre-merge `main` is `079c0f5`. When FormFav or the stored catalog already lists a track, `mergeEntriesAhead` copies Horse Racing Nation `conditions` onto races that lack them and recomputes `sexRestriction`. Meeting shaping keeps `conditions` from FormFav and stored catalog rows. `FEATURE_ENTRIES_AHEAD` stays off unless it is exactly `on`. No migration. pm2 stays fork mode, 1 instance.
 

@@ -39,6 +39,7 @@ import clientInviteRoutes from "./routes/clientInvitesPublic";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
+import registryAccountRoutes from "./routes/registryAccount";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
@@ -197,6 +198,10 @@ app.use((req, res, next) => {
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
   if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
+  // Saved drawn signatures and inbound registry mail with PDF attachments are larger than 32 KB.
+  if (req.method === "PUT" && req.path === "/api/registry-documents/signature") return next();
+  if (req.method === "POST" && req.path === "/api/internal/registry-inbound") return next();
+  if (req.method === "POST" && /^\/api\/my-horses\/[^/]+\/registry-documents\/[^/]+\/papers$/.test(req.path)) return next();
   // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
   // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
   if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
@@ -384,6 +389,7 @@ app.use("/api/ownership-transfers", ownershipTransfers);
 app.use("/api/internal/registry-evidence", registryIngestRoutes);
 app.use("/api/internal/registry-inbound", registryInbound);
 app.use("/api/registry-memberships", registryMembershipRoutes);
+app.use("/api/registry-documents", registryAccountRoutes);
 app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);

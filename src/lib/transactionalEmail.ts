@@ -7,9 +7,12 @@ import { PRODUCTION_SITE } from "./site";
 
 export type TransactionalEmail = {
   to: string;
+  cc?: string[];
+  replyTo?: string;
   subject: string;
   text: string;
   html: string;
+  attachments?: { filename: string; content: string }[];
 };
 
 export function transactionalEmailConfigured() {
@@ -123,9 +126,12 @@ export async function sendTransactionalEmail(message: TransactionalEmail): Promi
       body: JSON.stringify({
         from: process.env.EMAIL_FROM!.trim(),
         to: [message.to],
+        ...(message.cc?.length ? { cc: message.cc } : {}),
+        ...(message.replyTo ? { reply_to: message.replyTo } : {}),
         subject: message.subject,
         text: message.text,
         html: message.html,
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       }),
     });
     if (!response.ok) {
