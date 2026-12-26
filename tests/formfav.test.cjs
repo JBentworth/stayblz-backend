@@ -146,13 +146,46 @@ test('meetings: one day, every code and both zones by default, US and Canada onl
   );
   assert.equal(body.meetings[0].extra, undefined);
   assert.deepEqual(body.meetings[0].races[0], {
-    number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false,
+    number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', conditions: null, abandoned: false,
     startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8,
     purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null,
+    sexRestriction: null,
   });
   // Same request again: served from the cache, FormFav not asked twice.
   await json('/meetings?from=' + TODAY);
   assert.equal(calls.length, 6);
+});
+
+test('meetings: FormFav conditions and sex codes stay on the race list', async () => {
+  const previous = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => {
+    const date = u.searchParams.get('date'), code = u.searchParams.get('race_code');
+    if (code !== 'gallops') return reply(200, { date, raceType: code, meetings: [] });
+    return reply(200, {
+      date,
+      raceType: code,
+      meetings: [{
+        track: 'Gulfstream Park', slug: 'gulfstream-park', country: 'us', abandoned: false,
+        races: [
+          { raceNumber: 1, raceName: 'Allowance', distance: '6f', raceClass: 'ALW', conditions: 'Fillies | 3 Year Olds', abandoned: false, startTime: date + 'T17:00:00Z', timezone: 'America/New_York', numberOfRunners: 8 },
+          { raceNumber: 2, raceName: 'Claiming', distance: '6f', raceClass: 'CLM', sex_restriction: 'F&M', abandoned: false, startTime: date + 'T17:30:00Z', timezone: 'America/New_York', numberOfRunners: 7 },
+          { raceNumber: 3, raceName: 'Maiden', distance: '6f', raceClass: 'MDN', abandoned: false, startTime: date + 'T18:00:00Z', timezone: 'America/New_York', numberOfRunners: 9 },
+        ],
+      }],
+    });
+  };
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(url);
+    return (answers[decodeURIComponent(u.pathname)] ?? (() => reply(404, {})))(u);
+  });
+  const body = await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=us');
+  answers['/v1/form/meetings'] = previous;
+  const races = body.meetings.find((meeting) => meeting.slug === 'gulfstream-park').races;
+  assert.equal(races[0].conditions, 'Fillies | 3 Year Olds');
+  assert.equal(races[0].sexRestriction, 'Fillies');
+  assert.equal(races[1].sexRestriction, 'Fillies & Mares');
+  assert.equal(races[2].conditions, null);
+  assert.equal(races[2].sexRestriction, null);
 });
 
 test('meetings: a range, chosen codes, one zone and one country', async () => {

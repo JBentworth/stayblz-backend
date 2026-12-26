@@ -38,7 +38,7 @@ const DONE_MS = 24 * 60 * 60_000;
 const PER_CHANNEL = 5;
 const LONG_LIVE_SEC = 60 * 60;
 /** On a cold start /status waits at most this long for YouTube before answering without it. */
-const COLD_WAIT_MS = 4000;
+const COLD_WAIT_MS = 800;
 /** An upcoming stream stays "next" for a while after its scheduled start, until the track goes live. */
 const LATE_START_MS = 30 * 60_000;
 

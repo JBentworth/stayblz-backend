@@ -157,67 +157,50 @@ test("complimentary access is admin, superadmin, or an allowlisted email", () =>
   }
 });
 
-test("status shows the Stayblz Claim Game price before first use", async () => {
+test("status shows Claim Game free for a signed-in member during beta", async () => {
   const guest = await call("/api/claim-game/status", { who: "nope" });
   assert.equal(guest.status, 401);
   const open = await call("/api/claim-game/status");
   assert.equal(open.status, 200);
   assert.equal(open.data.available, true);
-  assert.equal(open.data.hasAccess, false);
-  assert.equal(open.data.hasConsent, false);
-  assert.equal(open.data.hasPaymentMethod, true);
+  assert.equal(open.data.hasAccess, true);
+  assert.equal(open.data.hasConsent, true);
+  assert.equal(open.data.free, true);
+  assert.equal(open.data.beta, true);
   assert.equal(open.data.planName, "Stayblz Claim Game");
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
-  assert.equal(open.data.interval, "month");
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
+  assert.equal(open.data.interval, "free");
   assert.equal(open.data.billingReturnPath, "/billing/methods?returnTo=/claim-game");
-  assert.match(open.data.consentText, /\$99\/month/);
-  assert.match(open.data.consentText, /Stayblz price/);
+  assert.match(open.data.consentText, /free right now/i);
+  assert.match(open.data.consentText, /no billing and no monthly charge/i);
+  assert.doesNotMatch(open.data.consentText, /\$99\/month|billed monthly/i);
   assert.doesNotMatch(open.data.consentText, /pass-through|Equibase fee|FormFav fee/i);
   const blocked = await call("/api/claim-game/status", { who: other });
-  assert.equal(blocked.data.hasPaymentMethod, false);
-  assert.equal(blocked.data.priceCents, 9900);
+  assert.equal(blocked.data.hasAccess, true);
+  assert.equal(blocked.data.priceFormatted, "Free");
   const bankOnly = await call("/api/claim-game/status", { who: bank });
-  assert.equal(bankOnly.data.hasPaymentMethod, true);
+  assert.equal(bankOnly.data.hasAccess, true);
 });
 
-test("a missing card or US bank answers 402 and consent is stored at $99/month", async () => {
-  const refused = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
-  assert.equal(refused.status, 402);
-  assert.deepEqual(refused.data, {
-    error: "Add a payment method to unlock Claim Game.",
-    code: "PAYMENT_METHOD_REQUIRED",
-    returnTo: "/billing/methods?returnTo=/claim-game",
-  });
-  const boardBlocked = await call("/api/claim-game/board", { who: other });
-  assert.equal(boardBlocked.status, 402);
-  assert.equal(boardBlocked.data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal(boardBlocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
+test("Claim Game stays unlocked while it is free, with no $99 consent row", async () => {
+  const opened = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(opened.data.hasAccess, true);
+  const boardOpen = await call("/api/claim-game/board", { who: other });
+  assert.equal(boardOpen.status, 200, JSON.stringify(boardOpen.data));
   const needsYes = await call("/api/claim-game/consent", { method: "POST", body: {} });
   assert.equal(needsYes.status, 400);
   assert.equal(needsYes.data.code, "consent_required");
-  const priced = await call("/api/claim-game/board");
-  assert.equal(priced.status, 402);
-  assert.equal(priced.data.code, "CONSENT_REQUIRED");
-  assert.equal(priced.data.priceCents, 9900);
-  assert.equal(priced.data.priceFormatted, "$99/month");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
   const accepted = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   assert.equal(accepted.data.hasConsent, true);
   assert.equal(accepted.data.hasAccess, true);
-  assert.equal(accepted.data.priceCents, 9900);
-  await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
-  const rows = await db.query(
-    "select user_id, consent_version, price_cents, currency, consent_text, ip_hash, user_agent from claim_game_consents where user_id=$1 order by accepted_at",
-    [ann],
-  );
-  assert.equal(rows.rows.length, 2);
-  assert.equal(rows.rows[0].consent_version, "claim-game-2026-12-17");
-  assert.equal(rows.rows[0].price_cents, 9900);
-  assert.equal(rows.rows[0].currency, "usd");
-  assert.match(rows.rows[0].consent_text, /\$99\/month/);
-  assert.match(rows.rows[0].ip_hash, /^[a-f0-9]{64}$/);
-  assert.equal(rows.rows[0].user_agent, "StayblzTest/1");
+  assert.equal(accepted.data.priceFormatted, "Free");
+  const rows = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [ann]);
+  assert.equal(rows.rows[0].n, 0);
 });
 
 test("the board is empty until a real claiming price is on file", async () => {
@@ -528,7 +511,7 @@ test("watchlist notes and sales or vet checks stay on the account", async () => 
   assert.deepEqual(filly.notChecked, ["vet"]);
   assert.equal(filly.watchlistItem.scoutNotes, "Checked the catalog.");
   const hidden = await call("/api/claim-game/watchlist/" + id, { method: "PATCH", who: pro, body: { scoutNotes: "nope" } });
-  assert.equal(hidden.status, 402);
+  assert.equal(hidden.status, 404);
   const removed = await call("/api/claim-game/watchlist/" + id, { method: "DELETE" });
   assert.equal(removed.status, 200);
   assert.equal(removed.data.deleted, true);
@@ -872,18 +855,17 @@ test("the board, picks, and entries scan stay in sync with live upcoming entries
 });
 
 
-test("an active Pro subscription unlocks Claim Game and still records $99/month", async () => {
+test("an active Pro subscription opens Claim Game free during beta", async () => {
   const open = await call("/api/claim-game/status", { who: pro });
-  assert.equal(open.data.hasPaymentMethod, false);
-  assert.equal(open.data.includedInPro, true);
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
+  assert.equal(open.data.hasAccess, true);
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
+  assert.doesNotMatch(open.data.consentText, /\$99\/month|billed monthly/i);
   const accepted = await call("/api/claim-game/consent", { method: "POST", who: pro, body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   assert.equal(accepted.data.hasAccess, true);
-  const row = await db.query("select price_cents, consent_text from claim_game_consents where user_id=$1", [pam]);
-  assert.equal(row.rows[0].price_cents, 9900);
-  assert.match(row.rows[0].consent_text, /\$99\/month/);
+  const row = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [pam]);
+  assert.equal(row.rows[0].n, 0);
   const board = await call("/api/claim-game/board", { who: pro });
   assert.equal(board.status, 200);
   assert.equal(board.data.tiers.length > 0, true);
@@ -898,8 +880,8 @@ test("admin and superadmin open Claim Game with no card and no $99 consent", asy
   assert.equal(open.data.hasConsent, true);
   assert.equal(open.data.complimentary, true);
   assert.equal(open.data.hasPaymentMethod, false);
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
   const board = await call("/api/claim-game/board", { who: admin });
   assert.equal(board.status, 200, JSON.stringify(board.data));
   assert.equal((await call("/api/claim-game/profile", { who: admin })).status, 200);
@@ -955,26 +937,20 @@ test("admin and superadmin open Claim Game with no card and no $99 consent", asy
   }
 });
 
-test("an allowlisted email is complimentary and a regular member stays on the $99 gate", async () => {
+test("an allowlisted email is complimentary and a regular member stays free during beta", async () => {
   const priced = await call("/api/claim-game/status", { who: other });
-  assert.equal(priced.data.hasAccess, false);
-  assert.equal(priced.data.hasConsent, false);
+  assert.equal(priced.data.hasAccess, true);
+  assert.equal(priced.data.hasConsent, true);
   assert.equal(priced.data.complimentary, false);
-  assert.equal(priced.data.hasPaymentMethod, false);
-  assert.equal(priced.data.priceCents, 9900);
-  assert.equal(priced.data.priceFormatted, "$99/month");
-  const blocked = await call("/api/claim-game/board", { who: other });
-  assert.equal(blocked.status, 402);
-  assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal(blocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
-  assert.equal((await call("/api/claim-game/profile", { who: other })).data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 402);
-  const ownerBoard = await call("/api/claim-game/board", { who: owner });
-  assert.equal(ownerBoard.status, 402);
-  assert.equal(ownerBoard.data.code, "PAYMENT_METHOD_REQUIRED");
-  const needsCard = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
-  assert.equal(needsCard.status, 402);
-  assert.equal(needsCard.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(priced.data.free, true);
+  assert.equal(priced.data.priceCents, 0);
+  assert.equal(priced.data.priceFormatted, "Free");
+  assert.equal((await call("/api/claim-game/board", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/profile", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/board", { who: owner })).status, 200);
+  const opened = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
 
   const previous = process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
   process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = "Ben@Example.Test, other@stayblz.test";
@@ -984,8 +960,7 @@ test("an allowlisted email is complimentary and a regular member stays on the $9
     assert.equal(open.data.hasAccess, true);
     assert.equal(open.data.hasConsent, true);
     assert.equal(open.data.complimentary, true);
-    assert.equal(open.data.hasPaymentMethod, false);
-    assert.equal(open.data.priceCents, 9900);
+    assert.equal(open.data.priceCents, 0);
     assert.equal((await call("/api/claim-game/board", { who: other })).status, 200);
     assert.equal((await call("/api/claim-game/profile", { who: other })).status, 200);
     assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 200);
@@ -996,13 +971,12 @@ test("an allowlisted email is complimentary and a regular member stays on the $9
     else process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = previous;
   }
 
-  const closed = await call("/api/claim-game/board", { who: other });
-  assert.equal(closed.status, 402);
-  assert.equal(closed.data.code, "PAYMENT_METHOD_REQUIRED");
-  const stillPriced = await call("/api/claim-game/status", { who: token });
-  assert.equal(stillPriced.data.hasAccess, true);
-  assert.equal(stillPriced.data.complimentary, false);
-  assert.equal(stillPriced.data.priceCents, 9900);
+  const stillOpen = await call("/api/claim-game/board", { who: other });
+  assert.equal(stillOpen.status, 200);
+  const stillFree = await call("/api/claim-game/status", { who: token });
+  assert.equal(stillFree.data.hasAccess, true);
+  assert.equal(stillFree.data.complimentary, false);
+  assert.equal(stillFree.data.priceCents, 0);
 });
 
 test("a stated ratio is the multiple written in the report", () => {
@@ -1309,8 +1283,7 @@ test("an admin can import a value report once, and a member can act on each hors
   assert.equal(otherBoard.status, "new");
   assert.equal(otherBoard.managerNotes, null);
   const unpaid = await call("/api/claim-game/scout-briefs/" + filly.id, { method: "PATCH", who: other, body: { status: "claimed" } });
-  assert.equal(unpaid.status, 402);
-  assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(unpaid.status, 200, JSON.stringify(unpaid.data));
   const pastId = (await db.query("select id from claim_game_value_entries where horse_name = 'Past Claimer'")).rows[0].id;
   const past = await call("/api/claim-game/scout-briefs/" + pastId, { method: "PATCH", body: { status: "claimed" } });
   assert.equal(past.status, 409);
@@ -1558,7 +1531,7 @@ test("a missing migration does not 500", async () => {
   assert.equal(status.status, 200);
   assert.equal(status.data.available, false);
   assert.equal(status.data.hasAccess, false);
-  assert.equal(status.data.priceCents, 9900);
+  assert.equal(status.data.priceCents, 0);
   const consent = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(consent.status, 503);
   assert.equal(consent.data.code, "claim_game_unavailable");

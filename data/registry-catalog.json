@@ -813,7 +813,7 @@
       },
       {
         "label": "City, State",
-        "stayblz_source": "owner.city",
+        "stayblz_source": "owner.city_state",
         "required": null
       },
       {
@@ -836,12 +836,14 @@
     "submission": {
       "methods": [
         "mail",
-        "fax"
+        "fax",
+        "email"
       ],
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": "(806) 349-6405 (printed on the form header)",
-      "email": null,
-      "notes": "Original Certificate of Registration must accompany the form. Place 'RUSH' on the outside of the envelope for special handling. Form lists overnight address 1600 Quarter Horse Dr and mailing address P.O. Box 200."
+      "email": "registration@aqha.org",
+      "email_source_url": "https://www.aqha.com/-/free-corrections",
+      "notes": "Original Certificate of Registration must accompany the form. Place 'RUSH' on the outside of the envelope for special handling. Form lists overnight address 1600 Quarter Horse Dr and mailing address P.O. Box 200. Stayblz can email the signed form to AQHA's registration desk at registration@aqha.org; the original certificate still goes by mail."
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/Horse%20Name%20Change%20Form/50b24214-d1d5-0d90-c087-4ecf408351eb",
@@ -2266,7 +2268,7 @@
       },
       {
         "label": "City, State",
-        "stayblz_source": "owner.city",
+        "stayblz_source": "owner.city_state",
         "required": null
       },
       {
@@ -2866,7 +2868,7 @@
       },
       {
         "label": "City, State",
-        "stayblz_source": "owner.city",
+        "stayblz_source": "owner.city_state",
         "required": null
       },
       {
@@ -3018,7 +3020,7 @@
       },
       {
         "label": "City, State",
-        "stayblz_source": "owner.city",
+        "stayblz_source": "owner.city_state",
         "required": null
       },
       {

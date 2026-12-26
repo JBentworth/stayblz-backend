@@ -8,6 +8,7 @@ import { dropFreshPrefix } from "./freshCache";
 import { horseKey } from "./formFavIndex";
 import { schemaMissing } from "./schemaGap";
 import { siteOrigin } from "./site";
+import { loadVerifiedPhotoForHorse, photoSourceBlocked } from "./horseVerifiedPhoto";
 
 export type PublicHorsePhoto = {
   url: string;
@@ -22,6 +23,8 @@ export type PhotoHorse = {
   breed?: string | null;
   sex?: string | null;
   foalYear?: number | null;
+  sire?: string | null;
+  dam?: string | null;
 };
 
 const CACHE_MS = 6 * 60 * 60_000;
@@ -77,6 +80,20 @@ export function ownerPhotoLinked(horse: PhotoHorse, formfavKey: unknown): boolea
 
 async function storedPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
   const name = horse.name.trim();
+  const verified = await loadVerifiedPhotoForHorse({
+    horseName: name,
+    sire: horse.sire,
+    dam: horse.dam,
+    formfavCode: horse.code === "harness" || horse.code === "gallops" ? horse.code : null,
+  }).catch(() => null);
+  if (verified) {
+    return {
+      url: verified.url,
+      credit: verified.credit,
+      sourceUrl: verified.sourceUrl,
+      verifiedMatch: true,
+    };
+  }
   const code = horse.code;
   const owned = code !== "gallops" && code !== "harness"
     ? []
@@ -148,7 +165,6 @@ async function storedPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> 
   return null;
 }
 
-const BLOCKED = /\b(getty|associated press|\bap photo\b|reuters|afp|shutterstock|alamy|adobe stock|istock|dreamstime|depositphotos|stock photo|watermark)\b/i;
 const RACING = /\b(thoroughbred|quarter horse|racehorse|race horse|stallion|mare|filly|colt|gelding|racetrack|race track|stakes|jockey|paddock)\b/i;
 const GENERIC = /^(horse|horses|thoroughbred|racehorse|race horse|equine)s?$/i;
 
@@ -189,13 +205,17 @@ export function commonsPhotoAccepted(input: {
   const title = input.title.replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "");
   const blob = `${title} ${input.description}`;
   if (GENERIC.test(fold(title))) return false;
-  if (BLOCKED.test(blob)) return false;
+  if (photoSourceBlocked(blob)) return false;
   if (input.mime && !/^image\/(jpeg|png|webp|gif)$/i.test(input.mime)) return false;
   const exact = new RegExp(`(?:^|[^a-z0-9])${fold(input.horse.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[^a-z0-9]|$)`);
   if (!exact.test(fold(blob))) return false;
   if (!RACING.test(blob)) return false;
   if (breedConflict(blob, input.horse) || yearConflict(blob, input.horse.foalYear) || sexConflict(blob, input.horse.sex)) return false;
   return true;
+}
+
+export async function lookupCommonsHorsePhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
+  return commonsPhoto(horse);
 }
 
 async function commonsPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {

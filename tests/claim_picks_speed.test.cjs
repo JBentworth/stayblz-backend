@@ -96,10 +96,10 @@ test("boot pre-warm writes a snapshot and a cold picks request serves it with Se
 
   game.clearClaimBoardCache();
   snapshot.clearClaimBoardSnapshotMemory();
-  const restored = game.restoreClaimBoardSnapshot();
+  const restored = await game.restoreClaimBoardSnapshot();
   assert.equal(restored, true);
   const readsAfterRestore = snapshot.claimBoardSnapshotDiskReads();
-  assert.equal(game.restoreClaimBoardSnapshot(), true);
+  assert.equal(await game.restoreClaimBoardSnapshot(), true);
   assert.equal(snapshot.claimBoardSnapshotDiskReads(), readsAfterRestore, "warm restore re-parsed the snapshot file");
   const started = Date.now();
   const cold = await call("/api/claim-game/picks?limit=20");
@@ -112,7 +112,7 @@ test("boot pre-warm writes a snapshot and a cold picks request serves it with Se
 
 test("stale snapshot picks stay available while the board rebuilds", async () => {
   game.clearClaimBoardCache();
-  assert.equal(game.restoreClaimBoardSnapshot(), true);
+  assert.equal(await game.restoreClaimBoardSnapshot(), true);
   game.refreshClaimBoardCache();
   const reload = await call("/api/claim-game/picks?limit=20");
   assert.equal(reload.status, 200, JSON.stringify(reload.data));

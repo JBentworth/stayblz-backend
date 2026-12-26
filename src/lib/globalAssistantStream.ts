@@ -2,13 +2,14 @@
  * Server-sent events for Stayblz AI chat. JSON POST /chat stays the fallback.
  * nginx must not buffer this stream: X-Accel-Buffering is set on the route.
  */
-import type { Response } from "express";
+import type { Request, Response } from "express";
 
 export const ASSISTANT_SSE_HEADERS = {
   "Content-Type": "text/event-stream; charset=utf-8",
   "Cache-Control": "no-cache, no-transform",
   Connection: "keep-alive",
   "X-Accel-Buffering": "no",
+  "Content-Encoding": "identity",
 } as const;
 
 export type AssistantStreamPhase = "thinking" | "searching";
@@ -48,11 +49,53 @@ export function applyAssistantSseHeaders(res: Response) {
   if (typeof res.flushHeaders === "function") res.flushHeaders();
 }
 
+/** Keep the SSE socket open, skip Nagle delays, and flush the first comment immediately. */
+export function prepareAssistantSse(req: Request, res: Response) {
+  req.socket?.setTimeout?.(0);
+  req.socket?.setNoDelay?.(true);
+  res.socket?.setTimeout?.(0);
+  res.socket?.setNoDelay?.(true);
+  applyAssistantSseHeaders(res);
+  writeAssistantSseConnected(res);
+}
+
+function flushAssistantSse(res: Response) {
+  const flush = (res as Response & { flush?: () => void }).flush;
+  if (typeof flush === "function") flush();
+}
+
 export function writeAssistantSse(res: Response, event: string, data: unknown) {
   if (res.writableEnded || res.destroyed) return false;
   res.write(`event: ${event}\n`);
   res.write(`data: ${JSON.stringify(data)}\n\n`);
+  flushAssistantSse(res);
   return true;
+}
+
+/** First SSE comment so the client and proxies see an open stream before model work. */
+export function writeAssistantSseConnected(res: Response) {
+  if (res.writableEnded || res.destroyed) return false;
+  res.write(": connected\n\n");
+  flushAssistantSse(res);
+  return true;
+}
+
+/** SSE comment so proxies and ALBs do not drop an idle assistant stream. */
+export function writeAssistantSseKeepalive(res: Response) {
+  if (res.writableEnded || res.destroyed) return false;
+  res.write(": keep-alive\n\n");
+  flushAssistantSse(res);
+  return true;
+}
+
+export function startAssistantSseKeepalive(res: Response, intervalMs: number) {
+  const timer = setInterval(() => {
+    writeAssistantSseKeepalive(res);
+  }, Math.max(50, intervalMs));
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+  };
 }
 
 export function endAssistantSse(res: Response) {
@@ -109,8 +152,19 @@ export function replyPrefixFromModelJson(raw: string) {
   return out;
 }
 
+/** Drop stray leading/trailing markdown fences so ```json never flashes in a stream. */
+export function stripAssistantMarkdownFences(value: string) {
+  let text = String(value ?? "").replace(/^\uFEFF/, "");
+  text = text.replace(/^\s*```(?:json|markdown|md|txt)?\s*/i, "");
+  text = text.replace(/\s*```\s*$/i, "");
+  text = text.replace(/^\s*```(?:json|markdown|md|txt)?\s*$/gim, "");
+  return text;
+}
+
 export function nextReplyDelta(raw: string, alreadyEmitted: string) {
-  const prefix = replyPrefixFromModelJson(raw);
+  const jsonPrefix = replyPrefixFromModelJson(raw);
+  const extracted = jsonPrefix || (!/"reply"\s*:/.test(raw) && !raw.trim().startsWith("{") ? raw : jsonPrefix);
+  const prefix = stripAssistantMarkdownFences(extracted);
   if (!prefix.startsWith(alreadyEmitted)) return { delta: prefix, emitted: prefix };
   return { delta: prefix.slice(alreadyEmitted.length), emitted: prefix };
 }

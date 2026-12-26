@@ -66,30 +66,68 @@ Added on the response:
 
 Empty `picks` still uses `emptyReason`. A compiling board stays `"This week's value picks are still being compiled."` A window with no claiming horses stays `"No upcoming claiming horses are in this window."`
 
-## Pick fields added for relative value
+## Pick fields added for relative value and card scoring
 
-Each object in `picks` and `nearMisses` keeps every field it already had, including `pickScore`. Added:
+Each object in `picks` and `nearMisses` keeps every field it already had, including `pickScore`. Each pick also has `photo`: `{ url, credit, sourceUrl, sourceType, verifiedMatch }` when a stored exact-horse photo is on file, otherwise `null`. `/picks` reads stored photos only. Added:
 
 ```json
 {
   "relativeValueScore": 97,
   "percentile": 97.4,
   "topPercent": 3,
-  "valueTier": 5,
-  "valueTierLabel": "Rare Standout",
-  "valueTierPhrase": "Top 3% of this week's pool"
+  "ownBlackType": true,
+  "ownStakesWinner": false,
+  "ownStakesPlaced": true,
+  "damStakesWinner": false,
+  "damStakesPlaced": true,
+  "ownBlackTypeText": "At 4: 2nd Cardinal S. [G3]",
+  "damBlackTypeText": "Dam won a stakes",
+  "highestStakesGrade": "G3",
+  "stakesGradeRespectLabel": "Grade 3 Placed",
+  "sireStudFeeCents": 8000000,
+  "sireStudFeeYear": 2027,
+  "sireStudFeeLabel": "$80,000",
+  "stayblzScore": 72,
+  "overallScore": 72,
+  "overallGrade": "strong",
+  "scoreTrack": "fillies_mares",
+  "dataConfidence": "medium",
+  "dataCoveragePct": 76,
+  "valueTier": 4,
+  "valueTierLabel": "Strong",
+  "valueTierPhrase": "Stayblz Score 72 · Strong"
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `relativeValueScore` | 1–100. Higher is better. Rounded pool percentile, minimum 1. |
+| `relativeValueScore` | 1–100. Higher is better. Rounded pool percentile, minimum 1. Kept for existing clients. |
 | `percentile` | 0–100, one decimal. Share of the evaluated pool this horse beats, with ties sharing the midrank. |
 | `topPercent` | Exact rank from the top, as a percent of `poolSize`. `3` means this horse is in the top 3% of the evaluated pool. |
-| `valueTier` | `1`–`5`. |
-| `valueTierLabel` | `5` Rare Standout, `4` Strong Value, `3` Solid Value, `2` Playable, `1` Watchlist. |
-| `valueTierPhrase` | `Top N% of this week's pool`, or `Top N% of this 14-day pool` after the 14-day fallback. |
+| `ownBlackType` / `ownStakesWinner` / `ownStakesPlaced` / `damStakesWinner` / `damStakesPlaced` | Stored black-type flags. Career starts can raise a winner or placed flag that the black-type table missed. Unknown stays `null`. |
+| `ownBlackTypeText` / `damBlackTypeText` | Stored black-type lines. |
+| `highestStakesGrade` | `G1`, `G2`, `G3`, `Listed`, `Black-Type`, or `null`. |
+| `stakesWins` / `stakesPlaced` | Counts by grade: `g1`, `g2`, `g3`, `listed`, `blackType`, `total`. Placings are 2nd or 3rd. |
+| `stakesGradeRespectLabel` | Short label such as `Grade 3 Placed` or `Listed Stakes Winner`. |
+| `sireStudFeeCents` / `sireStudFeeYear` / `sireStudFeeLabel` / `sireFarm` | Published 2027 fee when `fee_cents > 0`, otherwise 2026. Missing stays `null`. |
+| `stayblzScore` | Integer 0–100 Stayblz Score from seven stored factors. Same number as `overallScore`. |
+| `overallScore` | Compatibility alias of `stayblzScore`. |
+| `overallGrade` | `elite`, `strong`, `solid`, `fair`, or `caution`. |
+| `scoreTrack` | `fillies_mares`, `intact_males`, or `geldings`. Unknown sex uses `geldings`. |
+| `dataCoveragePct` | Sum of weights of factors that had stored data, 0–100. |
+| `dataConfidence` | `high` at 80%+, `medium` at 55–79%, `low` below 55%. Unverified sex lowers this one level. |
+| `scoreBreakdown` | Seven factors with `key`, `label`, `weight`, `maxWeight`, `ratio`, `score`, `available`, `displayValue`, and `note`. A missing factor stays in the denominator at the neutral baseline `0.45` and is marked `available: false` with note `Not on file (neutral baseline)`. |
+| `factorsAvailableCount` / `factorsTotalCount` | How many of the 7 factors had stored data. |
+| `whatsGood` / `whatsNotGood` | Up to 4 data-backed lines each. |
+| `commercialValueEstimate` | Rule-based range, or `null` when earnings, age, sex, and a second signal are not all on file. |
+| `valueTier` | `1`–`5`. Follows `stayblzScore`, then caps at `3` (`Solid`) when `dataConfidence` is `low`. |
+| `valueTierLabel` | `5` Elite, `4` Strong, `3` Solid, `2` Playable, `1` Caution. |
+| `valueTierPhrase` | `Stayblz Score N ·` plus the matching label. |
 
-Tiers use percentile bands plus a `pickScore` floor, then a pool-size cap. Rare Standout needs a pool of at least 20, top 5%, and a strong score. A pool smaller than 20 cannot produce Rare Standout. A pool smaller than 5 cannot produce Strong Value. A 3-horse holiday card therefore cannot label every horse Rare Standout.
+`stayblzScore` is `Math.round(sum(weight × ratio))` across all 7 factors. The denominator is always 100. Missing data uses `0.45` and does not drop the factor. Weights by track: fillies/mares 22/14/16/14/14/10/10; intact males 26/16/16/18/8/8/8; geldings 30/18/12/22/6/4/8 for earnings per start, ITM %, own black type, form/soundness, female family, sire appeal, and sales vs tag.
 
-Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`.
+Tiers: 85–100 Elite, 70–84 Strong, 55–69 Solid, 40–54 Playable, 0–39 Caution. `relativeValueScore`, `percentile`, and `topPercent` still rank the horse against the evaluated 7- or 14-day claiming pool.
+
+Siblings stay `siblingsAvailable: false` and `"Not on file"` until sibling black type is stored. A missing stud fee, sale, or family line uses the neutral baseline and lowers `dataCoveragePct`.
+
+Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`. Stud fees, career-start stakes grades, and the scored card are loaded in bulk during board build and cached on each pick.

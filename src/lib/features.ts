@@ -23,6 +23,7 @@ export const FEATURE_ENV = {
   catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
+  reproduction: "FEATURE_REPRODUCTION",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -54,6 +55,7 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    reproduction: featureOn("reproduction"),
     nominationsCalendar: nominationsOn(),
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),

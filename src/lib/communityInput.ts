@@ -13,6 +13,8 @@ export const HORSE_SEXES = ["", "colt", "filly", "mare", "stallion", "gelding", 
 export const HORSE_STATUSES = ["racing", "training", "resting", "injured", "retired", "for_sale", "breeding"] as const;
 export const HORSE_VISIBILITY = ["inherit", "members", "followers", "private"] as const;
 export const INVENTORY_VISIBILITY = ["members", "followers", "private"] as const;
+/** Horses and inventories have no stored `public` value. `members` is visible to every signed-in member. */
+export const PUBLIC_VISIBILITY = "members" as const;
 export const POST_VISIBILITY = ["members", "followers", "public"] as const;
 export const POST_KINDS = ["update", "horse_update", "announcement"] as const;
 export const SURFACES = ["", "dirt", "turf", "synthetic"] as const;
@@ -34,6 +36,15 @@ function oneOf<T extends readonly string[]>(value: unknown, options: T, label: s
   if ((value === undefined || value === null) && fallback !== undefined) return fallback;
   if (typeof value !== "string" || !(options as readonly string[]).includes(value)) throw new InputError(`Choose a valid ${label}.`);
   return value as T[number];
+}
+
+/** `public` is the same audience as `members` for horse and inventory privacy. */
+function horseVisibility(value: unknown, fallback?: (typeof HORSE_VISIBILITY)[number]) {
+  return oneOf(value === "public" ? "members" : value, HORSE_VISIBILITY, "visibility", fallback);
+}
+
+function inventoryVisibility(value: unknown) {
+  return oneOf(value === "public" ? "members" : value, INVENTORY_VISIBILITY, "inventory visibility");
 }
 
 function foalingState(value: unknown): string | null {
@@ -79,7 +90,7 @@ export function horseInput(body: Record<string, unknown>) {
     trainer: clean(body.trainer, 80, "trainer"),
     location: clean(body.location, 80, "location"),
     description: clean(body.description, 4000, "description", 0, true),
-    visibility: oneOf(body.visibility, HORSE_VISIBILITY, "visibility", "inherit"),
+    visibility: horseVisibility(body.visibility, "inherit"),
   };
 }
 
@@ -206,7 +217,7 @@ export function settingsInput(body: Record<string, unknown>) {
   const out: Record<string, unknown> = {};
   if ("headline" in body) out.headline = clean(body.headline, 120, "headline");
   if ("inventoryVisibility" in body)
-    out.inventory_visibility = oneOf(body.inventoryVisibility, INVENTORY_VISIBILITY, "inventory visibility");
+    out.inventory_visibility = inventoryVisibility(body.inventoryVisibility);
   for (const [key, column] of [
     ["showEarnings", "show_earnings"],
     ["listed", "listed"],

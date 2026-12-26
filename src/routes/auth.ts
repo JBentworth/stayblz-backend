@@ -42,6 +42,7 @@ import accountSecurity from "./accountSecurity";
 import googleSignIn from "./googleSignIn";
 import passkeys from "./passkeys";
 import { supabase } from "../lib/supabase";
+import type { Session, User as ProviderUser } from "@supabase/supabase-js";
 import type { User } from "../types";
 import { sendAuthEmailError, isUnknownRecipient } from "../lib/authEmailErrors";
 import { siteOrigin } from "../lib/site";
@@ -239,30 +240,9 @@ router.post(
       return;
     }
     try {
-      // Never silently create auto-confirmed accounts if provider settings drift.
-      const settings = await fetch(
-        `${process.env.SUPABASE_URL}/auth/v1/settings`,
-        {
-          headers: {
-            apikey:
-              process.env.SUPABASE_PUBLISHABLE_KEY ||
-              process.env.SUPABASE_SECRET_KEY!,
-          },
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      const config = (await settings.json()) as {
-        mailer_autoconfirm?: boolean;
-      };
-      if (!settings.ok || config.mailer_autoconfirm !== false) {
-        res
-          .status(503)
-          .json({ error: "Verified registration is not available right now." });
-        return;
-      }
       const referral = await signupReferral(body);
       const clientInvite = clientInviteToken(body.clientInvite);
-      const { error } = await identity.client().auth.signUp({
+      const { data, error } = await identity.client().auth.signUp({
         email: body.email.trim().toLowerCase(),
         password: body.password,
         options: {
@@ -287,6 +267,29 @@ router.post(
           error,
           "Registration could not be completed. Please try again later.",
         );
+        return;
+      }
+      // Duplicate emails stay generic: never start a session and never say the address is taken.
+      // Confirm-email-on returns no session (or an obfuscated user with empty identities).
+      const identities = data?.user?.identities;
+      const obfuscated = Array.isArray(identities) && identities.length === 0;
+      const alreadyExists = ["user_already_exists", "email_exists"].includes(
+        error?.code ?? "",
+      );
+      if (
+        !alreadyExists &&
+        !obfuscated &&
+        data?.session &&
+        data.user?.email_confirmed_at
+      ) {
+        const user = await startSession(res, data.user, data.session);
+        if (!user) return;
+        await keepClientInvite(user.id, clientInvite);
+        res.json({ requiresVerification: false, user });
+        // Instant sign-up never hits /confirm, so the admins hear about the new member here.
+        // SQL still sends the alert once if a later confirm also runs.
+        memberJoined(String(user.id));
+        void noteMemberJoined(String(user.id)).catch(() => undefined);
         return;
       }
       res.status(202).json({
@@ -478,28 +481,124 @@ router.post(
   }),
 );
 
+const REFRESH_GRACE_MS = 25_000;
+const REFRESH_GRACE_MAX = 500;
+type RotatedRefresh = { at: number; user: ProviderUser; session: Session };
+type RefreshAttempt =
+  | { kind: "ok"; user: ProviderUser; session: Session }
+  | { kind: "unavailable" }
+  | { kind: "signed_out" };
+const refreshGrace = new Map<string, RotatedRefresh>();
+const refreshInflight = new Map<string, Promise<RefreshAttempt>>();
+
+function refreshTokenKey(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function pruneRefreshGrace(now = Date.now()) {
+  for (const [key, value] of refreshGrace) {
+    if (now - value.at > REFRESH_GRACE_MS) refreshGrace.delete(key);
+  }
+  while (refreshGrace.size > REFRESH_GRACE_MAX) {
+    const oldest = refreshGrace.keys().next().value;
+    if (oldest === undefined) break;
+    refreshGrace.delete(oldest);
+  }
+}
+
+function rememberedRefresh(token: string) {
+  pruneRefreshGrace();
+  const hit = refreshGrace.get(refreshTokenKey(token));
+  if (!hit) return null;
+  if (Date.now() - hit.at > REFRESH_GRACE_MS) {
+    refreshGrace.delete(refreshTokenKey(token));
+    return null;
+  }
+  return hit;
+}
+
+function rememberRefresh(oldToken: string, user: ProviderUser, session: Session) {
+  pruneRefreshGrace();
+  refreshGrace.set(refreshTokenKey(oldToken), { at: Date.now(), user, session });
+  pruneRefreshGrace();
+}
+
+/** Tests: drop the in-memory rotation grace cache. Never logs tokens. */
+export function clearRefreshGraceCache() {
+  refreshGrace.clear();
+  refreshInflight.clear();
+}
+
+/**
+ * How long a sign-in renewal waits for the provider. When the provider answers 5xx or the connection
+ * drops, supabase-js retries the refresh with backoff for about 25 seconds before giving up, so an
+ * expired session sat on the splash or the old page for ~25 s (SB-078). After this budget the answer is
+ * "unavailable" (503, cookies kept); the renewal carries on in the background and, if it succeeds,
+ * is remembered below so the app's retry gets the new session without rotating again.
+ */
+export const REFRESH_WAIT_MS = 5_000;
+
+async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt> {
+  const existing = refreshInflight.get(refreshTokenKey(refreshToken));
+  const rotation = existing ?? (async (): Promise<RefreshAttempt> => {
+    const { data, error } = await identity
+      .client()
+      .auth.refreshSession({ refresh_token: refreshToken });
+    if (providerUnavailable(error)) return { kind: "unavailable" };
+    if (error || !data.session || !data.user?.email_confirmed_at) return { kind: "signed_out" };
+    rememberRefresh(refreshToken, data.user, data.session);
+    return { kind: "ok", user: data.user, session: data.session };
+  })().catch((): RefreshAttempt => ({ kind: "unavailable" }));
+  if (!existing) {
+    const key = refreshTokenKey(refreshToken);
+    void rotation.finally(() => {
+      if (refreshInflight.get(key) === rotation) refreshInflight.delete(key);
+    });
+    refreshInflight.set(key, rotation);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const budget = new Promise<RefreshAttempt>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "unavailable" }), REFRESH_WAIT_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([rotation, budget]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Renews the sign-in pass from the refresh cookie. Sends the error answer itself (503, 403 suspended) and returns
  * null then; returns "signed_out" when there is nothing to renew, so each caller words that its own way.
+ * A refresh token that was just rotated is reused for about 25 seconds so a retry after a 502 or timeout
+ * does not clear the new session.
  */
 async function renewSession(req: Request, res: Response): Promise<User | "signed_out" | null> {
   const refreshToken = cookie(req, "stayblz_refresh");
   if (!refreshToken) return "signed_out";
   try {
-    const { data, error } = await identity
-      .client()
-      .auth.refreshSession({ refresh_token: refreshToken });
-    if (providerUnavailable(error)) {
+    const remembered = rememberedRefresh(refreshToken);
+    if (remembered) {
+      return await startSession(res, remembered.user, remembered.session, persistentSession(req));
+    }
+    // rotateRefreshToken shares one provider call per refresh token and answers within REFRESH_WAIT_MS.
+    const attempt = await rotateRefreshToken(refreshToken);
+    if (attempt.kind === "unavailable") {
       res.status(503).json({
         error: "Session renewal is unavailable. Try again shortly.",
       });
       return null;
     }
-    if (error || !data.session || !data.user?.email_confirmed_at) {
+    if (attempt.kind === "signed_out") {
+      const raced = rememberedRefresh(refreshToken);
+      if (raced) {
+        return await startSession(res, raced.user, raced.session, persistentSession(req));
+      }
       clearSession(res);
       return "signed_out";
     }
-    return await startSession(res, data.user, data.session, persistentSession(req));
+    return await startSession(res, attempt.user, attempt.session, persistentSession(req));
   } catch {
     res
       .status(503)
