@@ -1,8 +1,20 @@
 # Claim Game Top 20 picks and board speed
 
-Pre-merge `main` is `33610a236766`. Signed-in `/api/claim-game/picks` reuses a recent presented answer for filtered rule queries such as `allowedSexes`, and `/api/claim-game/board` serves the last presented page while a refresh or rebuild runs. Request paths do not rebuild the shared board. No migration. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. Signed-in `/api/claim-game/picks` reuses a recent presented answer for filtered rule queries such as `allowedSexes`, and `/api/claim-game/board` serves the last presented page while a refresh runs. A completed rebuild still replaces that page. `#441`'s career comps and snapshot version 2 stay in place. Request paths do not rebuild the shared board. No migration. pm2 stays fork mode with 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `33610a2367660f6846bafbcf92721452d9b26ca8`. Rollback SHA: `33610a2367660f6846bafbcf92721452d9b26ca8`.
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
+# Claim Game career comps after snapshot restore
+
+Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `33610a2367660f6846bafbcf92721452d9b26ca8`. A leftover version 2 snapshot is ignored by older code only if that code still requires version 1; after rollback, delete `/tmp/stayblz-claim-board.json` if the restored board looks stale. Rollback SHA: `33610a2367660f6846bafbcf92721452d9b26ca8`.
 
 # Claim Game board scores, career-fact fallback, and $NNK sale parsing
 

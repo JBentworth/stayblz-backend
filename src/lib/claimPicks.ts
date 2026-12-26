@@ -11,8 +11,9 @@ import {
 } from "./claimGame";
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
-import { cachedValueRow } from "./claimGameValue";
-import { collectClaimSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
+import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
+import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
+import { utahToday } from "./appTime";
 import {
   DEFAULT_SCOUT_RULES,
   TARGET_PICKS,
@@ -102,6 +103,8 @@ export type ClaimPick = {
   damBlackTypeText: string | null;
   firstDamText: string | null;
   salesHistoryText: string | null;
+  salesHistory: { salesPq: string | null; catalogSales: string | null; maxSalePriceUsd: number | null } | null;
+  earningsUsd: number | null;
   salePriceUsd: number | null;
   comps: ClaimSaleComp[];
   saleComps: ClaimSaleComp[];
@@ -151,12 +154,14 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
   const cached = entry.pickCard && typeof entry.pickCard.stayblzScore === "number" && entry.pickCard.scoreBreakdown?.factorsTotalCount === 7
     ? entry.pickCard
     : null;
-  if (cached?.commercialValueEstimate || cached?.commercialResolved) return cached;
+  if (cached?.commercialValueEstimate) return cached;
+  if (cached?.commercialResolved && !(salePriceUsd || facts.earningsUsd)) return cached;
   const card = buildClaimPickCard({
     ...scoreInputFor(entry),
     record: facts.record,
     earningsUsd: facts.earningsUsd,
     salePriceUsd,
+    sireSalePriceUsd: salePriceUsd ? null : (scoreInputFor(entry).sireSalePriceUsd ?? null),
     ownBlackType: facts.ownConfirmed || entry.ownBlackType === true,
     ownBlackTypeText: facts.ownBlackTypeText,
     ownStakesWinner: entry.ownStakesWinner ?? null,
@@ -327,13 +332,20 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
   const brief = briefFor(entry, briefs, indexes);
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
+  const carriedSales = entry.value?.salesHistory ?? entry.salesHistory ?? null;
+  const saleInput = {
+    maxSalePriceUsd: sales?.max_sale_price_usd ?? sales?.maxSalePriceUsd ?? carriedSales?.maxSalePriceUsd,
+    salesPq: sales?.sales_pq ?? sales?.salesPq ?? carriedSales?.salesPq,
+    catalogSales: sales?.catalog_sales ?? sales?.catalogSales ?? carriedSales?.catalogSales,
+    whyValue: row?.why_value ?? entry.value?.whyValue,
+  };
   const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
   const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text) ?? text(entry.ownBlackTypeText);
   const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText) ?? text(entry.damBlackTypeText);
   const ownBlackTypeText = sanitizeOwnBlackType(rawOwn, entry);
   const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
   const firstDamText = labelDamBlackType(rawDam ?? damFromOwn, damName);
-  const salesHistoryText = [text(sales?.sales_pq), text(sales?.catalog_sales), text(entry.value?.salesHistory?.salesPq), text(entry.value?.salesHistory?.catalogSales)]
+  const salesHistoryText = [text(saleInput.salesPq), text(saleInput.catalogSales)]
     .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
     .join(" · ") || null;
   const record = text(row?.record_text) ?? text(entry.value?.record);
@@ -363,19 +375,20 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
-    salePrice: maxClaimSaleUsd({
-      maxSalePriceUsd: sales?.max_sale_price_usd ?? entry.value?.salesHistory?.maxSalePriceUsd,
-      salesPq: sales?.sales_pq ?? entry.value?.salesHistory?.salesPq,
-      catalogSales: sales?.catalog_sales ?? entry.value?.salesHistory?.catalogSales,
-      whyValue: row?.why_value ?? entry.value?.whyValue,
-    }),
-    saleComps: collectClaimSaleComps({
-      maxSalePriceUsd: sales?.max_sale_price_usd ?? entry.value?.salesHistory?.maxSalePriceUsd,
-      salesPq: sales?.sales_pq ?? entry.value?.salesHistory?.salesPq,
-      catalogSales: sales?.catalog_sales ?? entry.value?.salesHistory?.catalogSales,
-      whyValue: row?.why_value ?? entry.value?.whyValue,
-    }),
-    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd),
+    salePrice: maxClaimSaleUsd(saleInput),
+    saleComps: (() => {
+      const own = collectClaimSaleComps(saleInput);
+      if (own.length) return own;
+      return entry.sireSaleComps?.length ? entry.sireSaleComps : [];
+    })(),
+    salesHistory: carriedSales || saleInput.salesPq || saleInput.catalogSales || saleInput.maxSalePriceUsd != null
+      ? {
+        salesPq: text(saleInput.salesPq),
+        catalogSales: text(saleInput.catalogSales),
+        maxSalePriceUsd: maxClaimSaleUsd(saleInput),
+      }
+      : null,
+    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd),
     damName,
   };
 }
@@ -559,6 +572,8 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     damBlackTypeText: scored.facts.firstDamText,
     firstDamText: scored.facts.firstDamText,
     salesHistoryText: scored.facts.salesHistoryText,
+    salesHistory: scored.facts.salesHistory,
+    earningsUsd: scored.facts.earningsUsd,
     salePriceUsd: scored.facts.salePrice,
     comps: scored.facts.saleComps,
     saleComps: scored.facts.saleComps,
@@ -1065,9 +1080,60 @@ function matchTargetEntry(item: Record<string, unknown>, entries: BoardEntry[]) 
   );
 }
 
-function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], briefs: Row[]) {
-  const match = matchTargetEntry(item, entries);
+function careerMatchForTarget(item: Record<string, unknown>, careerRows: Row[]): BoardEntry | null {
+  if (!careerRows.length) return null;
+  const index = indexCareerFacts(careerRows);
+  const horseName = String(item.horseName ?? "");
+  const row = careerFactFor(index, horseName) ?? careerFactFor(index, horseNameKey(horseName));
+  if (!row) return null;
+  const value = boardValueFromRow(row);
+  const raceDate = String(item.raceDate ?? "");
+  const claimingPrice = typeof item.claimingPrice === "number" ? item.claimingPrice : Number(item.claimingPrice);
+  const entry = {
+    horseKey: String(item.horseKey ?? horseNameKey(horseName)),
+    horseName,
+    sire: (typeof item.sire === "string" ? item.sire : null) ?? value.pedigree.sire,
+    dam: (typeof item.dam === "string" ? item.dam : null) ?? value.pedigree.dam,
+    damSire: (typeof item.damSire === "string" ? item.damSire : null) ?? value.pedigree.damSire,
+    sex: value.sex,
+    age: value.age,
+    trackName: typeof item.trackName === "string" ? item.trackName : null,
+    raceNumber: item.raceNumber == null || item.raceNumber === "" ? null : Number(item.raceNumber),
+    raceDate,
+    claimingPrice: Number.isFinite(claimingPrice) ? claimingPrice : value.race.claimingPrice,
+    isClaiming: true,
+    value,
+    valueEntryId: null,
+    salesHistory: value.salesHistory,
+    earningsUsd: value.earningsUsd,
+    sireSaleComps: collectSireSaleComps(value.pedigree.sire, horseName, careerRows),
+    ownBlackType: !!(value.ownBlackType.confirmed || value.ownBlackType.text),
+    ownBlackTypeText: value.ownBlackType.text,
+    damBlackType: !!(value.firstDam.damBlackTypeConfirmed || value.firstDam.damBlackTypeText),
+    damBlackTypeText: value.firstDam.damBlackTypeText,
+  } as BoardEntry;
+  return entry;
+}
+
+function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], briefs: Row[], careerRows: Row[] = []) {
+  const match = matchTargetEntry(item, entries) ?? careerMatchForTarget(item, careerRows);
   if (!match) return item;
+  if (careerRows.length && (!(match.salesHistory?.salesPq || match.value?.salesHistory?.salesPq) || (match.earningsUsd ?? match.value?.earningsUsd) == null)) {
+    const filled = careerMatchForTarget(item, careerRows);
+    if (filled) {
+      if (!match.value) match.value = filled.value;
+      else {
+        if (!match.value.salesHistory?.salesPq && filled.value?.salesHistory) match.value.salesHistory = filled.value.salesHistory;
+        if (match.value.earningsUsd == null && filled.value?.earningsUsd != null) match.value.earningsUsd = filled.value.earningsUsd;
+      }
+      if (!match.salesHistory && filled.salesHistory) match.salesHistory = filled.salesHistory;
+      if (match.earningsUsd == null && filled.earningsUsd != null) match.earningsUsd = filled.earningsUsd;
+      if (!match.sireSaleComps?.length && filled.sireSaleComps?.length) match.sireSaleComps = filled.sireSaleComps;
+      if (!match.sire) match.sire = filled.sire;
+      if (match.age == null) match.age = filled.age;
+      if (!match.sex) match.sex = filled.sex;
+    }
+  }
   const pick = buildClaimPick(match, briefs, 0);
   const live = {
     ownBlackType: pick.ownBlackType,
@@ -1091,6 +1157,8 @@ function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], brie
     saleComps: pick.saleComps,
     compCount: pick.compCount,
     salesHistoryText: pick.salesHistoryText,
+    salesHistory: pick.salesHistory,
+    earningsUsd: pick.earningsUsd,
     stayblzScore: pick.stayblzScore,
     overallScore: pick.overallScore,
     valueTier: pick.valueTier,
@@ -1126,7 +1194,13 @@ export async function listMyTargets(userId: string, includePast = false) {
     entries = [];
     briefs = [];
   }
-  const enriched = rows.map((item) => enrichTarget(item, entries, briefs));
+  let careerRows: Row[] = [];
+  try {
+    careerRows = await loadRecentCareerRows(utahToday());
+  } catch {
+    careerRows = [];
+  }
+  const enriched = rows.map((item) => enrichTarget(item, entries, briefs, careerRows));
   const pastTargets = enriched.filter((item) => claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
   const active = enriched.filter((item) => !claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
   return {

@@ -8,8 +8,11 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { yieldLoop } from "./yieldLoop";
 
+/** Bump when restored boards must carry career sales, earnings, and comps. Version 1 snapshots predate that attach. */
+export const CLAIM_BOARD_SNAPSHOT_VERSION = 2;
+
 export type ClaimBoardSnapshot = {
-  version: 1;
+  version: typeof CLAIM_BOARD_SNAPSHOT_VERSION;
   today: string;
   through: string;
   savedAt: number;
@@ -46,7 +49,7 @@ export function clearClaimBoardSnapshotMemory() {
 }
 
 function validSnapshot(value: ClaimBoardSnapshot | null): value is ClaimBoardSnapshot {
-  return !!value && value.version === 1 && Array.isArray(value.entries) && value.entries.length > 0 && !!value.today && !!value.through;
+  return !!value && value.version === CLAIM_BOARD_SNAPSHOT_VERSION && Array.isArray(value.entries) && value.entries.length > 0 && !!value.today && !!value.through;
 }
 
 function remember(path: string, mtimeMs: number, size: number, snapshot: ClaimBoardSnapshot) {

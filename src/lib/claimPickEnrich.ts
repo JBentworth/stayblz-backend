@@ -18,7 +18,7 @@ import {
   type StudFeeFact,
 } from "./claimPickScore";
 import type { CareerStartFact } from "./claimPickStakes";
-import { maxClaimSaleUsd, parseClaimMoney } from "./claimSaleComps";
+import { maxClaimSaleUsd, parseClaimMoney, saleInputFromHistory } from "./claimSaleComps";
 
 type Row = Record<string, unknown>;
 
@@ -40,6 +40,9 @@ export type EnrichableEntry = {
   damBlackTypeText?: string | null;
   firstDamText?: string | null;
   formfavCode?: "gallops" | "harness" | null;
+  salesHistory?: { maxSalePriceUsd?: number | string | null; salesPq?: string | null; catalogSales?: string | null } | null;
+  earningsUsd?: number | null;
+  sireSaleComps?: Array<{ priceUsd: number }> | null;
   value?: {
     record?: string | null;
     earningsUsd?: number | null;
@@ -329,13 +332,15 @@ function layoffDaysFor(entry: EnrichableEntry) {
   return null;
 }
 
+function entrySaleInput(entry: EnrichableEntry) {
+  return saleInputFromHistory(entry.value?.salesHistory ?? entry.salesHistory, entry.value?.whyValue);
+}
+
 export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: Array<{ date: string | null }> | null }): ClaimPickScoreInput {
-  const sale = maxClaimSaleUsd({
-    maxSalePriceUsd: entry.value?.salesHistory?.maxSalePriceUsd,
-    salesPq: entry.value?.salesHistory?.salesPq,
-    catalogSales: entry.value?.salesHistory?.catalogSales,
-    whyValue: entry.value?.whyValue,
-  });
+  const sale = maxClaimSaleUsd(entrySaleInput(entry));
+  const sireSale = (entry.sireSaleComps ?? []).find((comp) => comp.priceUsd > 0)?.priceUsd ?? null;
+  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd)
+    ?? (typeof (entry.value?.earningsUsd ?? entry.earningsUsd) === "number" ? (entry.value?.earningsUsd ?? entry.earningsUsd) as number : null);
   return {
     horseName: entry.horseName,
     sex: entry.sex ?? entry.value?.sex ?? null,
@@ -343,8 +348,9 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
     claimingPrice: entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null,
     optionalClaiming: entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true,
     record: entry.value?.record ?? null,
-    earningsUsd: parseClaimMoney(entry.value?.earningsUsd) ?? (typeof entry.value?.earningsUsd === "number" ? entry.value.earningsUsd : null),
+    earningsUsd: earnings,
     salePriceUsd: sale != null && sale > 0 ? sale : null,
+    sireSalePriceUsd: sale != null && sale > 0 ? null : sireSale,
     ownBlackType: entry.ownBlackType === true,
     ownBlackTypeText: entry.ownBlackTypeText ?? null,
     ownStakesWinner: entry.ownStakesWinner ?? null,
@@ -367,25 +373,31 @@ function cardIsCurrent(card: ClaimPickCard | null | undefined) {
   return !!card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7;
 }
 
+function cardHasCareerGap(entry: EnrichableEntry, card: ClaimPickCard) {
+  if (card.commercialResolved || card.commercialValueEstimate) return false;
+  const sale = maxClaimSaleUsd(entrySaleInput(entry));
+  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd);
+  if ((sale ?? 0) > 0) return true;
+  if (earnings != null && ((entry.sireSaleComps ?? []).some((comp) => comp.priceUsd > 0) || (card.sireStudFeeCents ?? 0) > 0 || entry.ownBlackType === true)) {
+    return true;
+  }
+  return false;
+}
+
 function cardHasUsableCommercial(entry: EnrichableEntry, card: ClaimPickCard) {
   if (card.commercialValueEstimate) return true;
-  if (card.commercialResolved) return true;
-  const sale = maxClaimSaleUsd({
-    maxSalePriceUsd: entry.value?.salesHistory?.maxSalePriceUsd,
-    salesPq: entry.value?.salesHistory?.salesPq,
-    catalogSales: entry.value?.salesHistory?.catalogSales,
-    whyValue: entry.value?.whyValue,
-  });
-  const earnings = entry.value?.earningsUsd;
+  if (card.commercialResolved && !cardHasCareerGap(entry, card)) return true;
+  const sale = maxClaimSaleUsd(entrySaleInput(entry));
+  const sireSale = (entry.sireSaleComps ?? []).some((comp) => comp.priceUsd > 0);
+  const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd);
   const hasSignal = (sale ?? 0) > 0
+    || sireSale
     || entry.ownBlackType === true
     || entry.ownStakesWinner === true
     || entry.ownStakesPlaced === true
-    || (card.sireStudFeeCents ?? 0) > 0;
-  const canEstimate = hasSignal
-    && (entry.age ?? entry.value?.age) != null
-    && !!(entry.sex || entry.value?.sex)
-    && ((typeof earnings === "number" && earnings >= 0) || (sale ?? 0) > 0);
+    || (card.sireStudFeeCents ?? 0) > 0
+    || ((earnings ?? 0) > 0 && (card.sireStudFeeCents ?? 0) > 0);
+  const canEstimate = hasSignal && (entry.age ?? entry.value?.age) != null && !!(entry.sex || entry.value?.sex);
   return !canEstimate;
 }
 
@@ -408,7 +420,7 @@ export async function attachLocalPickCards(entries: EnrichableEntry[]) {
   let scored = 0;
   for (const entry of entries) {
     await yieldEvery(++scored);
-    if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard)) continue;
+    if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard) && !cardHasCareerGap(entry, entry.pickCard as ClaimPickCard)) continue;
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry)));
   }
 }

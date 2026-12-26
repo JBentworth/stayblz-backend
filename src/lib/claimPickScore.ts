@@ -105,6 +105,7 @@ export type ClaimPickScoreInput = {
   record: string | null;
   earningsUsd: number | null;
   salePriceUsd: number | null;
+  sireSalePriceUsd?: number | null;
   ownBlackType: boolean;
   ownBlackTypeText: string | null;
   ownStakesWinner: boolean | null;
@@ -706,8 +707,9 @@ export function estimateCommercialValue(input: ClaimPickScoreInput, credentials:
   const hasBlack = credentials.highestStakesGrade != null || input.ownBlackType || input.ownStakesWinner === true || input.ownStakesPlaced === true;
   const hasFee = (input.studFee?.sireStudFeeCents ?? 0) > 0;
   const hasSale = (input.salePriceUsd ?? 0) > 0;
-  if (!hasBlack && !hasFee && !hasSale) return null;
-  if (earnings == null && !hasSale) return null;
+  const hasSireSale = (input.sireSalePriceUsd ?? 0) > 0;
+  if (!hasBlack && !hasFee && !hasSale && !hasSireSale) return null;
+  if (earnings == null && !hasSale && !hasSireSale) return null;
 
   const basis: string[] = [];
   const female = isFemale(sex);
@@ -738,6 +740,10 @@ export function estimateCommercialValue(input: ClaimPickScoreInput, credentials:
     const ageHaircut = age <= 3 ? 0.85 : age <= 5 ? 0.55 : 0.35;
     saleComp = input.salePriceUsd * ageHaircut;
     basis.push(`Prior sale $${Math.round(input.salePriceUsd).toLocaleString("en-US")} aged to a current racing residual`);
+  } else if (hasSireSale && input.sireSalePriceUsd) {
+    const ageHaircut = age <= 3 ? 0.85 : age <= 5 ? 0.55 : 0.35;
+    saleComp = input.sireSalePriceUsd * ageHaircut * 0.5;
+    basis.push(`Sire progeny sale $${Math.round(input.sireSalePriceUsd).toLocaleString("en-US")} aged to a current racing residual`);
   }
 
   const premium = gradePremium(credentials.highestStakesGrade, female);
@@ -751,7 +757,7 @@ export function estimateCommercialValue(input: ClaimPickScoreInput, credentials:
   const lowUsd = Math.max(1, Math.round(midpoint * 0.75));
   const highUsd = Math.round(midpoint * 1.28);
   const claim = input.claimingPrice && input.claimingPrice > 0 ? input.claimingPrice : null;
-  const signals = [hasBlack, hasFee, hasSale].filter(Boolean).length;
+  const signals = [hasBlack, hasFee, hasSale, hasSireSale].filter(Boolean).length;
   return {
     lowUsd,
     highUsd,
