@@ -93,6 +93,7 @@ import { measureRequests, serverSpeed } from "./lib/serverLoad";
 import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
+import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -374,8 +375,12 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/reproduction/share", reproductionPublic);
+// Signed-in clients and token links must mount before the staff-only /api/reproduction stable gate.
+app.use("/api/reproduction/shared-foaling-tracker", reproFoalingTrackerClient);
 app.use("/api/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);

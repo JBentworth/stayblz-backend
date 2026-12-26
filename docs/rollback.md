@@ -4,6 +4,12 @@ Pre-merge `main` is `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Signed-in `/api/
 
 To roll this back, revert the squash-merge, or deploy `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Rollback SHA: `3788b3e07a588dfbd3906da61be4dfce13ce69f3`.
 
+# Client Foaling Tracker sharing
+
+Barn staff manage live read-only Foaling Tracker shares at `/api/workspace/reproduction/client-shares`. Signed-in clients read `/api/reproduction/shared-foaling-tracker`. A direct link uses `/api/reproduction/shared-foaling-tracker/token/:token`. `public.repro_client_shares` stays the one-horse report token table. Live multi-mare shares use `repro_client_foaling_shares` and `repro_client_foaling_share_mares`. Migration `migrations/202612310011_repro_client_foaling_shares.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_client_foaling_shares.down.sql`. Optional photo check-in and camera tables are read when present. Client payloads never include camera stream URLs or credentials.
+
+To roll this back, revert the squash-merge. If the migration was applied, run `migrations/202612310011_repro_client_foaling_shares.down.sql` after the code is no longer deployed.
+
 # Foaling alert recipients and daily Stayblz Chat DM summaries
 
 Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.

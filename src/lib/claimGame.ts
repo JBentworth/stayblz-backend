@@ -2636,8 +2636,33 @@ let boardBuildHold: Promise<void> | null = null;
 export function holdClaimBoardBuild(hold: Promise<void> | null) {
   boardBuildHold = hold;
 }
+
+let careerAttachHold: Promise<void> | null = null;
+
+/** Tests: hold career-fact attach so restore can prove it still serves the snapshot. */
+export function holdClaimCareerAttach(hold: Promise<void> | null) {
+  careerAttachHold = hold;
+}
 const BOARD_TTL_MS = 60_000;
 const BOARD_STALE_MS = 10 * 60_000;
+const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
+const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
+const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
+
+async function settleWithin<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void work.catch(() => undefined);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function claimCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
@@ -2952,10 +2977,21 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
     }
   }
   if (!entries.length) return false;
+  // Serve the restored rows immediately. Career attach stays bounded so /picks
+  // and /board cannot wait on a hung value-entry read or a full rebuild.
+  boardCache.set(cacheKey, {
+    at: 0,
+    generation: snapshot.generation,
+    entries,
+    reportOnly: snapshot.reportOnly === true,
+  });
   try {
-    const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
-    const careerRows = await loadRecentCareerRows(today);
-    await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
+    await settleWithin((async () => {
+      if (careerAttachHold) await careerAttachHold;
+      const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
+      const careerRows = await loadRecentCareerRows(today);
+      await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
+    })(), CAREER_ATTACH_MS, undefined);
   } catch {
     // A career-row miss still serves the restored board; the background rebuild retries.
   }
@@ -3008,11 +3044,16 @@ export async function restoreClaimBoardSnapshot() {
   return snapshotRestore;
 }
 
+async function restoreClaimBoardForRead() {
+  if (!claimCacheOn()) return false;
+  return settleWithin(restoreClaimBoardSnapshot(), RESTORE_READ_MS, false);
+}
+
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
-  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardSnapshot();
+  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardForRead();
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
@@ -3024,14 +3065,48 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   if (pending) {
     const stale = boardCache.get(cacheKey);
     if (stale && stale.entries.length > 0) return stale;
-    return pending;
+    return waitForColdBoard(pending, cacheKey);
   }
-  return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
+  return waitForColdBoard(
+    startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow),
+    cacheKey,
+  );
+}
+
+async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: string) {
+  const cachedNow = () => {
+    const slot = boardCache.get(cacheKey);
+    return slot && slot.entries.length > 0 ? slot : null;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void pending.catch(() => undefined);
+  try {
+    const winner = await Promise.race([
+      pending.then(
+        (slot) => ({ ok: true as const, slot }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+      new Promise<{ ok: true; slot: BoardCacheSlot | null }>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: true, slot: cachedNow() }), COLD_BOARD_WAIT_MS);
+      }),
+    ]);
+    if (!winner.ok) {
+      const cached = cachedNow();
+      if (cached) return cached;
+      throw winner.error;
+    }
+    if (winner.slot && winner.slot.entries.length > 0) return winner.slot;
+    const cached = cachedNow();
+    if (cached) return cached;
+    return winner.slot ?? { at: Date.now(), generation: 0, entries: [], reportOnly: false };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function peekSharedBoard(today: string, through: string, reportId: string | null) {
   if (!claimCacheOn()) return undefined;
-  if (!reportId) await restoreClaimBoardSnapshot();
+  if (!reportId) await restoreClaimBoardForRead();
   const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), reportId);
   const cached = boardCache.get(cacheKey);
   return cached && cached.entries.length > 0 ? cached : undefined;
@@ -3144,7 +3219,7 @@ export type ClaimPicksOverlay = {
 export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  await restoreClaimBoardSnapshot();
+  await restoreClaimBoardForRead();
   void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
@@ -3750,7 +3825,11 @@ async function buildSharedBoard(
   built.clear();
   byDedupe.clear();
   byLoose.clear();
-  await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
+  try {
+    await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
+  } catch {
+    // Career attach is optional. The upcoming board still answers from the rows already built.
+  }
   if (imported.reportOnly) await applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);

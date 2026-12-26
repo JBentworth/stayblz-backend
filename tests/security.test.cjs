@@ -114,6 +114,8 @@ const PUBLIC_ROUTES = [
   // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
   'GET /api/reproduction/share/:token',
   'GET /api/reproduction/share/:token/media/:mediaId',
+  // A barn-issued Foaling Tracker link. The unguessable share token is the permission. Revoked tokens 404.
+  'GET /api/reproduction/shared-foaling-tracker/token/:token',
   // A community post the author marked shareable (or already set to public). Private posts are 404.
   'GET /api/public/posts/:id',
   'GET /api/public/posts/:id/avatar',
