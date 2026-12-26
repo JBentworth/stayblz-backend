@@ -79,6 +79,18 @@ export function tokenAal(token: string | undefined): "aal1" | "aal2" {
   }
 }
 
+/** Unverified JWT subject, used only to start the account read beside the provider check. */
+export function tokenSubject(token: string | undefined): string | undefined {
+  try {
+    const claims = JSON.parse(
+      Buffer.from(token?.split(".")[1] ?? "", "base64url").toString("utf8"),
+    );
+    return typeof claims?.sub === "string" && claims.sub ? claims.sub : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const verifiedTotp = (user: ProviderUser) =>
   (user.factors ?? []).filter(
     (factor) => factor.factor_type === "totp" && factor.status === "verified",

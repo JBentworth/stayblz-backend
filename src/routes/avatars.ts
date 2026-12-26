@@ -1,6 +1,15 @@
 import express, { Router, type NextFunction, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { rejectMissingSession } from "../middleware/fastAuth";
+import {
+  dropMediaCache,
+  etagMatches,
+  photoEtag,
+  readMediaCache,
+  writeMediaCache,
+} from "../lib/chatMediaCache";
+import { dropAvatarLookupCache, lookupAvatars } from "../lib/avatarLookup";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
@@ -24,6 +33,7 @@ const AVATAR_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const LOOKUP_MAX = 100;
 
 const router = Router();
+router.use(rejectMissingSession);
 router.use(requireAuth);
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
@@ -49,17 +59,12 @@ router.get(
     const ids = [...new Set(raw.map((id) => id.trim().toLowerCase()).filter(Boolean))];
     if (ids.length > LOOKUP_MAX || !ids.every(isUuid)) return res.status(400).json({ error: "Invalid request." });
     if (!ids.length) return res.json({ avatars: {} });
-    const [avatars, accounts] = await Promise.all([
-      supabase.from("account_avatars").select("account_id,path").in("account_id", ids),
-      supabase.from("accounts").select("id,status").in("id", ids),
-    ]);
-    if (avatars.error || accounts.error) return unavailable(res, avatars.error ?? accounts.error);
-    const active = new Set((accounts.data ?? []).filter((a: any) => a.status === "active").map((a: any) => a.id));
-    const out: Record<string, string> = {};
-    for (const row of avatars.data ?? []) if (active.has(row.account_id)) out[row.account_id] = versionOf(row.path);
+    // Indexed IN reads, per-id memory, and a short timeout. A slow database returns the last
+    // known map (or {}) with 200 so a page of pictures cannot stall for seconds or 503.
+    const avatars = await lookupAvatars(ids);
     // Short private cache: a changed picture shows up within a minute everywhere.
     res.setHeader("Cache-Control", "private, max-age=60");
-    res.json({ avatars: out });
+    res.json({ avatars });
   }),
 );
 
@@ -129,6 +134,8 @@ router.post(
       return unavailable(res, error);
     }
     if (previous?.path && previous.path !== path) await communityStorage.remove([previous.path]).catch(() => undefined);
+    dropAvatarLookupCache();
+    dropMediaCache(`avatar:${user.id}:`);
     res.status(201).json({ avatar: versionOf(path) });
   }),
 );
@@ -145,6 +152,8 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (data?.path) await communityStorage.remove([data.path]).catch(() => undefined);
+    dropAvatarLookupCache();
+    dropMediaCache(`avatar:${me(req).id}:`);
     res.json({ avatar: null });
   }),
 );
@@ -155,6 +164,21 @@ router.get(
     const { id, version } = req.params;
     const missing = () => res.status(404).json({ error: "That picture isn't available." });
     if (!isUuid(id) || !isUuid(version)) return missing();
+    const cacheKey = `avatar:${id}:${version}`;
+    const cached = readMediaCache(cacheKey);
+    if (cached) {
+      if (etagMatches(req.headers["if-none-match"], cached.etag)) {
+        res.setHeader("ETag", cached.etag);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        return res.status(304).end();
+      }
+      res.setHeader("Content-Type", cached.type);
+      res.setHeader("Content-Length", String(cached.bytes.length));
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("ETag", cached.etag);
+      res.setHeader("Cache-Control", "private, max-age=86400");
+      return res.end(cached.bytes);
+    }
     const [avatar, account] = await Promise.all([
       supabase.from("account_avatars").select("path,content_type").eq("account_id", id).maybeSingle(),
       supabase.from("accounts").select("status").eq("id", id).maybeSingle(),
@@ -167,9 +191,18 @@ router.get(
     } catch {
       return missing();
     }
-    res.setHeader("Content-Type", AVATAR_TYPES.includes(avatar.data.content_type) ? avatar.data.content_type : "application/octet-stream");
+    const type = AVATAR_TYPES.includes(avatar.data.content_type) ? avatar.data.content_type : "application/octet-stream";
+    const etag = photoEtag(file);
+    writeMediaCache(cacheKey, type, file, etag);
+    if (etagMatches(req.headers["if-none-match"], etag)) {
+      res.setHeader("ETag", etag);
+      res.setHeader("Cache-Control", "private, max-age=86400");
+      return res.status(304).end();
+    }
+    res.setHeader("Content-Type", type);
     res.setHeader("Content-Length", String(file.length));
     res.setHeader("Content-Disposition", "inline");
+    res.setHeader("ETag", etag);
     // The address changes with every new picture, so this exact file may be kept for a day.
     res.setHeader("Cache-Control", "private, max-age=86400");
     res.end(file);

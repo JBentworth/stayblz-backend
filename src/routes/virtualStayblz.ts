@@ -3,7 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
-import { canSeeHorse, loadCommunityHorse, loadStats, ownerContext, type OwnerContext } from "../lib/communityHorses";
+import { canSeeHorse, loadCommunityHorse, loadStats, ownerContexts } from "../lib/communityHorses";
 import { VirtualInputError, entryNotesInput, virtualEntryInput, virtualHorseInput } from "../lib/virtualInput";
 import * as ff from "../lib/formFav";
 import * as idx from "../lib/formFavIndex";
@@ -22,6 +22,9 @@ import {
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
+import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
+import { ownerPedigreeById, racingPedigreeById, withPedigree } from "../lib/horsePedigree";
 
 /**
  * Virtual Stayblz: horses someone tracks without owning them, plus what they log about them.
@@ -61,6 +64,19 @@ type DbError = { code?: string; message?: string } | null | undefined;
 export function virtualRouter(mode: Mode) {
   const router = Router();
   if (mode === "personal") router.use(requireAuth);
+  router.use((req, _res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const id = (req as Partial<AuthenticatedRequest>).user?.id;
+      if (id) {
+        forgetUserKey(id, "race-watch");
+        forgetUserKey(id, "racing-summary");
+        forgetUserKey(id, "community-me");
+        forgetUserPrefix(id, "virtual-list");
+        forgetUserPrefix(id, "people-horses:");
+      }
+    }
+    next();
+  });
 
   const me = (req: Request) => (req as AuthenticatedRequest).user;
   const stable = (req: Request) => (req as StableRequest).stable;
@@ -117,6 +133,18 @@ async function names(ids: (string | null)[]) {
     return new Map((data ?? []).map((a: any) => [a.id, `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member"]));
   }
 
+  async function pedigreeFor(h: any) {
+    if (h?.community_horse_id) {
+      const found = await ownerPedigreeById([h.community_horse_id]);
+      return found.get(h.community_horse_id) ?? null;
+    }
+    if (h?.racing_horse_id) {
+      const found = await racingPedigreeById([h.racing_horse_id]);
+      return found.get(h.racing_horse_id) ?? null;
+    }
+    return null;
+  }
+
   const horseView = (req: Request, h: any, extra: Record<string, unknown> = {}) => ({
     id: h.id,
     source: h.source,
@@ -129,6 +157,7 @@ async function names(ids: (string | null)[]) {
     color: h.color,
     sire: h.sire,
     dam: h.dam,
+    damSire: h.damSire ?? h.dam_sire ?? "",
     trainer: h.trainer,
     ownerName: h.owner_name,
     location: h.location,
@@ -165,48 +194,92 @@ async function names(ids: (string | null)[]) {
     updatedAt: e.updated_at,
   });
 
+  async function loadVirtualEntryCounts(ids: string[]) {
+    const rpc = await supabase.rpc("virtual_horse_entry_counts_for", { p_ids: ids });
+    if (!rpc.error && Array.isArray(rpc.data)) return { data: rpc.data as any[], error: null };
+    const view = await supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids);
+    if (!view.error) return view;
+    const entries = await supabase
+      .from("virtual_horse_entries")
+      .select("virtual_horse_id,kind,entry_date")
+      .in("virtual_horse_id", ids)
+      .limit(5000);
+    if (entries.error) return entries;
+    const map = new Map<string, { virtual_horse_id: string; workouts: number; races: number; sales: number; notes: number; last_entry: string | null }>();
+    for (const id of ids) map.set(id, { virtual_horse_id: id, workouts: 0, races: 0, sales: 0, notes: 0, last_entry: null });
+    for (const row of entries.data ?? []) {
+      const current = map.get(row.virtual_horse_id as string);
+      if (!current) continue;
+      if (row.kind === "workout") current.workouts += 1;
+      if (row.kind === "race") current.races += 1;
+      if (row.kind === "sale") current.sales += 1;
+      if (row.kind === "note") current.notes += 1;
+      const day = row.entry_date ? String(row.entry_date).slice(0, 10) : null;
+      if (day && (!current.last_entry || day > current.last_entry)) current.last_entry = day;
+    }
+    return { data: [...map.values()], error: null };
+  }
+
   /* ------------------------------ The list ------------------------------ */
 
   router.get(
     "/",
     asyncRoute(async (req, res) => {
+      const started = Date.now();
+      const viewer = me(req).id;
+      const cacheKey = mode === "personal" ? "virtual-list" : `virtual-list:${stable(req).id}`;
+      try {
+        const body = await rememberUser(viewer, cacheKey, () => withDatabaseDeadline(2_500, () => loadVirtualList(req)), 30_000);
+        res.set("Cache-Control", "no-store");
+        res.set("Server-Timing", `workspace-virtual;dur=${Date.now() - started}`);
+        res.json(body);
+      } catch (err) {
+        unavailable(res, err as DbError);
+      }
+    }),
+  );
+
+  async function loadVirtualList(req: Request) {
       const viewer = me(req).id;
       // Everything in the list, racing horses (source 'formfav') included: the app shows them in their own section.
       const { data, error } = await scoped(supabase.from("virtual_horses").select(HORSE_COLS), req)
         .order("created_at", { ascending: false })
         .limit(MAX_VIRTUAL_HORSES + MAX_RACING_HORSES);
-      if (error) return unavailable(res, error);
+      if (error) throw error;
       const rows = (data ?? []) as any[];
       const ids = rows.map((r) => r.id);
       const communityIds = rows.map((r) => r.community_horse_id).filter(Boolean) as string[];
-      try {
-        const [counts, community] = await Promise.all([
-          ids.length
-            ? supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids)
-            : Promise.resolve({ data: [], error: null }),
+      const racingIds = rows.map((r) => r.racing_horse_id).filter(Boolean) as string[];
+        const [counts, community, communityPedigree, racingPedigree] = await Promise.all([
+          ids.length ? loadVirtualEntryCounts(ids) : Promise.resolve({ data: [] as any[], error: null }),
           communityIds.length
-            ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status").in("id", communityIds)
+            ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status,sire,dam,dam_sire").in("id", communityIds)
             : Promise.resolve({ data: [], error: null }),
+          ownerPedigreeById(communityIds),
+          racingPedigreeById(racingIds),
         ]);
-        if (counts.error || community.error) return unavailable(res, counts.error, community.error);
+        if (counts.error || community.error) throw counts.error ?? community.error;
         // Live cover and stats only for community horses this viewer can still see.
-        const contexts = new Map<string, OwnerContext>();
-        for (const o of new Set((community.data ?? []).map((h: any) => h.owner_id as string)))
-          contexts.set(o, await ownerContext(viewer, o));
+        const ownerIdsForList = [...new Set((community.data ?? []).map((h: any) => h.owner_id as string))];
+        const [contexts, stats] = await Promise.all([
+          ownerContexts(viewer, ownerIdsForList),
+          loadStats(communityIds),
+        ]);
         const visible = new Map<string, any>();
         for (const h of (community.data ?? []) as any[]) {
           const ctx = contexts.get(h.owner_id)!;
           if (canSeeHorse(viewer, h, ctx)) visible.set(h.id, { ...h, showEarnings: ctx.showEarnings || h.owner_id === viewer });
         }
-        const stats = await loadStats([...visible.keys()]);
         const countMap = new Map((counts.data ?? []).map((c: any) => [c.virtual_horse_id, c]));
-        res.set("Cache-Control", "no-store");
-        res.json({
+        return {
           horses: rows.map((r) => {
             const c: any = countMap.get(r.id);
             const live = r.community_horse_id ? visible.get(r.community_horse_id) : null;
             const s: any = live ? stats.get(live.id) : null;
-            return horseView(req, r, {
+            const pedigree = (r.community_horse_id && communityPedigree.get(r.community_horse_id))
+              || (r.racing_horse_id && racingPedigree.get(r.racing_horse_id))
+              || null;
+            return horseView(req, withPedigree(r, pedigree), {
               counts: {
                 workouts: c?.workouts ?? 0,
                 races: c?.races ?? 0,
@@ -231,12 +304,8 @@ async function names(ids: (string | null)[]) {
           }),
           limit: MAX_VIRTUAL_HORSES,
           racingLimit: MAX_RACING_HORSES,
-        });
-      } catch (err) {
-        unavailable(res, err as DbError);
-      }
-    }),
-  );
+        };
+  }
 
   /* ------------------------------ Racing horses (race data) ------------------------------ */
 
@@ -488,12 +557,13 @@ async function names(ids: (string | null)[]) {
         formfavCode: (data as any).formfav_code,
       });
       noteHorseFollowed(viewer);
-      if (!racing) return void res.status(201).json({ horse: horseView(req, data) });
+      if (!racing) return void res.status(201).json({ horse: horseView(req, withPedigree(data as any, await pedigreeFor(data))) });
       // Details and the window's results straight away; the next refresh takes it from there.
       bustFollowerCounts();
       await syncLinkedHorse("virtual", (data as any).id, { name: fields.formfav_name as string, code: fields.formfav_code as string });
       const fresh = await loadHorse(req, (data as any).id).catch(() => null);
-      res.status(201).json({ horse: horseView(req, fresh ?? data) });
+      const saved = fresh ?? data;
+      res.status(201).json({ horse: horseView(req, withPedigree(saved as any, await pedigreeFor(saved))) });
     }),
   );
 
@@ -544,8 +614,12 @@ async function names(ids: (string | null)[]) {
           };
         }
         res.set("Cache-Control", "no-store");
+        const racingHorse = racing && "data" in racing ? (racing.data as { horse?: Record<string, unknown> } | null)?.horse : null;
+        const pedigree = community
+          ? { sire: community.sire, dam: community.dam, damSire: community.damSire }
+          : racingHorse ?? null;
         res.json({
-          horse: horseView(req, horse, {
+          horse: horseView(req, withPedigree(horse, pedigree), {
             addedByName: horse.added_by ? (authors.get(horse.added_by) ?? "Stayblz member") : null,
           }),
           entries: (entries.data ?? []).map((e: any) => entryView(req, e, authors, horse)),
@@ -593,7 +667,7 @@ async function names(ids: (string | null)[]) {
         .maybeSingle();
       if (error) return unavailable(res, error);
       if (!data) return notFound(res);
-      res.json({ horse: horseView(req, data) });
+      res.json({ horse: horseView(req, withPedigree(data, await pedigreeFor(data))) });
     }),
   );
 
@@ -657,7 +731,7 @@ async function names(ids: (string | null)[]) {
       bustFollowerCounts();
       await syncLinkedHorse("virtual", horse.id, target);
       const fresh = await loadHorse(req, horse.id).catch(() => null);
-      res.json({ horse: horseView(req, fresh ?? horse) });
+      res.json({ horse: horseView(req, withPedigree((fresh ?? horse) as any, await pedigreeFor(fresh ?? horse))) });
     }),
   );
 
@@ -681,7 +755,7 @@ async function names(ids: (string | null)[]) {
       if (error) return unavailable(res, error);
       bustFollowerCounts();
       const fresh = await loadHorse(req, horse.id).catch(() => null);
-      res.json({ horse: horseView(req, fresh ?? horse) });
+      res.json({ horse: horseView(req, withPedigree((fresh ?? horse) as any, await pedigreeFor(fresh ?? horse))) });
     }),
   );
 

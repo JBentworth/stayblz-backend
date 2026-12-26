@@ -19,14 +19,30 @@ for (let i = 0; i < 40; i++) {
 // Names that only contain the letters, not the word, stay listed.
 ROWS.push({ id: uuid(900), name: "Testa Stables" }, { id: uuid(901), name: "Adminton Farm" });
 
-let server, origin, token, originalRpc;
+let server, origin, token, originalRpc, originalFrom;
+
+function emptyFrom() {
+  const chain = {
+    select: () => chain,
+    ilike: () => chain,
+    or: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    in: () => chain,
+    eq: () => chain,
+    then: (done) => done({ data: [], error: null }),
+  };
+  return chain;
+}
 
 before(async () => {
   originalRpc = supabase.rpc;
+  originalFrom = supabase.from;
   supabase.rpc = async (name, args) => {
     assert.equal(name, "community_people");
     return { data: ROWS.slice(args.p_offset, args.p_offset + Math.min(args.p_limit, 61)), error: null };
   };
+  supabase.from = emptyFrom;
   token = auth.createSession({ id: VIEWER, username: "m1", displayName: "Member", role: "member" });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -34,6 +50,7 @@ before(async () => {
 });
 after(async () => {
   supabase.rpc = originalRpc;
+  supabase.from = originalFrom;
   auth.destroySession(token);
   await new Promise((resolve) => server.close(resolve));
 });

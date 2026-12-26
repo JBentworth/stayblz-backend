@@ -16,7 +16,7 @@ const GAP_MS = process.env.NODE_ENV === "test" ? 0 : 1_100;
 const MAX_HORSES = 24;
 const MIN_GAP_MS = 2 * 60_000;
 const DEBOUNCE_MS = 30_000;
-const CACHE_LIMIT = 5000;
+const CACHE_LIMIT = 50_000;
 
 export interface PedigreeFact {
   sex: string | null;
@@ -47,6 +47,12 @@ let started = false;
 
 function norm(name: string) {
   return horseNameKey(name);
+}
+
+function rememberDamAlias(name: string, fact: DamFact) {
+  rememberDamPedigree(name, fact);
+  const stripped = horseNameKey(name);
+  if (stripped && stripped !== name) rememberDamPedigree(stripped, fact);
 }
 
 function textOrNull(value: unknown) {
@@ -125,15 +131,19 @@ export function rememberHorsePedigree(name: string, fact: PedigreeFact) {
   const key = norm(name);
   if (!key || !useful(fact)) return;
   horses.set(key, mergeFact(horses.get(key) ?? emptyFact(), fact));
+  // A mare's own black type is first-dam black type for every foal on the board.
+  if (fact.ownBlackType) {
+    rememberDamAlias(name, { blackType: true, text: fact.ownBlackTypeText, sire: fact.sire });
+  }
   if (fact.dam && (fact.damBlackType || fact.damSire)) {
-    rememberDamPedigree(fact.dam, { blackType: fact.damBlackType, text: fact.damBlackTypeText, sire: fact.damSire });
+    rememberDamAlias(fact.dam, { blackType: fact.damBlackType, text: fact.damBlackTypeText, sire: fact.damSire });
   }
 }
 
 /** Horse facts plus the dam cache, so one broodmare fill covers every foal on the board. */
 export function pedigreeFactFor(name: string, dam?: string | null): PedigreeFact | null {
   const horse = horses.get(norm(name)) ?? null;
-  const damFact = dam ? dams.get(norm(dam)) ?? null : null;
+  const damFact = dam ? (dams.get(norm(dam)) ?? dams.get(horseNameKey(dam)) ?? null) : null;
   if (!horse && !damFact) return null;
   const fact = mergeFact(horse ?? emptyFact(), {
     damBlackType: damFact?.blackType === true,
@@ -178,9 +188,9 @@ async function rememberRow(row: Record<string, unknown>) {
     sire: textOrNull(row.sire),
     dam: textOrNull(row.dam) ?? textOrNull(damObject.dam_name),
     damSire: textOrNull(row.dam_sire),
-    ownBlackType: !!ownText || ((row.own_black_type === true || row.own_black_type_confirmed === true) && !textOrNull(row.own_black_type_text)),
+    ownBlackType: !!ownText || row.own_black_type === true || row.own_black_type_confirmed === true,
     ownBlackTypeText: ownText,
-    damBlackType: !!damText || ((row.dam_black_type === true || damObject.dam_black_type_confirmed === true) && !textOrNull(row.dam_black_type_text) && !textOrNull(damObject.dam_black_type_text)),
+    damBlackType: !!damText || row.dam_black_type === true || damObject.dam_black_type_confirmed === true,
     damBlackTypeText: damText,
     ownChecked: row.own_checked === true || row.own_black_type === true || row.own_black_type === false || !!ownText,
     damChecked: row.dam_checked === true || row.dam_black_type === true || row.dam_black_type === false || !!damText,
@@ -189,16 +199,33 @@ async function rememberRow(row: Record<string, unknown>) {
 
 async function readPedigreeCachePages(columns: string) {
   const rows: Array<Record<string, unknown>> = [];
-  for (let from = 0; from < CACHE_LIMIT; from += 1000) {
-    const result = await supabase
-      .from("claim_game_pedigree_cache")
-      .select(columns)
-      .order("name_key")
-      .range(from, Math.min(from + 999, CACHE_LIMIT - 1));
-    if (result.error) return { rows, error: result.error };
-    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-    rows.push(...page);
-    if (page.length < 1000) break;
+  const first = await supabase
+    .from("claim_game_pedigree_cache")
+    .select(columns)
+    .order("name_key")
+    .range(0, 999);
+  if (first.error) return { rows, error: first.error };
+  const firstPage = (first.data ?? []) as unknown as Array<Record<string, unknown>>;
+  rows.push(...firstPage);
+  if (firstPage.length < 1000) return { rows, error: null };
+  for (let from = 1000; from < CACHE_LIMIT; from += 3000) {
+    const starts = [from, from + 1000, from + 2000].filter((start) => start < CACHE_LIMIT);
+    const pages = await Promise.all(starts.map(async (start) => {
+      const result = await supabase
+        .from("claim_game_pedigree_cache")
+        .select(columns)
+        .order("name_key")
+        .range(start, Math.min(start + 999, CACHE_LIMIT - 1));
+      if (result.error) return { error: result.error, page: [] as Array<Record<string, unknown>> };
+      return { error: null, page: (result.data ?? []) as unknown as Array<Record<string, unknown>> };
+    }));
+    if (pages.some((item) => item.error)) return { rows, error: pages.find((item) => item.error)?.error ?? null };
+    let done = false;
+    for (const item of pages) {
+      rows.push(...item.page);
+      if (item.page.length < 1000) done = true;
+    }
+    if (done) break;
   }
   return { rows, error: null };
 }
@@ -214,13 +241,20 @@ async function loadPedigreeCache() {
     if (result.error) {
       const fallback = await readPedigreeCachePages("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text");
       if (fallback.error) return;
-      for (const row of fallback.rows) await rememberRow(row);
+      for (const row of fallback.rows) rememberRow(row);
       return;
     }
-    for (const row of result.rows) await rememberRow(row);
+    for (let index = 0; index < result.rows.length; index += 1) {
+      rememberRow(result.rows[index]!);
+      if (index > 0 && index % 400 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   } catch {
     // The cache table is optional.
   }
+}
+
+export function pedigreeCacheIsLoaded() {
+  return cacheLoaded;
 }
 
 /** Optional table. Missing on purpose until someone applies it; the board still runs. */
@@ -530,7 +564,11 @@ export function startClaimPedigreeEnrich() {
   if (started || process.env.NODE_ENV === "test") return false;
   if (process.env.CLAIM_VALUE_GATHER?.trim().toLowerCase() === "off") return false;
   started = true;
-  const tick = () => void runClaimPedigreeEnrich().catch(() => undefined);
+  const tick = () => {
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) => enqueueWarmJob("claim-pedigree", () => runClaimPedigreeEnrich().then(() => undefined)))
+      .catch(() => undefined);
+  };
   const timer = setTimeout(tick, 30_000);
   const interval = setInterval(tick, 2 * 60_000);
   if (typeof timer.unref === "function") timer.unref();

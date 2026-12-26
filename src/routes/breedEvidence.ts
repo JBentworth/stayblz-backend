@@ -11,6 +11,7 @@ import { extractCertificate } from "../lib/certificateExtract";
 import { forwardingAddress, inboundStrength, judgeBreedEvidence, tokenFromAddress } from "../lib/breedConfirm";
 import { parseRegistryMessage } from "../lib/registryParsers";
 import { featureGate } from "../lib/features";
+import { decodeAttachment, storeReturnedPaper } from "../lib/registryPapers";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const unavailable = (res: Response) => res.status(503).json({ error: "Horse care is temporarily unavailable. Please try again." });
@@ -139,6 +140,7 @@ export function mountBreedEvidence(router: Router) {
 
 /** Provider-agnostic inbound mail. Resend can post email.received here. DNS is not set by this server. */
 export const registryInbound = Router();
+registryInbound.use(express.json({ limit: 12 * 1024 * 1024 }));
 registryInbound.use(featureGate("breedConfirmation"));
 
 function inboundSecretOk(req: Request) {
@@ -195,6 +197,35 @@ registryInbound.post(
       action: "registry_email",
       summary: strength === "strong" ? "Registry email accepted for review against the horse" : "Forwarded email needs staff review",
     });
-    res.status(202).json({ ok: true, matched: true, needsReview: decision.review, breedConfirmed: decision.applied, disclaimer: OWNERSHIP_DISCLAIMER });
+    const attachments = Array.isArray(data.attachments) ? data.attachments : [];
+    const stored: { id: string; documentKey: string }[] = [];
+    const documentKey = typeof data.documentKey === "string" ? data.documentKey : typeof data.document_key === "string" ? data.document_key : "";
+    if (documentKey) {
+      for (const item of attachments) {
+        const file = decodeAttachment(item);
+        if (!file) continue;
+        try {
+          const paper = await storeReturnedPaper({
+            horseId: horse.id,
+            ownerId: horse.owner_id,
+            documentKey,
+            file,
+            label: "AQHA returned papers",
+            number: horse.registration_number,
+          });
+          stored.push({ id: paper.id, documentKey });
+        } catch {
+          // Breed confirmation still returns. The owner can upload the paper by hand.
+        }
+      }
+    }
+    res.status(202).json({
+      ok: true,
+      matched: true,
+      needsReview: decision.review,
+      breedConfirmed: decision.applied,
+      papersStored: stored,
+      disclaimer: OWNERSHIP_DISCLAIMER,
+    });
   }),
 );

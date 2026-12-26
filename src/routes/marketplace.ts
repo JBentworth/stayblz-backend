@@ -1,8 +1,10 @@
 import express, { Router, type NextFunction, type Request, type Response } from "express";
 import { Readable, Transform } from "node:stream";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { rejectMissingSession } from "../middleware/fastAuth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { remember } from "../lib/freshCache";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { peek } from "../lib/streamPeek";
@@ -13,6 +15,7 @@ import {
   catalogInput,
   catalogView,
   fileSelectColumns,
+  listingCardColumns,
   listingSelectColumns,
   markCatalogColumnsReady,
   markCatalogFileColumnsReady,
@@ -29,7 +32,9 @@ import { notify } from "../lib/notify";
 import { chatError } from "./chat";
 import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, writeStream } from "../lib/chatVideoTranscode";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
-import { dropMarketplacePublicCache, dropPhotoCache } from "../lib/marketplacePublicCache";
+import { dropMarketplacePublicCache, dropPhotoCache, etagMatches, photoEtag } from "../lib/marketplacePublicCache";
+import { rememberHorseMedia } from "../lib/horseMediaCache";
+import { rememberMediaLookup } from "../lib/mediaLookupCache";
 import {
   FILE_TYPES,
   MAX_DOCUMENTS,
@@ -61,6 +66,7 @@ import {
 // Supabase Storage (see lib/marketplaceMedia). The seller uploads them while filling in the form,
 // and they are attached when the listing is published or saved, so Cancel leaves the listing as it was.
 const router = Router();
+router.use(rejectMissingSession);
 router.use(requireAuth);
 router.use((req, res, next) => {
   if (req.method !== "GET" && (req as AuthenticatedRequest).user.passwordSetupRequired) {
@@ -73,13 +79,15 @@ router.use((req, res, next) => {
 
 const PAGE = 60;
 const listingColumns = () => listingSelectColumns();
+const cardColumns = () => listingCardColumns();
 const fileColumns = () => fileSelectColumns();
+const BROWSE_CACHE = { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 8_000 };
 
-async function selectListings(build: (columns: any) => any) {
-  let result = await build(listingColumns());
+async function selectListings(build: (columns: any) => any, columns: () => string = listingColumns) {
+  let result = await build(columns());
   if (result.error && missingCatalogColumn(result.error)) {
     markCatalogColumnsReady(false);
-    result = await build(listingColumns());
+    result = await build(columns());
   } else if (!result.error) markCatalogColumnsReady(true);
   return result as { data: any; error: any };
 }
@@ -227,6 +235,8 @@ function view(row: any, viewer: string, media: Media = noMedia, full = false) {
     // Catalog header fields are useful on cards when they are stored. Missing columns stay null.
     sire: catalogFromRow(row).sire,
     dam: catalogFromRow(row).dam,
+    damSire: catalogFromRow(row).broodmareSire,
+    broodmareSire: catalogFromRow(row).broodmareSire,
     foaledYear: catalogFromRow(row).foaledYear,
     // The description, photos, documents, and full catalog are only sent for one listing.
     ...(full
@@ -380,76 +390,90 @@ router.post(
 
 /* ---------- Listings ---------- */
 
-router.get(
-  "/listings",
-  asyncRoute(async (req, res) => {
-    let f;
-    try {
-      f = listingFilters(req.query as Record<string, unknown>);
-    } catch {
-      return res.status(400).json({ error: "Those filters aren't valid. Clear them and try again." });
-    }
-    const me = user(req).id;
-    const filtered = (columns: string) => {
-      let query = supabase.from("marketplace_listings").select(columns);
-      if (f.mine) query = query.eq("seller_id", me);
-      if (f.breed) query = query.eq("breed", f.breed);
-      if (f.discipline) query = query.eq("discipline", f.discipline);
-      if (f.type) query = query.eq("horse_type", f.type);
-      if (f.gender) query = query.eq("gender", f.gender);
-      if (f.color) query = query.eq("color", f.color);
-      if (f.priceMin !== undefined) query = query.gte("price", f.priceMin);
-      if (f.priceMax !== undefined) query = query.lte("price", f.priceMax);
-      if (f.ageMin !== undefined) query = query.gte("age", f.ageMin);
-      if (f.ageMax !== undefined) query = query.lte("age", f.ageMax);
-      if (f.heightMin !== undefined) query = query.gte("height_in", f.heightMin);
-      if (f.heightMax !== undefined) query = query.lte("height_in", f.heightMax);
-      if (f.location) query = query.ilike("location", `%${f.location}%`);
-      return query;
-    };
-    // One extra row tells the page there are more than it shows.
-    const ordered = (columns: string) => {
-      let next = supabase.from("marketplace_listings").select(columns);
-      if (f.mine) next = next.eq("seller_id", me);
-      if (f.breed) next = next.eq("breed", f.breed);
-      if (f.discipline) next = next.eq("discipline", f.discipline);
-      if (f.type) next = next.eq("horse_type", f.type);
-      if (f.gender) next = next.eq("gender", f.gender);
-      if (f.color) next = next.eq("color", f.color);
-      if (f.priceMin !== undefined) next = next.gte("price", f.priceMin);
-      if (f.priceMax !== undefined) next = next.lte("price", f.priceMax);
-      if (f.ageMin !== undefined) next = next.gte("age", f.ageMin);
-      if (f.ageMax !== undefined) next = next.lte("age", f.ageMax);
-      if (f.heightMin !== undefined) next = next.gte("height_in", f.heightMin);
-      if (f.heightMax !== undefined) next = next.lte("height_in", f.heightMax);
-      if (f.location) next = next.ilike("location", `%${f.location}%`);
-      if (f.sort === "price-asc" || f.sort === "price-desc") next = next.order("price", { ascending: f.sort === "price-asc" });
-      else if (f.sort === "age-asc") next = next.order("age", { ascending: true });
-      return next.order("created_at", { ascending: false }).order("id", { ascending: false }).limit(PAGE + 1);
-    };
-    const { data, error } = await selectListings(ordered);
-    if (error) return unavailable(res, error);
-    // Newest first (the default): featured listings that match the filters go on top.
-    let featured: any[] = [];
-    if (!f.mine && f.sort === "newest") {
-      const { data: top } = await selectListings((columns) =>
-        filtered(columns).gt("featured_until", new Date().toISOString()).order("featured_until", { ascending: false }).limit(12),
-      );
-      featured = top ?? [];
-    }
-    const featuredIds = new Set(featured.map((r) => r.id));
-    const rows = [...featured, ...((data ?? []) as any[]).filter((r) => !featuredIds.has(r.id))].slice(0, PAGE);
-    // Browsing must keep working even if photos can't be loaded (e.g. the media migrations aren't run yet).
-    let media = new Map<string, Media>();
-    try {
-      media = await loadMedia(rows.map((r) => r.id));
-    } catch (e) {
-      const err = e as { code?: string; message?: string };
-      console.error(`[marketplace] photos couldn't be loaded: ${err.code ?? "?"} ${err.message ?? ""}${needsMigration(err) ? ` — ${MIGRATION_HELP}` : ""}`);
-    }
-    res.json({ listings: rows.map((row) => view(row, me, media.get(row.id))), more: featured.length + ((data ?? []) as any[]).filter((r) => !featuredIds.has(r.id)).length > PAGE });
-  }),
-);
+async function browseListings(req: Request, res: Response) {
+  let f;
+  try {
+    f = listingFilters(req.query as Record<string, unknown>);
+  } catch {
+    return res.status(400).json({ error: "Those filters aren't valid. Clear them and try again." });
+  }
+  const me = user(req).id;
+  const started = Date.now();
+  const filtered = (columns: string) => {
+    let query = supabase.from("marketplace_listings").select(columns);
+    if (f.mine) query = query.eq("seller_id", me);
+    if (f.breed) query = query.eq("breed", f.breed);
+    if (f.discipline) query = query.eq("discipline", f.discipline);
+    if (f.type) query = query.eq("horse_type", f.type);
+    if (f.gender) query = query.eq("gender", f.gender);
+    if (f.color) query = query.eq("color", f.color);
+    if (f.priceMin !== undefined) query = query.gte("price", f.priceMin);
+    if (f.priceMax !== undefined) query = query.lte("price", f.priceMax);
+    if (f.ageMin !== undefined) query = query.gte("age", f.ageMin);
+    if (f.ageMax !== undefined) query = query.lte("age", f.ageMax);
+    if (f.heightMin !== undefined) query = query.gte("height_in", f.heightMin);
+    if (f.heightMax !== undefined) query = query.lte("height_in", f.heightMax);
+    if (f.location) query = query.ilike("location", `%${f.location}%`);
+    return query;
+  };
+  // One extra row tells the page there are more than it shows.
+  const ordered = (columns: string) => {
+    let next = supabase.from("marketplace_listings").select(columns);
+    if (f.mine) next = next.eq("seller_id", me);
+    if (f.breed) next = next.eq("breed", f.breed);
+    if (f.discipline) next = next.eq("discipline", f.discipline);
+    if (f.type) next = next.eq("horse_type", f.type);
+    if (f.gender) next = next.eq("gender", f.gender);
+    if (f.color) next = next.eq("color", f.color);
+    if (f.priceMin !== undefined) next = next.gte("price", f.priceMin);
+    if (f.priceMax !== undefined) next = next.lte("price", f.priceMax);
+    if (f.ageMin !== undefined) next = next.gte("age", f.ageMin);
+    if (f.ageMax !== undefined) next = next.lte("age", f.ageMax);
+    if (f.heightMin !== undefined) next = next.gte("height_in", f.heightMin);
+    if (f.heightMax !== undefined) next = next.lte("height_in", f.heightMax);
+    if (f.location) next = next.ilike("location", `%${f.location}%`);
+    if (f.sort === "price-asc" || f.sort === "price-desc") next = next.order("price", { ascending: f.sort === "price-asc" });
+    else if (f.sort === "age-asc") next = next.order("age", { ascending: true });
+    return next.order("created_at", { ascending: false }).order("id", { ascending: false }).limit(PAGE + 1);
+  };
+  const cacheKey = `marketplace-browse:${f.mine ? me : "all"}:${JSON.stringify(f)}`;
+  try {
+    const page = await remember(cacheKey, BROWSE_CACHE, async () => {
+      const featuredWanted = !f.mine && f.sort === "newest";
+      const [listed, featuredRead] = await Promise.all([
+        selectListings(ordered, cardColumns),
+        featuredWanted
+          ? selectListings(
+              (columns) => filtered(columns).gt("featured_until", new Date().toISOString()).order("featured_until", { ascending: false }).limit(12),
+              cardColumns,
+            )
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+      if (listed.error) throw listed.error;
+      const featured = featuredWanted ? ((featuredRead.data ?? []) as any[]) : [];
+      const featuredIds = new Set(featured.map((r) => r.id));
+      const rest = ((listed.data ?? []) as any[]).filter((r) => !featuredIds.has(r.id));
+      const rows = [...featured, ...rest].slice(0, PAGE);
+      // Browsing must keep working even if photos can't be loaded (e.g. the media migrations aren't run yet).
+      let media = new Map<string, Media>();
+      try {
+        media = await loadMedia(rows.map((r) => r.id));
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        console.error(`[marketplace] photos couldn't be loaded: ${err.code ?? "?"} ${err.message ?? ""}${needsMigration(err) ? ` — ${MIGRATION_HELP}` : ""}`);
+      }
+      return { rows, media, more: featured.length + rest.length > PAGE };
+    });
+    res.setHeader("Cache-Control", "private, max-age=10");
+    res.setHeader("Server-Timing", `marketplace;dur=${Date.now() - started}`);
+    res.json({ listings: page.rows.map((row) => view(row, me, page.media.get(row.id))), more: page.more });
+  } catch (error) {
+    return unavailable(res, error as { code?: string; message?: string });
+  }
+}
+
+router.get("/", asyncRoute(browseListings));
+router.get("/listings", asyncRoute(browseListings));
 
 /** One listing with all its photos and documents. */
 router.get(
@@ -1043,28 +1067,35 @@ async function visibleFile(req: Request, res: Response): Promise<FileRow | null>
     res.status(404).json({ error: "File not found." });
     return null;
   }
-  const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).eq("id", req.params.file).maybeSingle());
-  if (error) {
-    unavailable(res, error);
+  try {
+    const f = await rememberMediaLookup(`marketplace-media:${user(req).id}:${req.params.file}`, async () => {
+      const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).eq("id", req.params.file).maybeSingle());
+      if (error) throw error;
+      return (data as FileRow | null) ?? null;
+    });
+    if (!f || (f.listing_id === null && f.seller_id !== user(req).id)) {
+      res.status(404).json({ error: "File not found." });
+      return null;
+    }
+    return f;
+  } catch (error) {
+    unavailable(res, error as { code?: string; message?: string });
     return null;
   }
-  const f = data as FileRow | null;
-  if (!f || (f.listing_id === null && f.seller_id !== user(req).id)) {
-    res.status(404).json({ error: "File not found." });
-    return null;
-  }
-  return f;
 }
 
-async function sendWhole(res: Response, key: string, contentType: string) {
+async function sendWhole(req: Request, res: Response, key: string, contentType: string) {
   let stored;
   try {
-    stored = await marketplaceFiles.get(key);
+    stored = await rememberHorseMedia(key, contentType, async () => (await marketplaceFiles.get(key)).body);
   } catch (e) {
     if (logStorageFailure("download", e) === "not_found") return res.status(404).json({ error: "File not found." });
     return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
   }
+  const etag = stored.etag || photoEtag(stored.body);
   res.setHeader("Content-Type", contentType);
+  res.setHeader("ETag", etag);
+  if (etagMatches(req.headers["if-none-match"], etag)) return res.status(304).end();
   res.setHeader("Content-Length", String(stored.body.length));
   res.end(stored.body);
 }
@@ -1124,7 +1155,7 @@ router.get(
       const ascii = documentName(f.file_name).replace(/[^\x20-\x7e]+/g, "_").replace(/["\\]/g, "");
       res.setHeader("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.file_name)}`);
     } else res.setHeader("Content-Disposition", "inline");
-    await sendWhole(res, f.storage_key, type);
+    await sendWhole(req, res, f.storage_key, type);
   }),
 );
 
@@ -1138,7 +1169,7 @@ router.get(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.setHeader("Content-Disposition", "inline");
-    await sendWhole(res, f.poster_key, "image/jpeg");
+    await sendWhole(req, res, f.poster_key, "image/jpeg");
   }),
 );
 

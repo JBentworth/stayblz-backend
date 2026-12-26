@@ -85,9 +85,100 @@ async function call(name: string, args: Record<string, unknown>) {
   return data as AccountRow;
 }
 
+const ACCOUNT_MS = 30_000;
+const ACCOUNT_MAX = 2_000;
+const accountRows = new Map<string, { at: number; value: AccountRow }>();
+/** One in-flight read per account, so a page of session checks does not stampede the same row. */
+const pendingReads = new Map<string, Promise<AccountRow | null>>();
+const pendingLoads = new Map<string, Promise<AccountRow>>();
+
+function accountCacheOn() {
+  if (process.env.NODE_ENV !== "test") return true;
+  const raw = process.env.AUTH_CACHE_SECONDS;
+  return raw !== undefined && Number(raw) > 0;
+}
+
+function rememberAccount(row: AccountRow) {
+  if (!accountCacheOn() || !row?.id) return;
+  accountRows.set(row.id, { at: Date.now(), value: row });
+  while (accountRows.size > ACCOUNT_MAX) accountRows.delete(accountRows.keys().next().value!);
+}
+
+function cachedAccount(userId: string): AccountRow | null {
+  if (!accountCacheOn()) return null;
+  const hit = accountRows.get(userId);
+  if (hit && Date.now() - hit.at < ACCOUNT_MS) return hit.value;
+  return null;
+}
+
+/** Drop a remembered account row after Stayblz itself changes that account. */
+export function forgetAccountRow(accountId: string | null | undefined) {
+  if (accountId) accountRows.delete(accountId);
+}
+
+/** Tests. */
+export function clearAccountRows() {
+  accountRows.clear();
+  pendingReads.clear();
+  pendingLoads.clear();
+}
+
+/**
+ * Indexed primary-key read. Never creates a row: a failed read is not treated as "missing",
+ * so a slow database cannot start a second `ensure_account` trip on the session path.
+ */
+async function readAccount(userId: string): Promise<AccountRow | null> {
+  const hit = cachedAccount(userId);
+  if (hit) return hit;
+  const waiting = pendingReads.get(userId);
+  if (waiting) return waiting;
+  const work = (async () => {
+    const existing = await supabase.from("accounts").select("*").eq("id", userId).maybeSingle();
+    if (existing.error) throw new AccountError("unavailable");
+    if (existing.data && typeof existing.data === "object") {
+      const row = existing.data as AccountRow;
+      rememberAccount(row);
+      return row;
+    }
+    return null;
+  })();
+  pendingReads.set(userId, work);
+  try {
+    return await work;
+  } finally {
+    if (pendingReads.get(userId) === work) pendingReads.delete(userId);
+  }
+}
+
+/** Speculative read used beside the provider check. Does not create a missing account. */
+export function peekAccount(userId: string): Promise<AccountRow | null> {
+  return readAccount(userId);
+}
+
+async function loadAccount(userId: string): Promise<AccountRow> {
+  const hit = cachedAccount(userId);
+  if (hit) return hit;
+  const waiting = pendingLoads.get(userId);
+  if (waiting) return waiting;
+  const work = (async () => {
+    const existing = await readAccount(userId);
+    if (existing) return existing;
+    // Existing members are a single indexed read. `ensure_account` still creates a missing row.
+    const created = await call("ensure_account", { p_user: userId });
+    rememberAccount(created);
+    return created;
+  })();
+  pendingLoads.set(userId, work);
+  try {
+    return await work;
+  } finally {
+    if (pendingLoads.get(userId) === work) pendingLoads.delete(userId);
+  }
+}
+
 /** Overridable in tests. Every write goes through a checked database function. */
 export const accountStore = {
-  load: (userId: string) => call("ensure_account", { p_user: userId }),
+  load: (userId: string) => loadAccount(userId),
   updateProfile: (userId: string, details: ProfileDetails) =>
     call("update_account_profile", {
       p_user: userId,

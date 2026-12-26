@@ -27,7 +27,12 @@ test('races page through the whole race day without overlap', async () => {
     const page = await json('/races?limit=20&offset=' + offset);
     total = page.total;
     assert.ok(page.records.length <= 20);
-    for (const r of page.records) { assert.ok(!seen.has(r.race_id)); seen.add(r.race_id); assert.equal(r.entries_detail, undefined); }
+    for (const r of page.records) {
+      assert.ok(!seen.has(r.race_id));
+      seen.add(r.race_id);
+      assert.equal(r.entries_detail, undefined);
+      assert.ok(r.sexRestriction === null || typeof r.sexRestriction === 'string');
+    }
     offset = page.nextOffset;
   }
   assert.equal(seen.size, total);

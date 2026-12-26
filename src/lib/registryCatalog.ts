@@ -110,12 +110,23 @@ const EMAIL_FILING: Record<string, { to: string; notes: string; sourceUrl: strin
     notes: "The form says to send the completed form to AQHA, P.O. Box 200, Amarillo, TX 79168, or to this address.",
     sourceUrl: "https://newprod.aqha.com/documents/82601/5438048/DNA%20Identity%20Form.pdf/beb95a18-d1a7-7cef-5f42-03efc38d7988",
   },
+  aqha_horse_name_change: {
+    to: "registration@aqha.org",
+    notes: "The Horse Name Change form lists mail and fax. AQHA's registration desk at this address is the same inbox already named for registration filings. The original Certificate of Registration still has to be mailed.",
+    sourceUrl: "https://www.aqha.com/-/free-corrections",
+  },
   aqha_brazilian_foal_registration_permit: {
     to: "international@aqha.org",
     notes: "AQHA says the current stallion owner emails the signed permit here. AQHA then sends it to ABQM.",
     sourceUrl: "https://www.aqha.com/brazilian-foal-authorization",
   },
 };
+
+export const AQHA_MAIL_USPS = "AQHA, P.O. Box 200, Amarillo, TX 79168";
+export const AQHA_MAIL_OVERNIGHT = "American Quarter Horse Association, 1600 Quarter Horse Dr., Amarillo, TX 79104";
+export const AQHA_REGISTRATION_EMAIL = "registration@aqha.org";
+export const AQHA_INTERNATIONAL_EMAIL = "internationalreg@aqha.org";
+export const AQHA_EMAIL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 
 export type SubmissionMethod = {
   type: "online" | "mail" | "email";
@@ -126,7 +137,22 @@ export type SubmissionMethod = {
   verifiedOn: string;
   steps: string[];
   mailto?: string;
+  maxAttachmentBytes?: number;
 };
+
+export function originalCertificateHint(doc: CatalogDocument, foaledYear: number | null) {
+  const needsOriginal = doc.key === "aqha_horse_name_change" || doc.key === "aqha_transfer_report";
+  const pre2027 = foaledYear == null || foaledYear < 2027;
+  if (!needsOriginal || !pre2027) {
+    return { originalCertificateRequired: false, foaledYear, rule: null as string | null, hint: null as string | null };
+  }
+  return {
+    originalCertificateRequired: true,
+    foaledYear,
+    rule: "REG118",
+    hint: "AQHA Rule REG118: for a horse foaled before 2027, send the original Certificate of Registration with this form.",
+  };
+}
 
 function mailto(to: string, horseName: string, title: string) {
   const subject = [horseName, title].filter(Boolean).join(" — ").slice(0, 140);
@@ -183,6 +209,7 @@ export function submissionMethods(doc: CatalogDocument, horseName = ""): Submiss
       verifiedOn: VERIFIED_ON,
       steps: [`Email a scan of the signed form to ${email.to}`, email.notes],
       mailto: link,
+      ...(email.to === AQHA_REGISTRATION_EMAIL ? { maxAttachmentBytes: AQHA_EMAIL_ATTACHMENT_MAX_BYTES } : {}),
     });
   }
   return out;
@@ -198,17 +225,27 @@ export function submissionSteps(doc: CatalogDocument, horseName = "") {
 
 export type Resolved = Record<string, string>;
 
+const MANUAL_STEP = /signature|\bdate\b/i;
+
+/** Signature and Date lines are signed on the form. They are not missing text-input steps. */
+export function isManualPrefillField(field: CatalogField) {
+  return !field.stayblz_source && MANUAL_STEP.test(field.label);
+}
+
 /** How many catalog fields already have a Stayblz value, and which labels are still blank. */
 export function prefillCoverage(doc: CatalogDocument, values: Resolved) {
   const missing: string[] = [];
   let filled = 0;
+  let total = 0;
   for (const field of doc.fields) {
+    if (isManualPrefillField(field)) continue;
+    total += 1;
     const source = field.stayblz_source;
     const value = source ? values[source] : "";
     if (value) filled += 1;
     else missing.push(field.label);
   }
-  return { total: doc.fields.length, filled, missing };
+  return { total, filled, missing };
 }
 
 export function valueRows(doc: CatalogDocument, values: Resolved) {

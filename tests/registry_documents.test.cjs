@@ -137,6 +137,15 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(transfer.submission.methods.some((method) => method.type === "email"), false);
   assert.ok(transfer.submission.methods.some((method) => method.type === "mail" && /original Certificate/.test(method.notes)));
   assert.match(transfer.submission.steps.join(" "), /Mail to AQHA/);
+  const nameChange = flat.find((doc) => doc.key === "aqha_horse_name_change");
+  assert.equal(nameChange.submission.mailUsps, "AQHA, P.O. Box 200, Amarillo, TX 79168");
+  assert.equal(nameChange.submission.mailOvernight, "American Quarter Horse Association, 1600 Quarter Horse Dr., Amarillo, TX 79104");
+  assert.equal(nameChange.submission.maxAttachmentBytes, 10 * 1024 * 1024);
+  assert.equal(nameChange.originalCertificateRequired, true);
+  assert.match(nameChange.originalCertificateHint, /REG118/);
+  assert.equal(transfer.originalCertificateRequired, true);
+  const international = flat.find((doc) => doc.key === "aqha_international_registration_application");
+  assert.equal(international.submission.email, "internationalreg@aqha.org");
   const expectedEmail = {
     aqha_registration_application: "registration@aqha.org",
     aqha_stallion_breeding_report: "sbr@aqha.org",
@@ -144,6 +153,7 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
     aqha_international_registration_application: "internationalreg@aqha.org",
     aqha_dna_identity_form: "registration@aqha.org",
     aqha_brazilian_foal_registration_permit: "international@aqha.org",
+    aqha_horse_name_change: "registration@aqha.org",
   };
   for (const [key, address] of Object.entries(expectedEmail)) {
     const doc = flat.find((item) => item.key === key);
@@ -228,4 +238,174 @@ test("a horse document stays private, and a soft delete hides it", async () => {
   assert.equal((await call(ann, `/api/my-horses/${id}/documents`)).data.documents.length, 0);
   const bad = await call(ann, `/api/my-horses/${id}/documents?type=coggins&title=Nope`, { raw: Buffer.from("not a photo"), type: "image/jpeg" });
   assert.equal(bad.status, 415);
+});
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const PDF = Buffer.from("%PDF-1.1\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+
+test("owner profile, name-change mapping, wizard answers, coverage, signature, owners, payment, email, and returned papers", async () => {
+  await database.db.query(
+    "update accounts set phone_e164=$2, city='Amarillo' where id=$1",
+    [ann, "+18065550100"],
+  );
+  await database.db.query(
+    `insert into billing_profiles(account_id, name, email, line1, line2, city, region, postal, country)
+     values ($1, 'Ann Archer', 'ann@example.test', '1600 Quarter Horse Drive', '', 'Amarillo', 'TX', '79104', 'US')
+     on conflict (account_id) do update set line1=excluded.line1, city=excluded.city, region=excluded.region, postal=excluded.postal`,
+    [ann],
+  );
+  await database.db.query(
+    `insert into registry_memberships(account_id, registry, member_id, expires_on, term)
+     values ($1, 'AQHA', '1234567', '2027-12-31', '12-month')
+     on conflict (account_id, registry) do update set member_id=excluded.member_id`,
+    [ann],
+  );
+
+  const { prefillCoverage, catalogDocument } = require("../dist/lib/registryCatalog");
+  const coverage = prefillCoverage(catalogDocument("aqha_horse_name_change"), {
+    "horse.name": "Bugs Money June",
+    "horse.registration_number": "555",
+    proposed_names: "New Name",
+    "owner.full_name": "Ann Archer",
+    "owner.address": "1600 Quarter Horse Drive",
+    "owner.city_state": "Amarillo, TX",
+    "owner.zip": "79104",
+    "owner.phone": "+18065550100",
+    "owner.email": "ann@example.test",
+    "owner.member_id": "1234567",
+  });
+  assert.equal(coverage.missing.includes("Signature of owner / authorized agent"), false);
+  assert.equal(coverage.missing.includes("Date"), false);
+  assert.equal(coverage.missing.some((label) => /signature|^date$/i.test(label)), false);
+
+  const map = pdfMap("aqha_horse_name_change");
+  const byField = Object.fromEntries(map.text.map((row) => [row.acroform, row.source]));
+  assert.equal(byField.ADDRESS, "owner.address");
+  assert.equal(byField.DATE, "form.date");
+  assert.equal(byField["CITY STATE"], "owner.city_state");
+  assert.equal(byField["EMAIL ADDRESS"], "owner.email");
+  assert.equal(byField["ZIP CODE"], "owner.zip");
+  assert.equal(byField["DAYTIME TELEPHONE NUMBER"], "owner.phone");
+  assert.equal(byField["1"], "proposed_names.0");
+  assert.equal(byField["2"], "proposed_names.1");
+  assert.equal(byField["3"], "proposed_names.2");
+
+  const id = await horse(ann, { name: "Bugs Money June", registrationNumber: "5656565" });
+  await database.db.query("update owner_horses set registration_number='5656565' where id=$1", [id]);
+
+  const filled = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/prefill`, {
+    body: {
+      proposedNames: "Choice One\nChoice Two\nChoice Three",
+      answers: { "horse.name": "Bugs Money June" },
+      speed: "rush",
+      confirmDate: true,
+      owners: [{ name: "Ann Archer" }, { name: "Ben Bishop", memberId: "7654321" }],
+      paymentMethod: "general_account",
+    },
+  });
+  assert.equal(filled.status, 200, filled.buf.slice(0, 80).toString());
+  const form = (await PDFDocument.load(filled.buf)).getForm();
+  assert.equal(form.getTextField("ADDRESS").getText(), "1600 Quarter Horse Drive");
+  assert.equal(form.getTextField("CITY STATE").getText(), "Amarillo, TX");
+  assert.equal(form.getTextField("EMAIL ADDRESS").getText(), "ann@example.test");
+  assert.notEqual(form.getTextField("CITY STATE").getText(), "ann@example.test");
+  assert.equal(form.getTextField("ZIP CODE").getText(), "79104");
+  assert.equal(form.getTextField("DAYTIME TELEPHONE NUMBER").getText(), "+18065550100");
+  assert.equal(form.getTextField("AQHA ID NUMBER").getText(), "1234567");
+  assert.equal(form.getTextField("1").getText(), "Choice One");
+  assert.equal(form.getTextField("2").getText(), "Choice Two");
+  assert.equal(form.getTextField("3").getText(), "Choice Three");
+  assert.match(form.getTextField("NAME").getText(), /Ann Archer/);
+  assert.match(form.getTextField("NAME").getText(), /Ben Bishop/);
+  assert.match(form.getTextField("DATE").getText() ?? "", /^\d{2}\/\d{2}\/\d{4}$/);
+  assert.equal(form.getCheckBox("OPTIONAL Special Handling for 2day service  100      100").isChecked(), true);
+  assert.equal(form.getTextField("CARD NUMBER").getText() ?? "", "");
+
+  const wizard = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/prefill`, {
+    body: { proposedNames: ["Wizard Name"], answers: { "owner.phone": "806-555-0199" }, choices: { rush: false } },
+  });
+  assert.equal(wizard.status, 200);
+  const wizardForm = (await PDFDocument.load(wizard.buf)).getForm();
+  assert.equal(wizardForm.getTextField("1").getText(), "Wizard Name");
+  assert.equal(wizardForm.getTextField("DAYTIME TELEPHONE NUMBER").getText(), "806-555-0199");
+  assert.equal(wizardForm.getTextField("DATE").getText() ?? "", "");
+
+  const card = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/prefill`, {
+    body: {
+      paymentMethod: "card",
+      card: { number: "4111111111111111", exp: "1228", name: "Ann Archer", zip: "79104", phone: "8065550100", brand: "visa" },
+    },
+  });
+  assert.equal(card.status, 200);
+  const cardForm = (await PDFDocument.load(card.buf)).getForm();
+  const cardBits = ["undefined_4", "undefined_5", "CARD NUMBER", "undefined_6"].map((name) => cardForm.getTextField(name).getText() ?? "").join("");
+  assert.match(cardBits, /4111111111111111/);
+  assert.equal(cardForm.getTextField("CARDHOLDER NAME").getText(), "Ann Archer");
+  const stored = await database.db.query("select emailed_to from registry_document_filings where horse_id=$1", [id]);
+  assert.equal(JSON.stringify(stored.rows).includes("4111111111111111"), false);
+
+  const missingSig = await call(ann, "/api/registry-documents/signature");
+  assert.equal(missingSig.status, 200, JSON.stringify(missingSig.data));
+  assert.equal(missingSig.data.signature, null);
+  const typed = await call(ann, "/api/registry-documents/signature", { method: "PUT", body: { method: "typed", typedName: "Ann Archer" } });
+  assert.equal(typed.status, 200, JSON.stringify(typed.data));
+  assert.equal(typed.data.signature.method, "typed");
+  const drawn = await call(ann, "/api/registry-documents/signature", {
+    method: "PUT",
+    body: { method: "drawn", pngBase64: PNG.toString("base64") },
+  });
+  assert.equal(drawn.status, 200, JSON.stringify(drawn.data));
+  assert.equal(drawn.data.signature.method, "drawn");
+  const loaded = await call(ann, "/api/registry-documents/signature");
+  assert.equal(loaded.data.signature.method, "drawn");
+  const huge = await call(ann, "/api/registry-documents/signature", {
+    method: "PUT",
+    body: { method: "drawn", pngBase64: "A".repeat(100) },
+  });
+  assert.equal(huge.status, 400);
+
+  const signed = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/prefill`, {
+    body: { applySignature: true, confirmDate: true, owners: [{ name: "Ann Archer" }, { name: "Ben Bishop" }] },
+  });
+  assert.equal(signed.status, 200);
+  const signedPdf = await PDFDocument.load(signed.buf);
+  assert.ok(signedPdf.getPageCount() >= 1);
+
+  const noEmail = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_transfer_report/email-aqha`, { body: { applySignature: true } });
+  assert.equal(noEmail.status, 422);
+  assert.equal(noEmail.data.code, "method_not_allowed");
+  const unsignedHorse = await horse(ben, { name: "Unsigned Horse" });
+  const unsigned = await call(ben, `/api/my-horses/${unsignedHorse}/registry-documents/aqha_horse_name_change/email-aqha`, { body: {} });
+  assert.equal(unsigned.status, 422);
+  assert.equal(unsigned.data.code, "signature_required");
+  const emailed = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/email-aqha`, {
+    body: { applySignature: true, confirmDate: true, paymentMethod: "aqha_account" },
+  });
+  assert.equal(emailed.status, 200, JSON.stringify(emailed.data));
+  assert.equal(emailed.data.emailedTo, "registration@aqha.org");
+  assert.equal(emailed.data.cc, "ann@example.test");
+  assert.equal(emailed.data.replyTo, "ann@example.test");
+  assert.match(emailed.data.filename, /aqha_horse_name_change/);
+  assert.match(emailed.data.sentAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(emailed.data.savedToHorse, true);
+  assert.ok(emailed.data.savedCopy.id);
+  assert.equal(emailed.data.filing.status, "submitted");
+  assert.equal(emailed.data.filing.method, "email");
+  assert.equal(emailed.data.originalCertificateRequired, true);
+
+  const papers = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/papers?name=returned.pdf`, {
+    raw: PDF,
+    type: "application/pdf",
+  });
+  assert.equal(papers.status, 201, JSON.stringify(papers.data));
+  assert.equal(papers.data.paper.kind, "registration");
+  assert.equal(papers.data.filing.status, "accepted");
+  assert.ok(papers.data.filing.paperId);
+  const listed = await call(ann, `/api/horse-papers/${id}`);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.papers.some((paper) => paper.id === papers.data.paper.id && paper.kind === "registration"), true);
+
+  const removed = await call(ann, "/api/registry-documents/signature", { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal((await call(ann, "/api/registry-documents/signature")).data.signature, null);
 });

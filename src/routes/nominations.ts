@@ -173,10 +173,12 @@ router.get("/races", asyncRoute(async (req, res) => {
   try {
     const viewer = me(req).id;
     const key = `nominations-races:${viewer}:${JSON.stringify(req.query)}`;
+    const started = Date.now();
     const body = await remember(key, { ttlMs: 15_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
       nominations.listRaces(req.query as Record<string, unknown>, viewer),
     );
     sharedList(res);
+    res.set("Server-Timing", `nominations-races;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);
@@ -224,9 +226,11 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const staleMs = Number(process.env.SCHEDULE_CACHE_STALE_MS ?? 10 * 60_000);
     const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
     // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
+    const started = Date.now();
     const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000, keepLast: true }, () =>
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
+    res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);

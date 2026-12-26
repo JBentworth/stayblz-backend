@@ -8,17 +8,80 @@
  */
 import { classify } from "./formFavArchive";
 import { claimingFromCondition, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sexRestrictionOf } from "./sexRestriction";
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
+import { canonicalTrack } from "./trackNames";
+import { yieldLoop } from "./yieldLoop";
 
 const SAVED_READ_CACHE_MS = 60_000;
 const SAVED_READ_CACHE_MAX = 400;
 const savedReadCache = new Map<string, { at: number; value: SavedBody | null }>();
 
+const PUBLISHED_DAY_MS = 30_000;
+const PUBLISHED_DAY_MAX = 40;
+const publishedDays = new Map<string, { at: number; value: { days: Record<string, unknown>[]; tracks: Record<string, unknown>[] } | null }>();
+const RACE_SOURCE_MS = 30_000;
+const RACE_SOURCE_MAX = 200;
+const catalogRaceCache = new Map<string, { at: number; value: SavedRace | null }>();
+const racingRaceCache = new Map<string, { at: number; value: SavedRace | null }>();
+
+function sourceCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+function raceSourceKey(w: { date: string; track: string; race: number; raceCode: string; country: string; timezone: string }) {
+  return `${w.date}|${w.track}|${w.race}|${w.raceCode}|${w.country}|${w.timezone}`;
+}
+
+function rememberSource<T>(map: Map<string, { at: number; value: T }>, key: string, value: T, max: number) {
+  map.set(key, { at: Date.now(), value });
+  while (map.size > max) map.delete(map.keys().next().value as string);
+}
+
+function cachedSource<T>(map: Map<string, { at: number; value: T }>, key: string, ttl: number): T | undefined {
+  if (!sourceCacheOn()) return undefined;
+  const hit = map.get(key);
+  if (!hit || Date.now() - hit.at > ttl) return undefined;
+  return hit.value;
+}
+
 /** Tests and a FormFav cache clear drop the short saved-body memory. */
 export function clearSavedReadCache() {
   savedReadCache.clear();
+  publishedDays.clear();
+  catalogRaceCache.clear();
+  racingRaceCache.clear();
+  meetingsRangeCache = null;
+}
+
+/** Published racing days and tracks for one date. Two reads, then reused for 30 seconds. */
+export async function publishedRacingIndex(date: string): Promise<{ days: Record<string, unknown>[]; tracks: Record<string, unknown>[] } | null> {
+  if (!DAY.test(date)) return null;
+  const cached = cachedSource(publishedDays, date, PUBLISHED_DAY_MS);
+  if (cached !== undefined) return cached;
+  try {
+    const daysRead = await supabase.from("racing_days").select("id,track_id,updated_at,published_at").eq("race_date", date).eq("status", "published").limit(80);
+    if (daysRead.error || !daysRead.data?.length) {
+      if (daysRead.error && !schemaMissing(daysRead.error)) warnOnce("formfav-saved-racing-days", "[formfav] saved racing data could not be read.");
+      if (sourceCacheOn() && !daysRead.error) rememberSource(publishedDays, date, null, PUBLISHED_DAY_MAX);
+      return null;
+    }
+    const days = daysRead.data as Record<string, unknown>[];
+    const trackIds = [...new Set(days.map((row) => String(row.track_id)))];
+    const tracksRead = await supabase.from("racing_tracks").select("id,name,code,country,source").in("id", trackIds).limit(80);
+    if (tracksRead.error || !tracksRead.data) {
+      if (tracksRead.error && !schemaMissing(tracksRead.error)) warnOnce("formfav-saved-racing-tracks", "[formfav] saved racing data could not be read.");
+      return null;
+    }
+    const value = { days, tracks: tracksRead.data as Record<string, unknown>[] };
+    if (sourceCacheOn()) rememberSource(publishedDays, date, value, PUBLISHED_DAY_MAX);
+    return value;
+  } catch {
+    warnOnce("formfav-saved-racing-days", "[formfav] saved racing data could not be read.");
+    return null;
+  }
 }
 
 function rememberSaved(url: string, value: SavedBody | null) {
@@ -114,7 +177,19 @@ function newerSaved(archive: { body: unknown; savedAt: string } | null, snapshot
   return null;
 }
 
-/** The newest raw FormFav body saved for this exact request, or null. */
+async function readSavedOrThrow<T>(
+  read: () => Promise<{ data: T | null; error: { code?: string; message?: string } | null }>,
+): Promise<T | null> {
+  if (!savedReadsEnabled()) return null;
+  const { data, error } = await read();
+  if (error) {
+    if (schemaMissing(error)) return null;
+    throw error;
+  }
+  return data;
+}
+
+/** The newest raw FormFav body saved for this exact request, or null. Lookup failures throw. */
 export async function readSavedResponse(url: string): Promise<SavedBody | null> {
   const parsed = fromUrl(url);
   if (!parsed || !savedReadsEnabled()) return null;
@@ -123,7 +198,7 @@ export async function readSavedResponse(url: string): Promise<SavedBody | null> 
   const cached = cachedSaved(url);
   if (cached !== undefined) return cached;
   const [archive, snapshots] = await Promise.all([
-    quiet<Array<{ response: unknown; fetched_at: string }>>("archive", async () =>
+    readSavedOrThrow<Array<{ response: unknown; fetched_at: string }>>(async () =>
       supabase
         .from("formfav_archive")
         .select("response,fetched_at")
@@ -132,7 +207,7 @@ export async function readSavedResponse(url: string): Promise<SavedBody | null> 
         .order("fetched_at", { ascending: false })
         .limit(1),
     ),
-    quiet<Array<{ payload: unknown; last_seen_at: string }>>("snapshot", async () =>
+    readSavedOrThrow<Array<{ payload: unknown; last_seen_at: string }>>(async () =>
       supabase
         .from("formfav_snapshots")
         .select("payload,last_seen_at")
@@ -162,38 +237,28 @@ function meetingsEntityKey(date: string, raceCode: string, timezone: string) {
  * Newest stored `/form/meetings` bodies for a date range, keyed by `date|race_code|timezone`.
  * One archive read and one snapshot read replace a lookup per day, code, and zone.
  */
+const MEETINGS_RANGE_CACHE_MS = 30_000;
+let meetingsRangeCache: { key: string; at: number; value: Map<string, SavedBody> } | null = null;
+
 export async function savedMeetingsRange(from: string, to: string): Promise<Map<string, SavedBody>> {
   const out = new Map<string, SavedBody>();
   if (!savedReadsEnabled() || !DAY.test(from) || !DAY.test(to)) return out;
-  const [archive, snapshots] = await Promise.all([
-    quiet<Array<{ entity_key: string | null; response: unknown; fetched_at: string }>>("archive-meetings", async () =>
-      supabase
-        .from("formfav_archive")
-        .select("entity_key,response,fetched_at")
-        .eq("endpoint", "/form/meetings")
-        .gte("race_date", from)
-        .lte("race_date", to)
-        .order("fetched_at", { ascending: false })
-        .limit(2000),
-    ),
-    quiet<Array<{ entity_key: string | null; payload: unknown; last_seen_at: string }>>("snapshot-meetings", async () =>
-      supabase
-        .from("formfav_snapshots")
-        .select("entity_key,payload,last_seen_at")
-        .eq("source_endpoint", "/form/meetings")
-        .gte("race_date", from)
-        .lte("race_date", to)
-        .order("last_seen_at", { ascending: false })
-        .limit(2000),
-    ),
-  ]);
-  const archived = new Map<string, { body: unknown; savedAt: string }>();
-  for (const row of archive ?? []) {
-    const key = typeof row.entity_key === "string" ? row.entity_key : "";
-    const savedAt = iso(row.fetched_at);
-    if (!key || !savedAt || archived.has(key)) continue;
-    archived.set(key, { body: row.response, savedAt });
+  const cacheKey = `${from}|${to}`;
+  if (meetingsRangeCache && meetingsRangeCache.key === cacheKey && Date.now() - meetingsRangeCache.at < MEETINGS_RANGE_CACHE_MS) {
+    return meetingsRangeCache.value;
   }
+  // Snapshots keep one newest body per entity. Archive keeps every fetch, so read
+  // keys first and only then the newest payload for a key the snapshot missed.
+  const snapshots = await quiet<Array<{ entity_key: string | null; payload: unknown; last_seen_at: string }>>("snapshot-meetings", async () =>
+    supabase
+      .from("formfav_snapshots")
+      .select("entity_key,payload,last_seen_at")
+      .eq("source_endpoint", "/form/meetings")
+      .gte("race_date", from)
+      .lte("race_date", to)
+      .order("last_seen_at", { ascending: false })
+      .limit(500),
+  );
   const snapped = new Map<string, { body: unknown; savedAt: string }>();
   for (const row of snapshots ?? []) {
     const key = typeof row.entity_key === "string" ? row.entity_key : "";
@@ -201,10 +266,52 @@ export async function savedMeetingsRange(from: string, to: string): Promise<Map<
     if (!key || !savedAt || snapped.has(key)) continue;
     snapped.set(key, { body: row.payload, savedAt });
   }
+  const archiveKeys = await quiet<Array<{ entity_key: string | null; fetched_at: string }>>("archive-meetings-keys", async () =>
+    supabase
+      .from("formfav_archive")
+      .select("entity_key,fetched_at")
+      .eq("endpoint", "/form/meetings")
+      .gte("race_date", from)
+      .lte("race_date", to)
+      .order("fetched_at", { ascending: false })
+      .limit(500),
+  );
+  const newestArchive = new Map<string, string>();
+  for (const row of archiveKeys ?? []) {
+    const key = typeof row.entity_key === "string" ? row.entity_key : "";
+    const savedAt = iso(row.fetched_at);
+    if (!key || !savedAt || newestArchive.has(key)) continue;
+    newestArchive.set(key, savedAt);
+  }
+  const missing = [...newestArchive.entries()].filter(([key, savedAt]) => {
+    const snap = snapped.get(key);
+    return !snap || savedAt > snap.savedAt;
+  });
+  const archived = new Map<string, { body: unknown; savedAt: string }>();
+  for (let i = 0; i < missing.length; i += 20) {
+    const chunk = missing.slice(i, i + 20);
+    const keys = chunk.map(([key]) => key);
+    const rows = await quiet<Array<{ entity_key: string | null; response: unknown; fetched_at: string }>>("archive-meetings", async () =>
+      supabase
+        .from("formfav_archive")
+        .select("entity_key,response,fetched_at")
+        .eq("endpoint", "/form/meetings")
+        .in("entity_key", keys)
+        .order("fetched_at", { ascending: false })
+        .limit(40),
+    );
+    for (const row of rows ?? []) {
+      const key = typeof row.entity_key === "string" ? row.entity_key : "";
+      const savedAt = iso(row.fetched_at);
+      if (!key || !savedAt || archived.has(key)) continue;
+      archived.set(key, { body: row.response, savedAt });
+    }
+  }
   for (const key of new Set([...archived.keys(), ...snapped.keys()])) {
     const saved = newerSaved(archived.get(key) ?? null, snapped.get(key) ?? null);
     if (saved) out.set(key, saved);
   }
+  meetingsRangeCache = { key: cacheKey, at: Date.now(), value: out };
   return out;
 }
 
@@ -277,27 +384,31 @@ function catalogCountry(value: unknown): string {
 /** Meetings and race headers stored in the catalog. No horse is added here. */
 export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meetings: CatalogMeeting[]; savedAt: string | null } | null> {
   if (!savedReadsEnabled() || !DAY.test(q.from) || !DAY.test(q.to)) return null;
-  const meetings = await readRangePages(
-    "catalog-meetings",
-    "formfav_meetings",
-    "code,race_date,slug,timezone,country,track,abandoned,last_seen_at",
-    q.from,
-    q.to,
-    500,
-    4000,
-  );
-  const cards = await readRangePages(
-    "catalog-cards",
-    "formfav_cards",
-    "code,race_date,slug,race_number,race_name,distance,race_class,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
-    q.from,
-    q.to,
-    1000,
-    16000,
-  );
+  const [meetings, cards] = await Promise.all([
+    readRangePages(
+      "catalog-meetings",
+      "formfav_meetings",
+      "code,race_date,slug,timezone,country,track,abandoned,last_seen_at",
+      q.from,
+      q.to,
+      500,
+      4000,
+    ),
+    readRangePages(
+      "catalog-cards",
+      "formfav_cards",
+      "code,race_date,slug,race_number,race_name,distance,race_class,conditions,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
+      q.from,
+      q.to,
+      1000,
+      16000,
+    ),
+  ]);
   if (!meetings.length) return null;
   const racesByMeeting = new Map<string, Record<string, unknown>[]>();
+  let seenCards = 0;
   for (const card of cards ?? []) {
+    if (++seenCards % 500 === 0) await yieldLoop();
     const date = iso(card.race_date)?.slice(0, 10) ?? String(card.race_date ?? "").slice(0, 10);
     const slug = typeof card.slug === "string" ? card.slug : "";
     const code = typeof card.code === "string" ? card.code : "";
@@ -331,6 +442,12 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
           timezone: typeof card.timezone === "string" ? card.timezone : timezone,
           runners: Number.isInteger(Number(card.field_size)) ? Number(card.field_size) : null,
           ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+          conditions: typeof card.conditions === "string" && card.conditions.trim() ? card.conditions : null,
+          sexRestriction: sexRestrictionOf({
+            conditions: card.conditions,
+            raceClass: card.race_class,
+            name: card.race_name,
+          }),
         };
       })
       .sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
@@ -404,24 +521,32 @@ export interface SavedRace {
 /** One race card from catalog rows Stayblz stored. Null when that race was not stored. */
 export async function catalogRace(w: RaceWhere): Promise<SavedRace | null> {
   if (!savedReadsEnabled() || !DAY.test(w.date)) return null;
-  const cards = await quiet<Record<string, unknown>[]>("catalog-race", async () =>
-    supabase
-      .from("formfav_cards")
-      .select("*")
-      .eq("code", w.raceCode)
-      .eq("race_date", w.date)
-      .eq("slug", w.track)
-      .eq("race_number", w.race)
-      .limit(1),
-  );
+  const key = raceSourceKey(w);
+  const cached = cachedSource(catalogRaceCache, key, RACE_SOURCE_MS);
+  if (cached !== undefined) return cached;
+  const [cards, entries, predictions] = await Promise.all([
+    quiet<Record<string, unknown>[]>("catalog-race", async () =>
+      supabase
+        .from("formfav_cards")
+        .select("*")
+        .eq("code", w.raceCode)
+        .eq("race_date", w.date)
+        .eq("slug", w.track)
+        .eq("race_number", w.race)
+        .limit(1),
+    ),
+    quiet<Record<string, unknown>[]>("catalog-entries", async () =>
+      supabase.from("formfav_entries").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(40),
+    ),
+    quiet<Record<string, unknown>[]>("catalog-predictions", async () =>
+      supabase.from("formfav_predictions").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(1),
+    ),
+  ]);
   const card = cards?.[0];
-  if (!card) return null;
-  const entries = await quiet<Record<string, unknown>[]>("catalog-entries", async () =>
-    supabase.from("formfav_entries").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(40),
-  );
-  const predictions = await quiet<Record<string, unknown>[]>("catalog-predictions", async () =>
-    supabase.from("formfav_predictions").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(1),
-  );
+  if (!card) {
+    if (sourceCacheOn()) rememberSource(catalogRaceCache, key, null, RACE_SOURCE_MAX);
+    return null;
+  }
   const runners = (entries ?? []).map(runnerFromEntry).filter((row): row is NonNullable<typeof row> => !!row);
   const times = [iso(card.last_seen_at), ...(entries ?? []).map((row) => iso(row.last_seen_at))];
   const country = text(card.country, 8) ?? w.country;
@@ -487,7 +612,9 @@ export async function catalogRace(w: RaceWhere): Promise<SavedRace | null> {
         }
       : null;
   if (prediction) times.push(iso(prediction.last_seen_at));
-  return { form, predictions: predicted, results, savedAt: earlier(times), source: "catalog" };
+  const saved = { form, predictions: predicted, results, savedAt: earlier(times), source: "catalog" };
+  if (sourceCacheOn()) rememberSource(catalogRaceCache, key, saved, RACE_SOURCE_MAX);
+  return saved;
 }
 
 function foldTrack(value: string) {
@@ -498,22 +625,27 @@ function foldTrack(value: string) {
 export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   if (!savedReadsEnabled() || !DAY.test(w.date) || (w.country !== "us" && w.country !== "ca")) return null;
   if (w.raceCode === "greyhounds") return null;
-  const days = await quiet<Record<string, unknown>[]>("racing-days", async () =>
-    supabase.from("racing_days").select("id,track_id,updated_at,published_at").eq("race_date", w.date).eq("status", "published").limit(80),
-  );
-  if (!days?.length) return null;
-  const trackIds = [...new Set(days.map((row) => String(row.track_id)))];
-  const tracks = await quiet<Record<string, unknown>[]>("racing-tracks", async () =>
-    supabase.from("racing_tracks").select("id,name,code,country,source").in("id", trackIds).limit(80),
-  );
-  if (!tracks) return null;
+  const key = raceSourceKey(w);
+  const cached = cachedSource(racingRaceCache, key, RACE_SOURCE_MS);
+  if (cached !== undefined) return cached;
+  const index = await publishedRacingIndex(w.date);
+  if (!index) {
+    if (sourceCacheOn()) rememberSource(racingRaceCache, key, null, RACE_SOURCE_MAX);
+    return null;
+  }
+  const days = index.days;
+  const tracks = index.tracks;
   const want = foldTrack(w.track);
+  const wantKey = canonicalTrack(w.track)?.key ?? "";
   const matched = tracks.filter((track) => {
     const country = String(track.country ?? "").toLowerCase();
     if (country && country !== w.country) return false;
     const name = foldTrack(String(track.name ?? ""));
     const code = foldTrack(String(track.code ?? ""));
-    return want === name || (code.length >= 4 && want === code);
+    if (want === name || (code.length >= 3 && want === code)) return true;
+    const nameKey = canonicalTrack(String(track.name ?? ""))?.key ?? "";
+    const codeKey = canonicalTrack(String(track.code ?? ""))?.key ?? "";
+    return !!wantKey && (wantKey === nameKey || wantKey === codeKey);
   });
   if (matched.length !== 1) return null;
   const provider = typeof matched[0].source === "string" ? matched[0].source : "";
@@ -539,12 +671,14 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   if (!runners?.length) return null;
   const horseIds = [...new Set(runners.map((row) => String(row.horse_id)))];
   const personIds = [...new Set(runners.flatMap((row) => [row.jockey_id, row.trainer_id]).filter((id): id is string => typeof id === "string"))];
-  const horses = await quiet<Record<string, unknown>[]>("racing-horses", async () =>
-    supabase.from("racing_horses").select("id,name,sire,dam").in("id", horseIds).limit(40),
-  );
-  const people = personIds.length
-    ? await quiet<Record<string, unknown>[]>("racing-people", async () => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80))
-    : [];
+  const [horses, people] = await Promise.all([
+    quiet<Record<string, unknown>[]>("racing-horses", async () =>
+      supabase.from("racing_horses").select("id,name,sire,dam").in("id", horseIds).limit(40),
+    ),
+    personIds.length
+      ? quiet<Record<string, unknown>[]>("racing-people", async () => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80))
+      : Promise.resolve([] as Record<string, unknown>[]),
+  ]);
   if (!horses) return null;
   const horseById = new Map(horses.map((row) => [String(row.id), row]));
   const personById = new Map((people ?? []).map((row) => [String(row.id), text(row.name, 120)]));
@@ -621,13 +755,15 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
         })),
       }
     : null;
-  return {
+  const saved = {
     form,
     predictions: null,
     results,
     savedAt: earlier([iso(day.updated_at), iso(day.published_at), iso(race.updated_at), ...runners.map((row) => iso(row.updated_at))]),
     source: provider || "stayblz",
   };
+  if (sourceCacheOn()) rememberSource(racingRaceCache, key, saved, RACE_SOURCE_MAX);
+  return saved;
 }
 
 const COUNTRY_CODE: Record<string, string> = {
@@ -687,12 +823,14 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
   if (!licensed.length) return null;
   const trackIds = [...new Set(licensed.map((day) => String(day.track_id)))];
   const dayIds = licensed.map((day) => String(day.id));
-  const tracks = await quiet<Record<string, unknown>[]>("own-tracks", async () =>
-    supabase.from("racing_tracks").select("id,name,code,country,source,breed").in("id", trackIds).limit(200),
-  );
-  const races = await quiet<Record<string, unknown>[]>("own-races", async () =>
-    supabase.from("racing_races").select("day_id,race_number,name,breed,post_time,distance_value,distance_unit,surface,purse,currency,status,conditions,updated_at").in("day_id", dayIds).limit(2000),
-  );
+  const [tracks, races] = await Promise.all([
+    quiet<Record<string, unknown>[]>("own-tracks", async () =>
+      supabase.from("racing_tracks").select("id,name,code,country,source,breed").in("id", trackIds).limit(200),
+    ),
+    quiet<Record<string, unknown>[]>("own-races", async () =>
+      supabase.from("racing_races").select("day_id,race_number,name,breed,post_time,distance_value,distance_unit,surface,purse,currency,status,conditions,updated_at").in("day_id", dayIds).limit(2000),
+    ),
+  ]);
   if (!tracks || !races) return null;
   const trackById = new Map(tracks.map((track) => [String(track.id), track]));
   const racesByDay = new Map<string, Record<string, unknown>[]>();
@@ -742,6 +880,11 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
           claimingPrice: claiming?.price ?? null,
           claimingPriceMin: claiming?.min ?? null,
           claimingPriceMax: claiming?.max ?? null,
+        }),
+        conditions: text(race.conditions, 300),
+        sexRestriction: sexRestrictionOf({
+          conditions: race.conditions,
+          name: race.name,
         }),
       });
       grouped.set(kind, list);
@@ -821,6 +964,8 @@ export async function catalogIndexDay(date: string, code: "gallops" | "harness")
           claimingPrice: typeof race.claimingPrice === "number" ? race.claimingPrice : null,
           claimingPriceMin: typeof race.claimingPriceMin === "number" ? race.claimingPriceMin : null,
           claimingPriceMax: typeof race.claimingPriceMax === "number" ? race.claimingPriceMax : null,
+          conditions: typeof race.conditions === "string" && race.conditions ? race.conditions : null,
+          sexRestriction: sexRestrictionOf(race),
           runners,
         };
       }),

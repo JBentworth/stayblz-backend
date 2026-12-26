@@ -25,6 +25,25 @@ const router = Router();
 router.use(optionalAuth);
 
 const viewLimit = authLimit("billing-link-view", 120, 10 * 60_000);
+let processorAnswer: { at: number; body: { processor: unknown; readiness: unknown } } | null = null;
+const PROCESSOR_TTL_MS = 60_000;
+
+function processorBody() {
+  if (processorAnswer && Date.now() - processorAnswer.at < PROCESSOR_TTL_MS) return processorAnswer.body;
+  const body = { processor: paymentProvider().publicConfig(), readiness: stripeReadiness() };
+  processorAnswer = { at: Date.now(), body };
+  return body;
+}
+
+/** Public processor config. Mounted on the app before the pay router so this read skips optionalAuth. */
+export const payProcessor = [
+  viewLimit,
+  asyncRoute(async (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    res.json(processorBody());
+  }),
+] as const;
+
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
 const payLimitLink = authLimit("billing-link-pay-token", 8, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
@@ -46,17 +65,6 @@ const handle =
       sendBillingError(res, error);
     }
   });
-
-// What the browser may know about the payment processor (which card fields to show, its publishable key).
-// Public on purpose: a pay link works without an account. Never a secret.
-router.get(
-  "/processor",
-  viewLimit,
-  asyncRoute(async (_req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.json({ processor: paymentProvider().publicConfig(), readiness: stripeReadiness() });
-  }),
-);
 
 router.get(
   "/:token",

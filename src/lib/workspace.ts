@@ -1,5 +1,6 @@
 import type { Request } from "express";
 import { presentTrainer } from "./inventoryTrainer";
+import { inventoryPedigree } from "./horsePedigree";
 import { barnTrainingStatus } from "./barnStatus";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
@@ -60,6 +61,9 @@ export function horseInput(value: Record<string, unknown>) {
   const rawUser = value.clientUserId;
   if (rawUser !== undefined && rawUser !== null && !isUuid(rawUser)) throw new Error("invalid_input");
   const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
+  const rawBilling = value.billingClientId;
+  if (rawBilling !== undefined && rawBilling !== null && rawBilling !== "" && !isUuid(rawBilling)) throw new Error("invalid_input");
+  const billingClientId = typeof rawBilling === "string" && isUuid(rawBilling) ? rawBilling.toLowerCase() : rawBilling === undefined ? undefined : null;
   return {
     horseName: text(value.horseName, 120),
     breed: text(value.breed, 80),
@@ -69,6 +73,7 @@ export function horseInput(value: Record<string, unknown>) {
     ownership,
     clientName,
     clientUserId,
+    billingClientId,
     stable: text(value.stable, 100, "Stable"),
     valueUsd: number(value.valueUsd, 0, 1e12, 0),
     acquiredAt: date,
@@ -114,12 +119,17 @@ export function trackingInput(value: Record<string, unknown>) {
 function shownInventory(inventory: any) {
   const { photo, trainer, ...rest } = inventory ?? {};
   const details = presentTrainer(trainer);
+  const pedigree = inventoryPedigree(inventory);
   return {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
+    billingClientId: isUuid(rest.billingClientId) ? rest.billingClientId : null,
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
+    sire: pedigree.sire,
+    dam: pedigree.dam,
+    damSire: pedigree.damSire,
     ...(Object.keys(details).length ? { trainer: details } : {}),
   };
 }

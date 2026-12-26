@@ -11,6 +11,7 @@ import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
 import { entriesAheadOn, searchUpcomingEntries1223On } from "../lib/features";
 import { TRACK_TIMEZONES } from "../lib/trackTimezone";
 import { noteTrackView } from "../lib/alertTriggers";
+import { remember } from "../lib/freshCache";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -100,8 +101,10 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
       return void res.status(429).json({ error: "That's a lot of lookups. Wait a moment.", retryAfterSeconds: 60 });
     }
     try {
+      const started = Date.now();
       const body = await run();
       res.set("Cache-Control", "private, max-age=60");
+      if (req.path === "/overview") res.set("Server-Timing", `formfav-overview;dur=${Date.now() - started}`);
       res.json(body);
     } catch (e) {
       if (e instanceof ff.FormFavError && e.status === 404) return void res.status(404).json({ error: "Not found." });
@@ -114,7 +117,12 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
 
 router.get(
   "/status",
-  asyncRoute(async (_req, res) => void res.json(await ff.status())),
+  asyncRoute(async (_req, res) => {
+    const started = Date.now();
+    const body = await ff.status();
+    res.set("Server-Timing", `formfav-status;dur=${Date.now() - started}`);
+    res.json(body);
+  }),
 );
 
 router.get(
@@ -149,6 +157,7 @@ router.get(
     const userId = (req as AuthenticatedRequest).user.id;
     return async () => {
       const body = await ff.race(w);
+      ff.prewarmMeetingRaces(w);
       void noteTrackView(userId, w.track, String(w.race)).catch(() => undefined);
       return body;
     };
@@ -185,7 +194,7 @@ router.get(
         source: "history" as const,
         results: hits.map((hit) =>
           hit.kind === "horse"
-            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null }
+            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null, damSire: null }
             : { name: hit.name, totalStarts: hit.rides, ambiguous: false },
         ),
       };
@@ -195,7 +204,7 @@ router.get(
       const history = await hist.historySearch(kind === "runner" ? "horse" : kind, q, code ? [code] : idx.INDEX_CODES, 50);
       const results = kind === "runner"
         ? [
-            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam })),
+            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam, damSire: hit.damSire })),
             ...history.filter((hit) => hit.kind === "horse" && !hits.some((own) => own.name.toLowerCase() === hit.name.toLowerCase())).map((hit) =>
               hit.kind === "horse" ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null } : null,
             ).filter((hit) => hit !== null),
@@ -392,12 +401,19 @@ router.get(
     };
     return async () => {
       idx.ensureIndex();
-      if (idx.indexStatus().building) {
-        await Promise.race([idx.indexSettled().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2_000))]);
-      }
-      const body = idx.overview(q);
-      if (!body.building && body.loadError && !idx.hasIndexedDays()) throw new ff.FormFavError(503);
-      return body;
+      const load = async () => {
+        const body = idx.overview(q);
+        if (!body.building && body.loadError && !idx.hasIndexedDays()) throw new ff.FormFavError(503);
+        return body;
+      };
+      // A first build answers at once with whatever days are already in memory. The page polls while building.
+      if (idx.indexStatus().building) return load();
+      const stamp = idx.indexStatus().updatedAt ?? "none";
+      return remember(
+        `formfav-overview:${q.codes.join(",")}:${q.countries.join(",")}:${q.track ?? ""}:${stamp}`,
+        { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 2_500 },
+        load,
+      );
     };
   }),
 );
@@ -517,6 +533,7 @@ router.get(
               country: hit.country,
               sire: hit.sire,
               dam: hit.dam,
+              damSire: hit.damSire,
               source: "stayblz" as const,
               countryConfirmed: true,
             });

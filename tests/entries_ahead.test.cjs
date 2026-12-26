@@ -321,6 +321,7 @@ test("a card keeps race conditions, the wager menu, and the track timezone", () 
     </tr></table>`;
   const races = ahead.parseEntriesCard(html, "us", "santa-anita");
   assert.equal(races[0].conditions, "Open | 3 Year Olds And Up");
+  assert.equal(races[0].sexRestriction, "Open");
   assert.equal(races[0].wagers, "Daily Double / Pick 3 / Exacta / 50 cent Trifecta / Pick 4 / 10 cent Superfecta");
   assert.equal(races[0].timezone, "America/Los_Angeles");
   assert.deepEqual(races[0].runners[0].recentFigures, [96]);
@@ -335,6 +336,8 @@ test("Fillies and Fillies & Mares restrictions infer a female sex", () => {
   assert.equal(enrich.sexFromRaceConditions("Fillies | 2 Year Olds"), "filly");
   assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up"), "filly");
   assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up", 6), "mare");
+  assert.equal(enrich.sexFromRaceConditions("F & M | 3 Year Olds And Up"), "filly");
+  assert.equal(enrich.sexFromRaceConditions("Mares | 4 Year Olds And Up"), "mare");
   assert.equal(enrich.sexFromRaceConditions("Open | 3 Year Olds And Up"), null);
   const html = `<a class="race-header" id="race-1">Parx Racing Race #1</a>
     <div class="race-distance">6F, Dirt, $8,000 Claiming</div>
@@ -349,6 +352,7 @@ test("Fillies and Fillies & Mares restrictions infer a female sex", () => {
     </tr></table>`;
   const races = ahead.parseEntriesCard(html, "us", "parx-racing");
   assert.equal(races[0].runners[0].sex, "filly");
+  assert.equal(races[0].sexRestriction, "Fillies & Mares");
 });
 
 test("Turf Archive entries fill weight, Lasix, equipment, pedigree, and jockey and trainer stats", () => {
@@ -693,6 +697,77 @@ test("an entries-ahead race opens with the track timezone", async () => {
   const rejected = await get(`/race?date=${date}&track=sam-houston&race=1&timezone=Europe/London`);
   assert.equal(rejected.status, 400);
   ahead.setEntriesAheadClock(null);
+});
+
+function gulfstreamCard(date) {
+  const race = (number, restrictions, horse) => `<a class="race-header" id="race-${number}">Gulfstream Park Race #${number}, <time datetime="${date}T${number === 1 ? "17:05" : number === 2 ? "17:35" : "18:05"}:00Z">12:00 PM</time></a>
+    <div class="race-distance">6F, Dirt, Allowance</div>
+    <div class="race-restrictions">${restrictions}</div>
+    <div class="race-purse">Purse: $40,000</div>
+    <table><tr>
+      <td data-label="Program Number: 1">1</td>
+      <td data-label="Post Position">1</td>
+      <td data-label="Horse / Sire"><a class="horse-link">${horse}</a><p>Good Magic</p></td>
+      <td data-label="Trainer / Jockey"><p>Ann Trainer</p><p>Bob Jockey</p></td>
+      <td data-label="Scratched?"></td>
+      <td data-label="Morning Line Odds"><p>4/1</p></td>
+    </tr></table>`;
+  return [
+    race(1, "Fillies | 3 Year Olds", "Gulfstream Filly"),
+    race(2, "Fillies &amp; Mares | 3 Year Olds And Up", "Gulfstream Mare"),
+    race(3, "Open | 3 Year Olds And Up", "Gulfstream Open"),
+  ].join("");
+}
+
+test("mergeEntriesAhead copies Horse Racing Nation conditions onto a FormFav Gulfstream card", async () => {
+  const date = "2026-12-26";
+  process.env.FEATURE_ENTRIES_AHEAD = "on";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-26T18:00:00Z"));
+  ahead.setEntriesAheadFetch(async (url) => {
+    const text = String(url);
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      return new Response(dayPage(date, [{ slug: "gulfstream-park", name: "Gulfstream Park" }]), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response(gulfstreamCard(date), { status: 200, headers: { "content-type": "text/html" } });
+  });
+  await ahead.refreshEntriesAhead();
+  const formfav = {
+    date,
+    raceCode: "gallops",
+    slug: "gulfstream-park",
+    track: "Gulfstream Park",
+    country: "us",
+    races: [
+      { number: 1, name: "FormFav Allowance", purse: 42000, claimingPrice: 16000, startTime: `${date}T17:10:00Z`, runners: 8 },
+      { number: 2, name: "FormFav Claiming", purse: 28000, claimingPrice: 12500, startTime: `${date}T17:40:00Z`, runners: 7 },
+      { number: 3, name: "FormFav Maiden", purse: 35000, claimingPrice: null, startTime: `${date}T18:10:00Z`, runners: 9 },
+      { number: 4, name: "Unlisted Race", purse: 20000, claimingPrice: null, startTime: `${date}T18:40:00Z`, runners: 6 },
+    ],
+  };
+  const merged = await ahead.mergeEntriesAhead({ from: date, to: date, meetings: [formfav] });
+  const gulfstream = merged.meetings.find((meeting) => /gulfstream/i.test(String(meeting.slug) + String(meeting.track)));
+  assert.equal(merged.meetings.filter((meeting) => /gulfstream/i.test(String(meeting.slug) + String(meeting.track))).length, 1);
+  assert.equal(gulfstream.races[0].name, "FormFav Allowance");
+  assert.equal(gulfstream.races[0].purse, 42000);
+  assert.equal(gulfstream.races[0].claimingPrice, 16000);
+  assert.equal(gulfstream.races[0].startTime, `${date}T17:10:00Z`);
+  assert.equal(gulfstream.races[0].conditions, "Fillies | 3 Year Olds");
+  assert.equal(gulfstream.races[0].sexRestriction, "Fillies");
+  assert.equal(gulfstream.races[1].conditions, "Fillies & Mares | 3 Year Olds And Up");
+  assert.equal(gulfstream.races[1].sexRestriction, "Fillies & Mares");
+  assert.equal(gulfstream.races[1].name, "FormFav Claiming");
+  assert.equal(gulfstream.races[2].conditions, "Open | 3 Year Olds And Up");
+  assert.equal(gulfstream.races[2].sexRestriction, "Open");
+  assert.equal(gulfstream.races[3].conditions, undefined);
+  assert.equal(gulfstream.races[3].sexRestriction ?? null, null);
+
+  process.env.FEATURE_ENTRIES_AHEAD = "off";
+  const skipped = await ahead.mergeEntriesAhead({ from: date, to: date, meetings: [formfav] });
+  assert.equal(skipped.meetings[0].races[0].conditions, undefined);
+  assert.equal(skipped.meetings[0].races[0].sexRestriction, undefined);
+  process.env.FEATURE_ENTRIES_AHEAD = "on";
+  ahead.setEntriesAheadClock(null);
+  ahead.setEntriesAheadFetch(null);
 });
 
 test("the flag off leaves the FormFav list unchanged", async () => {

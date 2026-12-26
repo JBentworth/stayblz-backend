@@ -7,7 +7,7 @@ const { parsePedigreeQueryHorse, pedigreeQueryMatches, lookupPedigreeQueryHorse,
 const { parseHorseProfile } = require("../dist/lib/sportingLifeHistory");
 const { groundedFamilySummary, careerFromMergedStarts } = require("../dist/lib/publicHorseProfile");
 const { usdCareerPrize, abrHorseUrl, siblingsFromAbrBio } = require("../dist/lib/horseProfileSources");
-const { parseEquibaseProfile, equibaseHorseUrl, jinaReaderUrl, equibaseRefFromText } = require("../dist/lib/equibaseProfile");
+const { parseEquibaseProfile, equibaseHorseUrl, jinaReaderUrl, equibaseRefFromText, lookupEquibaseProfile, setEquibaseFetch, readerPageUseful } = require("../dist/lib/equibaseProfile");
 const { parseHoriseStarts, horiseUrlAllowed, horiseHorseUrl } = require("../dist/lib/horiseHistory");
 
 const pqHtml = `
@@ -232,6 +232,37 @@ test("Equibase profile keeps career earnings, breeder, sales, and workouts", () 
   assert.equal(fromReader.earnings, 448030);
   assert.equal(fromReader.breeder, "W. Bruce Lunsford");
   assert.equal(fromReader.workouts[0].track, "Oaklawn Park");
+  const linked = `
+    Title: Horse Profile for Classic Legacy
+    ## Classic Legacy (KY)
+    ##### ( [Into Mischief](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=7436720&registry=T) - [Distorted Legacy](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=8038921&registry=T), by [Distorted Humor](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=1396750&registry=T) )
+    Breeder: W. Bruce Lunsford
+    ##### Career Statistics*
+    | Starts | Firsts | Seconds | Thirds | Earnings |
+    | --- | --- | --- | --- | --- |
+    | 30 | 3 | 9 | 5 | $448,030 |
+    | [Oaklawn Park](https://www.equibase.com/profiles/Results.cfm?type=Track&trk=OP&cy=USA) | 12/17/2026 | Dirt | 4F | 48.80 | Breezing | [20/81](https://www.equibase.com/static/workout/OP121726USA-EQB.html) |
+    This horse has not been sold via public auction.
+  `;
+  const fromLinks = parseEquibaseProfile(linked, "Classic Legacy", "10740572");
+  assert.equal(fromLinks.starts, 30);
+  assert.equal(fromLinks.wins, 3);
+  assert.equal(fromLinks.places, 9);
+  assert.equal(fromLinks.shows, 5);
+  assert.equal(fromLinks.earnings, 448030);
+  assert.equal(fromLinks.breeder, "W. Bruce Lunsford");
+  assert.equal(fromLinks.sire, "Into Mischief");
+  assert.equal(fromLinks.dam, "Distorted Legacy");
+  assert.equal(fromLinks.damSire, "Distorted Humor");
+  assert.equal(fromLinks.sireRefno, "7436720");
+  assert.equal(fromLinks.damRefno, "8038921");
+  assert.equal(fromLinks.damSireRefno, "1396750");
+  assert.equal(fromLinks.workouts[0].track, "Oaklawn Park");
+  assert.equal(fromLinks.workouts[0].time, "48.80");
+  assert.equal(fromLinks.workouts[0].rank, "20/81");
+  assert.equal(parseEquibaseProfile("Title: Pardon Our Interruption\n## Pardon Our Interruption", "Classic Legacy", "10740572"), null);
+  assert.equal(readerPageUseful("Title: Pardon Our Interruption"), false);
+  assert.equal(readerPageUseful(linked), true);
   assert.equal(equibaseHorseUrl("10740572"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T");
   assert.equal(equibaseHorseUrl("10740572&next=https://evil.example"), null);
   assert.equal(jinaReaderUrl("https://evil.example/profiles/Results.cfm?type=Horse&refno=1&registry=T"), null);
@@ -239,6 +270,39 @@ test("Equibase profile keeps career earnings, breeder, sales, and workouts", () 
     equibaseRefFromText('href="http://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T"'),
     "10740572",
   );
+});
+
+test("Equibase reader asks for an uncached markdown profile and keeps Classic Legacy figures", async () => {
+  const seen = [];
+  setEquibaseFetch(async (url, init) => {
+    seen.push({ url: String(url), headers: init?.headers ?? {} });
+    return new Response(
+      `
+      Title: Horse Profile for Classic Legacy
+      Classic Legacy (KY)
+      ( Into Mischief - Distorted Legacy, by Distorted Humor )
+      Breeder: W. Bruce Lunsford
+      Career Statistics*
+      30 3 9 5 $448,030
+      Oaklawn Park 12/17/2026 Dirt 4F 48.80 Breezing 20/81
+      This horse has not been sold via public auction.
+    `,
+      { status: 200, headers: { "content-type": "text/plain" } },
+    );
+  });
+  try {
+    const profile = await lookupEquibaseProfile("Classic Legacy", "10740572");
+    assert.equal(profile.earnings, 448030);
+    assert.equal(profile.breeder, "W. Bruce Lunsford");
+    assert.equal(profile.starts, 30);
+    assert.equal(profile.workouts[0].track, "Oaklawn Park");
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].url, /^https:\/\/r\.jina\.ai\/https:\/\/www\.equibase\.com\/profiles\/Results\.cfm\?/);
+    assert.equal(seen[0].headers["X-No-Cache"], "true");
+    assert.equal(seen[0].headers["X-Return-Format"], "markdown");
+  } finally {
+    setEquibaseFetch(null);
+  }
 });
 
 test("Horise requests stay on a constructed www.horise.com horse page", () => {

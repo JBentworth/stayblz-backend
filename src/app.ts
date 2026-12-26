@@ -39,6 +39,7 @@ import clientInviteRoutes from "./routes/clientInvitesPublic";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
+import registryAccountRoutes from "./routes/registryAccount";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
@@ -59,7 +60,7 @@ import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
 import { adminSmsRouter } from "./routes/smsBilling";
-import payRoutes from "./routes/pay";
+import payRoutes, { payProcessor } from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
@@ -72,7 +73,9 @@ import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
+import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import horseAiFillRoutes from "./routes/horseAiFill";
@@ -87,7 +90,10 @@ import alertRoutes, { alertAdminRoutes } from "./routes/alerts";
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
+import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
+import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -137,11 +143,26 @@ app.use((req, res, next) => {
   if (!directCallRefused(req)) return next();
   res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
 });
+// Answer before the rate limiter, JSON parsing, and the PostgREST gate. CORS still runs so the store can read health.
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    service: "stayblz-api",
+    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
+    authProvider: createHash("sha256")
+      .update(process.env.SUPABASE_URL ?? "")
+      .digest("hex")
+      .slice(0, 12),
+    time: new Date().toISOString(),
+  });
+});
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );
 // Timings only, for the Status page's speed check (lib/serverLoad.ts).
 app.use(measureRequests);
+// Live requests keep the full PostgREST cap; background jobs share a smaller slice.
+app.use(markHttpRequest);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
@@ -162,8 +183,15 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 // in the call in a single request, so the small limit refused them once four people were in a call (and the
 // browser tried the same batch for ever: "Connecting…"). The route still caps the count and size of each signal.
 const callSignals = express.json({ limit: "256kb" });
+// Stayblz AI photo attachments are parsed on the signed-in chat routes, up to 3 images of 4 MB each.
+const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
+// Challenge e-sign: a drawn iPhone Retina signature is a PNG data URL well over 32 KB.
+// routes/challenge.ts reads up to 2 MB on these two POSTs, only after sign-in.
+const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
+  if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
@@ -173,7 +201,16 @@ app.use((req, res, next) => {
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
+  if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
+  // Saved drawn signatures and inbound registry mail with PDF attachments are larger than 32 KB.
+  if (req.method === "PUT" && req.path === "/api/registry-documents/signature") return next();
+  if (req.method === "POST" && req.path === "/api/internal/registry-inbound") return next();
+  if (req.method === "POST" && /^\/api\/my-horses\/[^/]+\/registry-documents\/[^/]+\/papers$/.test(req.path)) return next();
+  // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
+  // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
+  if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
+    return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -186,19 +223,6 @@ app.use("/api", (req, res, next) => {
     return;
   }
   next();
-});
-
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
-    ok: true,
-    service: "stayblz-api",
-    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
-    authProvider: createHash("sha256")
-      .update(process.env.SUPABASE_URL ?? "")
-      .digest("hex")
-      .slice(0, 12),
-    time: new Date().toISOString(),
-  });
 });
 
 app.get("/api/db-health", async (_req: Request, res: Response) => {
@@ -297,9 +321,12 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
+app.use("/api/challenge", challengeRoutes);
 // Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
 // is not read as a job id by /hip-analysis/:jobId.
 app.use("/api", hipAiPaywallRoutes);
+// Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
+app.use("/api/ai/assistant", globalAssistantRoutes);
 app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
@@ -347,9 +374,17 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 // Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
 app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproClientShareStaff);
+app.use("/api/reproduction/share", reproductionPublic);
+// Signed-in clients and token links must mount before the staff-only /api/reproduction stable gate.
+app.use("/api/reproduction/shared-foaling-tracker", reproFoalingTrackerClient);
+app.use("/api/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
+app.get("/api/pay/processor", ...payProcessor);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
 app.use("/api/dashboard", dashboardGrowthRoutes);
@@ -363,6 +398,7 @@ app.use("/api/ownership-transfers", ownershipTransfers);
 app.use("/api/internal/registry-evidence", registryIngestRoutes);
 app.use("/api/internal/registry-inbound", registryInbound);
 app.use("/api/registry-memberships", registryMembershipRoutes);
+app.use("/api/registry-documents", registryAccountRoutes);
 app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);

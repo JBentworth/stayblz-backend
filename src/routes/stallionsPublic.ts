@@ -3,7 +3,9 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { remember } from "../lib/freshCache";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { clearStallionDirectoryTables } from "../lib/stallionDirectoryLoad";
+import { loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -57,20 +59,33 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
   return rpc<any>("stallion_profile", { p_id: id, p_viewer: viewerId, p_staff: isStaff });
 }
 
+export function dropStallionDirectoryCache() {
+  dropFreshPrefix("stallions:");
+  clearStallionDirectoryTables();
+}
+
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
-  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
-    const [found, facets] = await Promise.all([
-      rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
-      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-    ]);
-    if (found.error) throw found.error;
-    const page = found.data ?? { stallions: [], total: 0, more: false };
-    return {
-      ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-      facets: facets.data ?? undefined,
-    };
+  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true }, async () => {
+    try {
+      const page = await loadStallionDirectoryFast(who, q);
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      };
+    } catch {
+      const [found, facets] = await Promise.all([
+        rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+        q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (found.error) throw found.error;
+      const page = found.data ?? { stallions: [], total: 0, more: false };
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+        facets: facets.data ?? undefined,
+      };
+    }
   });
 }
 
@@ -372,8 +387,21 @@ router.get(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Stallion not found." });
     const me = viewer(req)?.id ?? null;
-    const { data, error } = await loadProfile(req.params.id, me, staff(req));
-    if (error) return stallionsDown(res, error);
+    const isStaff = staff(req);
+    let data: any;
+    try {
+      data = await remember(
+        `stallions:profile:${req.params.id}:${me ?? ""}:${isStaff ? "1" : "0"}`,
+        { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true },
+        async () => {
+          const loaded = await loadProfile(req.params.id, me, isStaff);
+          if (loaded.error) throw loaded.error;
+          return loaded.data;
+        },
+      );
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
     if (!data) return res.status(404).json({ error: "This stallion isn't listed any more." });
     // A page visit (the page asks once per visit with ?view=1); counting never slows the page down.
     if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${visitorAddress(req)}`))

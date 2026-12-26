@@ -3,7 +3,9 @@
  * A miss leaves the Horse Racing Nation or FormFav runner unchanged. Equibase is never requested.
  * Past-performance, chart, and live paths on Turf Archive are not fetched.
  */
+import { htmlRows } from "./htmlScan";
 import { supabase } from "./supabase";
+import { yieldEvery } from "./yieldLoop";
 
 const ORIGIN = "https://turfarchive.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -278,10 +280,11 @@ export function sexFromRaceConditions(conditions: unknown, age?: number | null):
   const text = String(conditions ?? "");
   if (!text.trim()) return null;
   const fillies = /\bfillies\b/i.test(text);
-  const mares = /\bmares\b/i.test(text) || /\bf\s*&\s*m\b/i.test(text) || /\bf\s*\/\s*m\b/i.test(text);
-  if (fillies && mares) return age != null && age >= 5 ? "mare" : "filly";
+  const maresWord = /\bmares\b/i.test(text);
+  const filliesAndMares = /\bf\s*&\s*m\b/i.test(text) || /\bf\s*\/\s*m\b/i.test(text) || /\bf&m\b/i.test(text);
+  if ((fillies && (maresWord || filliesAndMares)) || filliesAndMares) return age != null && age >= 5 ? "mare" : "filly";
   if (fillies) return "filly";
-  if (/\bmares\b/i.test(text) && !/\b(?:colts?|geldings?|horses)\b/i.test(text)) return "mare";
+  if (maresWord && !/\b(?:colts?|geldings?|horses)\b/i.test(text)) return "mare";
   return null;
 }
 
@@ -311,7 +314,7 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
     const raceNumber = Number(marks[i][1]);
     if (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 20) continue;
     const slice = html.slice(marks[i].index ?? 0, marks[i + 1]?.index ?? html.length);
-    for (const row of slice.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+    for (const row of htmlRows(slice)) {
       const name = decodeHtml(row.match(/<div class="h-name">([\s\S]*?)<\/div>/i)?.[1] ?? "");
       if (!name) continue;
       const kitHtml = row.match(/<div class="h-kit">([\s\S]*?)<\/div>/i)?.[1] ?? "";
@@ -582,19 +585,31 @@ function pickCandidate(runner: { name: string; sire?: string | null; dam?: strin
   return named.length === 1 ? named[0] : null;
 }
 
-const FACT_CHUNK = 100;
+/** Keep PostgREST `IN (...)` lists short enough for URL and query-string limits. */
+export const FACT_IN_CHUNK = 100;
+const FACT_CHUNK = FACT_IN_CHUNK;
+const FACT_CONCURRENCY = 3;
 
-async function selectInChunks(table: string, column: string, values: string[], fields: string) {
+function pastDeadline(deadline?: number) {
+  return deadline != null && Date.now() >= deadline;
+}
+
+async function selectInChunks(table: string, column: string, values: string[], fields: string, deadline?: number) {
   const unique = [...new Set(values.map((value) => value.trim()).filter(Boolean))];
   const rows: Array<Record<string, unknown>> = [];
   const chunks: string[][] = [];
   for (let index = 0; index < unique.length; index += FACT_CHUNK) chunks.push(unique.slice(index, index + FACT_CHUNK));
-  for (let index = 0; index < chunks.length; index += 3) {
-    const group = chunks.slice(index, index + 3);
+  for (let index = 0; index < chunks.length; index += FACT_CONCURRENCY) {
+    if (pastDeadline(deadline)) break;
+    const group = chunks.slice(index, index + FACT_CONCURRENCY);
     const pages = await Promise.all(group.map(async (chunk) => {
-      const result = await supabase.from(table).select(fields).in(column, chunk).limit(1000);
-      if (result.error) throw result.error;
-      return (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+      try {
+        const result = await supabase.from(table).select(fields).in(column, chunk).limit(1000);
+        if (result.error) return [] as Array<Record<string, unknown>>;
+        return (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+      } catch {
+        return [] as Array<Record<string, unknown>>;
+      }
     }));
     for (const page of pages) rows.push(...page);
   }
@@ -602,23 +617,29 @@ async function selectInChunks(table: string, column: string, values: string[], f
 }
 
 /** PostgREST returns at most 1000 rows. Page until a short page. */
-async function selectAllIn(table: string, column: string, values: Array<string | number>, fields: string, order = column) {
+async function selectAllIn(table: string, column: string, values: Array<string | number>, fields: string, order = column, deadline?: number) {
   const unique = [...new Set(values.filter((value) => value !== "" && value != null))];
   const rows: Array<Record<string, unknown>> = [];
   const chunks: Array<Array<string | number>> = [];
   for (let index = 0; index < unique.length; index += FACT_CHUNK) chunks.push(unique.slice(index, index + FACT_CHUNK));
-  for (let index = 0; index < chunks.length; index += 3) {
-    const group = chunks.slice(index, index + 3);
+  for (let index = 0; index < chunks.length; index += FACT_CONCURRENCY) {
+    if (pastDeadline(deadline)) break;
+    const group = chunks.slice(index, index + FACT_CONCURRENCY);
     const pages = await Promise.all(group.map(async (chunk) => {
       const chunkRows: Array<Record<string, unknown>> = [];
-      for (let from = 0; from < 20_000; from += 1000) {
-        let query = supabase.from(table).select(fields).in(column, chunk).order(order);
-        if (fields.split(",").includes("race_id") && order !== "race_id") query = query.order("race_id");
-        const result = await query.range(from, from + 999);
-        if (result.error) throw result.error;
-        const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-        chunkRows.push(...page);
-        if (page.length < 1000) break;
+      try {
+        for (let from = 0; from < 20_000; from += 1000) {
+          if (pastDeadline(deadline)) break;
+          let query = supabase.from(table).select(fields).in(column, chunk).order(order);
+          if (fields.split(",").includes("race_id") && order !== "race_id") query = query.order("race_id");
+          const result = await query.range(from, from + 999);
+          if (result.error) break;
+          const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+          chunkRows.push(...page);
+          if (page.length < 1000) break;
+        }
+      } catch {
+        // One failed chunk leaves the rest of the lookup intact.
       }
       return chunkRows;
     }));
@@ -702,12 +723,24 @@ const nameIndexInflight = new Map<string, Promise<Array<Record<string, unknown>>
 
 async function pageTable(table: string, fields: string, order: string) {
   const rows: Array<Record<string, unknown>> = [];
-  for (let from = 0; from < 50_000; from += 1000) {
-    const result = await supabase.from(table).select(fields).order(order).range(from, from + 999);
-    if (result.error) throw result.error;
-    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-    rows.push(...page);
-    if (page.length < 1000) break;
+  const first = await supabase.from(table).select(fields).order(order).range(0, 999);
+  if (first.error) throw first.error;
+  const firstPage = (first.data ?? []) as unknown as Array<Record<string, unknown>>;
+  rows.push(...firstPage);
+  if (firstPage.length < 1000) return rows;
+  for (let from = 1000; from < 50_000; from += 3000) {
+    const starts = [from, from + 1000, from + 2000].filter((start) => start < 50_000);
+    const pages = await Promise.all(starts.map(async (start) => {
+      const result = await supabase.from(table).select(fields).order(order).range(start, start + 999);
+      if (result.error) throw result.error;
+      return (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    }));
+    let done = false;
+    for (const page of pages) {
+      rows.push(...page);
+      if (page.length < 1000) done = true;
+    }
+    if (done) break;
   }
   return rows;
 }
@@ -735,12 +768,19 @@ function rowsForNameKeys(rows: Array<Record<string, unknown>>, field: string, na
   return rows.filter((row) => wanted.has(nameKey(textOrNull(row[field]) ?? "")));
 }
 
-async function loadFormfavHorsesByNames(names: string[]) {
+function formfavKeysForNames(names: string[]) {
+  return [...new Set(names.flatMap((name) => {
+    const folded = fold(name);
+    return folded ? [`gallops|${folded}`, `harness|${folded}`] : [];
+  }))];
+}
+
+async function loadFormfavHorsesByNames(names: string[], deadline?: number) {
   if (!names.length) return [] as Array<Record<string, unknown>>;
-  const keys = names.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
+  const keys = formfavKeysForNames(names);
   const [byKey, byName] = await Promise.all([
-    selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name"),
-    selectInChunks("formfav_horses", "horse_name", names, "id,horse_key,horse_name"),
+    selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name", "horse_key", deadline),
+    selectInChunks("formfav_horses", "horse_name", names, "id,horse_key,horse_name", deadline),
   ]);
   const seen = new Set<number>();
   const rows: Array<Record<string, unknown>> = [];
@@ -753,8 +793,8 @@ async function loadFormfavHorsesByNames(names: string[]) {
   return rows;
 }
 
-async function readFormfavRaceBlack(names: string[], found: Map<string, RaceBlackType>) {
-  const horses = await loadFormfavHorsesByNames(names);
+async function readFormfavRaceBlack(names: string[], found: Map<string, RaceBlackType>, deadline?: number) {
+  const horses = await loadFormfavHorsesByNames(names, deadline);
   const idToName = new Map<number, string>();
   for (const row of horses) {
     const id = Number(row.id);
@@ -762,11 +802,11 @@ async function readFormfavRaceBlack(names: string[], found: Map<string, RaceBlac
     if (Number.isInteger(id) && name) idToName.set(id, name);
   }
   const starts = idToName.size
-    ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
+    ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id", deadline)
     : [];
   const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
   const races = raceIds.length
-    ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
+    ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track", "id", deadline)
     : [];
   const raceById = new Map(races.map((row) => [Number(row.id), row]));
   for (const start of starts) {
@@ -778,8 +818,8 @@ async function readFormfavRaceBlack(names: string[], found: Map<string, RaceBlac
   return horses.map((row) => textOrNull(row.horse_name)).filter((name): name is string => !!name);
 }
 
-async function readRacingRaceBlack(names: string[], found: Map<string, RaceBlackType>) {
-  const horses = names.length ? await selectInChunks("racing_horses", "name", names, "id,name") : [];
+async function readRacingRaceBlack(names: string[], found: Map<string, RaceBlackType>, deadline?: number) {
+  const horses = names.length ? await selectInChunks("racing_horses", "name", names, "id,name", deadline) : [];
   const idToName = new Map<string, string>();
   for (const row of horses) {
     const id = textOrNull(row.id);
@@ -787,7 +827,7 @@ async function readRacingRaceBlack(names: string[], found: Map<string, RaceBlack
     if (id && name) idToName.set(id, name);
   }
   const history = idToName.size
-    ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
+    ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name", "horse_id", deadline)
     : [];
   for (const row of history) {
     const name = idToName.get(String(row.horse_id ?? ""));
@@ -798,77 +838,35 @@ async function readRacingRaceBlack(names: string[], found: Map<string, RaceBlack
 }
 
 /** Own black type already stored as a finished stakes win or placing. A stakes entry alone does not count. */
-export async function storedRaceBlackType(names: string[]) {
+export async function storedRaceBlackType(names: string[], options?: { deadline?: number }) {
   const found = new Map<string, RaceBlackType>();
   const requested = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
   if (!requested.length) return found;
+  const deadline = options?.deadline;
   const compact = compactLookupNames(requested);
   const seenNames: string[] = [];
   try {
-    seenNames.push(...await readFormfavRaceBlack(compact, found));
+    seenNames.push(...await readFormfavRaceBlack(compact, found, deadline));
   } catch {
     // FormFav history is optional.
   }
   try {
-    seenNames.push(...await readRacingRaceBlack(compact, found));
+    seenNames.push(...await readRacingRaceBlack(compact, found, deadline));
   } catch {
     // Racing history is optional.
   }
   const missing = unmatchedNames(requested, seenNames);
-  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT) {
+  // Suffix variants stay on chunked IN lookups. A full horse-table scan saturates
+  // PostgREST and must not run on the Claim Game rebuild.
+  if (missing.length && !pastDeadline(deadline)) {
     const fallback = suffixLookupNames(missing);
     try {
-      await readFormfavRaceBlack(fallback, found);
+      await readFormfavRaceBlack(fallback, found, deadline);
     } catch {
       // FormFav history is optional.
     }
     try {
-      await readRacingRaceBlack(fallback, found);
-    } catch {
-      // Racing history is optional.
-    }
-  } else if (missing.length) {
-    try {
-      const indexed = rowsForNameKeys(await cachedNameIndex("formfav_horses", "id,horse_key,horse_name", "id"), "horse_name", missing);
-      const idToName = new Map<number, string>();
-      for (const row of indexed) {
-        const id = Number(row.id);
-        const name = textOrNull(row.horse_name);
-        if (Number.isInteger(id) && name) idToName.set(id, name);
-      }
-      const starts = idToName.size
-        ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
-        : [];
-      const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
-      const races = raceIds.length
-        ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
-        : [];
-      const raceById = new Map(races.map((row) => [Number(row.id), row]));
-      for (const start of starts) {
-        const name = idToName.get(Number(start.horse_id));
-        const race = raceById.get(Number(start.race_id));
-        if (!name || !race) continue;
-        rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name, race.country, race.track));
-      }
-    } catch {
-      // FormFav history is optional.
-    }
-    try {
-      const indexed = rowsForNameKeys(await cachedNameIndex("racing_horses", "id,name", "id"), "name", missing);
-      const idToName = new Map<string, string>();
-      for (const row of indexed) {
-        const id = textOrNull(row.id);
-        const name = textOrNull(row.name);
-        if (id && name) idToName.set(id, name);
-      }
-      const history = idToName.size
-        ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
-        : [];
-      for (const row of history) {
-        const name = idToName.get(String(row.horse_id ?? ""));
-        if (!name) continue;
-        rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name, null, row.track_name));
-      }
+      await readRacingRaceBlack(fallback, found, deadline);
     } catch {
       // Racing history is optional.
     }
@@ -913,8 +911,20 @@ function factsCacheOn() {
 function factsCacheKey(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
-  return `${raceDate ?? ""}|${runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`).sort().join(";")}`;
+  const parts = runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`);
+  parts.sort();
+  let hash = 2166136261;
+  for (const line of parts) {
+    for (let index = 0; index < line.length; index += 1) {
+      hash ^= line.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 124;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${raceDate ?? ""}|${options?.compact === true ? "c" : "f"}|${options?.skipRaceBlack === true ? "s" : "r"}|${runners.length}|${hash >>> 0}`;
 }
 
 export function forgetStoredRunnerFacts() {
@@ -924,9 +934,16 @@ export function forgetStoredRunnerFacts() {
   nameIndexInflight.clear();
 }
 
+export type StoredRunnerFactsOptions = {
+  /** Large Claim Game boards skip full-table name scans and race-history fills. */
+  compact?: boolean;
+  skipRaceBlack?: boolean;
+};
+
 async function loadStoredRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
   const requested = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))];
   let wanted = compactLookupNames(requested);
@@ -1030,7 +1047,8 @@ async function loadStoredRunnerFacts(
 
   await Promise.all([readHorses(wanted), readProfiles(wanted), readValues(wanted)]);
   const missing = unmatchedNames(requested, seenHorseNames);
-  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT) {
+  const compact = options?.compact === true;
+  if (missing.length && (missing.length <= SUFFIX_FALLBACK_LIMIT || compact)) {
     wanted = [...new Set([...wanted, ...suffixLookupNames(missing)])];
     await Promise.all([readHorses(suffixLookupNames(missing)), readProfiles(suffixLookupNames(missing)), readValues(suffixLookupNames(missing))]);
   } else if (missing.length) {
@@ -1186,16 +1204,46 @@ async function loadStoredRunnerFacts(
     ...candidates.map((row) => (row.dam ?? "").trim()).filter(Boolean),
   ];
   let raceBlack = new Map<string, RaceBlackType>();
-  try {
-    raceBlack = await storedRaceBlackType([...requested, ...damNames]);
-  } catch {
-    // Stored race results are optional.
+  if (options?.skipRaceBlack !== true) {
+    try {
+      raceBlack = await storedRaceBlackType([...requested, ...damNames]);
+    } catch {
+      // Stored race results are optional.
+    }
   }
 
+  const byFold = new Map<string, StoredCandidate[]>();
+  const byNameKey = new Map<string, StoredCandidate[]>();
+  let indexed = 0;
+  for (const row of candidates) {
+    await yieldEvery(++indexed);
+    const folded = fold(row.name);
+    const compact = nameKey(row.name);
+    if (folded) {
+      const list = byFold.get(folded) ?? [];
+      list.push(row);
+      byFold.set(folded, list);
+    }
+    if (compact) {
+      const list = byNameKey.get(compact) ?? [];
+      list.push(row);
+      byNameKey.set(compact, list);
+    }
+  }
+
+  let matchedCount = 0;
   for (const runner of runners) {
+    await yieldEvery(++matchedCount);
     const key = fold(runner.name);
     if (!key || found.has(key)) continue;
-    const matched = candidates.filter((row) => fold(row.name) === key || nameKey(row.name) === nameKey(runner.name));
+    const runnerKey = nameKey(runner.name);
+    const seen = new Set<StoredCandidate>();
+    const matched: StoredCandidate[] = [];
+    for (const row of [...(byFold.get(key) ?? []), ...(runnerKey ? byNameKey.get(runnerKey) ?? [] : [])]) {
+      if (seen.has(row)) continue;
+      seen.add(row);
+      matched.push(row);
+    }
     const chosen = pickCandidate(runner, matched);
     let facts = emptyFacts();
     if (chosen) {
@@ -1232,14 +1280,15 @@ async function loadStoredRunnerFacts(
 export async function storedRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
-  if (!factsCacheOn()) return loadStoredRunnerFacts(runners, raceDate);
-  const key = factsCacheKey(runners, raceDate);
+  if (!factsCacheOn()) return loadStoredRunnerFacts(runners, raceDate, options);
+  const key = factsCacheKey(runners, raceDate, options);
   const hit = factsCache.get(key);
   if (hit && Date.now() - hit.at <= FACTS_TTL_MS) return hit.value;
   const running = factsInflight.get(key);
   if (running) return running;
-  const job = loadStoredRunnerFacts(runners, raceDate).then((value) => {
+  const job = loadStoredRunnerFacts(runners, raceDate, options).then((value) => {
     factsCache.set(key, { at: Date.now(), value });
     if (factsCache.size > 20) {
       const oldest = factsCache.keys().next().value;

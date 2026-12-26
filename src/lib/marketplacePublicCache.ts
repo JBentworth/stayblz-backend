@@ -106,6 +106,7 @@ export function writeShareHtml(listingId: string, html: string) {
 
 export function dropMarketplacePublicCache(listingId?: string) {
   dropFreshPrefix("marketplace:");
+  dropFreshPrefix("marketplace-browse:");
   if (listingId) {
     dropFreshPrefix(`marketplace-listing:${listingId}`);
     shares.delete(listingId);

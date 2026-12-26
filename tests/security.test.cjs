@@ -46,6 +46,14 @@ const post = (body, headers = {}) => ({
  */
 const PUBLIC_ROUTES = [
   'GET /api/features/', // which care-network features are switched on; booleans only, no private data
+  'GET /api/challenge/pool-summary', // Supreme Q quarterly pool totals; no account or payment details
+  'GET /api/challenge/leaderboard', // Supreme Q division standings; horse names and points only
+  'GET /api/challenge/slots', // Supreme Q stallion slot scarcity; counts only
+  'GET /api/challenge/config', // Supreme Q fees, splits, wave schedule, and founding slots remaining; no account data
+  'GET /api/challenge/pricing-quote', // Supreme Q stallion program-slot price preview; fees only
+  'GET /api/challenge/activity', // Supreme Q public activity ticker; headlines and counts only
+  'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
+  'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
@@ -103,6 +111,11 @@ const PUBLIC_ROUTES = [
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
   'GET /api/public/client-invites/:token',
+  // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
+  'GET /api/reproduction/share/:token',
+  'GET /api/reproduction/share/:token/media/:mediaId',
+  // A barn-issued Foaling Tracker link. The unguessable share token is the permission. Revoked tokens 404.
+  'GET /api/reproduction/shared-foaling-tracker/token/:token',
   // A community post the author marked shareable (or already set to public). Private posts are 404.
   'GET /api/public/posts/:id',
   'GET /api/public/posts/:id/avatar',

@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - name: Tests and security guards
         run: npm test
+      - name: Claim Game regression tests
+        run: npm run build && node --require ./tests/support/env.cjs --test tests/claim_game.test.cjs tests/claim_game_black_type_backfill.test.cjs tests/claim_game_black_type_enrich_guard.test.cjs tests/claim_game_black_type_fill.test.cjs tests/claim_game_black_type_filters.test.cjs tests/claim_game_black_type_text.test.cjs tests/claim_game_board_cache.test.cjs tests/claim_game_board_speed.test.cjs tests/claim_game_dam_black_type_filters.test.cjs tests/claim_game_dam_black_type_gemini.test.cjs tests/claim_game_live_bugs.test.cjs tests/claim_game_past_races.test.cjs tests/claim_game_scout_rules.test.cjs tests/claim_game_target_status.test.cjs tests/claim_game_track_trainer_names.test.cjs tests/claim_game_track_trainers.test.cjs tests/claim_game_walkthrough_polish.test.cjs tests/claim_game_p0_regression.test.cjs tests/claim_game_comps_dam_speed.test.cjs tests/claim_game_live_score_comps.test.cjs tests/claim_board_memory.test.cjs tests/claim_board_page.test.cjs tests/claim_board_speed.test.cjs tests/claim_picks.test.cjs tests/claim_picks_speed.test.cjs tests/pre_race_alerts.test.cjs
 
   deploy:
     needs: test
@@ -84,7 +86,14 @@ jobs:
             run git fetch origin main
             # The commit that was tested and built, even if main moved on meanwhile (that push deploys next).
             run git reset --hard ${{ github.sha }}
-            run npm ci
+            # npm ci on this small box used to starve the live API. Skip it when the lockfile is unchanged.
+            LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+            if [ -d node_modules ] && [ -f .deploy-lock-hash ] && [ "$(cat .deploy-lock-hash)" = "$LOCK_HASH" ]; then
+              echo "== npm ci skipped; package-lock.json unchanged" >> "$LOG"
+            else
+              run nice -n 15 npm ci
+              echo "$LOCK_HASH" > .deploy-lock-hash
+            fi
             # ffmpeg-static is a production dependency. Its install script downloads the linux binary;
             # chmod again so a dropped execute bit cannot leave Los Alamitos unable to encode.
             run node -e 'const fs=require("fs"); const path=require("path"); const root=path.dirname(require.resolve("ffmpeg-static/package.json")); const bin=path.join(root, process.platform==="win32"?"ffmpeg.exe":"ffmpeg"); if(!fs.existsSync(bin)){console.error("ffmpeg-static binary missing after npm ci"); process.exit(1);} fs.chmodSync(bin, 0o755); fs.accessSync(bin, fs.constants.X_OK); console.log("ffmpeg-static: "+bin);'
@@ -107,9 +116,10 @@ jobs:
             # Hip analysis used to wait on one Gemini call past nginx's default 60s read timeout (502/504 on 2026-12-22).
             # The async path returns quickly; 90s is still the safety net for /api/ai.
             AI_TIMEOUT_CONF=/etc/nginx/conf.d/stayblz-ai-timeout.conf
+            AI_TIMEOUT_BODY=$'proxy_read_timeout 90s;\nproxy_send_timeout 90s;'
             if sudo -n true 2>/dev/null; then
-              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "proxy_read_timeout 90s;" ]; then
-                echo "proxy_read_timeout 90s;" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
+              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "$AI_TIMEOUT_BODY" ]; then
+                printf '%s\n' "$AI_TIMEOUT_BODY" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
                 if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
                 else sudo rm -f "$AI_TIMEOUT_CONF"; echo "WARNING: nginx rejected the AI read timeout"; fi
               fi
@@ -123,9 +133,6 @@ jobs:
                 if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
                 else sudo rm -f "$UPLOADS_CONF"; echo "WARNING: nginx rejected the upload size setting; uploads stay at 1 MB"; fi
               fi
-              code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
-                --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
-              [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
             else
               echo "WARNING: no passwordless sudo, so nginx's upload size was not checked. Set client_max_body_size 110m (docs/production-config.md)."
             fi
@@ -135,60 +142,13 @@ jobs:
               sleep 3
             done
             curl -fsS localhost:4000/api/health >/dev/null || { echo "The API did not answer /api/health within a minute after the reload"; exit 1; }
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){const m=p.monit||{};console.log("PM2",p.name,"restarts",p.pm2_env&&p.pm2_env.restart_time,"mem",m.memory)}}catch(e){console.log("PM2 unread")}})' || true
-            # Clear stale empty catalog answers, then read Anonymity, Truge, and Panther Island once.
-            # Writes catalog cache and hip-index rows only. Does not touch user or horse records.
-            # A failed read is printed and does not fail the deploy.
-            node << 'JS' || true
-            require("./dist/lib/loadEnv");
-            const { supabase } = require("./dist/lib/supabase");
-            const { catalogGet } = require("./dist/lib/auction/http");
-            const { resolveOnline } = require("./dist/lib/auction/catalogResolve");
-            const { auctionNameKey } = require("./dist/lib/auction/facts");
-            const probes = [
-              "https://digital.fasigtipton.com/results/2026",
-              "https://digital.fasigtipton.com/events/catalog/67",
-              "https://digital.fasigtipton.com/sales/entry/9147/anonymity",
-              "https://www.fasigtipton.com/2020/Kentucky-October-Yearlings",
-              "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf",
-            ];
-            const asks = [
-              { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: null },
-              { name: "Panther Island", sire: "Speightstown", dam: "Holiday Blues", year: 2019 },
-            ];
-            const keyOf = (ask) => [auctionNameKey(ask.name), auctionNameKey(ask.sire), auctionNameKey(ask.dam), ask.year ?? ""].join("|");
-            (async () => {
-              const keys = asks.map(keyOf);
-              for (const url of probes) {
-                try {
-                  const res = await catalogGet(url, 20_000);
-                  const text = res.body.toString("utf8");
-                  console.log("CATALOG_PROBE", res.status, res.body.length, text.includes("Tapit") ? "tapit" : "no-tapit", text.includes("Holiday Blues") ? "holiday" : "no-holiday", url);
-                } catch (error) {
-                  console.log("CATALOG_PROBE ERROR", error instanceof Error ? error.message : "failed", url);
-                }
-              }
-              const existing = await supabase.from("catalog_resolve_cache").select("query_key,payload").in("query_key", keys);
-              const hitCount = (payload) => {
-                const body = typeof payload === "string" ? JSON.parse(payload) : payload;
-                return Array.isArray(body?.hits) ? body.hits.length : 0;
-              };
-              const empty = (existing.data ?? []).filter((row) => hitCount(row.payload) === 0).map((row) => row.query_key);
-              const removed = empty.length ? await supabase.from("catalog_resolve_cache").delete().in("query_key", empty) : { error: null };
-              console.log("CATALOG_CACHE_CLEARED", removed.error ? removed.error.message : empty.length);
-              for (const ask of asks) {
-                try {
-                  const hits = await resolveOnline(ask);
-                  const hit = hits[0];
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", hit ? hit.hip + " " + hit.identity + " " + hit.officialCatalogUrl : "(none)");
-                } catch (error) {
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", "ERROR", error instanceof Error ? error.message : "failed");
-                }
-              }
-            })().then(() => process.exit(0), () => process.exit(0));
-            JS
+            # Probe upload size only after the API is answering, so nginx does not log a 502 from connect() failed.
+            if sudo -n true 2>/dev/null; then
+              code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
+                --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
+              [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
+            fi
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let api=null;for(const p of apps){const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(p.name==="stayblz-api")api=p;}if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}const env=api.pm2_env||{};if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2 stayblz-api is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2 stayblz-api is not 1 instance");process.exit(1);}}catch(e){console.log("PM2 unread")}})'
 
       - name: Explain a failed deploy
         if: failure()

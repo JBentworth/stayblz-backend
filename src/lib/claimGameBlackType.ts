@@ -96,41 +96,11 @@ export function mergeBlackType(left: HorseBlackType, right: HorseBlackType): Hor
   };
 }
 
-async function readBlackTypePages(apply: (query: any) => any) {
-  const rows: Row[] = [];
-  for (let from = 0; from < 20_000; from += 1000) {
-    const result = await apply(supabase.from(TABLE).select("*")).range(from, from + 999);
-    if (result.error) return { rows, error: result.error };
-    const page = (result.data ?? []) as unknown as Row[];
-    rows.push(...page);
-    if (page.length < 1000) break;
-  }
-  return { rows, error: null };
-}
-
 export async function readHorseBlackType(names: string[]): Promise<Map<string, HorseBlackType> | "missing"> {
   const keys = [...new Set(names.flatMap(horseKeys))];
   const found = new Map<string, HorseBlackType>();
   if (!keys.length) return found;
   try {
-    if (keys.length > 150) {
-      const wanted = new Set(keys);
-      const page = await readBlackTypePages((query) => query.order("horse_key"));
-      if (page.error) {
-        if (schemaMissing(page.error)) return "missing";
-        warnOnce("claim-game-black-type-read", "[claim-game] stored black type could not be read.");
-        return found;
-      }
-      for (const row of page.rows) {
-        const item = fromRow(row);
-        const compact = horseNameKey(item.horseName);
-        if (item.horseKey && (wanted.has(item.horseKey) || (compact && wanted.has(compact)))) {
-          found.set(item.horseKey, item);
-          if (compact) found.set(compact, item);
-        }
-      }
-      return found;
-    }
     const chunks: string[][] = [];
     for (let index = 0; index < keys.length; index += 100) chunks.push(keys.slice(index, index + 100));
     for (let index = 0; index < chunks.length; index += 3) {
@@ -147,6 +117,8 @@ export async function readHorseBlackType(names: string[]): Promise<Map<string, H
           if (item.horseKey) found.set(item.horseKey, item);
           const compact = horseNameKey(item.horseName);
           if (compact) found.set(compact, item);
+          const folded = foldHorse(item.horseName);
+          if (folded) found.set(folded, item);
         }
       }
     }

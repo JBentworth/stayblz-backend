@@ -26,6 +26,7 @@ import { mergeTrainerNames } from "./trainerNameMerge";
 import { utahToday } from "./appTime";
 import { canonicalTrack, trackLookupAliases } from "./trackNames";
 import { listAheadCards } from "./entriesAhead";
+import { yieldLoop } from "./yieldLoop";
 
 type Row = Record<string, unknown>;
 
@@ -158,6 +159,7 @@ async function pageRows(
       const rows = result.data ?? [];
       out.push(...rows);
       if (rows.length < PAGE) break;
+      await yieldLoop();
     }
   } catch {
     return { rows: out, ok: false };
@@ -241,9 +243,12 @@ async function trainersFromAhead(needles: string[], slugs: string[], track: stri
     addAheadTrainers(card, into);
   };
   for (const card of listAheadCards("2000-01-01", "2100-01-01")) take(card as unknown as Row);
-  const stored = await pageRows("claim-game-ahead-trainers", (from, to) =>
-    supabase.from("entries_ahead_cards").select("race_date,code,track_slug,track_name,races").order("race_date").range(from, to),
-  );
+  const stored = await pageRows("claim-game-ahead-trainers", (from, to) => {
+    let query = supabase.from("entries_ahead_cards").select("race_date,code,track_slug,track_name,races").order("race_date");
+    if (slugs.length) query = query.in("track_slug", slugs);
+    else if (needles.length === 1) query = query.ilike("track_name", `%${needles[0].replace(/[%_,]/g, "")}%`);
+    return query.range(from, to);
+  });
   if (!stored.ok && stored.rows.length === 0) {
     // A missing entries-ahead table is not a failed FormFav read.
   } else {
@@ -366,7 +371,48 @@ async function buildLiveTrainers(needles: string[], slugs: string[], track: stri
   return { ok: cardsOk || aheadOk, trainers: trainerRows([...names.values()]) };
 }
 
+const trainerMemory = new Map<string, { at: number; payload: TrackTrainersPayload }>();
+const trainerInflight = new Map<string, Promise<TrackTrainersPayload>>();
+const TRAINER_TTL_MS = 60_000;
+const TRAINER_STALE_MS = 10 * 60_000;
+
+function trainerCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+export function clearTrackTrainerCache() {
+  trainerMemory.clear();
+  trainerInflight.clear();
+}
+
 export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
+  const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
+  const cacheKey = requested.toLowerCase();
+  if (trainerCacheOn()) {
+    const hit = trainerMemory.get(cacheKey);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (hit && age < TRAINER_TTL_MS) return { ...hit.payload, track: requested };
+    if (hit && age < TRAINER_STALE_MS) {
+      void loadTrackTrainersUncached(requested).then((payload) => {
+        trainerMemory.set(cacheKey, { at: Date.now(), payload });
+      }).catch(() => undefined);
+      return { ...hit.payload, track: requested };
+    }
+    const running = trainerInflight.get(cacheKey);
+    if (running) return running;
+    const work = loadTrackTrainersUncached(requested).then((payload) => {
+      trainerMemory.set(cacheKey, { at: Date.now(), payload });
+      return payload;
+    }).finally(() => {
+      if (trainerInflight.get(cacheKey) === work) trainerInflight.delete(cacheKey);
+    });
+    trainerInflight.set(cacheKey, work);
+    return work;
+  }
+  return loadTrackTrainersUncached(requested);
+}
+
+async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPayload> {
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
   const aliases = trackLookupAliases(requested);
   const hub = hubTrackByName(aliases?.names[0] ?? requested) ?? hubTrackByName(requested);

@@ -6,6 +6,7 @@ import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { communityStorage, IMAGE_TYPES } from "../lib/communityStorage";
 import { withoutMetadata } from "../lib/photoMetadata";
+import { fillOwnerHorsePedigree } from "../lib/horsePedigree";
 
 /**
  * A community post on the open web (/api/public/posts). No sign-in.
@@ -37,7 +38,7 @@ type PublicRow = {
   author: { name: string; type: "stable" | "farm" | "user"; hasAvatar?: boolean };
   text: string;
   images: { id: string; width: number | null; height: number | null }[];
-  horse: { id: string; name: string; breed: "TB" | "QH" } | null;
+  horse: { id: string; name: string; breed: "TB" | "QH"; sire?: string; dam?: string; damSire?: string } | null;
   stallion: { id: string; name: string; breed: "TB" | "QH" } | null;
   created_at: string;
   counts: { likes: number; comments: number; shares: number };
@@ -84,7 +85,12 @@ router.get(
     const { data, error } = await loadPost(req.params.id);
     if (error) return unavailable(res, error);
     if (!data) return missing(res);
-    res.json({ post: publicView(data as PublicRow) });
+    const post = publicView(data as PublicRow);
+    if (post.horse?.id) {
+      const [horse] = await fillOwnerHorsePedigree([post.horse]);
+      post.horse = horse ?? post.horse;
+    }
+    res.json({ post });
   }),
 );
 

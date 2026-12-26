@@ -13,7 +13,7 @@ import {
   resolveClaiming,
 } from "./raceMoney";
 import type { ClaimValue } from "./claimGameValue";
-import { blackTypeCredential, foldHorse, forgetStoredRunnerFacts, horseNameKey, raceBlackTypeFor, sexFromRaceConditions, storedRaceBlackType, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
+import { blackTypeCredential, foldHorse, forgetStoredRunnerFacts, horseNameKey, normalizeRunnerSex, raceBlackTypeFor, sexFromRaceConditions, storedRaceBlackType, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
 import {
   canonicalSireName,
   claimHorseToken,
@@ -27,25 +27,30 @@ import {
   sireNameKey,
   stableHorseSex,
 } from "./claimGamePolish";
-import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType } from "./claimGameBlackType";
-import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
+import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
+import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
-import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import { CLAIM_BOARD_SNAPSHOT_VERSION, clearClaimBoardSnapshotMemory, loadClaimBoardSnapshot, readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import { yieldEvery, yieldLoop } from "./yieldLoop";
+import { runAsBackground, withDatabaseDeadline } from "./dbGate";
+import { attachLocalPickCards, boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
+import { collectClaimSaleComps, collectSireSaleComps, saleInputFromHistory, type ClaimSaleComp } from "./claimSaleComps";
+import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
+import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 
 /**
- * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
- * It is not a third-party pass-through. No separate Stayblz Pro amount is seeded in
- * billing_catalog. An active subscription in the `pro` family, or one whose features
- * include `pro` or `claim_game`, can open Claim Game without a second card on file.
- * The price shown and the price recorded on consent stay $99/month.
+ * Stayblz Claim Game. While CLAIM_GAME_FREE is unset or on, every signed-in
+ * member opens Claim Game free during beta. Status copy says it is free while
+ * bugs are being refined, with no billing and no monthly charge.
+ * Set CLAIM_GAME_FREE=off to restore the $99/month Stayblz price, consent, and
+ * payment-method gate. That paid price is Stayblz's own, not a third-party pass-through.
  * An admin or superadmin (the role this request acts with, or the account's real
- * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, opens
- * Claim Game free. That grant is not a consent row and not a charge.
- * Everyone else still approves $99/month and needs a card, a US bank account, or Pro.
+ * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, still
+ * opens Claim Game as complimentary. That grant is not a consent row and not a charge.
  * Claim Game never charges a historical race and never invents a horse.
  * The board, picks, and entries scan read the same upcoming cards as Stayblz Data:
  * entries ahead, stored FormFav, and published racing entries. Track aliases
@@ -182,6 +187,20 @@ export interface BoardEntry {
   ownStakesPlaced?: boolean | null;
   damStakesWinner?: boolean | null;
   damStakesPlaced?: boolean | null;
+  pickCard?: import("./claimPickScore").ClaimPickCard | null;
+  stayblzScore?: number | null;
+  overallScore?: number | null;
+  commercialValueEstimate?: import("./claimPickScore").ClaimPickCard["commercialValueEstimate"];
+  salesHistory?: ClaimValue["salesHistory"] | null;
+  salesHistoryText?: string | null;
+  earningsUsd?: number | null;
+  salePriceUsd?: number | null;
+  comps?: ClaimSaleComp[];
+  saleComps?: ClaimSaleComp[];
+  compCount?: number;
+  sireSaleComps?: ClaimSaleComp[];
+  auctionSales?: unknown;
+  verifiedPhoto?: import("./horseVerifiedPhoto").ClaimPickPhoto | null;
   firstDamText?: string | null;
   classDrop?: boolean;
   breedingUpside?: boolean;
@@ -215,6 +234,8 @@ export interface ClaimGameStatus {
   hasPaymentMethod: boolean;
   includedInPro: boolean;
   complimentary: boolean;
+  free: boolean;
+  beta: boolean;
   planName: string;
   priceCents: number;
   priceFormatted: string;
@@ -259,7 +280,17 @@ export function formatMonthly(cents: number) {
   return `$${body}/month`;
 }
 
+/** Free while bugs are being refined. Unset, empty, or on keeps Claim Game free. */
+export function claimGameFreeBeta() {
+  const raw = (process.env.CLAIM_GAME_FREE ?? "on").trim().toLowerCase();
+  return raw !== "off" && raw !== "0" && raw !== "false";
+}
+
+export const CLAIM_GAME_FREE_COPY =
+  "Stayblz Claim Game is free right now while it is in beta and being refined. There is no billing and no monthly charge. It covers upcoming and active claiming entries only. Historical races are not charged.";
+
 export function consentCopy(cents: number) {
+  if (claimGameFreeBeta()) return CLAIM_GAME_FREE_COPY;
   return `Stayblz Claim Game is ${formatMonthly(cents)}, billed monthly. This is a Stayblz price. It covers upcoming and active claiming entries only. Historical races are not charged. I agree to this Stayblz price.`;
 }
 
@@ -323,6 +354,38 @@ export function dayOf(value: unknown): string | null {
 
 export function isHistoricalRace(raceDate: string, today = utahToday()) {
   return raceDate < today;
+}
+
+/** True when the race date is before today on that track's local calendar. */
+export function claimTargetIsPast(raceDate: string | null | undefined, trackName?: string | null) {
+  const day = dayOf(raceDate);
+  if (!day) return false;
+  const zone = trackTimezone(trackName || "");
+  const todayLocal = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(boardNow());
+  return day < todayLocal;
+}
+
+/** Path ids may still contain `%7C` when a proxy leaves the horse key encoded. */
+export function claimLookupId(raw: string) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed.includes("%")) return trimmed;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+const WATCH_PIPELINE = new Set(["new", "shortlisted", "watching", "claimed", "dismissed"]);
+
+function watchPipelineStatus(row: Row | null | undefined) {
+  const status = blank(row?.review_status, 20);
+  return status && WATCH_PIPELINE.has(status) ? status : null;
 }
 
 export function claimHorseKey(name: string, raceDate: string, trackOrRef: string) {
@@ -870,8 +933,9 @@ function statusFrom(input: {
   billingDown: boolean;
   complimentary: boolean;
 }): ClaimGameStatus {
-  const cents = claimGamePriceCents();
-  const granted = input.available && input.complimentary;
+  const free = claimGameFreeBeta();
+  const cents = free ? 0 : claimGamePriceCents();
+  const granted = input.available && (input.complimentary || free);
   const hasConsent = input.hasConsent || granted;
   const hasUnlock = input.hasPaymentMethod || input.includedInPro || granted;
   return {
@@ -881,14 +945,16 @@ function statusFrom(input: {
     hasPaymentMethod: input.hasPaymentMethod,
     includedInPro: input.includedInPro,
     complimentary: input.complimentary,
+    free: free && input.available,
+    beta: free,
     planName: CLAIM_GAME_PLAN_NAME,
     priceCents: cents,
-    priceFormatted: formatMonthly(cents),
-    interval: "month",
+    priceFormatted: free ? "Free" : formatMonthly(claimGamePriceCents()),
+    interval: free ? "free" : "month",
     consentVersion: CLAIM_GAME_CONSENT_VERSION,
     consentText: consentCopy(cents),
     billingReturnPath: BILLING_RETURN_PATH,
-    billingDown: input.billingDown,
+    billingDown: free ? false : input.billingDown,
   };
 }
 
@@ -900,6 +966,8 @@ export function publicStatus(status: ClaimGameStatus) {
     hasPaymentMethod: status.hasPaymentMethod,
     includedInPro: status.includedInPro,
     complimentary: status.complimentary,
+    free: status.free,
+    beta: status.beta,
     planName: status.planName,
     priceCents: status.priceCents,
     priceFormatted: status.priceFormatted,
@@ -910,44 +978,156 @@ export function publicStatus(status: ClaimGameStatus) {
   };
 }
 
+const lastGoodStatus = new Map<string, ClaimGameStatus>();
+
+async function readConsentProbe(userId: string, complimentary: boolean) {
+  const columns = complimentary ? "id" : "id,consent_version,price_cents,currency";
+  const limit = complimentary ? 1 : 20;
+  try {
+    return await supabase.from("claim_game_consents").select(columns).eq("user_id", userId).limit(limit);
+  } catch (error) {
+    return { data: null, error: { message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+function rememberGoodStatus(userId: string, status: ClaimGameStatus) {
+  if (status.available) lastGoodStatus.set(userId, status);
+  else lastGoodStatus.delete(userId);
+  return status;
+}
+
+function transientClaimGameStatus(
+  userId: string,
+  complimentary: boolean,
+  payment?: { hasPaymentMethod: boolean; billingDown: boolean },
+  pro?: { interval: string } | null,
+): ClaimGameStatus {
+  const kept = lastGoodStatus.get(userId);
+  if (kept && kept.available && (kept.hasAccess || !claimGameFreeBeta())) return kept;
+  // A signed-in member already reached this request. A slow or failed consent
+  // read must not bounce them to 402 CONSENT_REQUIRED or a dead-end error.
+  return statusFrom({
+    available: true,
+    hasConsent: true,
+    hasPaymentMethod: payment?.hasPaymentMethod ?? complimentary,
+    includedInPro: !!pro,
+    interval: pro?.interval ?? "month",
+    billingDown: false,
+    complimentary,
+  });
+}
+
+const STATUS_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 180;
+const statusInflight = new Map<string, Promise<ClaimGameStatus>>();
+
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
-  const [payment, pro, probe] = await Promise.all([
-    paymentOnFile(userId),
-    proSubscription(userId),
-    supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20),
-  ]);
-  if (probe.error) {
-    if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-    return statusFrom({
-      available: false,
-      hasConsent: false,
+  const inflightKey = `${userId}:${actor?.role ?? ""}:${actor?.platformRole ?? ""}`;
+  const pending = statusInflight.get(inflightKey);
+  if (pending) return pending;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const job = (async () => {
+    try {
+      return await Promise.race([
+        withDatabaseDeadline(STATUS_READ_MS, () => loadStatusUncapped(userId, actor)),
+        new Promise<ClaimGameStatus>((resolve) => {
+          timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), STATUS_READ_MS);
+        }),
+      ]);
+    } catch {
+      warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
+      return transientClaimGameStatus(userId, complimentary);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  })().finally(() => {
+    if (statusInflight.get(inflightKey) === job) statusInflight.delete(inflightKey);
+  });
+  statusInflight.set(inflightKey, job);
+  return job;
+}
+
+async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
+  const complimentary = isComplimentaryClaimGame(actor);
+  const free = claimGameFreeBeta();
+  try {
+    if (complimentary || free) {
+      const [payment, pro, probe] = await Promise.all([
+        paymentOnFile(userId),
+        proSubscription(userId),
+        readConsentProbe(userId, true),
+      ]);
+      if (probe.error) {
+        if (schemaMissing(probe.error)) {
+          lastGoodStatus.delete(userId);
+          return statusFrom({
+            available: false,
+            hasConsent: false,
+            hasPaymentMethod: payment.hasPaymentMethod,
+            includedInPro: !!pro,
+            interval: pro?.interval ?? "month",
+            billingDown: false,
+            complimentary,
+          });
+        }
+        warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+        return transientClaimGameStatus(userId, complimentary, payment, pro);
+      }
+      return rememberGoodStatus(userId, statusFrom({
+        available: true,
+        hasConsent: true,
+        hasPaymentMethod: payment.hasPaymentMethod,
+        includedInPro: !!pro,
+        interval: pro?.interval ?? "month",
+        billingDown: false,
+        complimentary,
+      }));
+    }
+    const [payment, pro, firstProbe] = await Promise.all([
+      paymentOnFile(userId),
+      proSubscription(userId),
+      readConsentProbe(userId, false),
+    ]);
+    const probe = firstProbe;
+    if (probe.error) {
+      if (schemaMissing(probe.error)) {
+        lastGoodStatus.delete(userId);
+        return statusFrom({
+          available: false,
+          hasConsent: false,
+          hasPaymentMethod: payment.hasPaymentMethod,
+          includedInPro: !!pro,
+          interval: pro?.interval ?? "month",
+          billingDown: payment.billingDown,
+          complimentary,
+        });
+      }
+      warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+      return transientClaimGameStatus(userId, complimentary, payment, pro);
+    }
+    const cents = claimGamePriceCents();
+    const rows = (probe.data ?? []) as Row[];
+    const hasConsent = rows.some(
+      (row) => row.consent_version === CLAIM_GAME_CONSENT_VERSION && Number(row.price_cents) === cents && row.currency === "usd",
+    );
+    return rememberGoodStatus(userId, statusFrom({
+      available: true,
+      hasConsent,
       hasPaymentMethod: payment.hasPaymentMethod,
       includedInPro: !!pro,
       interval: pro?.interval ?? "month",
       billingDown: payment.billingDown,
       complimentary,
-    });
+    }));
+  } catch {
+    warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
+    return transientClaimGameStatus(userId, complimentary);
   }
-  const cents = claimGamePriceCents();
-  const rows = (probe.data ?? []) as Row[];
-  const hasConsent = rows.some(
-    (row) => row.consent_version === CLAIM_GAME_CONSENT_VERSION && Number(row.price_cents) === cents && row.currency === "usd",
-  );
-  return statusFrom({
-    available: true,
-    hasConsent,
-    hasPaymentMethod: payment.hasPaymentMethod,
-    includedInPro: !!pro,
-    interval: pro?.interval ?? "month",
-    billingDown: payment.billingDown,
-    complimentary,
-  });
 }
 
 export function assertUnlocked(status: ClaimGameStatus) {
   if (!status.available) throw new ClaimGameUnavailable();
-  if (status.complimentary && status.hasAccess) return;
+  if ((status.complimentary || status.free || claimGameFreeBeta()) && status.hasAccess) return;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -964,7 +1144,7 @@ export function assertUnlocked(status: ClaimGameStatus) {
 export async function recordConsent(userId: string, ip: string | null, userAgent: string | null, actor?: ClaimGameActor) {
   const status = await loadStatus(userId, actor);
   if (!status.available) throw new ClaimGameUnavailable();
-  if (status.complimentary && status.hasAccess) return status;
+  if ((status.complimentary || status.free || claimGameFreeBeta()) && status.hasAccess) return status;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -1116,7 +1296,7 @@ async function valueLinkForHorseKey(horseKey: string) {
 
 async function enrichWatch(userId: string, row: Row) {
   const link = await valueLinkForHorseKey(String(row.horse_key ?? ""));
-  let status = "watching";
+  let status = watchPipelineStatus(row) ?? "watching";
   if (link.valueEntryId) {
     const { loadBoardActions } = await import("./claimGameValue.js");
     const actions = await loadBoardActions(userId);
@@ -1211,13 +1391,60 @@ function watchFields(body: Row, partial: boolean) {
 }
 
 export async function listWatchlist(userId: string) {
-  const { data, error } = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  let listed = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  if (listed.error && !schemaMissing(listed.error)) {
+    listed = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  }
+  const { data, error } = listed;
   if (error) {
     if (schemaMissing(error)) throw new ClaimGameUnavailable();
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    warnOnce("claim-game-watchlist-read", "[claim-game] watchlist could not be read.");
+    return [];
   }
   const rows = (data ?? []) as Row[];
-  return Promise.all(rows.map((row) => enrichWatch(userId, row)));
+  if (!rows.length) return [];
+  const keys = [...new Set(rows.map((row) => String(row.horse_key ?? "")).filter(Boolean))];
+  const uuidKeys = keys.filter(looksLikeUuid);
+  const [byId, byKey] = await Promise.all([
+    uuidKeys.length
+      ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("id", uuidKeys)
+      : Promise.resolve({ data: [] as Row[], error: null }),
+    keys.length
+      ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("entry_key", keys)
+      : Promise.resolve({ data: [] as Row[], error: null }),
+  ]);
+  if (byId.error && !schemaMissing(byId.error)) warnOnce("claim-game-watch-value-id", "[claim-game] watchlist value rows could not be read.");
+  if (byKey.error && !schemaMissing(byKey.error)) warnOnce("claim-game-watch-value-key", "[claim-game] watchlist value rows could not be read.");
+  const entries = new Map<string, Row>();
+  for (const row of [...((byId.data ?? []) as Row[]), ...((byKey.data ?? []) as Row[])]) {
+    if (row.id) entries.set(String(row.id), row);
+    if (row.entry_key) entries.set(String(row.entry_key), row);
+  }
+  const valueIds = [...new Set([...entries.values()].map((row) => String(row.id ?? "")).filter(Boolean))];
+  const actions = new Map<string, Row>();
+  if (valueIds.length) {
+    const found = await supabase.from("claim_game_value_actions").select("entry_id,review_status").eq("user_id", userId).in("entry_id", valueIds);
+    if (found.error && !schemaMissing(found.error)) warnOnce("claim-game-watch-actions", "[claim-game] watchlist review rows could not be read.");
+    for (const row of (found.data ?? []) as Row[]) {
+      if (row.entry_id) actions.set(String(row.entry_id), row);
+    }
+  }
+  return rows.map((row) => {
+    const key = String(row.horse_key ?? "");
+    const found = entries.get(key) ?? null;
+    const valueEntryId = found ? String(found.id) : null;
+    let status = watchPipelineStatus(row) ?? "watching";
+    if (valueEntryId) {
+      const action = actions.get(valueEntryId);
+      if (action?.review_status) status = String(action.review_status);
+    }
+    return watchView(row, {
+      entryId: valueEntryId ?? row.horse_key,
+      valueEntryId,
+      scoutBriefId: valueEntryId,
+      status,
+    });
+  });
 }
 
 export async function createWatch(userId: string, body: Row) {
@@ -1284,6 +1511,47 @@ export async function patchWatch(userId: string, id: string, body: Row) {
   forgetClaimMemberOverlay(userId);
   const item = await enrichWatch(userId, saved.data as Row);
   return { item, postTimeAlert: item.postTimeAlert, alertBeforePost: item.alertBeforePost, watching: true };
+}
+
+/** Save My Targets status on a watched horse that has no value-report row. */
+export async function patchWatchPipeline(userId: string, id: string, body: Row) {
+  const existing = await findWatchRow(userId, claimLookupId(id));
+  if (!existing) return null;
+  const raceDate = dayOf(existing.race_date);
+  if (!raceDate || isHistoricalRace(raceDate)) {
+    return { error: "Claim Game is for upcoming races. Historical races are not charged and cannot be saved.", code: "historical_race" as const };
+  }
+  const sent = body.status ?? body.reviewStatus ?? body.review_status;
+  const notesSent = body.managerNotes !== undefined || body.manager_notes !== undefined || body.barnNotes !== undefined;
+  if (sent == null && !notesSent) return { error: "Choose what to update.", code: "brief_update_empty" as const };
+  const fields: Row = { updated_at: new Date().toISOString() };
+  if (sent != null) {
+    const status = normalizeReviewStatus(sent);
+    if (!status || !WATCH_PIPELINE.has(status)) {
+      return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
+    }
+    fields.review_status = status;
+  }
+  if (notesSent) fields.scout_notes = blank(body.managerNotes ?? body.manager_notes ?? body.barnNotes, 2000);
+  const saved = await supabase.from("claim_game_watchlist").update(fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
+  if (saved.error || !saved.data) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
+    throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
+  }
+  forgetClaimMemberOverlay(userId);
+  const row = saved.data as Row;
+  const status = watchPipelineStatus(row) ?? "watching";
+  return {
+    brief: {
+      id: String(row.id),
+      reviewStatus: status,
+      status,
+      managerNotes: row.scout_notes ?? null,
+      horseName: row.horse_name,
+      raceDate,
+      horseKey: row.horse_key,
+    },
+  };
 }
 
 export async function deleteWatch(userId: string, id: string) {
@@ -1617,6 +1885,8 @@ export interface BoardFilters {
   date: string | null;
   claimingOnly: boolean;
   nonClaiming: boolean;
+  minScore: number | null;
+  optionalClaiming: "all" | "only" | "exclude";
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1659,17 +1929,18 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   const page = readCount(query.page, 500);
   if (page === undefined) return { error: "Page has to be a whole number.", code: "page_invalid" };
   if (offset == null && page != null && limit != null) offset = Math.max(0, page - 1) * limit;
-  const signals = String(
-    (Array.isArray(query.signal) ? query.signal[0] : query.signal) ??
-      (Array.isArray(query.signals) ? query.signals[0] : query.signals) ??
-      "",
-  )
-    .split(",")
+  const rawSignals = query.signals ?? query.signal;
+  const signals = (Array.isArray(rawSignals) ? rawSignals : [rawSignals])
+    .flatMap((item) => String(item ?? "").split(","))
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 8);
   const date = one(query.date, 10);
   if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "Enter the race date.", code: "date_invalid" };
+  const minScore = readCount(query.minScore ?? query.min_score, 100);
+  if (minScore === undefined) return { error: "Minimum Stayblz Score has to be a whole number from 0 to 100.", code: "min_score_invalid" };
+  const optionalClaiming = readOptionalClaiming(query);
+  if (optionalClaiming === undefined) return { error: "Optional claiming has to be all, only, or exclude.", code: "optional_claiming_invalid" };
   return {
     minPrice,
     maxPrice,
@@ -1688,9 +1959,37 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     watchlistOnly: flag(query.watchlistOnly),
     summaryOnly: flag(query.summaryOnly),
     date,
-    claimingOnly: flag(query.claimingOnly),
-    nonClaiming: flag(query.nonClaiming),
+    claimingOnly: flag(query.claimingOnly) || flag(query.claiming_only),
+    nonClaiming: flag(query.nonClaiming) || flag(query.non_claiming),
+    minScore,
+    optionalClaiming,
   };
+}
+
+function readOptionalClaiming(query: Row): BoardFilters["optionalClaiming"] | undefined {
+  const raw = query.optionalClaiming ?? query.optional_claiming;
+  const text = String(Array.isArray(raw) ? raw[0] : raw ?? "").trim().toLowerCase();
+  if (text === "straight" || text === "exclude") return "exclude";
+  if (text === "optional" || text === "only") return "only";
+  if (text === "all") return "all";
+  if (text) return undefined;
+  const flag = (value: unknown) => {
+    const item = String(Array.isArray(value) ? value[0] : value ?? "").trim().toLowerCase();
+    return item === "1" || item === "true" || item === "yes";
+  };
+  if (flag(query.optionalOnly) || flag(query.optional_only)) return "only";
+  if (flag(query.excludeOptional) || flag(query.exclude_optional)) return "exclude";
+  return "all";
+}
+
+function entryIsOptionalClaiming(entry: BoardEntry) {
+  return entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true;
+}
+
+function entryStayblzScore(entry: BoardEntry) {
+  if (typeof entry.stayblzScore === "number" && Number.isFinite(entry.stayblzScore)) return entry.stayblzScore;
+  if (typeof entry.pickCard?.stayblzScore === "number" && Number.isFinite(entry.pickCard.stayblzScore)) return entry.pickCard.stayblzScore;
+  return null;
 }
 
 function entryBase(input: {
@@ -1779,8 +2078,14 @@ function entryBase(input: {
 function sexMatches(sex: string | null, filter: string) {
   if (!sex) return false;
   const left = sex.toLowerCase();
-  const right = filter.toLowerCase().replace(/[\s-&]+/g, "_").replace(/_+/g, "_");
-  if (right === "filly_mare" || right === "fm" || right === "female") return /filly|mare/.test(left);
+  const right = filter.toLowerCase().replace(/[\s\-&/]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  if (
+    right === "filly_mare" || right === "fillies_mares" || right === "mares_fillies"
+    || right === "fillies_and_mares" || right === "mares_and_fillies"
+    || right === "fm" || right === "f_m" || right === "female"
+  ) {
+    return /filly|mare/.test(left) || left === "f" || left === "m";
+  }
   if (right === "gelding" || right === "g") return /\bgelding\b/.test(left) || left === "g";
   if (right === "ce" || right === "colt_horse" || right === "colts_entires" || right === "colt_entire") {
     if (/\bgelding\b/.test(left) || left === "g") return false;
@@ -1788,6 +2093,22 @@ function sexMatches(sex: string | null, filter: string) {
   }
   if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|entire|\bhorse\b/.test(left);
   return left === right || left.startsWith(right);
+}
+
+function inferEntrySex(entry: BoardEntry) {
+  const normalized = normalizeRunnerSex(entry.sex);
+  if (normalized) entry.sex = normalized;
+  if (!entry.sex) {
+    const inferred = sexFromRaceConditions(entry.raceConditions, entry.age)
+      ?? sexFromRaceConditions(entry.raceType, entry.age)
+      ?? sexFromRaceConditions(`${entry.raceType ?? ""} ${entry.raceConditions ?? ""}`, entry.age);
+    if (inferred) entry.sex = inferred;
+  }
+  entry.sex = stableHorseSex(entry.sex, entry.age);
+}
+
+function entryIsClaiming(entry: BoardEntry) {
+  return entry.isClaiming === true || (entry.claimingPrice != null && entry.claimingPrice > 0);
 }
 
 function localDay(at: Date, zone: string) {
@@ -1949,7 +2270,7 @@ function sireMatches(sire: string | null, filter: string) {
   return wanted.length > 0 && folded.includes(wanted);
 }
 
-function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Set<string>) {
+export function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Set<string>) {
   return entries.filter((entry) => {
     if (filters.date && entry.raceDate !== filters.date) return false;
     if (filters.minPrice != null || filters.maxPrice != null) {
@@ -1958,8 +2279,8 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
       if (filters.maxPrice != null && entry.claimingPrice > filters.maxPrice) return false;
     }
     if (filters.sex && !sexMatches(entry.sex, filters.sex)) return false;
-    if (filters.claimingOnly && !entry.isClaiming) return false;
-    if (filters.nonClaiming && entry.isClaiming) return false;
+    if (filters.claimingOnly && !entryIsClaiming(entry)) return false;
+    if (filters.nonClaiming && entryIsClaiming(entry)) return false;
     if (filters.track) {
       const wanted = canonicalTrack(filters.track);
       const have = canonicalTrack(entry.trackName) ?? canonicalTrack(entry.trackSlug);
@@ -1986,6 +2307,12 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
     if (filters.search && !searchMatches(entry, filters.search)) return false;
     if (filters.watchlistOnly && !watched?.has(entry.horseKey)) return false;
     if (filters.signals.length && !filters.signals.some((signal) => signalMatches(entry, signal))) return false;
+    if (filters.minScore != null) {
+      const score = entryStayblzScore(entry);
+      if (score == null || score < filters.minScore) return false;
+    }
+    if (filters.optionalClaiming === "only" && !entryIsOptionalClaiming(entry)) return false;
+    if (filters.optionalClaiming === "exclude" && entryIsOptionalClaiming(entry)) return false;
     return true;
   });
 }
@@ -1993,22 +2320,29 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
 const CLASS_DROP = /\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i;
 
 function entryHasOwnBlack(entry: BoardEntry) {
+  if (entry.ownBlackType === true) return true;
   if (entry.ownStakesWinner === true || entry.ownStakesPlaced === true) return true;
-  if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) return false;
-  return entry.ownBlackType === true;
+  return !!(storedBlackTypeText(entry.ownBlackTypeText) || storedBlackTypeText(entry.value?.ownBlackType.text));
 }
 
 function entryHasDamBlack(entry: BoardEntry) {
+  if (entry.damBlackType === true) return true;
   if (entry.damStakesWinner === true || entry.damStakesPlaced === true) return true;
-  if (entry.damStakesWinner === false && entry.damStakesPlaced === false) return false;
-  return entry.damBlackType === true;
+  return !!(
+    storedBlackTypeText(entry.damBlackTypeText)
+    || storedBlackTypeText(entry.firstDamText)
+    || storedBlackTypeText(entry.value?.firstDam?.damBlackTypeText)
+  );
 }
 
 function signalMatches(entry: BoardEntry, signal: string) {
   const key = signal.trim().toLowerCase().replace(/[\s_-]+/g, "");
   if (key === "standouts" || key === "standout") return entry.value?.standout === true;
   if (key === "own" || key === "ownblacktype") return entryHasOwnBlack(entry);
-  if (key === "dam" || key === "damblacktype" || key === "firstdamblacktype") return entryHasDamBlack(entry);
+  if (
+    key === "dam" || key === "damblacktype" || key === "firstdamblacktype"
+    || key === "1stdamblacktype" || key === "firstdam" || key === "dambt"
+  ) return entryHasDamBlack(entry);
   if (key === "drop" || key === "classdrop") return entry.classDrop === true || entryClassDrop(entry);
   if (key === "breeding" || key === "breedingupside") return entry.breedingUpside === true || entryBreedingUpside(entry);
   return false;
@@ -2180,12 +2514,56 @@ const REQUIREMENT_FIELDS = new Set([
   "raceType",
   "claimingPrice",
   "purse",
+  "stayblzScore",
+  "overallScore",
 ]);
+
+function salesHistoryTextFor(sales: ClaimValue["salesHistory"] | null | undefined) {
+  const lines = [sales?.salesPq, sales?.catalogSales]
+    .map((line) => (typeof line === "string" ? line.trim() : ""))
+    .filter((line, index, all) => !!line && all.indexOf(line) === index);
+  return lines.length ? lines.join(" · ") : null;
+}
+
+function boardSaleFields(entry: BoardEntry) {
+  const sales = entry.salesHistory ?? entry.value?.salesHistory ?? null;
+  const own = collectClaimSaleComps(saleInputFromHistory(sales, entry.value?.whyValue));
+  const comps = own.length ? own : (entry.sireSaleComps ?? []);
+  const earningsUsd = entry.earningsUsd ?? entry.value?.earningsUsd ?? null;
+  return {
+    salesHistory: sales && (sales.salesPq || sales.catalogSales || sales.maxSalePriceUsd != null) ? sales : null,
+    salesHistoryText: salesHistoryTextFor(sales),
+    earningsUsd: typeof earningsUsd === "number" ? earningsUsd : null,
+    salePriceUsd: own.length ? own[0]!.priceUsd : null,
+    comps,
+    saleComps: comps,
+    compCount: comps.length,
+    commercialValueEstimate: entry.commercialValueEstimate ?? entry.pickCard?.commercialValueEstimate ?? null,
+  };
+}
+
+function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
+  const score = entryStayblzScore(entry);
+  if (score != null) {
+    next.stayblzScore = score;
+    next.overallScore = typeof entry.overallScore === "number" ? entry.overallScore : (entry.pickCard?.overallScore ?? score);
+  }
+  const fields = boardSaleFields(entry);
+  next.commercialValueEstimate = fields.commercialValueEstimate;
+  next.salesHistory = fields.salesHistory;
+  next.salesHistoryText = fields.salesHistoryText;
+  next.earningsUsd = fields.earningsUsd;
+  next.salePriceUsd = fields.salePriceUsd;
+  next.comps = fields.comps;
+  next.saleComps = fields.saleComps;
+  next.compCount = fields.compCount;
+  if (entry.auctionSales != null) next.auctionSales = entry.auctionSales;
+}
 
 function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   const next: Row = {};
   for (const [key, value] of Object.entries(entry)) {
-    if (key === "value") continue;
+    if (key === "value" || key === "pickCard" || key === "verifiedPhoto") continue;
     if (REQUIREMENT_FIELDS.has(key)) {
       next[key] = value ?? (key === "matchReasons" ? [] : null);
       continue;
@@ -2204,6 +2582,7 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
     next.riskNotes = clipNote(entry.riskNotes, 160);
     next.scoutBriefId = entry.scoutBriefId;
     next.scoutBrief = compactBrief(entry);
+    preserveBoardScoreFields(entry, next);
     return next as BoardEntry;
   }
   next.summaryNotes = clipNote(entry.summaryNotes, 180);
@@ -2244,12 +2623,19 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
     };
   }
   next.value = value;
+  preserveBoardScoreFields(entry, next);
   return next as BoardEntry;
 }
 
 type BoardCacheSlot = { at: number; generation: number; entries: BoardEntry[]; reportOnly: boolean };
 const boardCache = new Map<string, BoardCacheSlot>();
 const boardInflight = new Map<string, Promise<BoardCacheSlot>>();
+let boardBuildHold: Promise<void> | null = null;
+
+/** Tests: hold a board rebuild so status and board reads can prove they do not wait on it. */
+export function holdClaimBoardBuild(hold: Promise<void> | null) {
+  boardBuildHold = hold;
+}
 const BOARD_TTL_MS = 60_000;
 const BOARD_STALE_MS = 10 * 60_000;
 
@@ -2314,14 +2700,59 @@ async function readBriefs(today: string, through: string) {
 
 async function readWatch(userId: string) {
   if (!userId) return { rows: [] as Row[], missing: false };
-  return cachedClaimRead(watchCache, watchInflight, userId, () =>
-    rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
-  );
+  return cachedClaimRead(watchCache, watchInflight, userId, () => readWatchRows(userId));
 }
 
 async function readActions(userId: string) {
   const { loadBoardActions } = await import("./claimGameValue.js");
   return cachedClaimRead(actionCache, actionInflight, userId, () => loadBoardActions(userId));
+}
+
+type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
+const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
+const PRESENTED_TTL_MS = 20_000;
+
+function presentedCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
+}
+
+function presentedKey(userId: string, filters: BoardFilters) {
+  return `${userId}|${JSON.stringify(filters)}`;
+}
+
+function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
+  if (!presentedCacheOn()) return null;
+  const hit = presentedCache.get(presentedKey(userId, filters));
+  if (!hit) return null;
+  if (hit.boardAt !== boardAt || hit.overlay !== claimOverlayGeneration(userId)) return null;
+  if (Date.now() - hit.at > PRESENTED_TTL_MS) return null;
+  const generatedAt = new Date().toISOString();
+  return { ...hit.body, generatedAt, updatedAt: generatedAt };
+}
+
+function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, body: PresentedBoard) {
+  if (!presentedCacheOn()) return;
+  presentedCache.set(presentedKey(userId, filters), {
+    at: Date.now(),
+    boardAt,
+    overlay: claimOverlayGeneration(userId),
+    body,
+  });
+  while (presentedCache.size > 200) {
+    const oldest = presentedCache.keys().next().value;
+    if (oldest === undefined) break;
+    presentedCache.delete(oldest);
+  }
+}
+
+function forgetPresentedBoards(userId?: string) {
+  if (!userId) {
+    presentedCache.clear();
+    return;
+  }
+  for (const key of [...presentedCache.keys()]) {
+    if (key.startsWith(`${userId}|`)) presentedCache.delete(key);
+  }
 }
 
 async function loadBoardOverlay(userId: string, today: string, through: string) {
@@ -2340,6 +2771,12 @@ export function claimOverlayGeneration(userId: string) {
   return overlayGeneration.get(userId) ?? 0;
 }
 
+let dropClaimPicks: ((userId: string) => void) | null = null;
+
+export function onClaimPicksForget(drop: (userId: string) => void) {
+  dropClaimPicks = drop;
+}
+
 export function forgetClaimMemberOverlay(userId: string) {
   if (!userId) return;
   watchCache.delete(userId);
@@ -2347,16 +2784,25 @@ export function forgetClaimMemberOverlay(userId: string) {
   actionCache.delete(userId);
   actionInflight.delete(userId);
   overlayGeneration.set(userId, (overlayGeneration.get(userId) ?? 0) + 1);
+  forgetPresentedBoards(userId);
+  dropClaimPicks?.(userId);
 }
 
 export function forgetClaimBriefs() {
   briefCache.clear();
   briefInflight.clear();
-  boardCache.clear();
-  boardInflight.clear();
+  forgetPresentedBoards();
+  if (!claimCacheOn()) {
+    boardCache.clear();
+    boardInflight.clear();
+    return;
+  }
+  for (const slot of boardCache.values()) slot.at = 0;
 }
 
 export function clearClaimBoardCache() {
+  lastGoodStatus.clear();
+  statusInflight.clear();
   boardCache.clear();
   boardInflight.clear();
   forgetClaimBriefs();
@@ -2367,6 +2813,7 @@ export function clearClaimBoardCache() {
   postedWarm = null;
   postedRaceMax.clear();
   overlayGeneration.clear();
+  forgetPresentedBoards();
   forgetStoredRunnerFacts();
 }
 
@@ -2398,6 +2845,23 @@ const HORSE_COLUMNS = "id,name,sire,dam,dam_sire,sex,foaled_year";
 const TRACK_COLUMNS = "id,name,code,breed";
 const BRIEF_COLUMNS = "id,horse_key,horse_name,race_date,claiming_price,track_name,race_number,post_time,equibase_url,sire,dam,dam_sire,summary_notes,cross_notes,scout_agent_name,report_id,review_status,claiming_label,is_optional_claiming,re_entered,re_entered_note,manager_notes,published,not_checked";
 const WATCH_COLUMNS = "id,user_id,horse_key,horse_name,race_date,track_name,race_number,claiming_price,sire,dam,dam_sire,equibase_url,scout_notes,cross_note,sales_checked,vet_checked,alert_before_post,created_at,updated_at";
+const WATCH_COLUMNS_STATUS = `${WATCH_COLUMNS},review_status`;
+let watchStatusColumn: boolean | null = null;
+
+function watchSelectColumns() {
+  return watchStatusColumn === false ? WATCH_COLUMNS : WATCH_COLUMNS_STATUS;
+}
+
+async function readWatchRows(userId: string) {
+  const columns = watchSelectColumns();
+  const result = await rows("claim_game_watchlist", (query) => query.select(columns).eq("user_id", userId).limit(500));
+  if (result.missing && columns !== WATCH_COLUMNS) {
+    watchStatusColumn = false;
+    return rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
+  }
+  if (!result.missing && columns !== WATCH_COLUMNS) watchStatusColumn = true;
+  return result;
+}
 
 function boardCacheKey(today: string, through: string, reportId: string | null) {
   return `${today}|${through}|${reportId ?? ""}`;
@@ -2420,12 +2884,12 @@ function startBoardBuild(
 ) {
   const pending = boardInflight.get(cacheKey);
   if (pending) return pending;
-  const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
+  const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then(async (shared) => {
     if (shared.entries.length > 0) {
       boardCache.set(cacheKey, shared);
       if (!filters.reportId && through === addDays(today, DEFAULT_DAYS)) {
-        writeClaimBoardSnapshot({
-          version: 1,
+        await writeClaimBoardSnapshot({
+          version: CLAIM_BOARD_SNAPSHOT_VERSION,
           today,
           through,
           savedAt: Date.now(),
@@ -2434,8 +2898,11 @@ function startBoardBuild(
           entries: shared.entries,
         });
       }
-    } else boardCache.delete(cacheKey);
-    return shared;
+    } else {
+      const previous = boardCache.get(cacheKey);
+      if (!previous || previous.entries.length === 0) boardCache.delete(cacheKey);
+    }
+    return boardCache.get(cacheKey) ?? shared;
   }).finally(() => {
     if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
   });
@@ -2443,47 +2910,99 @@ function startBoardBuild(
   return job;
 }
 
-/** Put yesterday's saved board in memory so a restart does not wait on a cold build. */
-export function restoreClaimBoardSnapshot() {
-  if (!claimCacheOn()) return false;
-  const snapshot = readClaimBoardSnapshot();
-  if (!snapshot) return false;
-  const today = utahToday();
-  const through = addDays(today, DEFAULT_DAYS);
-  if (snapshot.today !== today || snapshot.through !== through) return false;
-  const cacheKey = boardCacheKey(today, through, null);
-  const cached = boardCache.get(cacheKey);
-  if (cached && cached.entries.length > 0) return true;
+async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
+  const entries: BoardEntry[] = [];
+  let kept = 0;
+  for (const entry of snapshot.entries as BoardEntry[]) {
+    await yieldEvery(++kept);
+    const raceDate = dayOf(entry.raceDate);
+    if (!!raceDate && raceDate >= today && raceDate <= through) {
+      if (!Array.isArray(entry.notChecked)) entry.notChecked = [];
+      if (!Array.isArray(entry.matchReasons)) entry.matchReasons = [];
+      entries.push(entry);
+    }
+  }
+  if (!entries.length) return false;
+  try {
+    const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
+    const careerRows = await loadRecentCareerRows(today);
+    await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
+  } catch {
+    // A career-row miss still serves the restored board; the background rebuild retries.
+  }
+  await settleBoardEntries(entries);
+  await applyDamBlackTypeFromCacheAsync(entries);
+  propagateDamBlackType(entries);
+  void warmDamBlackTypeCache().catch(() => undefined);
+  if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) {
+    await attachLocalPickCards(entries);
+    void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
+  }
+  await stampBoardScores(entries);
+  if (entries.some((entry) => entry.verifiedPhoto === undefined)) {
+    void runAsBackground(async () => {
+      await attachStoredHorsePhotos(entries);
+      queueClaimPickPhotoEnrichment(entries);
+    }).catch(() => undefined);
+  }
   boardCache.set(cacheKey, {
     at: 0,
     generation: snapshot.generation,
-    entries: snapshot.entries as BoardEntry[],
+    entries,
     reportOnly: snapshot.reportOnly === true,
   });
   return true;
 }
 
-function postedWindowReady(today: string, through: string) {
-  return !!postedWarm && postedWarm.from === today && postedWarm.through >= through && Date.now() - postedWarm.at < POSTED_WARM_MS;
+let snapshotRestore: Promise<boolean> | null = null;
+
+/** Put the last saved board in memory so a restart or date rollover does not wait on a cold build. */
+export async function restoreClaimBoardSnapshot() {
+  if (snapshotRestore) return snapshotRestore;
+  snapshotRestore = (async () => {
+    if (!claimCacheOn()) return false;
+    const today = utahToday();
+    const through = addDays(today, DEFAULT_DAYS);
+    const cacheKey = boardCacheKey(today, through, null);
+    const cached = boardCache.get(cacheKey);
+    if (cached && cached.entries.length > 0) return true;
+    const snapshot = readClaimBoardSnapshot() ?? await loadClaimBoardSnapshot();
+    if (!snapshot) return false;
+    await yieldLoop();
+    const restored = await applyRestoredSnapshot(snapshot, today, through, cacheKey);
+    // The in-memory board now owns these rows. Drop the parsed snapshot copy.
+    if (restored) clearClaimBoardSnapshotMemory();
+    return restored;
+  })().finally(() => {
+    snapshotRestore = null;
+  });
+  return snapshotRestore;
 }
 
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
-  if (claimCacheOn() && !filters.reportId) restoreClaimBoardSnapshot();
+  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardSnapshot();
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
   if (cached && cached.entries.length > 0) {
-    void startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow).catch(() => undefined);
+    void runAsBackground(() => startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow)).catch(() => undefined);
     return cached;
   }
-  return startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
+  const pending = boardInflight.get(cacheKey);
+  if (pending) {
+    const stale = boardCache.get(cacheKey);
+    if (stale && stale.entries.length > 0) return stale;
+    return pending;
+  }
+  return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
 }
 
-function peekSharedBoard(today: string, through: string, reportId: string | null) {
+async function peekSharedBoard(today: string, through: string, reportId: string | null) {
   if (!claimCacheOn()) return undefined;
+  if (!reportId) await restoreClaimBoardSnapshot();
   const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), reportId);
   const cached = boardCache.get(cacheKey);
   return cached && cached.entries.length > 0 ? cached : undefined;
@@ -2492,8 +3011,7 @@ function peekSharedBoard(today: string, through: string, reportId: string | null
 async function loadPresentedEntries(userId: string, days: number) {
   const today = utahToday();
   const through = addDays(today, days);
-  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2514,28 +3032,46 @@ async function loadPresentedEntries(userId: string, days: number) {
     summaryOnly: false,
     claimingOnly: false,
     nonClaiming: false,
+    minScore: null,
+    optionalClaiming: "all",
   };
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  const indexes = overlayIndexes(overlay.briefsResult, overlay.watchResult);
-  const entries = windowed.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions, indexes));
+  const windowed: BoardEntry[] = [];
+  let kept = 0;
+  for (const entry of shared.entries) {
+    await yieldEvery(++kept);
+    if (entry.raceDate <= through && startStillUpcoming(entry)) windowed.push(entry);
+  }
+  const entries = await overlayClaimEntriesAsync(windowed, overlay);
   return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
 
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  if (peekSharedBoard(today, through, filters.reportId) && postedWindowReady(today, through)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
+  if (peeked) {
+    ensureDamBlackTypeReady(peeked.entries);
+    const cached = readPresentedBoard(userId, filters, peeked.at);
+    if (cached) {
+      void warmPostedResults(today, through);
+      return cached;
+    }
+  }
+  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
+  void warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  return presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
+  ensureDamBlackTypeReady(windowed);
+  const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
+  keepPresentedBoard(userId, filters, shared.at, body);
+  return body;
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -2556,9 +3092,8 @@ export type ClaimPicksOverlay = {
 export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
-  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  await restoreClaimBoardSnapshot();
+  void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2579,12 +3114,20 @@ export async function loadPicksBoard(userId: string) {
     summaryOnly: false,
     claimingOnly: false,
     nonClaiming: false,
+    minScore: null,
+    optionalClaiming: "all",
   };
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  const entries: BoardEntry[] = [];
+  let kept = 0;
+  for (const entry of shared.entries) {
+    await yieldEvery(++kept);
+    if (entry.raceDate <= through && startStillUpcoming(entry)) entries.push(entry);
+  }
+  ensureDamBlackTypeReady(entries);
   return {
     today,
     through,
@@ -2602,11 +3145,22 @@ export function overlayClaimEntries(entries: BoardEntry[], overlay: ClaimPicksOv
   return entries.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions, indexes));
 }
 
+async function overlayClaimEntriesAsync(entries: BoardEntry[], overlay: ClaimPicksOverlay) {
+  const indexes = overlayIndexes(overlay.briefsResult, overlay.watchResult);
+  const next: BoardEntry[] = [];
+  let overlaid = 0;
+  for (const entry of entries) {
+    await yieldEvery(++overlaid);
+    next.push(overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions, indexes));
+  }
+  return next;
+}
+
 /** Rebuild the default shared board before a visitor has to wait on a cold build. */
 export async function warmSharedBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
+  await restoreClaimBoardSnapshot();
   const filters = { reportId: null, days: DEFAULT_DAYS } as BoardFilters;
   const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
   const cacheKey = boardCacheKey(today, through, null);
@@ -2617,23 +3171,36 @@ export async function warmSharedBoard() {
 export async function prewarmClaimBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
-  await warmPostedResults(today, through);
-  await warmSharedBoard();
+  await restoreClaimBoardSnapshot();
+  await Promise.all([warmPostedResults(today, through), warmSharedBoard(), warmDamBlackTypeCache()]);
 }
 
 export function startClaimBoardWarm() {
   if (process.env.NODE_ENV === "test") return false;
+  void restoreClaimBoardSnapshot().catch(() => undefined);
   let rebuilding = false;
   const run = () => {
     if (rebuilding) return;
     rebuilding = true;
-    void prewarmClaimBoard().catch(() => undefined).finally(() => {
-      rebuilding = false;
-    });
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) =>
+        enqueueWarmJob("claim-board", async () => {
+          try {
+            await prewarmClaimBoard();
+          } finally {
+            rebuilding = false;
+          }
+        }),
+      )
+      .catch(() => {
+        rebuilding = false;
+      });
   };
-  run();
-  const timer = setInterval(run, 5 * 60_000);
+  // Restore the snapshot now so picks can answer. The rebuild waits so catalog,
+  // racing, and Challenge warm-ups are not stuck behind a 4-minute Claim Game pass.
+  const first = setTimeout(run, 22_000);
+  if (typeof first.unref === "function") first.unref();
+  const timer = setInterval(run, 60_000);
   if (typeof timer.unref === "function") timer.unref();
   return true;
 }
@@ -2646,6 +3213,8 @@ async function buildSharedBoard(
   loadValueWindow: typeof import("./claimGameValue.js").loadValueWindow,
   boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
 ): Promise<BoardCacheSlot> {
+  if (boardBuildHold) await boardBuildHold;
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const { valueCacheGeneration } = await import("./claimGameValue.js");
   const emptyRead = { rows: [] as Row[], missing: false };
   const valuePromise = loadValueWindow(today, through, filters.reportId, userId);
@@ -2657,7 +3226,7 @@ async function buildSharedBoard(
     reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
     reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
     userId
-      ? rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500))
+      ? readWatchRows(userId)
       : Promise.resolve(emptyRead),
     reportOnly ? emptyRead : loadAheadCards(today, through),
     valuePromise,
@@ -2679,14 +3248,18 @@ async function buildSharedBoard(
   }
 
   const cardByRace = new Map<string, Row>();
+  let mapped = 0;
   for (const card of cards.rows) {
+    await yieldEvery(++mapped);
     const date = dayOf(card.race_date);
     if (!date || date < today || date > through) continue;
     cardByRace.set(`${card.code}|${date}|${card.slug}|${card.race_number}`, card);
   }
   const formfavKeys = [...new Set(entries.rows.map((entry) => String(entry.horse_key ?? "")).filter((key) => key.length >= 3))];
   const dayById = new Map<string, Row>();
+  mapped = 0;
   for (const day of days.rows) {
+    await yieldEvery(++mapped);
     const date = dayOf(day.race_date);
     if (!date || date < today || date > through || day.status !== "published") continue;
     dayById.set(String(day.id), day);
@@ -2820,7 +3393,9 @@ async function buildSharedBoard(
     if (!built.has(entry.horseKey)) built.set(entry.horseKey, existing);
   };
 
+  let builtCount = 0;
   for (const row of entries.rows) {
+    if (++builtCount % 40 === 0) await yieldLoop();
     if (row.scratched === true) continue;
     const raceDate = dayOf(row.race_date);
     if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
@@ -2851,7 +3426,7 @@ async function buildSharedBoard(
     entry.sire = blank(row.sire ?? profile?.sire, 120);
     entry.dam = blank(row.dam ?? profile?.dam, 120);
     entry.damSire = damSireOf(details, damSireOf(profileDetails));
-    entry.sex = blank(row.sex ?? profile?.sex, 40);
+    entry.sex = normalizeRunnerSex(row.sex ?? profile?.sex) ?? blank(row.sex ?? profile?.sex, 40);
     entry.age = age != null && age >= 1 && age <= 30 ? age : null;
     entry.trackName = trackName;
     entry.trackSlug = trackSlug;
@@ -2880,6 +3455,7 @@ async function buildSharedBoard(
   }
 
   for (const runner of runners.rows) {
+    if (++builtCount % 40 === 0) await yieldLoop();
     if (runner.scratched === true) continue;
     const race = raceById.get(String(runner.race_id));
     const day = race ? dayById.get(String(race.day_id)) : undefined;
@@ -2908,7 +3484,7 @@ async function buildSharedBoard(
     entry.sire = blank(horse?.sire, 120);
     entry.dam = blank(horse?.dam, 120);
     entry.damSire = blank(horse?.dam_sire, 120);
-    entry.sex = blank(horse?.sex, 40);
+    entry.sex = normalizeRunnerSex(horse?.sex) ?? blank(horse?.sex, 40);
     entry.age = age;
     entry.trackName = trackName;
     entry.trackSlug = trackSlug;
@@ -2947,6 +3523,7 @@ async function buildSharedBoard(
       const racePrice = publishedPrice(race.claimingPrice ?? race.claiming_price);
       const runners = Array.isArray(race.runners) ? race.runners : [];
       for (const raw of runners) {
+        if (++builtCount % 40 === 0) await yieldLoop();
         const runner = objectOf(raw);
         if (runner.scratched === true) continue;
         const horseName = blank(runner.name, 120);
@@ -2962,7 +3539,9 @@ async function buildSharedBoard(
         entry.dam = blank(runner.dam, 120);
         entry.damSire = blank(runner.damSire ?? runner.dam_sire, 120);
         entry.age = age;
-        entry.sex = blank(runner.sex, 40) ?? sexFromRaceConditions(race.conditions ?? race.restrictions ?? race.raceClass ?? race.race_class, age);
+        entry.sex = normalizeRunnerSex(runner.sex) ?? blank(runner.sex, 40)
+          ?? sexFromRaceConditions(race.conditions ?? race.restrictions ?? race.raceClass ?? race.race_class, age)
+          ?? sexFromRaceConditions(`${race.conditions ?? ""} ${race.restrictions ?? ""} ${race.raceClass ?? race.race_class ?? ""}`, age);
         entry.ownBlackTypeText = blackTypeCredential(runner.ownBlackTypeText ?? runner.own_black_type_text);
         entry.damBlackTypeText = blackTypeCredential(runner.damBlackTypeText ?? runner.dam_black_type_text);
         entry.ownBlackType = !!entry.ownBlackTypeText || runner.ownBlackType === true || runner.own_black_type === true;
@@ -3096,23 +3675,286 @@ async function buildSharedBoard(
     target.scoutBrief = compactBrief(target);
   }
 
+  await yieldLoop();
   const all = dedupeClaimEntries([...new Set(built.values())]);
-  if (imported.reportOnly) applyCachedPedigree(all);
+  built.clear();
+  byDedupe.clear();
+  byLoose.clear();
+  await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
+  if (imported.reportOnly) await applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);
   await fillMissingBlackTypeText(all);
-  settleBoardEntries(all);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await applyDamBlackTypeFromCacheAsync(all);
+  propagateDamBlackType(all);
+  await settleBoardEntries(all);
+  await enrichClaimPickCards(all);
+  await stampBoardScores(all);
+  await attachStoredHorsePhotos(all);
+  queueClaimPickPhotoEnrichment(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
+}
+
+function tagRatio(amount: number | null | undefined, price: number | null | undefined) {
+  if (amount == null || !(amount > 0) || price == null || !(price > 0)) return null;
+  return Math.round((amount / price) * 100) / 100;
+}
+
+function salesHistoryPresent(sales: ClaimValue["salesHistory"] | null | undefined) {
+  return !!(sales && (sales.salesPq || sales.catalogSales || sales.maxSalePriceUsd != null));
+}
+
+function entryNeedsCareerCards(entry: BoardEntry) {
+  const sales = entry.salesHistory ?? entry.value?.salesHistory ?? null;
+  const earnings = entry.earningsUsd ?? entry.value?.earningsUsd ?? null;
+  if (salesHistoryPresent(sales) && !entry.pickCard?.commercialValueEstimate && !entry.commercialValueEstimate) return true;
+  if (earnings != null && entry.pickCard && !entry.pickCard.commercialValueEstimate && !entry.commercialValueEstimate) {
+    return (entry.sireSaleComps?.length ?? 0) > 0 || (entry.pickCard.sireStudFeeCents ?? 0) > 0 || entry.ownBlackType === true;
+  }
+  return false;
+}
+
+async function stampBoardScores(entries: BoardEntry[]) {
+  if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) await attachLocalPickCards(entries);
+  for (const entry of entries) {
+    const card = entry.pickCard;
+    if (card && typeof card.stayblzScore === "number") {
+      entry.stayblzScore = card.stayblzScore;
+      entry.overallScore = typeof card.overallScore === "number" ? card.overallScore : card.stayblzScore;
+      if (card.commercialValueEstimate) entry.commercialValueEstimate = card.commercialValueEstimate;
+    }
+    if (entry.value?.salesHistory) entry.salesHistory = entry.value.salesHistory;
+    if (entry.value?.earningsUsd != null) entry.earningsUsd = entry.value.earningsUsd;
+    const fields = boardSaleFields(entry);
+    entry.salesHistoryText = fields.salesHistoryText;
+    entry.salePriceUsd = fields.salePriceUsd;
+    entry.comps = fields.comps;
+    entry.saleComps = fields.saleComps;
+    entry.compCount = fields.compCount;
+  }
+}
+
+function careerRaceFor(entry: BoardEntry, carried: ClaimValue) {
+  const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+  const sale = typeof carried.salesHistory?.maxSalePriceUsd === "number" ? carried.salesHistory.maxSalePriceUsd : null;
+  carried.race = {
+    track: entry.trackName,
+    trackSlug: entry.trackSlug,
+    date: entry.raceDate,
+    raceNumber: entry.raceNumber,
+    program: entry.programNumber,
+    postTime: entry.postTime,
+    postTimeLocal: entry.postTimeLocal,
+    distanceSurface: entry.distance,
+    conditions: entry.raceConditions,
+    restrictions: null,
+    claimingPrice: price,
+    purse: null,
+    purseAmount: entry.purse,
+    optionalClaiming: entry.isOptionalClaiming,
+    optionalClaimNote: entry.optionalClaimingNote,
+    alsoEligible: false,
+    scratched: false,
+    scratchNote: null,
+    trainer: entry.trainer,
+    jockey: entry.jockey,
+    entriesSource: null,
+  };
+  carried.earningsToTag = tagRatio(carried.earningsUsd, price);
+  carried.saleToTag = tagRatio(sale, price);
+  carried.standout = false;
+  carried.standoutRank = null;
+  carried.reEntered = entry.reEntered;
+  carried.reEnteredNote = entry.reEnteredNote;
+  if (carried.layoff && typeof carried.layoff === "object") {
+    carried.layoff = {
+      ...carried.layoff,
+      daysSinceLastStartForEntry: null,
+      isLongLayoffForEntry: null,
+    };
+  }
+  return carried;
+}
+
+function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
+  if (!entry.value) {
+    entry.value = careerRaceFor(entry, carried);
+  } else {
+    if (!salesHistoryPresent(entry.value.salesHistory) && salesHistoryPresent(carried.salesHistory)) {
+      entry.value.salesHistory = carried.salesHistory;
+    }
+    if (entry.value.earningsUsd == null && carried.earningsUsd != null) {
+      entry.value.earningsUsd = carried.earningsUsd;
+      const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+      entry.value.earningsToTag = tagRatio(carried.earningsUsd, price);
+    }
+    if (!entry.value.record && carried.record) entry.value.record = carried.record;
+    if (!entry.value.whyValue && carried.whyValue) entry.value.whyValue = carried.whyValue;
+    if (!entry.value.pedigree?.sire && carried.pedigree.sire) entry.value.pedigree = { ...entry.value.pedigree, ...carried.pedigree };
+    if (!entry.value.ownBlackType) entry.value.ownBlackType = carried.ownBlackType;
+    if (!entry.value.firstDam) entry.value.firstDam = carried.firstDam;
+    if (!entry.value.sex && carried.sex) entry.value.sex = carried.sex;
+    if (entry.value.age == null && carried.age != null) entry.value.age = carried.age;
+    if (entry.value.saleToTag == null && carried.salesHistory?.maxSalePriceUsd != null) {
+      const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+      entry.value.saleToTag = tagRatio(carried.salesHistory.maxSalePriceUsd, price);
+    }
+  }
+  if (salesHistoryPresent(entry.value?.salesHistory)) entry.salesHistory = entry.value!.salesHistory;
+  else if (salesHistoryPresent(carried.salesHistory)) entry.salesHistory = carried.salesHistory;
+  if (entry.value?.earningsUsd != null) entry.earningsUsd = entry.value.earningsUsd;
+  else if (carried.earningsUsd != null) entry.earningsUsd = carried.earningsUsd;
+  if (!entry.sire) entry.sire = carried.pedigree.sire;
+  if (!entry.dam) entry.dam = carried.pedigree.dam;
+  if (!entry.damSire) entry.damSire = carried.pedigree.damSire;
+  if (!entry.pedigree) entry.pedigree = carried.pedigree.line;
+  if (!entry.sex) entry.sex = carried.sex;
+  if (entry.age == null) entry.age = carried.age;
+  if (carried.ownBlackType.confirmed || carried.ownBlackType.text) {
+    entry.ownBlackType = true;
+    if (!entry.ownBlackTypeText) entry.ownBlackTypeText = carried.ownBlackType.text;
+  }
+  if (carried.firstDam.damBlackTypeConfirmed || carried.firstDam.damBlackTypeText) {
+    entry.damBlackType = true;
+    if (!entry.damBlackTypeText) entry.damBlackTypeText = carried.firstDam.damBlackTypeText;
+  }
+  if (!entry.summaryNotes) entry.summaryNotes = carried.whyValue;
+  if (!entry.blackTypeNotes) entry.blackTypeNotes = carried.blackTypeNotes;
+  if (!entry.riskNotes) entry.riskNotes = carried.riskNotes;
+  if (!entry.stayblzProfileUrl) entry.stayblzProfileUrl = carried.stayblzProfileUrl;
+}
+
+async function attachCarriedCareerFacts(
+  entries: BoardEntry[],
+  careerRows: Row[],
+  boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
+) {
+  if (!entries.length) return;
+  const { careerFactFor, indexCareerFacts } = await import("./claimGameValue.js");
+  const index = careerRows.length ? indexCareerFacts(careerRows) : new Map<string, Row>();
+  let applied = 0;
+  for (const entry of entries) {
+    if (++applied % 40 === 0) await yieldLoop();
+    const needsSales = !salesHistoryPresent(entry.salesHistory ?? entry.value?.salesHistory);
+    const needsEarnings = (entry.earningsUsd ?? entry.value?.earningsUsd) == null;
+    if (entry.value && !needsSales && !needsEarnings) {
+      entry.sireSaleComps = collectSireSaleComps(entry.sire ?? entry.value.pedigree?.sire, entry.horseName, careerRows);
+      continue;
+    }
+    const row = careerRows.length
+      ? careerFactFor(index, entry.horseName) ?? careerFactFor(index, foldHorse(entry.horseName)) ?? careerFactFor(index, horseNameKey(entry.horseName))
+      : null;
+    if (row) mergeCarriedCareerFacts(entry, boardValueFromRow(row));
+    entry.sireSaleComps = collectSireSaleComps(entry.sire ?? entry.value?.pedigree?.sire, entry.horseName, careerRows);
+  }
+}
+
+function storedBlackTypeFor(stored: Map<string, HorseBlackType>, name: string) {
+  const key = horseNameKey(name) || foldHorse(name);
+  return stored.get(key)
+    ?? stored.get(foldHorse(name))
+    ?? stored.get(name.trim().replace(/\s+/g, " ").toLowerCase())
+    ?? stored.get(horseNameKey(name.replace(/['’]/g, "")));
+}
+
+/** Copy a mare's own black type onto every foal, using normalized dam names. */
+export function applyDamBlackTypeFromCache(entries: BoardEntry[]) {
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+    settleBlackType(entry);
+  }
+}
+
+async function applyDamBlackTypeFromCacheAsync(entries: BoardEntry[]) {
+  let applied = 0;
+  for (const entry of entries) {
+    await yieldEvery(++applied);
+    if (!entry.dam) continue;
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+    settleBlackType(entry);
+  }
+}
+
+/** If one foal already has 1st-dam black type, every foal of that mare matches. */
+export function propagateDamBlackType(entries: BoardEntry[]) {
+  const byDam = new Map<string, { text: string | null; winner: boolean; placed: boolean }>();
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    settleBlackType(entry);
+    if (!entryHasDamBlack(entry)) continue;
+    const key = horseNameKey(entry.dam);
+    if (!key) continue;
+    const prev = byDam.get(key);
+    byDam.set(key, {
+      text: storedBlackTypeText(entry.damBlackTypeText) ?? prev?.text ?? storedBlackTypeText(entry.value?.firstDam?.damBlackTypeText) ?? null,
+      winner: prev?.winner === true || entry.damStakesWinner === true,
+      placed: prev?.placed === true || entry.damStakesPlaced === true,
+    });
+  }
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    const fact = byDam.get(horseNameKey(entry.dam));
+    if (!fact) continue;
+    entry.damBlackType = true;
+    if (fact.winner) entry.damStakesWinner = true;
+    if (fact.placed) entry.damStakesPlaced = true;
+    if (fact.text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = fact.text;
+    settleBlackType(entry);
+  }
+}
+
+/** In-memory 1st-dam fill. Request paths must not wait on the pedigree table. */
+export function applyDamBlackTypeInMemory(entries: BoardEntry[]) {
+  applyDamBlackTypeFromCache(entries);
+  propagateDamBlackType(entries);
+}
+
+function refreshDamBlackTypeOnCachedBoards() {
+  for (const slot of boardCache.values()) applyDamBlackTypeInMemory(slot.entries);
+  forgetPresentedBoards();
+}
+
+async function warmDamBlackTypeCache() {
+  try {
+    await ensurePedigreeCacheLoaded();
+  } catch {
+    // Pedigree cache is optional.
+  }
+  refreshDamBlackTypeOnCachedBoards();
+}
+
+function ensureDamBlackTypeReady(entries: BoardEntry[]) {
+  applyDamBlackTypeInMemory(entries);
+  if (!pedigreeCacheIsLoaded()) void warmDamBlackTypeCache().catch(() => undefined);
+}
+
+function applyDamOwnBlackType(entry: BoardEntry, row: HorseBlackType) {
+  const text = storedBlackTypeText(row.ownBlackTypeText);
+  if (row.ownStakesWinner !== true && row.ownStakesPlaced !== true && !text) return;
+  entry.damBlackType = true;
+  if (row.ownStakesWinner === true) entry.damStakesWinner = true;
+  if (row.ownStakesPlaced === true) entry.damStakesPlaced = true;
+  if (text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = text;
 }
 
 /** Prefer the stored booleans. If the table is missing, keep the source facts already on the entry. */
 async function syncStoredBlackType(entries: BoardEntry[]) {
-  const stored = await readHorseBlackType(entries.map((entry) => entry.horseName));
+  const stored = await readHorseBlackType([
+    ...entries.map((entry) => entry.horseName),
+    ...entries.map((entry) => entry.dam).filter((name): name is string => !!name),
+  ]);
   if (stored === "missing") return;
   const writes = [];
+  let synced = 0;
   for (const entry of entries) {
-    const key = horseNameKey(entry.horseName) || foldHorse(entry.horseName);
-    const row = stored.get(key) ?? stored.get(foldHorse(entry.horseName));
+    await yieldEvery(++synced);
+    const row = storedBlackTypeFor(stored, entry.horseName);
+    if (entry.dam) {
+      const damRow = storedBlackTypeFor(stored, entry.dam);
+      if (damRow) applyDamOwnBlackType(entry, damRow);
+    }
     if (row) {
       applyStoredBlackType(entry, row);
       continue;
@@ -3121,8 +3963,8 @@ async function syncStoredBlackType(entries: BoardEntry[]) {
       horseName: entry.horseName,
       ownText: entry.ownBlackTypeText ?? entry.value?.ownBlackType.text,
       damText: entry.damBlackTypeText ?? entry.value?.firstDam?.damBlackTypeText,
-      ownKnown: entry.ownBlackType === true || !!entry.ownBlackTypeText,
-      damKnown: entry.damBlackType === true || !!entry.damBlackTypeText,
+      ownKnown: false,
+      damKnown: false,
       source: "board",
     });
     applyStoredBlackType(entry, derived);
@@ -3158,7 +4000,7 @@ function storedBlackTypeText(value: unknown) {
 
 function fallbackOwnBlackTypeText(entry: BoardEntry) {
   return storedBlackTypeText(entry.ownBlackTypeText)
-    ?? storedBlackTypeText(entry.value?.ownBlackType.text)
+    ?? storedBlackTypeText(entry.value?.ownBlackType?.text)
     ?? storedBlackTypeText(entry.blackTypeNotes)
     ?? storedBlackTypeText(pedigreeFactFor(entry.horseName, entry.dam)?.ownBlackTypeText);
 }
@@ -3172,58 +4014,130 @@ function fallbackDamBlackTypeText(entry: BoardEntry) {
     ?? storedBlackTypeText(pedigreeFactFor(entry.horseName, entry.dam)?.damBlackTypeText);
 }
 
-/** Fill an empty Own/1st-dam description from stored stakes finishes already on file. */
-async function fillMissingBlackTypeText(entries: BoardEntry[]) {
-  const missing = entries.filter((entry) =>
-    ((entry.ownBlackType === true || entry.ownStakesWinner === true || entry.ownStakesPlaced === true) && !entry.ownBlackTypeText)
-    || ((entry.damBlackType === true || entry.damStakesWinner === true || entry.damStakesPlaced === true) && !entry.damBlackTypeText && entry.dam),
-  );
-  if (!missing.length) return;
-  const names = [
-    ...missing.map((entry) => entry.horseName),
-    ...missing.map((entry) => entry.dam).filter((name): name is string => !!name),
-  ];
-  let raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
-  try {
-    raceBlack = await storedRaceBlackType(names);
-  } catch {
-    raceBlack = new Map();
+function applyRaceBlackType(
+  entry: BoardEntry,
+  race: { text: string; winner: boolean; placed: boolean } | null,
+  side: "own" | "dam",
+) {
+  if (!race) return;
+  const text = storedBlackTypeText(race.text);
+  if (side === "own") {
+    entry.ownBlackType = true;
+    if (race.winner) entry.ownStakesWinner = true;
+    if (race.placed) entry.ownStakesPlaced = true;
+    if (text && !storedBlackTypeText(entry.ownBlackTypeText)) entry.ownBlackTypeText = text;
+    return;
   }
-  for (const entry of missing) {
-    if (!entry.ownBlackTypeText) {
-      const own = raceBlackTypeFor(raceBlack, entry.horseName);
-      const text = storedBlackTypeText(own?.text) ?? fallbackOwnBlackTypeText(entry);
+  entry.damBlackType = true;
+  if (race.winner) entry.damStakesWinner = true;
+  if (race.placed) entry.damStakesPlaced = true;
+  if (text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = text;
+}
+
+const BLACK_TYPE_NAME_BATCH = 80;
+
+function mergeRaceBlackType(
+  into: Map<string, { text: string; winner: boolean; placed: boolean }>,
+  found: Map<string, { text: string; winner: boolean; placed: boolean }>,
+) {
+  for (const [key, value] of found) {
+    const prev = into.get(key);
+    if (!prev) {
+      into.set(key, value);
+      continue;
+    }
+    into.set(key, {
+      text: prev.text.includes(value.text) ? prev.text : `${prev.text}; ${value.text}`.slice(0, 400),
+      winner: prev.winner || value.winner,
+      placed: prev.placed || value.placed,
+    });
+  }
+}
+
+/** Enrich upcoming runners and 1st dams from stored stakes finishes and pedigree facts. */
+export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
+  if (!entries.length) return;
+  try {
+    await ensurePedigreeCacheLoaded();
+  } catch {
+    // Pedigree cache is optional. The board still answers from the facts already on each entry.
+  }
+  let scored = 0;
+  for (const entry of entries) {
+    if (++scored % 40 === 0) await yieldLoop();
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+  }
+  try {
+    const storedDams = await readHorseBlackType(entries.map((entry) => entry.dam).filter((name): name is string => !!name));
+    if (storedDams !== "missing") {
+      for (const entry of entries) {
+        if (++scored % 40 === 0) await yieldLoop();
+        if (!entry.dam) continue;
+        const damRow = storedBlackTypeFor(storedDams, entry.dam);
+        if (damRow) applyDamOwnBlackType(entry, damRow);
+      }
+    }
+  } catch {
+    // Stored dam rows are optional. Pedigree facts and race history still fill the flag.
+  }
+  const damNames = [...new Set(entries.flatMap((entry) => {
+    const missingDam = !!entry.dam && (entry.damBlackType !== true || !storedBlackTypeText(entry.damBlackTypeText));
+    return missingDam && entry.dam ? [entry.dam] : [];
+  }))];
+  const ownNames = [...new Set(entries.flatMap((entry) => {
+    const missingOwn = entry.ownBlackType !== true || !storedBlackTypeText(entry.ownBlackTypeText);
+    return missingOwn ? [entry.horseName] : [];
+  }))];
+  const names = [...damNames, ...ownNames.filter((name) => !damNames.includes(name))];
+  const raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
+  for (let index = 0; index < names.length; index += BLACK_TYPE_NAME_BATCH) {
+    const batch = names.slice(index, index + BLACK_TYPE_NAME_BATCH);
+    try {
+      mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch));
+    } catch {
+      try {
+        mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch));
+      } catch {
+        // A failed batch leaves the flags already on the entry.
+      }
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  for (const entry of entries) {
+    if (++scored % 40 === 0) await yieldLoop();
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+    applyRaceBlackType(entry, raceBlackTypeFor(raceBlack, entry.horseName), "own");
+    if (!storedBlackTypeText(entry.ownBlackTypeText)) {
+      const text = fallbackOwnBlackTypeText(entry);
       if (text) {
         entry.ownBlackTypeText = text;
         entry.ownBlackType = true;
       }
     }
-    if (entry.dam && !entry.damBlackTypeText) {
-      const dam = raceBlackTypeFor(raceBlack, entry.dam);
-      const text = storedBlackTypeText(dam?.text) ?? fallbackDamBlackTypeText(entry);
-      if (text) {
-        entry.damBlackTypeText = text;
-        entry.damBlackType = true;
+    if (entry.dam) {
+      applyRaceBlackType(entry, raceBlackTypeFor(raceBlack, entry.dam), "dam");
+      if (!storedBlackTypeText(entry.damBlackTypeText)) {
+        const text = fallbackDamBlackTypeText(entry);
+        if (text) {
+          entry.damBlackTypeText = text;
+          entry.damBlackType = true;
+        }
       }
     }
   }
 }
 
-function settleBlackType(entry: BoardEntry) {
+export function settleBlackType(entry: BoardEntry) {
   const own = fallbackOwnBlackTypeText(entry);
   if (own) {
     entry.ownBlackTypeText = own;
     entry.ownBlackType = true;
   } else {
-    entry.ownBlackTypeText = null;
-    entry.ownBlackType = false;
-    if (entry.ownStakesWinner !== true && entry.ownStakesPlaced !== true) {
-      entry.ownStakesWinner = entry.ownStakesWinner === false ? false : entry.ownStakesWinner ?? null;
-      entry.ownStakesPlaced = entry.ownStakesPlaced === false ? false : entry.ownStakesPlaced ?? null;
-    } else {
-      entry.ownStakesWinner = null;
-      entry.ownStakesPlaced = null;
-    }
+    entry.ownBlackTypeText = storedBlackTypeText(entry.ownBlackTypeText);
+    entry.ownBlackType = entry.ownBlackType === true
+      || entry.ownStakesWinner === true
+      || entry.ownStakesPlaced === true
+      || !!entry.ownBlackTypeText;
   }
   const dam = fallbackDamBlackTypeText(entry);
   if (dam) {
@@ -3231,19 +4145,21 @@ function settleBlackType(entry: BoardEntry) {
     entry.damBlackType = true;
     entry.firstDamText = dam;
   } else {
-    entry.damBlackTypeText = null;
-    entry.damBlackType = false;
-    entry.firstDamText = null;
-    if (entry.damStakesWinner === true || entry.damStakesPlaced === true) {
-      entry.damStakesWinner = null;
-      entry.damStakesPlaced = null;
-    }
+    entry.damBlackTypeText = storedBlackTypeText(entry.damBlackTypeText);
+    entry.damBlackType = entry.damBlackType === true
+      || entry.damStakesWinner === true
+      || entry.damStakesPlaced === true
+      || !!entry.damBlackTypeText;
+    if (entry.damBlackType && !entry.firstDamText) entry.firstDamText = entry.damBlackTypeText ?? null;
+    if (!entry.damBlackType) entry.firstDamText = storedBlackTypeText(entry.firstDamText);
   }
 }
 
-function settleBoardEntries(entries: BoardEntry[]) {
+async function settleBoardEntries(entries: BoardEntry[]) {
   const sires = new Map<string, string[]>();
+  let settled = 0;
   for (const entry of entries) {
+    if (++settled % 40 === 0) await yieldLoop();
     if (!entry.sire) continue;
     const key = sireNameKey(entry.sire);
     if (!key) continue;
@@ -3252,7 +4168,9 @@ function settleBoardEntries(entries: BoardEntry[]) {
     sires.set(key, list);
   }
   const canonical = new Map([...sires.entries()].map(([key, names]) => [key, canonicalSireName(names)]));
+  settled = 0;
   for (const entry of entries) {
+    if (++settled % 40 === 0) await yieldLoop();
     entry.horseName = displayHorseName(entry.horseName) || entry.horseName;
     if (entry.sire) entry.sire = canonical.get(sireNameKey(entry.sire)) || canonicalSireName([entry.sire]);
     if (entry.dam) entry.dam = sanitizeClaimText(entry.dam) ?? entry.dam;
@@ -3268,43 +4186,44 @@ function settleBoardEntries(entries: BoardEntry[]) {
     entry.summaryNotes = sanitizeClaimText(entry.summaryNotes);
     entry.blackTypeNotes = sanitizeClaimText(entry.blackTypeNotes);
     settleBlackType(entry);
-    entry.sex = stableHorseSex(entry.sex, entry.age);
+    inferEntrySex(entry);
     entry.sexLabel = horseSexLabel(entry.sex, entry.age);
     entry.sexAgeLabel = horseSexAgeLabel(entry.sex, entry.age);
   }
 }
 
-function applyCachedPedigree(entries: BoardEntry[]) {
+async function applyCachedPedigree(entries: BoardEntry[]) {
+  let applied = 0;
   for (const entry of entries) {
+    await yieldEvery(++applied);
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
-    if (!entry.sex) {
-      const inferred = sexFromRaceConditions(entry.raceConditions ?? entry.raceType, entry.age);
-      if (inferred) entry.sex = inferred;
-    }
-    entry.sex = stableHorseSex(entry.sex, entry.age);
+    inferEntrySex(entry);
   }
 }
 
 async function applyNationwideFacts(entries: BoardEntry[]) {
-  const facts = entries.length
-    ? await storedRunnerFacts(entries.map((entry) => ({
-      name: entry.horseName,
-      sire: entry.sire,
-      dam: entry.dam,
-    })))
-    : new Map<string, StoredRunnerFacts>();
+  let facts = new Map<string, StoredRunnerFacts>();
+  if (entries.length) {
+    try {
+      facts = await storedRunnerFacts(entries.map((entry) => ({
+        name: entry.horseName,
+        sire: entry.sire,
+        dam: entry.dam,
+      })), undefined, { compact: true, skipRaceBlack: true });
+    } catch {
+      facts = new Map();
+    }
+  }
+  let applied = 0;
   for (const entry of entries) {
+    if (++applied % 40 === 0) await yieldLoop();
     applyFact(entry, facts.get(foldHorse(entry.horseName)) ?? facts.get(horseNameKey(entry.horseName)));
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
-    if (!entry.sex) {
-      const inferred = sexFromRaceConditions(entry.raceConditions ?? entry.raceType, entry.age);
-      if (inferred) entry.sex = inferred;
-    }
     if (entry.age == null) {
       const fact = facts.get(foldHorse(entry.horseName)) ?? facts.get(horseNameKey(entry.horseName));
       if (fact?.age != null) entry.age = fact.age;
     }
-    entry.sex = stableHorseSex(entry.sex, entry.age);
+    inferEntrySex(entry);
   }
 }
 
@@ -3371,24 +4290,53 @@ function overlayEntry(
 ) {
   const watchByKey = indexes?.watchByKey ?? indexWatchRows(watchResult.rows);
   const briefByKey = indexes?.briefByKey ?? briefIndex(briefsResult.rows);
-  const next: BoardEntry = { ...entry, notChecked: [...entry.notChecked], matchReasons: [...(entry.matchReasons ?? [])] };
+  const next: BoardEntry = { ...entry, notChecked: [...(entry.notChecked ?? [])], matchReasons: [...(entry.matchReasons ?? [])] };
   const action = next.valueEntryId ? actions.get(next.valueEntryId) ?? null : null;
-  if (action) {
-    next.status = blank(action.review_status, 20);
-    next.reviewStatus = next.status;
-    next.managerNotes = blank(action.manager_notes, 4000);
-  }
   const looseWatch = claimHorseKey(next.horseName, next.raceDate, next.trackName || next.trackSlug || "");
   const candidate = watchByKey.get(next.horseKey) ?? (looseWatch ? watchByKey.get(looseWatch) : undefined) ?? null;
   const watchRace = Number(candidate?.race_number);
   const watch = candidate && (!Number.isInteger(watchRace) || watchRace <= 0 || next.raceNumber == null || next.raceNumber === watchRace) ? candidate : null;
+  if (action) {
+    next.status = blank(action.review_status, 20);
+    next.reviewStatus = next.status;
+    next.managerNotes = blank(action.manager_notes, 4000);
+  } else {
+    const stored = watchPipelineStatus(watch);
+    if (stored) {
+      next.status = stored;
+      next.reviewStatus = stored;
+    }
+  }
   next.watchlistItem = watch ? watchView(watch, {
     entryId: next.valueEntryId || next.id || watch.horse_key,
     valueEntryId: next.valueEntryId,
     scoutBriefId: next.scoutBriefId,
-    status: next.status ?? "watching",
+    status: next.status ?? watchPipelineStatus(watch) ?? "watching",
   }) : null;
-  const brief = briefByKey.get(next.horseKey) ?? null;
+  const brief = briefByKey.get(next.horseKey) ?? briefByKey.get(looseWatch) ?? null;
+  if (brief) {
+    if (!next.sire) next.sire = blank(brief.sire, 120);
+    if (!next.dam) next.dam = blank(brief.dam, 120);
+    if (!next.damSire) next.damSire = blank(brief.dam_sire, 120);
+    if (!next.trackName) next.trackName = shownTrackName(blank(brief.track_name, 120), null);
+    if (!next.raceNumber && brief.race_number != null) next.raceNumber = Number(brief.race_number);
+    if (!next.postTime) next.postTime = blank(brief.post_time, 40);
+    if (!next.equibaseUrl) next.equibaseUrl = blank(brief.equibase_url, 500);
+    next.summaryNotes = blank(brief.summary_notes, 8000) ?? next.summaryNotes;
+    next.crossNotes = blank(brief.cross_notes, 2000) ?? next.crossNotes;
+    next.scoutAgentName = blank(brief.scout_agent_name, 40) ?? next.scoutAgentName ?? "Danny";
+    next.scoutBriefId = String(brief.id);
+    next.reportId = brief.report_id ? String(brief.report_id) : next.reportId;
+    if (!next.value) next.reviewStatus = blank(brief.review_status, 20) ?? next.reviewStatus ?? "new";
+    if (brief.claiming_label) next.claimingLabel = String(brief.claiming_label);
+    if (brief.is_optional_claiming === true) {
+      next.isOptionalClaiming = true;
+      next.optionalClaimingNote = next.optionalClaimingNote ?? OPTIONAL_NOTE;
+    }
+    if (brief.re_entered === true) next.reEntered = true;
+    if (blank(brief.re_entered_note, 500)) next.reEnteredNote = blank(brief.re_entered_note, 500);
+    if (!next.managerNotes) next.managerNotes = blank(brief.manager_notes, 4000);
+  }
   if (next.value) {
     let tokens = [...next.value.notChecked];
     if (watch?.sales_checked === true) tokens = tokens.filter((item) => item !== "sales");
@@ -3410,7 +4358,9 @@ function overlayEntry(
   }
   attachRequirements(next);
   settleBlackType(next);
-  next.sex = stableHorseSex(next.sex, next.age);
+  inferEntrySex(next);
+  next.breedingUpside = entryBreedingUpside(next);
+  next.matchReasons = matchReasonsFor(next);
   next.sexLabel = horseSexLabel(next.sex, next.age);
   next.sexAgeLabel = horseSexAgeLabel(next.sex, next.age);
   const races = distinctRaceConditions(next.raceType, next.raceConditions);
@@ -3450,6 +4400,13 @@ async function presentBoard(
 ) {
   void userId;
   const watched = new Set(indexWatchRows(watchResult.rows).keys());
+  let presented = 0;
+  for (const entry of all) {
+    if (++presented % 40 === 0) await yieldLoop();
+    settleBlackType(entry);
+    inferEntrySex(entry);
+  }
+  await stampBoardScores(all);
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
@@ -3529,6 +4486,8 @@ async function presentBoard(
       date: filters.date,
       sire: filters.sire,
       sort: filters.sort || "hottest",
+      minScore: filters.minScore,
+      optionalClaiming: filters.optionalClaiming,
     },
     tiers,
     valueTiers,

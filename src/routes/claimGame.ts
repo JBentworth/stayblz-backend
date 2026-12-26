@@ -15,20 +15,21 @@ import {
   deleteWatch,
   filtersFromQuery,
   listReports,
-  listWatchlist,
+  claimLookupId,
   loadBoard,
   loadEntriesScan,
   loadProfile,
   loadStatus,
   patchBrief,
   patchWatch,
+  patchWatchPipeline,
   publicStatus,
   publishScout,
   recordConsent,
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
-import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
+import { forgetClaimPicks, listMyTargets, loadClaimPicks, parsePicksWindow, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
@@ -41,7 +42,7 @@ router.use(requireAuth);
 const me = (req: AuthenticatedRequest) => req.user;
 
 function statusFor(user: AuthenticatedRequest["user"]) {
-  return rememberUser(user.id, `claim-status:${user.role}`, () => loadStatus(user.id, user));
+  return rememberUser(user.id, `claim-status:${user.role}`, () => loadStatus(user.id, user), 60_000);
 }
 
 function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
@@ -55,8 +56,10 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
+    const started = Date.now();
     const status = await statusFor(user);
     res.set("Cache-Control", "private, no-store");
+    res.set("Server-Timing", `claim-status;dur=${Date.now() - started}`);
     res.json(publicStatus(status));
   }),
 );
@@ -86,8 +89,40 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
-      res.json(await loadPreferences(user.id));
+      const started = Date.now();
+      const statusPending = statusFor(user);
+      const prefsPending = loadPreferences(user.id).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const prefs = await prefsPending;
+      if (!prefs.ok) throw prefs.error;
+      res.set("Server-Timing", `claim-preferences;dur=${Date.now() - started}`);
+      res.json(prefs.body);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/scout-rules",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      const started = Date.now();
+      const statusPending = statusFor(user);
+      const prefsPending = loadPreferences(user.id).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const prefs = await prefsPending;
+      if (!prefs.ok) throw prefs.error;
+      res.set("Server-Timing", `claim-scout-rules;dur=${Date.now() - started}`);
+      res.json(prefs.body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -106,6 +141,7 @@ router.put(
         res.status(400).json(saved);
         return;
       }
+      forgetClaimPicks(user.id);
       res.json({ rules: saved.rules, defaults: saved.defaults, saved: saved.saved });
     } catch (error) {
       if (fail(error, res)) return;
@@ -124,14 +160,26 @@ router.get(
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
+      const window = parsePicksWindow(req.query.window);
+      if (window == null) {
+        res.status(400).json({ error: "Window has to be today, tomorrow, or week.", code: "window_invalid" });
+        return;
+      }
       const started = Date.now();
-      assertUnlocked(await statusFor(user));
       const override = rulesFromQuery(req.query as Record<string, unknown>);
       if (override && "error" in override) {
         res.status(400).json(override);
         return;
       }
-      const body = await loadClaimPicks(user.id, limit, override);
+      const statusPending = statusFor(user);
+      const picksPending = loadClaimPicks(user.id, limit, override, window).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const picks = await picksPending;
+      if (!picks.ok) throw picks.error;
+      const body = picks.body;
       const elapsed = Date.now() - started;
       res.setHeader("Server-Timing", `claim-picks;dur=${elapsed}`);
       res.json(body);
@@ -152,12 +200,27 @@ router.get(
     try {
       const user = me(req as AuthenticatedRequest);
       assertUnlocked(await statusFor(user));
+      const started = Date.now();
+      const batch = typeof req.query.tracks === "string" ? req.query.tracks : "";
+      if (batch) {
+        const tracks = [...new Set(batch.split(",").map((value) => value.replace(/\s+/g, " ").trim()).filter(Boolean))];
+        if (!tracks.length || tracks.length > 20 || tracks.some((track) => track.length < 2 || track.length > 120)) {
+          res.status(400).json({ error: "Name the track.", code: "track_required" });
+          return;
+        }
+        const loaded = await Promise.all(tracks.map((track) => loadTrackTrainers(track)));
+        res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
+        res.json({ tracks: loaded });
+        return;
+      }
       const track = String(req.query.track ?? "").replace(/\s+/g, " ").trim();
       if (track.length < 2 || track.length > 120) {
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      res.json(await loadTrackTrainers(track));
+      const body = await loadTrackTrainers(track);
+      res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -165,24 +228,27 @@ router.get(
   }),
 );
 
-router.get(
-  "/board",
-  asyncRoute(async (req, res) => {
-    try {
-      const user = me(req as AuthenticatedRequest);
-      const filters = filtersFromQuery(req.query as Record<string, unknown>);
-      if ("error" in filters) {
-        res.status(400).json(filters);
-        return;
-      }
-      assertUnlocked(await statusFor(user));
-      res.json(await loadBoard(user.id, filters));
-    } catch (error) {
-      if (fail(error, res)) return;
-      throw error;
+const sendBoard = asyncRoute(async (req, res) => {
+  try {
+    const user = me(req as AuthenticatedRequest);
+    const filters = filtersFromQuery(req.query as Record<string, unknown>);
+    if ("error" in filters) {
+      res.status(400).json(filters);
+      return;
     }
-  }),
-);
+    const started = Date.now();
+    assertUnlocked(await statusFor(user));
+    const body = await loadBoard(user.id, filters);
+    res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
+    res.json(body);
+  } catch (error) {
+    if (fail(error, res)) return;
+    throw error;
+  }
+});
+
+router.get("/board", sendBoard);
+router.get("/entries", sendBoard);
 
 router.get(
   "/profile",
@@ -217,19 +283,29 @@ router.put(
   }),
 );
 
-router.get(
-  "/watchlist",
-  asyncRoute(async (req, res) => {
+const sendTargets = asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
-      res.json({ items: await listWatchlist(user.id) });
+      const started = Date.now();
+      const statusPending = statusFor(user);
+      const includePast = ["1", "true", "yes"].includes(String(req.query.includePast ?? "").trim().toLowerCase());
+      const itemsPending = rememberUser(user.id, includePast ? "claim-watch:past" : "claim-watch", () => listMyTargets(user.id, includePast)).then(
+        (page) => ({ ok: true as const, page }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const loaded = await itemsPending;
+      if (!loaded.ok) throw loaded.error;
+      res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
+      res.json(loaded.page);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
     }
-  }),
-);
+  });
+
+router.get("/watchlist", sendTargets);
+router.get("/targets", sendTargets);
 
 router.post(
   "/watchlist",
@@ -251,6 +327,8 @@ router.post(
         res.status(status).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -278,6 +356,8 @@ router.patch(
         res.status(400).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -297,6 +377,8 @@ router.delete(
         res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json({ deleted: true });
     } catch (error) {
       if (fail(error, res)) return;
@@ -423,8 +505,9 @@ router.patch(
   "/scout-briefs/:id",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
+    const id = claimLookupId(req.params.id);
     try {
-      const found = await findValueEntryForMember(user.id, req.params.id);
+      const found = await findValueEntryForMember(user.id, id);
       if (!found.missing && found.row) {
         assertUnlocked(await loadStatus(user.id, user));
         const saved = await patchValueAction(user.id, String(found.row.id), (req.body ?? {}) as Record<string, unknown>);
@@ -437,15 +520,33 @@ router.patch(
           return;
         }
         if (saved) {
+          forgetUserPrefix(user.id, "claim-watch");
+          forgetClaimPicks(user.id);
           res.json(saved);
           return;
         }
+      }
+      assertUnlocked(await loadStatus(user.id, user));
+      const watched = await patchWatchPipeline(user.id, id, (req.body ?? {}) as Record<string, unknown>);
+      if (watched && "code" in watched && watched.code === "historical_race") {
+        res.status(409).json(watched);
+        return;
+      }
+      if (watched && "error" in watched && watched.error) {
+        res.status(400).json(watched);
+        return;
+      }
+      if (watched) {
+        forgetUserPrefix(user.id, "claim-watch");
+        forgetClaimPicks(user.id);
+        res.json(watched);
+        return;
       }
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
     }
-    if (!isUuid(req.params.id)) {
+    if (!isUuid(id)) {
       res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
       return;
     }
@@ -454,7 +555,7 @@ router.patch(
       return;
     }
     try {
-      const saved = await patchBrief(req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      const saved = await patchBrief(id, (req.body ?? {}) as Record<string, unknown>);
       if (!saved) {
         res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
         return;
