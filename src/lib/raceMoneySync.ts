@@ -4,6 +4,8 @@
  */
 import { supabase } from "./supabase";
 import { isClaimingRace, isMissingRaceMoneySchema, claimingFromText } from "./raceMoney";
+import { isDatabaseBusy } from "./dbBusy";
+import { yieldLoop } from "./yieldLoop";
 
 const BACKFILL_DAYS = 45;
 const BACKFILL_LIMIT = 400;
@@ -13,6 +15,7 @@ export async function applyCardMoney(card: unknown) {
   const { error } = await supabase.rpc("racing_feed_apply_money", { p_card: card });
   if (!error || isMissingRaceMoneySchema(error)) return;
   console.error("[race-money] card update failed:", error.message ?? "no detail");
+  if (isDatabaseBusy(error)) return;
 }
 
 function rowMoney(row: { name?: string | null; race_type?: string | null; conditions?: string | null; race_name?: string | null; race_class?: string | null }) {
@@ -42,6 +45,8 @@ export async function backfillStoredClaiming() {
         .eq("id", row.id)
         .is("claiming_price", null);
       if (error && !isMissingRaceMoneySchema(error)) console.error("[race-money] racing row skipped:", error.message ?? "no detail");
+      if (error && isDatabaseBusy(error)) return;
+      await yieldLoop();
     }
   }
 
@@ -68,6 +73,8 @@ export async function backfillStoredClaiming() {
       .eq("id", row.id)
       .is("claiming_price", null);
     if (error && !isMissingRaceMoneySchema(error)) console.error("[race-money] history row skipped:", error.message ?? "no detail");
+    if (error && isDatabaseBusy(error)) return;
+    await yieldLoop();
   }
 }
 
@@ -76,6 +83,8 @@ let started = false;
 export function startRaceMoneyBackfill() {
   if (started || process.env.NODE_ENV === "test") return false;
   started = true;
-  setTimeout(() => void backfillStoredClaiming(), 20_000).unref();
+  setTimeout(() => {
+    void import("./bootQueue.js").then(({ enqueueWarmJob }) => enqueueWarmJob("race-money", () => backfillStoredClaiming()));
+  }, 20_000).unref();
   return true;
 }

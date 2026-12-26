@@ -21,6 +21,7 @@ const grounding = require("../dist/lib/globalAssistantGrounding");
 const contextLib = require("../dist/lib/globalAssistantContext");
 const timeouts = require("../dist/lib/globalAssistantTimeouts");
 const memory = require("../dist/lib/globalAssistantMemory");
+const streamLib = require("../dist/lib/globalAssistantStream");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 let database, db, server, origin, token, stallionReads;
@@ -304,4 +305,314 @@ test("prompt forbids inventing Stayblz directory listings and mixed stud fees", 
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never claim a stallion has a Stayblz Stallion Directory listing/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never contradict yourself on a stud fee/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Coolmore, Spendthrift/);
+});
+
+test("SSE stream opens with required headers, a connected comment, and keep-alive heartbeats", async () => {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+    deadline: process.env.ASSISTANT_REQUEST_DEADLINE_MS,
+    model: process.env.ASSISTANT_MODEL_TIMEOUT_MS,
+    keepalive: process.env.ASSISTANT_SSE_KEEPALIVE_MS,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "http://assistant-model.test";
+  process.env.ASSISTANT_REQUEST_DEADLINE_MS = "700";
+  process.env.ASSISTANT_MODEL_TIMEOUT_MS = "5000";
+  process.env.ASSISTANT_SSE_KEEPALIVE_MS = "80";
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 30_000);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        });
+      });
+      return { ok: true, json: async () => ({}) };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const streamed = await fetch(origin + "/api/ai/assistant/chat/stream", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "What are the biggest Thoroughbred stakes races coming up this weekend in the US?", route: "/dashboard" }),
+    });
+    const text = await streamed.text();
+    assert.equal(streamed.status, 200);
+    assert.match(String(streamed.headers.get("content-type")), /text\/event-stream/);
+    assert.equal(streamed.headers.get("cache-control"), "no-cache, no-transform");
+    assert.equal(streamed.headers.get("connection"), "keep-alive");
+    assert.equal(streamed.headers.get("x-accel-buffering"), "no");
+    assert.match(text, /^: connected\n\n/);
+    assert.match(text, /: keep-alive\n\n/);
+    assert.equal(timeouts.assistantSseKeepaliveMs() <= 5000, true);
+    assert.equal(streamLib.ASSISTANT_SSE_HEADERS["Content-Encoding"], "identity");
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+    if (previous.deadline == null) delete process.env.ASSISTANT_REQUEST_DEADLINE_MS;
+    else process.env.ASSISTANT_REQUEST_DEADLINE_MS = previous.deadline;
+    if (previous.model == null) delete process.env.ASSISTANT_MODEL_TIMEOUT_MS;
+    else process.env.ASSISTANT_MODEL_TIMEOUT_MS = previous.model;
+    if (previous.keepalive == null) delete process.env.ASSISTANT_SSE_KEEPALIVE_MS;
+    else process.env.ASSISTANT_SSE_KEEPALIVE_MS = previous.keepalive;
+  }
+});
+
+test("Gemini chat streams with alt=sse and a fast thinkingConfig, then falls back if rejected", async () => {
+  assert.deepEqual(gemini.geminiChatThinkingConfig("gemini-3.8-flash"), { thinkingLevel: "minimal" });
+  assert.deepEqual(gemini.geminiChatThinkingConfig("gemini-2.5-flash"), { thinkingBudget: 0 });
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    gemini: process.env.GEMINI_API_KEY,
+    provider: process.env.STAYBLZ_AI_PROVIDER,
+    search: process.env.STAYBLZ_AI_WEB_SEARCH,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  process.env.STAYBLZ_AI_PROVIDER = "gemini";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  const seen = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    const geminiUrl = geminiRequest(url);
+    if (geminiUrl) {
+      const body = JSON.parse(String(init.body));
+      seen.push({ url: String(url), body });
+      if (seen.length === 1) {
+        return { ok: false, status: 400, json: async () => ({ error: { message: "invalid thinkingConfig" } }) };
+      }
+      const payload = {
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: "Santa Anita hosts the Malibu and La Brea this weekend.", navigateTo: null, highlight: null, chips: [], unanswered: false }) }] } }],
+      };
+      if (geminiUrl.pathname.includes("streamGenerateContent")) {
+        const encoder = new TextEncoder();
+        return {
+          ok: true,
+          status: 200,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+              controller.close();
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const asked = await chat("What Grade 1 stakes are running at Santa Anita this weekend?");
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /Santa Anita|Malibu|La Brea/);
+    assert.match(seen[0].url, /streamGenerateContent/);
+    assert.match(seen[0].url, /alt=sse/);
+    assert.equal(seen[0].body.generationConfig.thinkingConfig.thinkingLevel, "minimal");
+    assert.equal(seen[1].body.generationConfig.thinkingConfig.thinkingBudget, 0);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.gemini == null) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous.gemini;
+    if (previous.provider == null) delete process.env.STAYBLZ_AI_PROVIDER;
+    else process.env.STAYBLZ_AI_PROVIDER = previous.provider;
+    if (previous.search == null) delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    else process.env.STAYBLZ_AI_WEB_SEARCH = previous.search;
+  }
+});
+
+test("Santa Anita stakes prompts do not inject unrelated Stayblz race-card tracks", async () => {
+  const message = "What Grade 1 stakes are running at Santa Anita this weekend?";
+  assert.equal(grounding.namedTrackInMessage(message), "santa-anita");
+  const mixed = [
+    { date: "2026-12-26", track: "Santa Anita", raceName: "Malibu Stakes", raceNumber: 8, purse: "$300,000" },
+    { date: "2026-12-26", track: "Belmont Park", raceName: "Unrelated Belmont", raceNumber: 7, purse: "$150,000" },
+    { date: "2026-12-27", track: "Oaklawn Park", raceName: "Oaklawn Stake", raceNumber: 9, purse: "$200,000" },
+    { date: "2026-12-26", track: "Laurel Park", raceName: "Laurel Stake", raceNumber: 6, purse: "$100,000" },
+    { date: "2026-12-27", track: "Turf Paradise", raceName: "Turf Paradise Stake", raceNumber: 8, purse: "$75,000" },
+  ];
+  const matched = grounding.filterWeekendStakesForMessage(mixed, message);
+  assert.deepEqual(matched.map((row) => row.track), ["Santa Anita"]);
+  const empty = grounding.filterWeekendStakesForMessage(mixed.filter((row) => row.track !== "Santa Anita"), message);
+  assert.equal(empty.length, 0);
+  assert.equal(grounding.groundedWeekendStakesReply({ weekendStakes: empty }, "Saturday, December 26, 2026"), null);
+
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    gemini: process.env.GEMINI_API_KEY,
+    provider: process.env.STAYBLZ_AI_PROVIDER,
+    search: process.env.STAYBLZ_AI_WEB_SEARCH,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  process.env.STAYBLZ_AI_PROVIDER = "gemini";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    const geminiUrl = geminiRequest(url);
+    if (geminiUrl) {
+      const payload = {
+        candidates: [
+          {
+            content: { parts: [{ text: "Santa Anita's Grade 1 weekend card is led by the Malibu Stakes." }] },
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { uri: "https://www.santa-anita.com/stakes", title: "Santa Anita" } },
+                { web: { uri: "https://www.drf.com/news/g1", title: "DRF" } },
+              ],
+            },
+          },
+        ],
+      };
+      if (geminiUrl.pathname.includes("streamGenerateContent")) {
+        const encoder = new TextEncoder();
+        return {
+          ok: true,
+          status: 200,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "Santa Anita's Grade 1 weekend card is led by the Malibu Stakes." }] } }] })}\n\n`));
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+              controller.close();
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const asked = await chat(message);
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /\[Santa Anita\]\(https:\/\/www\.santa-anita\.com\/stakes\)/);
+    assert.match(asked.data.reply, /\[DRF\]\(https:\/\/www\.drf\.com\/news\/g1\)/);
+    assert.doesNotMatch(asked.data.reply, /Belmont|Oaklawn|Laurel|Turf Paradise|Stayblz card/i);
+
+    const streamed = await fetch(origin + "/api/ai/assistant/chat/stream", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ message, route: "/dashboard" }),
+    });
+    const text = await streamed.text();
+    assert.equal(streamed.status, 200);
+    assert.match(text, /\[Santa Anita\]\(https:\/\/www\.santa-anita\.com\/stakes\)/);
+    assert.doesNotMatch(text, /Belmont|Oaklawn|Laurel|Turf Paradise/);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.gemini == null) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous.gemini;
+    if (previous.provider == null) delete process.env.STAYBLZ_AI_PROVIDER;
+    else process.env.STAYBLZ_AI_PROVIDER = previous.provider;
+    if (previous.search == null) delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    else process.env.STAYBLZ_AI_WEB_SEARCH = previous.search;
+  }
+});
+
+test("source links collapse duplicate bare domains and streamed fences never flash", async () => {
+  const sources = gemini.geminiGroundingSources({
+    candidates: [
+      {
+        groundingMetadata: {
+          groundingChunks: [
+            { web: { uri: "https://www.coolmore.com/stallions/a", title: "coolmore.com" } },
+            { web: { uri: "https://coolmore.com/stallions/b", title: "coolmore.com" } },
+            { web: { uri: "https://www.coolmore.com/", title: "www.coolmore.com" } },
+            { web: { uri: "https://www.bloodhorse.com/horse/1", title: "bloodhorse.com" } },
+            { web: { uri: "https://bloodhorse.com/horse/2", title: "bloodhorse.com" } },
+            { web: { uri: "https://www.spendthriftfarm.com/stallions", title: "spendthrift" } },
+            { web: { uri: "https://spendthriftfarm.com/fees", title: "spendthrift" } },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(sources.length, 3);
+  const line = gemini.formatGeminiSourcesLine(sources);
+  assert.match(line, /\[Coolmore\]\(https:\/\//);
+  assert.match(line, /\[BloodHorse\]\(https:\/\//);
+  assert.match(line, /\[Spendthrift\]\(https:\/\//);
+  assert.equal((line.match(/coolmore\.com/gi) ?? []).length, 1);
+  assert.equal((line.match(/bloodhorse\.com/gi) ?? []).length, 1);
+  assert.doesNotMatch(line, /\[coolmore\.com\]/i);
+  assert.doesNotMatch(line, /\[bloodhorse\.com\]/i);
+  assert.doesNotMatch(line, /\[spendthrift\]/);
+
+  assert.equal(streamLib.stripAssistantMarkdownFences("```json\nPractical Joke stands at Coolmore.\n```"), "Practical Joke stands at Coolmore.");
+  assert.equal(streamLib.nextReplyDelta("```json\nPractical Joke", "").delta.includes("```"), false);
+  assert.equal(prompt.formatAssistantText("```json\nFee is $100,000.\n```"), "Fee is $100,000.");
+
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    gemini: process.env.GEMINI_API_KEY,
+    provider: process.env.STAYBLZ_AI_PROVIDER,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  process.env.STAYBLZ_AI_PROVIDER = "gemini";
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    const geminiUrl = geminiRequest(url);
+    if (geminiUrl) {
+      const reply = "```json\nPractical Joke stands at Coolmore for $100,000.\n```";
+      if (geminiUrl.pathname.includes("streamGenerateContent")) {
+        const encoder = new TextEncoder();
+        return {
+          ok: true,
+          status: 200,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "```json\n" }] } }] })}\n\n`));
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: reply.slice(8) }] } }] })}\n\n`));
+              controller.close();
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: reply }] } }] }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const asked = await chat("What is Practical Joke's pedigree and Coolmore stud fee?");
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.doesNotMatch(asked.data.reply, /```/);
+    assert.match(asked.data.reply, /Practical Joke/);
+
+    const streamed = await fetch(origin + "/api/ai/assistant/chat/stream", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "What is Practical Joke's pedigree and Coolmore stud fee?", route: "/dashboard" }),
+    });
+    const text = await streamed.text();
+    assert.equal(streamed.status, 200);
+    assert.doesNotMatch(text, /```json/);
+    assert.match(text, /Practical Joke/);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.gemini == null) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous.gemini;
+    if (previous.provider == null) delete process.env.STAYBLZ_AI_PROVIDER;
+    else process.env.STAYBLZ_AI_PROVIDER = previous.provider;
+  }
 });

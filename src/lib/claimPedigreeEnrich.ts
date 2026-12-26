@@ -543,7 +543,11 @@ export function startClaimPedigreeEnrich() {
   if (started || process.env.NODE_ENV === "test") return false;
   if (process.env.CLAIM_VALUE_GATHER?.trim().toLowerCase() === "off") return false;
   started = true;
-  const tick = () => void runClaimPedigreeEnrich().catch(() => undefined);
+  const tick = () => {
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) => enqueueWarmJob("claim-pedigree", () => runClaimPedigreeEnrich().then(() => undefined)))
+      .catch(() => undefined);
+  };
   const timer = setTimeout(tick, 30_000);
   const interval = setInterval(tick, 2 * 60_000);
   if (typeof timer.unref === "function") timer.unref();

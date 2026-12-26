@@ -1,8 +1,14 @@
 # Add Horse AI Fill registration number
 
-Pre-merge `main` is `4f4f1c7`. `POST /api/horses/ai-fill` returns a verified `registrationNumber` when a public page published one. `QH 4847210` and `AQHA #4847210` become `4847210`. An unpublished or junk number stays `null`. Broodmare lookup and close sire-spelling matching stay in place. No migration.
+Pre-merge `main` is `c059e96`. `POST /api/horses/ai-fill` returns a verified `registrationNumber` when a public page published one. `QH 4847210` and `AQHA #4847210` become `4847210`. An unpublished or junk number stays `null`. Broodmare lookup and close sire-spelling matching stay in place. No migration.
 
-To roll this back, revert the squash-merge, or deploy `4f4f1c7`. Rollback SHA: `4f4f1c7`.
+To roll this back, revert the squash-merge, or deploy `c059e96`. Rollback SHA: `c059e96`.
+
+# Post-boot freeze, database_busy storm, and cold-read latency
+
+Pre-merge `main` is `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. After `91bbef6`, staggered warm-ups still overlapped and froze the event loop for about 50 seconds, background jobs filled the PostgREST pool, and cold hip, stallion, and horse-profile reads stayed slow. Boot warm-ups now share one sequential queue. Background database work keeps a quarter of the pool. FormFav saved-copy lookups back off on `database_busy`. Hip detail caches sales and houses, stallion detail is remembered for 60 seconds, and horse history bounds the entries-ahead scan. Deploy waits for `/api/health` before the upload-size probe. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. Rollback SHA: `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`.
 
 # Add Horse AI Fill sire typos and broodmares
 

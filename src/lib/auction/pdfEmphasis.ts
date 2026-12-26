@@ -4,6 +4,7 @@
  */
 import { inflateRawSync, inflateSync } from "node:zlib";
 import pdfParse from "pdf-parse";
+import { yieldLoop } from "../yieldLoop";
 
 export type GradeTag = "G1" | "G2" | "G3" | "L";
 export type Emphasis = "winner" | "placed" | "none" | "unknown";
@@ -784,6 +785,8 @@ function fontWeightByResource(body: Buffer): Map<string, boolean> | null {
  */
 export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bold: boolean }[] | null> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
+  // A multi-megabyte catalog parsed on this thread spikes RAM on the 903 MB API box.
+  if (body.length > 1_500_000 && process.env.NODE_ENV !== "test") return null;
   const parsedPdf = pdfObjects(body);
   const weight = fontWeightByResource(body);
   const content = parsedPdf.streams.find((value) => value.includes("BT") && value.includes("Tf"));
@@ -800,7 +803,7 @@ export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bo
     // As in pdfText.ts: pdf-parse ignores a Buffer's place in Node's pool, so it gets a copy that starts at byte 0.
     await parse(new Uint8Array(body), {
       pagerender(page) {
-        return page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then((text) => {
+        return page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then(async (text) => {
           for (const item of text.items) {
             const value = item.str ?? "";
             if (!value) continue;
@@ -808,6 +811,7 @@ export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bo
             if (font && !seen.includes(font)) seen.push(font);
             items.push({ text: value, font });
           }
+          await yieldLoop();
           return "";
         });
       },

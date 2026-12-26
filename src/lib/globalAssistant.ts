@@ -11,7 +11,8 @@ import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
-import { assistantNowFacts, emptyLiveStayblzFacts, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { stripAssistantMarkdownFences } from "./globalAssistantStream";
 import { assistantDirectoryLookupMs, assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
 import { withDatabaseDeadline } from "./dbGate";
 import { searchPublicAssistantContext } from "./stayblzAiSearch";
@@ -711,7 +712,7 @@ async function callGlobalModelOnce(input: {
         messages,
         attachments,
         spoken: spokenTurn,
-        stream: streaming,
+        stream: true,
         search: input.search === true,
         message: input.message,
         userId: input.context.userId,
@@ -893,9 +894,10 @@ function reinforceGroundedReply(reply: string, message: string, facts: LiveStayb
       next = `${next}\n\n${extra}`.trim();
     }
   }
-  if (/\bstakes|weekend\b/i.test(message) && facts.weekendStakes.length) {
-    const named = facts.weekendStakes.some((row) => next.toLowerCase().includes(String(row.raceName ?? "").toLowerCase()) && String(row.raceName ?? ""));
-    const extra = groundedWeekendStakesReply(facts, todayLabel);
+  const weekendStakes = filterWeekendStakesForMessage(facts.weekendStakes, message);
+  if (/\bstakes|weekend\b/i.test(message) && weekendStakes.length) {
+    const named = weekendStakes.some((row) => next.toLowerCase().includes(String(row.raceName ?? "").toLowerCase()) && String(row.raceName ?? ""));
+    const extra = groundedWeekendStakesReply({ ...facts, weekendStakes }, todayLabel);
     if (!named && extra) next = `${next}\n\n${extra}`.trim();
   }
   return next;
@@ -1058,9 +1060,11 @@ export async function runGlobalChat(input: {
   let streamedReply = "";
   const emitDelta = (delta: string) => {
     if (!delta || !stream?.onDelta) return;
+    const clean = stripAssistantMarkdownFences(delta);
+    if (!clean) return;
     emittedDelta = true;
-    streamedReply += delta;
-    stream.onDelta(delta);
+    streamedReply += clean;
+    stream.onDelta(clean);
   };
 
   if (!followUp && (isRaceRunAsk(spoken) || isRaceRunAsk(message))) {
@@ -1319,7 +1323,8 @@ export async function runGlobalChat(input: {
         reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
       } else {
         const directory = parseStallionAsk(spoken).directory ? groundedDirectoryReply(liveStayblzFacts) : null;
-        const stakes = /\bstakes|weekend\b/i.test(spoken) ? groundedWeekendStakesReply(liveStayblzFacts, now.label) : null;
+        const stakesFacts = { ...liveStayblzFacts, weekendStakes: filterWeekendStakesForMessage(liveStayblzFacts.weekendStakes, spoken) };
+        const stakes = /\bstakes|weekend\b/i.test(spoken) ? groundedWeekendStakesReply(stakesFacts, now.label) : null;
         const known = knowledge[0];
         if (directory) {
           reply = directory;
@@ -1346,6 +1351,7 @@ export async function runGlobalChat(input: {
   }
 
   throwIfAborted(stream?.signal);
+  if (reply) reply = stripAssistantMarkdownFences(reply) || reply;
   if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
   if (!askedToNavigate(spoken) && !askedToNavigate(message)) {
     navigateTo = null;

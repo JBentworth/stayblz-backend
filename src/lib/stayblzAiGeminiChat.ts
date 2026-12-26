@@ -34,58 +34,138 @@ function httpsUrl(value: unknown) {
   }
 }
 
-function sourceTitle(value: unknown, url: string) {
-  const title = typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 120) : "";
-  if (title) return title.replace(/[\[\]]/g, "");
+function sourceHost(url: string) {
   try {
-    return new URL(url).hostname.replace(/^www\./, "");
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
   } catch {
-    return "Source";
+    return "";
   }
+}
+
+function normalizeSourceUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+    let href = parsed.toString();
+    if (parsed.pathname !== "/" && href.endsWith("/")) href = href.slice(0, -1);
+    return href;
+  } catch {
+    return url;
+  }
+}
+
+const SOURCE_HOST_TITLES: Record<string, string> = {
+  "coolmore.com": "Coolmore",
+  "bloodhorse.com": "BloodHorse",
+  "spendthriftfarm.com": "Spendthrift",
+  "spendthrift.com": "Spendthrift",
+  "santa-anita.com": "Santa Anita",
+  "drf.com": "DRF",
+  "equibase.com": "Equibase",
+  "twinspires.com": "TwinSpires",
+  "brisnet.com": "BRISNET",
+};
+
+function readableHostTitle(url: string) {
+  const host = sourceHost(url);
+  if (!host) return "Source";
+  if (SOURCE_HOST_TITLES[host]) return SOURCE_HOST_TITLES[host];
+  const stem = host.split(".")[0] ?? host;
+  return stem
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .trim() || "Source";
+}
+
+function isBareDomainTitle(title: string, url: string) {
+  const host = sourceHost(url);
+  const folded = title.toLowerCase().replace(/^www\./, "").replace(/\/+$/, "").trim();
+  if (!folded) return true;
+  if (folded === host) return true;
+  const stem = host.split(".")[0] ?? "";
+  if (folded === stem) return true;
+  if (stem.startsWith(folded) && folded.length >= 4) return true;
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(folded);
+}
+
+function sourceTitle(value: unknown, url: string) {
+  const title = typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 120).replace(/[\[\]]/g, "") : "";
+  if (title && !isBareDomainTitle(title, url)) return title;
+  return readableHostTitle(url);
+}
+
+function titleScore(title: string, url: string) {
+  if (!title) return 0;
+  if (title === readableHostTitle(url)) return 1;
+  return isBareDomainTitle(title, url) ? 0 : 2;
+}
+
+function preferSource(current: GeminiGroundingSource | undefined, next: GeminiGroundingSource) {
+  if (!current) return next;
+  if (titleScore(current.title, current.url) === 0 && titleScore(next.title, next.url) > 0) return next;
+  return current;
+}
+
+export function dedupeGeminiGroundingSources(sources: GeminiGroundingSource[]) {
+  const byUrl = new Map<string, GeminiGroundingSource>();
+  for (const row of sources) {
+    const url = httpsUrl(row.url);
+    if (!url) continue;
+    const key = normalizeSourceUrl(url);
+    const title = sourceTitle(row.title, url);
+    byUrl.set(key, preferSource(byUrl.get(key), { title, url: byUrl.get(key)?.url ?? url }));
+  }
+  const byDomain = new Map<string, GeminiGroundingSource>();
+  for (const row of byUrl.values()) {
+    const domain = sourceHost(row.url) || normalizeSourceUrl(row.url);
+    byDomain.set(domain, preferSource(byDomain.get(domain), row));
+  }
+  return [...byDomain.values()];
+}
+
+function groundingChunksFrom(meta: unknown) {
+  if (!meta || typeof meta !== "object") return [] as unknown[];
+  const chunks = (meta as Row).groundingChunks;
+  return Array.isArray(chunks) ? chunks : [];
 }
 
 export function geminiGroundingSources(body: unknown): GeminiGroundingSource[] {
   if (!body || typeof body !== "object") return [];
-  const candidates = Array.isArray((body as Row).candidates) ? ((body as Row).candidates as unknown[]) : [];
+  const record = body as Row;
+  const candidates = Array.isArray(record.candidates) ? (record.candidates as unknown[]) : [];
   const sources: GeminiGroundingSource[] = [];
-  const seen = new Set<string>();
+  const takeMeta = (meta: unknown) => {
+    for (const chunk of groundingChunksFrom(meta)) {
+      if (!chunk || typeof chunk !== "object") continue;
+      const row = chunk as Row;
+      const web = row.web && typeof row.web === "object" ? (row.web as Row) : row;
+      const url = httpsUrl(web.uri ?? web.url ?? row.uri ?? row.url);
+      if (!url) continue;
+      sources.push({ title: sourceTitle(web.title ?? row.title, url), url });
+    }
+  };
+  takeMeta(record.groundingMetadata);
   for (const candidate of candidates) {
     if (!candidate || typeof candidate !== "object") continue;
-    const meta = (candidate as Row).groundingMetadata;
-    if (!meta || typeof meta !== "object") continue;
-    const chunks = (meta as Row).groundingChunks;
-    if (!Array.isArray(chunks)) continue;
-    for (const chunk of chunks) {
-      if (!chunk || typeof chunk !== "object") continue;
-      const record = chunk as Row;
-      const web = record.web && typeof record.web === "object" ? (record.web as Row) : record;
-      const url = httpsUrl(web.uri ?? web.url ?? record.uri ?? record.url);
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
-      sources.push({ title: sourceTitle(web.title ?? record.title, url), url });
-    }
+    takeMeta((candidate as Row).groundingMetadata);
   }
-  return sources;
+  return dedupeGeminiGroundingSources(sources);
 }
 
 export function mergeGeminiGroundingSources(current: GeminiGroundingSource[], next: GeminiGroundingSource[]) {
-  const merged = [...current];
-  const seen = new Set(current.map((row) => row.url));
-  for (const row of next) {
-    if (seen.has(row.url)) continue;
-    seen.add(row.url);
-    merged.push(row);
-  }
-  return merged;
+  return dedupeGeminiGroundingSources([...current, ...next]);
 }
 
 export function formatGeminiSourcesLine(sources: GeminiGroundingSource[]) {
-  if (!sources.length) return "";
-  return `Sources: ${sources.map((row) => `[${row.title}](${row.url})`).join(", ")}`;
+  const clean = dedupeGeminiGroundingSources(sources);
+  if (!clean.length) return "";
+  return `Sources: ${clean.map((row) => `[${row.title}](${row.url})`).join(", ")}`;
 }
 
 export function appendGeminiSources(reply: string, sources: GeminiGroundingSource[]) {
-  const missing = sources.filter((row) => row.url && !reply.includes(row.url));
+  const clean = dedupeGeminiGroundingSources(sources);
+  const missing = clean.filter((row) => row.url && !reply.includes(row.url));
   if (!missing.length) return reply;
   const line = formatGeminiSourcesLine(missing);
   return line ? `${reply.trim()}\n\n${line}` : reply;
@@ -174,7 +254,7 @@ export function geminiChatBody(input: {
     maxOutputTokens: input.spoken ? 320 : 4096,
   };
   if (!search) generationConfig.responseMimeType = "application/json";
-  if (/flash/i.test(input.model ?? "")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  generationConfig.thinkingConfig = geminiChatThinkingConfig(input.model);
   const body: Row = {
     contents,
     generationConfig,
@@ -182,6 +262,17 @@ export function geminiChatBody(input: {
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   if (search) body.tools = [{ google_search: {} }];
   return body;
+}
+
+export function geminiChatThinkingConfig(model?: string) {
+  if (/gemini-3/i.test(model ?? "")) return { thinkingLevel: "minimal" };
+  return { thinkingBudget: 0 };
+}
+
+function geminiThinkingFallbacks(model: string, current: unknown) {
+  const started = current && typeof current === "object" ? (current as Row) : geminiChatThinkingConfig(model);
+  const secondary = "thinkingLevel" in started ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
+  return [secondary, null] as Array<Row | null>;
 }
 
 function geminiUrl(model: string, stream: boolean) {
@@ -302,9 +393,13 @@ export async function callGeminiFlash(input: {
     }
     let response = await postGemini(model, connection.apiKey, body, input.stream === true, input.signal);
     if (response.status === 400 && body.generationConfig && typeof body.generationConfig === "object" && "thinkingConfig" in (body.generationConfig as Row)) {
-      const retryBody = { ...body, generationConfig: { ...(body.generationConfig as Row) } };
-      delete (retryBody.generationConfig as Row).thinkingConfig;
-      response = await postGemini(model, connection.apiKey, retryBody, input.stream === true, input.signal);
+      for (const fallback of geminiThinkingFallbacks(model, (body.generationConfig as Row).thinkingConfig)) {
+        const retryBody = { ...body, generationConfig: { ...(body.generationConfig as Row) } };
+        if (fallback) (retryBody.generationConfig as Row).thinkingConfig = fallback;
+        else delete (retryBody.generationConfig as Row).thinkingConfig;
+        response = await postGemini(model, connection.apiKey, retryBody, input.stream === true, input.signal);
+        if (response.status !== 400) break;
+      }
     }
     if (response.status === 404 && model !== GEMINI_NOT_FOUND_FALLBACK) continue;
     if (!response.ok) {

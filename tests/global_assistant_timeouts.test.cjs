@@ -155,7 +155,8 @@ test("SSE keepalive and a strict deadline end a hung upstream without exceeding 
     assert.match(String(streamed.headers.get("content-type")), /text\/event-stream/);
     assert.match(text, /event: status/);
     assert.match(text, /"phase":"thinking"/);
-    assert.match(text, /: keepalive/);
+    assert.match(text, /: connected/);
+    assert.match(text, /: keep-alive/);
     assert.match(text, /event: error/);
     assert.match(text, /assistant_timeout/);
     assert.match(text, /event: done/);

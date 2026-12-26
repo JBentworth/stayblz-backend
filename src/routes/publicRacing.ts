@@ -5,7 +5,7 @@ import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { remember } from '../lib/freshCache';
 import { loadRacingOverviewFast } from '../lib/racingOverviewLoad';
-import { runAsBackground, withDatabaseDeadline } from '../lib/dbGate';
+import { withDatabaseDeadline } from '../lib/dbGate';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
@@ -189,7 +189,9 @@ async function racingOverviewBody() {
 export function startRacingOverviewWarm() {
   if (process.env.NODE_ENV === 'test') return false;
   const run = () => {
-    void runAsBackground(() => remember('racing-overview', OVERVIEW, racingOverviewBody)).catch(() => undefined);
+    void import('../lib/bootQueue.js').then(({ enqueueWarmJob }) =>
+      enqueueWarmJob('racing-overview', () => remember('racing-overview', OVERVIEW, racingOverviewBody).then(() => undefined)),
+    ).catch(() => undefined);
   };
   const first = setTimeout(run, 1_500);
   first.unref?.();

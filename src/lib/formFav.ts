@@ -19,6 +19,7 @@ import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
 import { liveHttpCount, runAsBackground } from "./dbGate";
+import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
 const API = "https://api.formfav.com/v1";
@@ -215,6 +216,11 @@ export function setFormFavSavedLookup(fn: SavedLookup | null) {
   savedLookup = fn;
 }
 
+/** Tests: run the saved-copy lookup, including busy backoff. */
+export function savedCopyLookup(url: string) {
+  return savedBody(url);
+}
+
 function safeLookupDetail(error: unknown) {
   const raw =
     error && typeof error === "object" && "message" in error
@@ -241,16 +247,18 @@ async function savedBody(url: string): Promise<SavedBody | null> {
     }
   }
   const lookup = savedLookup ?? readSavedResponse;
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    return await withBusyBackoff(async () => lookup(url), 2);
+  } catch (error) {
+    console.error(`[formfav] saved copy lookup failed${isDatabaseBusy(error) ? "" : ", retrying"}: ${safeLookupDetail(error)}`);
+    if (isDatabaseBusy(error)) throw error instanceof SavedLookupError ? error : new SavedLookupError();
     try {
       return await lookup(url);
-    } catch (error) {
-      lastError = error;
-      console.error(`[formfav] saved copy lookup failed${attempt === 0 ? ", retrying" : ""}: ${safeLookupDetail(error)}`);
+    } catch (retryError) {
+      console.error(`[formfav] saved copy lookup failed: ${safeLookupDetail(retryError)}`);
+      throw retryError instanceof SavedLookupError ? retryError : new SavedLookupError();
     }
   }
-  throw lastError instanceof SavedLookupError ? lastError : new SavedLookupError();
 }
 
 function sleep(ms: number) {
@@ -970,21 +978,25 @@ export async function meetings(q: MeetingsQuery) {
 /** Fill the default landing meetings after boot so the first visitor is not the cold path. */
 export function startMeetingsWarm() {
   if (process.env.NODE_ENV === "test") return false;
-  const run = () => {
+  const run = async () => {
     const from = new Date().toISOString().slice(0, 10);
     const span = Math.max(0, meetingsRangeDays() - 1);
     const to = new Date(Date.parse(`${from}T12:00:00Z`) + span * 86_400_000).toISOString().slice(0, 10);
-    void runAsBackground(() => meetings({
+    await meetings({
       from,
       to,
       raceCodes: [...RACE_CODES],
       timezones: [...TIMEZONES],
       countries: [...COUNTRIES],
-    })).catch(() => undefined);
+    });
   };
-  const first = setTimeout(run, 0);
+  const first = setTimeout(() => {
+    void import("./bootQueue.js").then(({ enqueueWarmJob }) => enqueueWarmJob("meetings-warm", run));
+  }, 0);
   first.unref?.();
-  const timer = setInterval(run, 10 * 60_000);
+  const timer = setInterval(() => {
+    void import("./bootQueue.js").then(({ enqueueWarmJob }) => enqueueWarmJob("meetings-warm", run));
+  }, 10 * 60_000);
   timer.unref?.();
   return true;
 }

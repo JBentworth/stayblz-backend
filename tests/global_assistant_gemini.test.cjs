@@ -138,7 +138,7 @@ test("Gemini chat body keeps photos, JSON replies, and optional Google Search", 
   assert.equal(searched.generationConfig.responseMimeType, undefined);
 });
 
-test("Stayblz AI chat calls Gemini generateContent when the provider is switched", async () => {
+test("Stayblz AI chat calls Gemini streamGenerateContent when the provider is switched", async () => {
   const previous = {
     ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
     gemini: process.env.GEMINI_API_KEY,
@@ -174,7 +174,8 @@ test("Stayblz AI chat calls Gemini generateContent when the provider is switched
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.match(asked.data.reply, /Gun Runner/);
     assert.equal(seen.length, 1);
-    assert.match(seen[0].url, /gemini-3\.(5-flash-lite|8-flash):generateContent/);
+    assert.match(seen[0].url, /gemini-3\.(5-flash-lite|8-flash):streamGenerateContent/);
+    assert.match(seen[0].url, /alt=sse/);
     assert.equal(seen[0].headers["x-goog-api-key"], "gemini-test-key");
     assert.equal(seen[0].headers.Authorization, undefined);
     assert.equal(seen[0].body.tools, undefined);
@@ -434,7 +435,7 @@ test("Google Search grounding stays off for Stayblz directory questions and on f
     });
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.deepEqual(seen[0].tools, [{ google_search: {} }]);
-    assert.equal(seen[0].generationConfig.thinkingConfig.thinkingBudget, 0);
+    assert.equal(seen[0].generationConfig.thinkingConfig.thinkingLevel, "minimal");
   } finally {
     global.fetch = originalFetch;
     if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
