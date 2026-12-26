@@ -2971,6 +2971,13 @@ function startBoardBuild(
   return job;
 }
 
+/** Cached upcoming board rows, if a snapshot or earlier build is already in memory. This does not rebuild the board. */
+export async function peekClaimBoardEntries() {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  return (await peekSharedBoard(today, through, null))?.entries ?? [];
+}
+
 async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
   const entries: BoardEntry[] = [];
   let kept = 0;
