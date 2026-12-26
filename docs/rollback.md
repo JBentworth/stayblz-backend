@@ -1,3 +1,9 @@
+# Claim Game picks and board hang after snapshot v2
+
+Pre-merge `main` is `3788b3e`. `#441` ignored version 1 disk snapshots, so signed-in `/api/claim-game/picks` and `/api/claim-game/board` waited on a cold rebuild after deploy. Version 1 snapshots restore again, restore career attach is bounded, and a cold rebuild wait cannot hang the request. `#441` career comps, scores, and commercial estimates stay in place. `#446`'s foaling alert recipients stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
 # Foaling alert recipients and daily Stayblz Chat DM summaries
 
 Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.
