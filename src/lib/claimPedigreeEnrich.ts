@@ -199,16 +199,33 @@ async function rememberRow(row: Record<string, unknown>) {
 
 async function readPedigreeCachePages(columns: string) {
   const rows: Array<Record<string, unknown>> = [];
-  for (let from = 0; from < CACHE_LIMIT; from += 1000) {
-    const result = await supabase
-      .from("claim_game_pedigree_cache")
-      .select(columns)
-      .order("name_key")
-      .range(from, Math.min(from + 999, CACHE_LIMIT - 1));
-    if (result.error) return { rows, error: result.error };
-    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-    rows.push(...page);
-    if (page.length < 1000) break;
+  const first = await supabase
+    .from("claim_game_pedigree_cache")
+    .select(columns)
+    .order("name_key")
+    .range(0, 999);
+  if (first.error) return { rows, error: first.error };
+  const firstPage = (first.data ?? []) as unknown as Array<Record<string, unknown>>;
+  rows.push(...firstPage);
+  if (firstPage.length < 1000) return { rows, error: null };
+  for (let from = 1000; from < CACHE_LIMIT; from += 3000) {
+    const starts = [from, from + 1000, from + 2000].filter((start) => start < CACHE_LIMIT);
+    const pages = await Promise.all(starts.map(async (start) => {
+      const result = await supabase
+        .from("claim_game_pedigree_cache")
+        .select(columns)
+        .order("name_key")
+        .range(start, Math.min(start + 999, CACHE_LIMIT - 1));
+      if (result.error) return { error: result.error, page: [] as Array<Record<string, unknown>> };
+      return { error: null, page: (result.data ?? []) as unknown as Array<Record<string, unknown>> };
+    }));
+    if (pages.some((item) => item.error)) return { rows, error: pages.find((item) => item.error)?.error ?? null };
+    let done = false;
+    for (const item of pages) {
+      rows.push(...item.page);
+      if (item.page.length < 1000) done = true;
+    }
+    if (done) break;
   }
   return { rows, error: null };
 }
@@ -224,16 +241,20 @@ async function loadPedigreeCache() {
     if (result.error) {
       const fallback = await readPedigreeCachePages("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text");
       if (fallback.error) return;
-      for (const row of fallback.rows) await rememberRow(row);
+      for (const row of fallback.rows) rememberRow(row);
       return;
     }
     for (let index = 0; index < result.rows.length; index += 1) {
-      await rememberRow(result.rows[index]!);
+      rememberRow(result.rows[index]!);
       if (index > 0 && index % 400 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     }
   } catch {
     // The cache table is optional.
   }
+}
+
+export function pedigreeCacheIsLoaded() {
+  return cacheLoaded;
 }
 
 /** Optional table. Missing on purpose until someone applies it; the board still runs. */

@@ -17,6 +17,7 @@ import {
   type StudFeeFact,
 } from "./claimPickScore";
 import type { CareerStartFact } from "./claimPickStakes";
+import { maxClaimSaleUsd, parseClaimMoney } from "./claimSaleComps";
 
 type Row = Record<string, unknown>;
 
@@ -41,7 +42,8 @@ export type EnrichableEntry = {
   value?: {
     record?: string | null;
     earningsUsd?: number | null;
-    salesHistory?: { maxSalePriceUsd?: number | null } | null;
+    salesHistory?: { maxSalePriceUsd?: number | string | null; salesPq?: string | null; catalogSales?: string | null } | null;
+    whyValue?: string | null;
     race?: { optionalClaiming?: boolean; claimingPrice?: number | null; date?: string | null } | null;
     sex?: string | null;
     age?: number | null;
@@ -311,7 +313,12 @@ function layoffDaysFor(entry: EnrichableEntry) {
 }
 
 export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: Array<{ date: string | null }> | null }): ClaimPickScoreInput {
-  const sale = entry.value?.salesHistory?.maxSalePriceUsd;
+  const sale = maxClaimSaleUsd({
+    maxSalePriceUsd: entry.value?.salesHistory?.maxSalePriceUsd,
+    salesPq: entry.value?.salesHistory?.salesPq,
+    catalogSales: entry.value?.salesHistory?.catalogSales,
+    whyValue: entry.value?.whyValue,
+  });
   return {
     horseName: entry.horseName,
     sex: entry.sex ?? entry.value?.sex ?? null,
@@ -319,7 +326,7 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
     claimingPrice: entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null,
     optionalClaiming: entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true,
     record: entry.value?.record ?? null,
-    earningsUsd: entry.value?.earningsUsd ?? null,
+    earningsUsd: parseClaimMoney(entry.value?.earningsUsd) ?? (typeof entry.value?.earningsUsd === "number" ? entry.value.earningsUsd : null),
     salePriceUsd: sale != null && sale > 0 ? sale : null,
     ownBlackType: entry.ownBlackType === true,
     ownBlackTypeText: entry.ownBlackTypeText ?? null,
@@ -343,8 +350,27 @@ function cardIsCurrent(card: ClaimPickCard | null | undefined) {
   return !!card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7;
 }
 
+function cardHasUsableCommercial(entry: EnrichableEntry, card: ClaimPickCard) {
+  if (card.commercialValueEstimate) return true;
+  const sale = maxClaimSaleUsd({
+    maxSalePriceUsd: entry.value?.salesHistory?.maxSalePriceUsd,
+    salesPq: entry.value?.salesHistory?.salesPq,
+    catalogSales: entry.value?.salesHistory?.catalogSales,
+    whyValue: entry.value?.whyValue,
+  });
+  const hasSignal = (sale ?? 0) > 0
+    || entry.ownBlackType === true
+    || entry.ownStakesWinner === true
+    || entry.ownStakesPlaced === true
+    || (card.sireStudFeeCents ?? 0) > 0;
+  const canEstimate = hasSignal && (entry.age ?? entry.value?.age) != null && !!(entry.sex || entry.value?.sex);
+  return !canEstimate;
+}
+
 export function cardFromEntry(entry: EnrichableEntry): ClaimPickCard {
-  if (cardIsCurrent(entry.pickCard)) return entry.pickCard as ClaimPickCard;
+  if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard)) {
+    return entry.pickCard as ClaimPickCard;
+  }
   return buildClaimPickCard(scoreInputFor(entry));
 }
 
@@ -358,7 +384,7 @@ function applyCard(entry: EnrichableEntry, card: ClaimPickCard) {
 /** Score from facts already on the entry. Used when a snapshot has no cached card yet. */
 export function attachLocalPickCards(entries: EnrichableEntry[]) {
   for (const entry of entries) {
-    if (cardIsCurrent(entry.pickCard)) continue;
+    if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard)) continue;
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry)));
   }
 }
@@ -375,6 +401,6 @@ export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
   }
 }
 
-export function boardNeedsPickCards(entries: Array<{ pickCard?: ClaimPickCard | null }>) {
-  return entries.some((entry) => !cardIsCurrent(entry.pickCard));
+export function boardNeedsPickCards(entries: EnrichableEntry[]) {
+  return entries.some((entry) => !cardIsCurrent(entry.pickCard) || !cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard));
 }

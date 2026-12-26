@@ -266,6 +266,7 @@ test("a small pool relaxes the two-per-race cap and still includes claiming hors
 test("a $0 or missing sale is omitted, and why-claim sentences start with a capital letter", () => {
   const zero = entry({ horseName: "Zero Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2, damBlackType: true });
   zero.value.salesHistory.maxSalePriceUsd = 0;
+  zero.value.salesHistory.salesPq = null;
   zero.value.earningsUsd = 60000;
   const zeroPick = picks.buildClaimPick(zero, [], 1);
   assert.equal(zeroPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
@@ -274,6 +275,7 @@ test("a $0 or missing sale is omitted, and why-claim sentences start with a capi
 
   const missing = entry({ horseName: "No Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2 });
   missing.value.salesHistory.maxSalePriceUsd = null;
+  missing.value.salesHistory.salesPq = null;
   const missingPick = picks.buildClaimPick(missing, [], 1);
   assert.equal(missingPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
   assert.doesNotMatch(missingPick.whySummary, /past auction sale/i);

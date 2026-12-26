@@ -28,7 +28,7 @@ import {
   stableHorseSex,
 } from "./claimGamePolish";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
-import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
+import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
@@ -2818,8 +2818,8 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
   });
   if (!entries.length) return false;
   await settleBoardEntries(entries);
-  applyDamBlackTypeFromCache(entries);
-  void ensurePedigreeCacheLoaded().then(() => applyDamBlackTypeFromCache(entries)).catch(() => undefined);
+  applyDamBlackTypeInMemory(entries);
+  void warmDamBlackTypeCache().catch(() => undefined);
   if (boardNeedsPickCards(entries)) {
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
@@ -2930,6 +2930,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   const through = addDays(today, filters.days);
   const peeked = await peekSharedBoard(today, through, filters.reportId);
   if (peeked) {
+    ensureDamBlackTypeReady(peeked.entries);
     const cached = readPresentedBoard(userId, filters, peeked.at);
     if (cached) {
       void warmPostedResults(today, through);
@@ -2943,7 +2944,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  await ensureDamBlackTypeReady(windowed);
+  ensureDamBlackTypeReady(windowed);
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
   return body;
@@ -2995,7 +2996,7 @@ export async function loadPicksBoard(userId: string) {
     loadBoardOverlay(userId, today, through),
   ]);
   const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  await ensureDamBlackTypeReady(entries);
+  ensureDamBlackTypeReady(entries);
   return {
     today,
     through,
@@ -3029,7 +3030,7 @@ export async function prewarmClaimBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   await restoreClaimBoardSnapshot();
-  await Promise.all([warmPostedResults(today, through), warmSharedBoard()]);
+  await Promise.all([warmPostedResults(today, through), warmSharedBoard(), warmDamBlackTypeCache()]);
 }
 
 export function startClaimBoardWarm() {
@@ -3521,6 +3522,7 @@ async function buildSharedBoard(
   await syncStoredBlackType(all);
   await fillMissingBlackTypeText(all);
   await new Promise<void>((resolve) => setImmediate(resolve));
+  applyDamBlackTypeInMemory(all);
   await settleBoardEntries(all);
   await enrichClaimPickCards(all);
   await attachStoredHorsePhotos(all);
@@ -3545,13 +3547,57 @@ export function applyDamBlackTypeFromCache(entries: BoardEntry[]) {
   }
 }
 
-async function ensureDamBlackTypeReady(entries: BoardEntry[]) {
+/** If one foal already has 1st-dam black type, every foal of that mare matches. */
+export function propagateDamBlackType(entries: BoardEntry[]) {
+  const byDam = new Map<string, { text: string | null; winner: boolean; placed: boolean }>();
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    settleBlackType(entry);
+    if (!entryHasDamBlack(entry)) continue;
+    const key = horseNameKey(entry.dam);
+    if (!key) continue;
+    const prev = byDam.get(key);
+    byDam.set(key, {
+      text: storedBlackTypeText(entry.damBlackTypeText) ?? prev?.text ?? storedBlackTypeText(entry.value?.firstDam?.damBlackTypeText) ?? null,
+      winner: prev?.winner === true || entry.damStakesWinner === true,
+      placed: prev?.placed === true || entry.damStakesPlaced === true,
+    });
+  }
+  for (const entry of entries) {
+    if (!entry.dam) continue;
+    const fact = byDam.get(horseNameKey(entry.dam));
+    if (!fact) continue;
+    entry.damBlackType = true;
+    if (fact.winner) entry.damStakesWinner = true;
+    if (fact.placed) entry.damStakesPlaced = true;
+    if (fact.text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = fact.text;
+    settleBlackType(entry);
+  }
+}
+
+/** In-memory 1st-dam fill. Request paths must not wait on the pedigree table. */
+export function applyDamBlackTypeInMemory(entries: BoardEntry[]) {
+  applyDamBlackTypeFromCache(entries);
+  propagateDamBlackType(entries);
+}
+
+function refreshDamBlackTypeOnCachedBoards() {
+  for (const slot of boardCache.values()) applyDamBlackTypeInMemory(slot.entries);
+  forgetPresentedBoards();
+}
+
+async function warmDamBlackTypeCache() {
   try {
     await ensurePedigreeCacheLoaded();
   } catch {
     // Pedigree cache is optional.
   }
-  applyDamBlackTypeFromCache(entries);
+  refreshDamBlackTypeOnCachedBoards();
+}
+
+function ensureDamBlackTypeReady(entries: BoardEntry[]) {
+  applyDamBlackTypeInMemory(entries);
+  if (!pedigreeCacheIsLoaded()) void warmDamBlackTypeCache().catch(() => undefined);
 }
 
 function applyDamOwnBlackType(entry: BoardEntry, row: HorseBlackType) {
