@@ -155,6 +155,7 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     ? entry.pickCard
     : null;
   if (cached?.commercialValueEstimate) return cached;
+  if (cached?.commercialResolved && !(salePriceUsd || facts.earningsUsd)) return cached;
   const card = buildClaimPickCard({
     ...scoreInputFor(entry),
     record: facts.record,
@@ -170,11 +171,17 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     damBlackTypeText: facts.firstDamText,
     studFee: cached ?? scoreInputFor(entry).studFee,
   });
-  if (cached && !card.commercialValueEstimate) return cached;
-  if (cached && card.commercialValueEstimate) {
-    return { ...cached, commercialValueEstimate: card.commercialValueEstimate };
+  const resolved = { ...card, commercialResolved: true };
+  if (cached && !resolved.commercialValueEstimate) {
+    entry.pickCard = { ...cached, commercialResolved: true };
+    return entry.pickCard;
   }
-  return card;
+  if (cached && resolved.commercialValueEstimate) {
+    entry.pickCard = { ...cached, commercialValueEstimate: resolved.commercialValueEstimate, commercialResolved: true };
+    return entry.pickCard;
+  }
+  entry.pickCard = resolved;
+  return resolved;
 }
 
 export type { PicksWindow, RelativeValue, RulesSummary, ScoutRules, WindowSlice };
@@ -855,7 +862,10 @@ const picksMemo = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_MEMO_MS = 60_000;
 const picksFast = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_FAST_MS = 20_000;
+const PICKS_STALE_MS = 60_000;
 const PICKS_FAST_MAX = 200;
+const picksRefresh = new Map<string, Promise<PicksBody>>();
+const picksEpoch = new Map<string, number>();
 
 function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number, window: PicksWindow) {
   return `${userId}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
@@ -874,12 +884,31 @@ function picksFastOn() {
   return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
 }
 
+function readFastPicks(key: string, maxAge: number) {
+  const hit = picksFast.get(key);
+  if (!hit || Date.now() - hit.at > maxAge) return null;
+  return hit;
+}
+
+function claimPicksEpoch(userId: string) {
+  return picksEpoch.get(userId) ?? 0;
+}
+
+/** Tests: age the short picks answers so expiry and stale-while-revalidate can be checked without waiting. */
+export function ageClaimPicksForTest(ms: number) {
+  if (!(ms > 0)) return;
+  for (const slot of picksFast.values()) slot.at -= ms;
+  for (const slot of picksMemo.values()) slot.at -= ms;
+}
+
 /** Drop this member's short picks answers after a watchlist, review, or scout-rule write. */
 export function forgetClaimPicks(userId: string) {
   if (!userId) return;
+  picksEpoch.set(userId, claimPicksEpoch(userId) + 1);
   const prefix = `${userId}|`;
   for (const key of [...picksFast.keys()]) if (key.startsWith(prefix)) picksFast.delete(key);
   for (const key of [...picksMemo.keys()]) if (key.startsWith(prefix)) picksMemo.delete(key);
+  for (const key of [...picksRefresh.keys()]) if (key.startsWith(prefix)) picksRefresh.delete(key);
 }
 
 onClaimPicksForget(forgetClaimPicks);
@@ -923,24 +952,27 @@ function presentSelectedPicks(
   };
 }
 
-export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
-  const started = Date.now();
-  const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
-  if (!rulesOverride && peekedRules && picksFastOn()) {
-    const peekedFast = picksFast.get(picksFastKey(userId, limit, peekedRules, window));
-    if (peekedFast && Date.now() - peekedFast.at <= PICKS_FAST_MS) {
-      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${peekedFast.body.count}`);
-      return peekedFast.body;
-    }
-  }
+function refreshClaimPicks(userId: string, limit: number, rulesOverride: ScoutRules | null | undefined, window: PicksWindow, fastKey: string) {
+  const running = picksRefresh.get(fastKey);
+  if (running) return running;
+  const job = computeClaimPicks(userId, limit, rulesOverride, window, Date.now()).finally(() => {
+    if (picksRefresh.get(fastKey) === job) picksRefresh.delete(fastKey);
+  });
+  picksRefresh.set(fastKey, job);
+  void job.catch(() => undefined);
+  return job;
+}
+
+async function computeClaimPicks(userId: string, limit: number, rulesOverride: ScoutRules | null | undefined, window: PicksWindow, started: number) {
+  const epoch = claimPicksEpoch(userId);
   const [rules, board] = await Promise.all([
     rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
     loadPicksBoard(userId),
   ]);
   const fastKey = picksFastKey(userId, limit, rules, window);
-  if (!rulesOverride && picksFastOn()) {
-    const fast = picksFast.get(fastKey);
-    if (fast && Date.now() - fast.at <= PICKS_FAST_MS) {
+  if (picksFastOn()) {
+    const fast = readFastPicks(fastKey, PICKS_FAST_MS);
+    if (fast) {
       console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${fast.body.count}`);
       return fast.body;
     }
@@ -948,7 +980,7 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
   const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration, window);
   const cached = picksMemo.get(memoKey);
   if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
-    if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, cached.body);
+    if (picksFastOn() && claimPicksEpoch(userId) === epoch) rememberFastPicks(fastKey, cached.body);
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
@@ -1003,14 +1035,36 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     nearMisses: presented.nearMisses,
     rulesSummary: selected.rulesSummary,
   };
-  picksMemo.set(memoKey, { at: Date.now(), body });
-  if (picksMemo.size > 200) {
-    const oldest = picksMemo.keys().next().value;
-    if (oldest) picksMemo.delete(oldest);
+  if (claimPicksEpoch(userId) === epoch) {
+    picksMemo.set(memoKey, { at: Date.now(), body });
+    if (picksMemo.size > 200) {
+      const oldest = picksMemo.keys().next().value;
+      if (oldest) picksMemo.delete(oldest);
+    }
+    if (picksFastOn()) rememberFastPicks(fastKey, body);
   }
-  if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, body);
   console.log(`[claim-game] picks cache=miss ${Date.now() - started}ms count=${body.count} pool=${board.entries.length}`);
   return body;
+}
+
+export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
+  const started = Date.now();
+  const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
+  if (peekedRules && picksFastOn()) {
+    const fastKey = picksFastKey(userId, limit, peekedRules, window);
+    const peekedFast = readFastPicks(fastKey, PICKS_FAST_MS);
+    if (peekedFast) {
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${peekedFast.body.count}`);
+      return peekedFast.body;
+    }
+    const stale = readFastPicks(fastKey, PICKS_STALE_MS);
+    if (stale) {
+      refreshClaimPicks(userId, limit, rulesOverride, window, fastKey);
+      console.log(`[claim-game] picks cache=stale ${Date.now() - started}ms count=${stale.body.count}`);
+      return stale.body;
+    }
+  }
+  return computeClaimPicks(userId, limit, rulesOverride, window, started);
 }
 
 function matchTargetEntry(item: Record<string, unknown>, entries: BoardEntry[]) {
