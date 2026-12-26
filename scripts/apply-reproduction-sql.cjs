@@ -1,6 +1,6 @@
 // Applies the reproduction SQL migrations with Node's pg driver.
-// apply: 202612310001_reproduction.sql, 202612310006_reproduction_hybrid.sql, 202612310010_repro_alert_recipients.sql, then 202701010002_repro_boarding_stays.sql
-// rollback: the matching down files in reverse.
+// apply: 202612310001, 202612310006, 202612310010 alert recipients, 202612310011 cameras, then 202701010002 boarding stays
+// rollback: boarding stays down, cameras down, alert recipients down, hybrid down, then reproduction down
 // The workflow copies this file, the SQL splitter, the SQL files, and a private node_modules/pg.
 // It does not install system packages and it does not print DATABASE_URL.
 "use strict";
@@ -9,16 +9,18 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202612310001_reproduction.sql", "202612310006_reproduction_hybrid.sql", "202612310010_repro_alert_recipients.sql", "202701010002_repro_boarding_stays.sql"];
-const ROLLBACK = ["202701010002_repro_boarding_stays.down.sql", "202612310010_repro_alert_recipients.down.sql", "202612310006_reproduction_hybrid.down.sql", "202612310001_reproduction.down.sql"];
+const APPLY = ["202612310001_reproduction.sql", "202612310006_reproduction_hybrid.sql", "202612310010_repro_alert_recipients.sql", "202612310011_repro_foaling_cameras.sql", "202701010002_repro_boarding_stays.sql"];
+const ROLLBACK = ["202701010002_repro_boarding_stays.down.sql", "202612310011_repro_foaling_cameras.down.sql", "202612310010_repro_alert_recipients.down.sql", "202612310006_reproduction_hybrid.down.sql", "202612310001_reproduction.down.sql"];
 const TABLES = [
   "repro_alert_deliveries",
   "repro_alert_recipients",
   "repro_boarding_stays",
+  "repro_camera_ai_events",
   "repro_client_shares",
   "repro_cycles",
   "repro_embryo_transfers",
   "repro_foal_watch_logs",
+  "repro_foaling_cameras",
   "repro_foaling_records",
   "repro_frozen_embryos",
   "repro_icsi_sessions",
@@ -37,10 +39,12 @@ WHERE table_schema = 'public'
     'repro_alert_deliveries',
     'repro_alert_recipients',
     'repro_boarding_stays',
+    'repro_camera_ai_events',
     'repro_client_shares',
     'repro_cycles',
     'repro_embryo_transfers',
     'repro_foal_watch_logs',
+    'repro_foaling_cameras',
     'repro_foaling_records',
     'repro_frozen_embryos',
     'repro_icsi_sessions',

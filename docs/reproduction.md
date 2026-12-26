@@ -1,6 +1,6 @@
 # Reproduction and foaling API
 
-Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310010_repro_alert_recipients.sql`, then `migrations/202701010002_repro_boarding_stays.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310010` is applied, alert-recipient routes answer `503` `schema_pending`, reminder pushes still go to barn memberships, and the daily summary job skips quietly. Until `202701010002` is applied, `/foaling-billing` routes answer `503` `schema_pending`.
+Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310010_repro_alert_recipients.sql`, then `migrations/202612310011_repro_foaling_cameras.sql`, then `migrations/202701010002_repro_boarding_stays.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310010` is applied, alert-recipient routes answer `503` `schema_pending`, reminder pushes still go to barn memberships, and the daily summary job skips quietly. Until `202612310011` is applied, `/cameras` routes answer `503` `schema_pending`. Until `202701010002` is applied, `/foaling-billing` routes answer `503` `schema_pending`.
 
 Staff routes live at `/api/workspace/reproduction`. The same handlers are also mounted at `/api/reproduction` for the companion frontend contract. `/transfers` aliases `/embryo-transfers`. `/embryos` aliases `/frozen-embryos`.
 
@@ -66,6 +66,15 @@ Public client reports stay closed until staff creates a share. The token is the 
 | GET | `/alert-deliveries` | | `{ deliveries }` proof of push, DM, email, and SMS attempts |
 | POST | `/alert-recipients/:id/test-alert` | owner/manager | `{ push, dm, email, sms }` each `{ ok, status, detail }` |
 | POST | `/alert-recipients/:id/test-summary` | owner/manager | `{ ok: true, preview, conversationId }` sends a one-off DM and does not change `lastDailyDmDate` |
+| GET | `/cameras/recommended` | | `{ cameras, brands }` recommended barn cameras and supported brands |
+| GET/POST | `/cameras` | POST accepts direct URLs or brand + host/login | `{ cameras }` / `{ camera }` with masked stream URLs |
+| PATCH/DELETE | `/cameras/:id` | assign mare, watch hours, sensitivity | `{ camera }` / `{ ok: true }` |
+| POST | `/cameras/:id/test-connection` | | live snapshot result and plain-English troubleshooting |
+| POST | `/cameras/:id/analyze-frame` | uploaded frame or live capture | `{ vision, event, alert }` |
+| POST | `/cameras/:id/test-alert` | | `[TEST] AI Foaling Watch Alert` plus per-channel delivery |
+| GET | `/cameras/events` | `?camera_id=&mare_id=&severity=&unacknowledged=&limit=` | `{ events }` |
+| POST | `/cameras/events/:eventId/acknowledge` | | `{ event, headingToBarn }` stops repeat critical alerts |
+| GET | `/cameras/:id/frame` | | last private stall frame |
 
 Each mare on `GET /mares`, `GET /mares/:horseId`, and `PATCH /mares/:horseId` includes `pregnancyId`, `inFoalTo`, `stallionId`, `breedDates`, `conceptionDate`, `expectedFoalingDate`, `foalWatchStartDate`, and `foaledAt`. Marking a mare `in_foal` or `foal_watch` creates or updates the active pregnancy and stores breed dates on the linked cycle. Expected foaling is conception plus 340 days unless `expectedFoalingDate` is sent. A pregnant or twin check copies the stallion from the linked cycle onto the pregnancy it opens.
 

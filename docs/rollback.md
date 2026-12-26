@@ -1,3 +1,9 @@
+# AI Foaling Camera Watch
+
+Pre-merge `main` is `3788b3e` after `#446`. Staff routes live at `/api/workspace/reproduction/cameras`. Migration `migrations/202612310011_repro_foaling_cameras.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_foaling_cameras.down.sql`. Overnight watch starts with the other pm2 schedulers. `REPRO_CAMERA_WATCH=off` turns the job off. `#445`'s foaling boarding stays and `#446`'s alert recipients stay in place.
+
+To roll this back, revert the squash-merge, or deploy `3788b3e`. If the migration was applied, run the down file only after the camera-watch code is gone. Rollback SHA: `3788b3e`.
+
 # Foaling alert recipients and daily Stayblz Chat DM summaries
 
 Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.

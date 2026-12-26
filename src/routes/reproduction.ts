@@ -13,6 +13,7 @@ import { featureOn } from "../lib/features";
 import { schemaMissing } from "../lib/schemaGap";
 import { recommendTiming, pregnancyDates, BREEDING_METHODS, INDUCTION_PREFS, type BreedingMethod, type InductionPref } from "../lib/reproTiming";
 import { analyzeUltrasoundImage, walkthroughTurn } from "../lib/reproGemini";
+import { reproCameraStaff } from "./reproCameras";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "../lib/transactionalEmail";
 import { sendAlertSms } from "../lib/alertSms";
 import { siteOrigin } from "../lib/site";
@@ -107,6 +108,7 @@ function gate(req: Request, res: Response, next: () => void) {
 
 staff.use(gate);
 publicShare.use(gate);
+staff.use("/cameras", reproCameraStaff);
 staff.use((req, _res, next) => {
   const url = req.url || "";
   if (url === "/transfers" || url.startsWith("/transfers?") || url.startsWith("/transfers/")) {
