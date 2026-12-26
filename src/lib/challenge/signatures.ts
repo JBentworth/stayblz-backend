@@ -15,8 +15,12 @@ export const SIGNATURE_METHODS = ["typed", "drawn"] as const;
 export type SignatureMethod = (typeof SIGNATURE_METHODS)[number];
 
 export const TYPED_SIGNATURE_MAX = 200;
-export const DRAWN_SIGNATURE_MAX = 65536;
+/** Decoded PNG/JPEG bytes. An iPhone Retina canvas drawing is often 200–500 KB. */
+export const DRAWN_SIGNATURE_BYTES_MAX = 1_048_576;
+/** Data-URL characters for a 1 MB image, including the `data:image/...;base64,` prefix. */
+export const DRAWN_SIGNATURE_MAX = 1_500_000;
 export const DOCUMENT_TEXT_MAX = 100_000;
+export const CHALLENGE_ESIGN_JSON_LIMIT = "2mb";
 
 export type SignatureRow = {
   id: string;
@@ -79,6 +83,13 @@ export function validateSignatureData(method: SignatureMethod, raw: unknown): { 
   const svg = drawn.startsWith("<svg") && drawn.includes("</svg>");
   if (!dataUrl && !svg) {
     return { error: "Drawn signatures must be a bounded PNG, JPEG, or SVG payload." };
+  }
+  if (dataUrl && !/^data:image\/svg\+xml;/i.test(drawn)) {
+    const raw = drawn.slice(drawn.indexOf(",") + 1).replace(/\s+/g, "");
+    const bytes = Buffer.from(raw, "base64");
+    if (bytes.length > DRAWN_SIGNATURE_BYTES_MAX) {
+      return { error: `Drawn signatures must be ${DRAWN_SIGNATURE_BYTES_MAX} bytes or fewer.` };
+    }
   }
   return { data: drawn };
 }

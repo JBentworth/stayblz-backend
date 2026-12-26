@@ -25,11 +25,12 @@ import {
   submitOwnershipVerification,
 } from "../lib/challenge/verification";
 import { visitorAddress } from "../lib/clientAddress";
-import { createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
+import { CHALLENGE_ESIGN_JSON_LIMIT, createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
 import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../lib/challenge/w9";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
+const esignJson = express.json({ limit: CHALLENGE_ESIGN_JSON_LIMIT });
 
 function queryFlag(value: unknown) {
   if (typeof value !== "string") return false;
@@ -335,6 +336,7 @@ function requestMeta(req: AuthenticatedRequest) {
 router.post(
   "/signatures",
   requireAuth,
+  esignJson,
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
@@ -368,6 +370,7 @@ router.get(
 router.post(
   "/w9",
   requireAuth,
+  esignJson,
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
