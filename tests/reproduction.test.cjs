@@ -543,6 +543,214 @@ test("ICSI sessions can be created, filtered, frozen into embryos, and deleted",
   assert.equal(removed.data.ok, true);
 });
 
+test("marking a mare in foal saves stallion, breed dates, and auto-computed foaling dates", async () => {
+  const horse = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "Quarter Horse", horseName: "In Foal Mae", ownership: "stable" },
+  });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  const mareHorseId = horse.data.item.id;
+  const enrolled = await call("/api/workspace/reproduction/mares", {
+    as: member,
+    stable,
+    json: { memberHorseId: mareHorseId, role: "broodmare", reproductiveStatus: "open" },
+  });
+  assert.equal(enrolled.status, 201, JSON.stringify(enrolled.data));
+
+  const patched = await call(`/api/workspace/reproduction/mares/${mareHorseId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: {
+      reproductiveStatus: "in_foal",
+      stallionName: "Dash For Cash",
+      breedDates: ["2026-03-28", "2026-04-01"],
+      conceptionDate: "2026-04-01",
+    },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.mare.reproductiveStatus, "in_foal");
+  assert.equal(patched.data.mare.inFoalTo, "Dash For Cash");
+  assert.deepEqual(patched.data.mare.breedDates, ["2026-03-28", "2026-04-01"]);
+  assert.equal(patched.data.mare.conceptionDate, "2026-04-01");
+  assert.equal(patched.data.mare.expectedFoalingDate, "2027-03-07");
+  assert.equal(patched.data.mare.foalWatchStartDate, "2027-02-15");
+  assert.ok(patched.data.mare.pregnancyId);
+
+  const listed = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  const summary = listed.data.mares.find((row) => row.memberHorseId === mareHorseId);
+  assert.ok(summary);
+  assert.equal(summary.pregnancyId, patched.data.mare.pregnancyId);
+  assert.equal(summary.inFoalTo, "Dash For Cash");
+  assert.deepEqual(summary.breedDates, ["2026-03-28", "2026-04-01"]);
+  assert.equal(summary.conceptionDate, "2026-04-01");
+  assert.equal(summary.expectedFoalingDate, "2027-03-07");
+  assert.equal(summary.foaledAt, null);
+
+  const detail = await call(`/api/workspace/reproduction/mares/${mareHorseId}`, { as: member, stable });
+  assert.equal(detail.status, 200, JSON.stringify(detail.data));
+  assert.equal(detail.data.mare.inFoalTo, "Dash For Cash");
+  assert.deepEqual(detail.data.breedDates, ["2026-03-28", "2026-04-01"]);
+  assert.equal(detail.data.pregnancy.stallionName, "Dash For Cash");
+  assert.equal(detail.data.pregnancy.expectedFoalingDate, "2027-03-07");
+});
+
+test("editing an in-foal mare or pregnancy updates stallion, conception, and expected foaling", async () => {
+  const listed = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  const mare = listed.data.mares.find((row) => row.horseName === "In Foal Mae");
+  assert.ok(mare?.pregnancyId);
+
+  const edited = await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: {
+      inFoalTo: "First Down Dash",
+      conceptionDate: "2026-04-10",
+      breedDates: ["2026-04-08", "2026-04-10"],
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.mare.inFoalTo, "First Down Dash");
+  assert.equal(edited.data.mare.conceptionDate, "2026-04-10");
+  assert.equal(edited.data.mare.expectedFoalingDate, "2027-03-16");
+  assert.deepEqual(edited.data.mare.breedDates, ["2026-04-08", "2026-04-10"]);
+
+  const pregnancy = await call(`/api/workspace/reproduction/pregnancies/${mare.pregnancyId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: {
+      stallionName: "Corona Cartel",
+      conceptionDate: "2026-04-12",
+      breedDates: ["2026-04-12"],
+    },
+  });
+  assert.equal(pregnancy.status, 200, JSON.stringify(pregnancy.data));
+  assert.equal(pregnancy.data.pregnancy.stallionName, "Corona Cartel");
+  assert.equal(pregnancy.data.pregnancy.conceptionDate, "2026-04-12");
+  assert.equal(pregnancy.data.pregnancy.expectedFoalingDate, "2027-03-18");
+
+  const overridden = await call(`/api/workspace/reproduction/pregnancies/${mare.pregnancyId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { conceptionDate: "2026-04-12", expectedFoalingDate: "2027-03-20" },
+  });
+  assert.equal(overridden.status, 200, JSON.stringify(overridden.data));
+  assert.equal(overridden.data.pregnancy.expectedFoalingDate, "2027-03-20");
+});
+
+test("a pregnant check copies the stallion from the linked cycle", async () => {
+  const horse = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "Quarter Horse", horseName: "Check Mae", ownership: "stable" },
+  });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  const mareHorseId = horse.data.item.id;
+  const enrolled = await call("/api/workspace/reproduction/mares", {
+    as: member,
+    stable,
+    json: { memberHorseId: mareHorseId, role: "broodmare" },
+  });
+  assert.equal(enrolled.status, 201, JSON.stringify(enrolled.data));
+  const cycle = await call("/api/workspace/reproduction/cycles", {
+    as: member,
+    stable,
+    json: {
+      memberHorseId: mareHorseId,
+      seasonYear: 2026,
+      breedingMethod: "cooled_ai",
+      stallionName: "Dash For Cash",
+      breedingDates: ["2026-04-01"],
+    },
+  });
+  assert.equal(cycle.status, 201, JSON.stringify(cycle.data));
+  const check = await call("/api/workspace/reproduction/checks", {
+    as: member,
+    stable,
+    json: {
+      memberHorseId: mareHorseId,
+      cycleId: cycle.data.cycle.id,
+      checkType: "pregnancy_check",
+      pregnancyStatus: "pregnant",
+      gestationalDays: 16,
+      checkedAt: "2026-04-17T12:00:00.000Z",
+    },
+  });
+  assert.equal(check.status, 201, JSON.stringify(check.data));
+  const detail = await call(`/api/workspace/reproduction/mares/${mareHorseId}`, { as: member, stable });
+  assert.equal(detail.status, 200, JSON.stringify(detail.data));
+  assert.equal(detail.data.mare.reproductiveStatus, "in_foal");
+  assert.equal(detail.data.pregnancy.stallionName, "Dash For Cash");
+  assert.equal(detail.data.mare.inFoalTo, "Dash For Cash");
+  assert.deepEqual(detail.data.mare.breedDates, ["2026-04-01"]);
+});
+
+test("recording foaledAt surfaces on mare list and detail", async () => {
+  const listed = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  const mare = listed.data.mares.find((row) => row.horseName === "In Foal Mae");
+  assert.ok(mare);
+  const foaled = await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { reproductiveStatus: "foaled", foaledAt: "2027-03-18T04:15:00.000Z" },
+  });
+  assert.equal(foaled.status, 200, JSON.stringify(foaled.data));
+  assert.equal(foaled.data.mare.reproductiveStatus, "foaled");
+  assert.equal(foaled.data.mare.foaledAt, "2027-03-18T04:15:00.000Z");
+  assert.equal(foaled.data.mare.pregnancyId, mare.pregnancyId);
+
+  const mares = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  const summary = mares.data.mares.find((row) => row.memberHorseId === mare.memberHorseId);
+  assert.equal(summary.foaledAt, "2027-03-18T04:15:00.000Z");
+  assert.equal(summary.pregnancyId, mare.pregnancyId);
+
+  const detail = await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, { as: member, stable });
+  assert.equal(detail.status, 200, JSON.stringify(detail.data));
+  assert.equal(detail.data.mare.foaledAt, "2027-03-18T04:15:00.000Z");
+  assert.equal(detail.data.foaling.foaledAt, "2027-03-18T04:15:00.000Z");
+  assert.equal(detail.data.pregnancy.status, "foaled");
+});
+
+test("another stable cannot read or mutate mare pregnancy fields", async () => {
+  const other = await call("/api/workspaces", { as: outsider, json: { name: "Other Foaling Barn" } });
+  assert.equal(other.status, 201, JSON.stringify(other.data));
+  const otherStable = other.data.stable.id;
+  const listed = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  const mare = listed.data.mares.find((row) => row.horseName === "Check Mae");
+  assert.ok(mare?.pregnancyId);
+
+  assert.equal((await call("/api/workspace/reproduction/mares", { as: outsider, stable })).status, 403);
+  const otherList = await call("/api/workspace/reproduction/mares", { as: outsider, stable: otherStable });
+  assert.equal(otherList.status, 200, JSON.stringify(otherList.data));
+  assert.equal(otherList.data.mares.some((row) => row.memberHorseId === mare.memberHorseId), false);
+
+  assert.equal((await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, { as: outsider, stable: otherStable })).status, 404);
+  const stolenPatch = await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, {
+    as: outsider,
+    stable: otherStable,
+    method: "PATCH",
+    json: { reproductiveStatus: "in_foal", stallionName: "Stolen Stallion", conceptionDate: "2026-05-01" },
+  });
+  assert.equal(stolenPatch.status, 404);
+  const stolenPregnancy = await call(`/api/workspace/reproduction/pregnancies/${mare.pregnancyId}`, {
+    as: outsider,
+    stable: otherStable,
+    method: "PATCH",
+    json: { stallionName: "Stolen Stallion", conceptionDate: "2026-05-01" },
+  });
+  assert.equal(stolenPregnancy.status, 404);
+
+  const kept = await call(`/api/workspace/reproduction/mares/${mare.memberHorseId}`, { as: member, stable });
+  assert.equal(kept.data.mare.inFoalTo, "Dash For Cash");
+  assert.equal(kept.data.pregnancy.stallionName, "Dash For Cash");
+});
+
 test("existing reproduction writes still work before the hybrid migration is applied", async () => {
   await db.exec(`
     alter table repro_frozen_embryos drop column if exists icsi_session_id;

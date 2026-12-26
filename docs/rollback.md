@@ -1,8 +1,14 @@
 # Claim Game board scores, career-fact fallback, and $NNK sale parsing
 
-Pre-merge `main` is `ae9ff17`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. `#439`'s 40-horse yields and snapshot restore stay in place. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `f0147a6`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. `#439`'s 40-horse yields and snapshot restore stay in place. `#435`'s mare pregnancy fields stay in place. No migration. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `ae9ff176e236b6b504d9805d0fece3e60c54fb0b`. Rollback SHA: `ae9ff176e236b6b504d9805d0fece3e60c54fb0b`.
+To roll this back, revert the squash-merge, or deploy `f0147a66b0091044d2820948b32281182705fee7`. Rollback SHA: `f0147a66b0091044d2820948b32281182705fee7`.
+
+# Mare pregnancy and foaling fields
+
+Pre-merge `main` is `ae9ff17`. `GET /mares` and mare detail return in-foal stallion, breed dates, conception, expected foaling, foal-watch start, and `foaledAt`. `PATCH /mares/:horseId` can write those fields onto the pregnancy, linked cycle, and foaling record. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `ae9ff17`. Rollback SHA: `ae9ff17`.
 
 # Claim Game warm-up event-loop freeze and RSS spike
 
