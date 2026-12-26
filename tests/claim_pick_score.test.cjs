@@ -187,7 +187,7 @@ test("a thin-data horse like About to Set Sail cannot inflate to 85 or Elite", (
     record: "8 sts: 3-2-1",
     earningsUsd: 90000,
     salePriceUsd: null,
-    ownBlackType: false,
+    ownBlackType: null,
     ownBlackTypeText: null,
     ownStakesWinner: null,
     ownStakesPlaced: null,

@@ -35,7 +35,7 @@ import {
   type WindowSlice,
 } from "./claimPicksWindow";
 import { peekUser } from "./userCache";
-import { cardFromEntry, scoreInputFor } from "./claimPickEnrich";
+import { cardFromEntry, cardIsCurrent, scoreInputFor } from "./claimPickEnrich";
 import { buildClaimPickCard, type ClaimPickCard, type CommercialValueEstimate, type ScoreBreakdown } from "./claimPickScore";
 import type { StakesCount, StakesGrade } from "./claimPickStakes";
 import { attachStoredHorsePhotos, storedPhotoAccepted, type ClaimPickPhoto } from "./horseVerifiedPhoto";
@@ -94,7 +94,7 @@ export type ClaimPick = {
   reviewStatus: string | null;
   scoutBrief: string | null;
   record: string | null;
-  ownBlackType: boolean;
+  ownBlackType: boolean | null;
   ownBlackTypeText: string | null;
   ownStakesWinner: boolean | null;
   ownStakesPlaced: boolean | null;
@@ -151,9 +151,7 @@ export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "value
 
 function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
   const salePriceUsd = facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null;
-  const cached = entry.pickCard && typeof entry.pickCard.stayblzScore === "number" && entry.pickCard.scoreBreakdown?.factorsTotalCount === 7
-    ? entry.pickCard
-    : null;
+  const cached = cardIsCurrent(entry.pickCard) ? entry.pickCard ?? null : null;
   if (cached?.commercialValueEstimate) return cached;
   const card = buildClaimPickCard({
     ...scoreInputFor(entry),
@@ -161,7 +159,11 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     earningsUsd: facts.earningsUsd,
     salePriceUsd,
     sireSalePriceUsd: salePriceUsd ? null : (scoreInputFor(entry).sireSalePriceUsd ?? null),
-    ownBlackType: facts.ownConfirmed || entry.ownBlackType === true,
+    ownBlackType: facts.ownConfirmed || entry.ownBlackType === true
+      ? true
+      : entry.ownBlackType === false
+        ? false
+        : null,
     ownBlackTypeText: facts.ownBlackTypeText,
     ownStakesWinner: entry.ownStakesWinner ?? null,
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
@@ -341,7 +343,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
   const salesHistoryText = [text(saleInput.salesPq), text(saleInput.catalogSales)]
     .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
     .join(" · ") || null;
-  const record = text(row?.record_text) ?? text(entry.value?.record);
+  const record = text(row?.record_text) ?? text(entry.value?.record) ?? text(entry.profileCareer?.record);
   const whyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
   const riskFlags = Array.isArray(row?.risk_flags) ? row.risk_flags.map((item: unknown) => text(item)).filter((item: string | null): item is string => !!item) : (entry.value?.riskFlags ?? []);
   const briefNotes = [
@@ -368,7 +370,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
-    salePrice: maxClaimSaleUsd(saleInput),
+    salePrice: maxClaimSaleUsd(saleInput) ?? (entry.profileCareer?.salePriceUsd != null && entry.profileCareer.salePriceUsd > 0 ? entry.profileCareer.salePriceUsd : null),
     saleComps: (() => {
       const own = collectClaimSaleComps(saleInput);
       if (own.length) return own;
@@ -380,8 +382,10 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
         catalogSales: text(saleInput.catalogSales),
         maxSalePriceUsd: maxClaimSaleUsd(saleInput),
       }
-      : null,
-    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd),
+      : entry.profileCareer?.salePriceUsd
+        ? { salesPq: null, catalogSales: null, maxSalePriceUsd: entry.profileCareer.salePriceUsd }
+        : null,
+    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd) ?? money(entry.profileCareer?.earningsUsd),
     damName,
   };
 }
@@ -556,7 +560,11 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     reviewStatus: entry.reviewStatus ?? entry.status ?? null,
     scoutBrief: scored.facts.scoutBrief,
     record: scored.facts.record,
-    ownBlackType: entry.ownBlackType === true || card.ownStakesWinner === true || card.ownStakesPlaced === true || !!scored.facts.ownBlackTypeText,
+    ownBlackType: entry.ownBlackType === true || card.ownStakesWinner === true || card.ownStakesPlaced === true || !!scored.facts.ownBlackTypeText
+      ? true
+      : entry.ownBlackType === false || (entry.ownStakesWinner === false && entry.ownStakesPlaced === false)
+        ? false
+        : null,
     ownBlackTypeText: scored.facts.ownBlackTypeText,
     ownStakesWinner: card.ownStakesWinner ?? entry.ownStakesWinner ?? null,
     ownStakesPlaced: card.ownStakesPlaced ?? entry.ownStakesPlaced ?? null,
