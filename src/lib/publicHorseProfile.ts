@@ -945,10 +945,6 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
     return { ...cached, refreshing: true };
   }
   if (process.env.NODE_ENV === "test") return work;
-  const raced = await Promise.race([
-    work,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-  ]);
-  if (raced) return raced;
+  void work;
   return { ...emptyProfile(code, name), refreshing: true };
 }
