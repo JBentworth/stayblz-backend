@@ -1,3 +1,9 @@
+# Add Horse AI Fill sire typos and broodmares
+
+Pre-merge `main` is `91bbef6`. `POST /api/horses/ai-fill` keeps a registered horse when the typed sire is a close spelling of the published sire, returns the published spelling, and notes the correction. Horse-name matching stays exact after folding. A genuinely different sire is still rejected. The Gemini prompt covers broodmares and AQHA horses sired by Thoroughbreds. A sire mismatch or empty first pass retries once by horse name inside the existing timeout. No migration.
+
+To roll this back, revert the squash-merge, or deploy `91bbef6`. Rollback SHA: `91bbef6`.
+
 # API health hangs, deploy 502 window, and refresh-token logout
 
 Pre-merge `main` is `ff617d9498b77d6fa01b09a18ffb249d008c570b`. `/api/health` hung 12–30s after restart because boot imported every scheduler before listen and then started the heavy warm-ups together. The API now listens first, lazy-loads schedulers, and staggers Claim Game, FormFav, catalog, race briefing, racing overview, Challenge, horse career, and pedigree warm-ups. Claim Game snapshot reads use async file I/O and board building yields so health stays responsive. Deploy no longer starts a second Node process to download Fasig-Tipton catalogs after `pm2 reload`. A refresh token rotated in the last 25 seconds can be retried without `clearSession`. Actions → "Read server logs" prints a redacted pm2/nginx snapshot. No migration. pm2 stays fork mode, 1 instance.
