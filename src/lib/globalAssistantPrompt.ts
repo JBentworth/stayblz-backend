@@ -268,6 +268,8 @@ export function formatAssistantText(value: string, max = 8000) {
   return String(value ?? "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
+    .replace(/^\s*```(?:json|markdown|md|txt)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
     .split("\n")
     .map((line) => line.replace(/[ \t]+$/g, ""))
     .join("\n")

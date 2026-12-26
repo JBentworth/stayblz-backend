@@ -8,6 +8,8 @@ import { supabase } from "./supabase";
 import { APP_ZONE, utahToday } from "./appTime";
 import { lookupHorseRace } from "./globalAssistantRacing";
 import { hasIndexedDays, overview } from "./formFavIndex";
+import { mappedTrackAliasEntries } from "./hrnRaceMoney";
+import { canonicalTrack } from "./trackNames";
 import { peekPublishedStallionRows } from "./stallionDirectoryLoad";
 import { withDatabaseDeadline } from "./dbGate";
 import { assistantDirectoryLookupMs, assistantLookupMs, boundLookup } from "./globalAssistantTimeouts";
@@ -269,6 +271,35 @@ function weekendDates(today: string) {
   return { saturday: iso(saturday), sunday: iso(sunday) };
 }
 
+const SHORT_TRACK_ALIASES = new Set(["sa", "gp", "cd", "kee", "sar", "dmr", "prx"]);
+
+export function namedTrackInMessage(message: string) {
+  const hay = ` ${fold(message).replace(/[^a-z0-9]+/g, " ")} `;
+  const aliases = mappedTrackAliasEntries()
+    .filter(([alias]) => alias.length >= 4 || SHORT_TRACK_ALIASES.has(alias) || alias.includes(" "))
+    .sort((left, right) => right[0].length - left[0].length);
+  for (const [alias, slug] of aliases) {
+    const token = fold(alias).replace(/[^a-z0-9]+/g, " ");
+    if (!token) continue;
+    if (hay.includes(` ${token} `)) return slug;
+  }
+  return null;
+}
+
+export function weekendStakesMatchNamedTrack(track: unknown, namedTrack: string | null) {
+  if (!namedTrack) return true;
+  const canon = canonicalTrack(typeof track === "string" ? track : "");
+  if (canon?.key === namedTrack) return true;
+  const mapped = typeof track === "string" ? canonicalTrack(track) : null;
+  return mapped?.key === namedTrack;
+}
+
+export function filterWeekendStakesForMessage(rows: Record<string, unknown>[], message: string) {
+  const named = namedTrackInMessage(message);
+  if (!named) return rows;
+  return rows.filter((row) => weekendStakesMatchNamedTrack(row.track, named));
+}
+
 function loadWeekendStakes(message: string) {
   if (!/\b(stakes|weekend|graded)\b/i.test(message) || !hasIndexedDays()) return [] as Record<string, unknown>[];
   try {
@@ -277,7 +308,6 @@ function loadWeekendStakes(message: string) {
     const board = overview({ codes: ["gallops"], countries: ["us"] });
     const rows = (board.stakes?.upcoming ?? [])
       .filter((race) => race.date === weekend.saturday || race.date === weekend.sunday || race.date === today)
-      .slice(0, 8)
       .map((race) => ({
         date: race.date,
         track: race.track,
@@ -286,7 +316,7 @@ function loadWeekendStakes(message: string) {
         purse: race.purseFormatted,
         source: "Stayblz Data",
       }));
-    return rows;
+    return filterWeekendStakesForMessage(rows, message).slice(0, 8);
   } catch {
     return [];
   }

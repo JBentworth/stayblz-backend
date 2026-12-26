@@ -48,7 +48,12 @@ const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535');
 }
-app.listen(port, '0.0.0.0', () => {
+// Node's 5s keep-alive closes sockets nginx still wants to reuse, which drops SSE
+// and long-polls together (ERR_CONNECTION_CLOSED). Stay above the proxy idle window.
+const server = app.listen(port, '0.0.0.0', () => {
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
+  server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
   // Listen first so /api/health can answer while the Claim Game snapshot and other warm-ups start.
