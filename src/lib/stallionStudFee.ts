@@ -20,11 +20,16 @@ const PRIVATE = /^(private|contact(?:\s+farm)?|n\/?a|tba|tbd)$/i;
 
 function decode(value: string): string {
   return value
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&#0*39;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&(?:nbsp|amp|quot|apos|#0*\d+);/gi, (entity) => {
+      const lower = entity.toLowerCase();
+      if (lower === "&nbsp;") return " ";
+      if (lower === "&amp;") return "&";
+      if (lower === "&quot;") return '"';
+      if (lower === "&apos;") return "'";
+      const numeric = /^&#0*(\d+);$/.exec(lower);
+      if (!numeric) return entity;
+      return String.fromCharCode(Number(numeric[1]));
+    })
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();

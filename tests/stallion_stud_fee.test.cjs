@@ -26,6 +26,12 @@ test("WinStar Constitution fixture contains both the $20,000 carousel fee and hi
   assert.ok(html.indexOf("Fee: $20,000") < html.indexOf('<div class="fee">'));
 });
 
+test("scoped fee text decodes HTML entities in one pass", () => {
+  assert.deepEqual(feeFromScopedText("Fee: $110,000 S&amp;N"), { feeDollars: 110000, privateFee: false });
+  assert.deepEqual(feeFromScopedText("Fee:&nbsp;$55,000"), { feeDollars: 55000, privateFee: false });
+  assert.deepEqual(feeFromScopedText("Fee: $7,500 S&amp;amp;N"), { feeDollars: 7500, privateFee: false });
+});
+
 test("WinStar Constitution uses his own $110,000 fee, not Cogburn's $20,000 carousel fee", () => {
   const parsed = parseStallionStudFee(fixture("winstar-constitution.html"), {
     name: "Constitution",
