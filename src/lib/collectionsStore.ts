@@ -259,6 +259,7 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
   const sent: string[] = [];
   const skipped: { invoiceId: string; reason: string }[] = [];
   for (const invoice of invoices) {
+    if (invoice.status === "uncollectible") continue;
     if (invoice.status !== "open" && invoice.status !== "paid") continue;
     const decision = shouldAutopilotSend(invoice, payments, settings, today, hour);
     if (!decision.send) {

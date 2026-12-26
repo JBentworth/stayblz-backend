@@ -121,8 +121,10 @@ vet, farrier, shipping, entry fees, jockey, supplies, breeding/stud fees, sales,
 per owner, each horse charge split by share, rounded per line) → send (number `PREFIX-0001`, pay link, the client's
 Stayblz account sees it when the email matches) → paid by link (card, no account; guest ACH only while
 `FEATURE_GUEST_ACH` is exactly `on`), saved card or bank, autopay, card by phone (keyed), card reader (simulated in
-test), or recorded cash/cheque (part payments allowed) → payout to the stable's bank (owner only). CSV exports of
-payments and invoices for an accountant / QuickBooks.
+test), or recorded cash/cheque (part payments allowed) → payout to the stable's bank (owner only). An owner or
+manager can write off an open invoice with an unpaid balance (`POST /invoices/:id/write-off`): status becomes
+`uncollectible`, the pay link stops, Collections Autopilot skips it, and it leaves open AR. CSV exports of
+payments and invoices for an accountant / QuickBooks include `Written off`, `Written off at`, and `Write-off reason`.
 
 ## Fees: the boss's proposed rates vs. processor costs (checked 2026-11-21)
 

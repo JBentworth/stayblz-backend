@@ -1,3 +1,9 @@
+# Barn Office bad-debt invoice write-off
+
+Pre-merge `main` is `a4aaba0`. Owners and managers can write off an open Barn Office invoice with an unpaid balance. Status becomes `uncollectible`, open AR and Collections Autopilot skip it, and the invoice CSV lists `Written off` with the date and reason. Migration `migrations/202701010003_billing_invoice_write_off.sql` is additive and is not applied by deploy. Pair: `migrations/202701010003_billing_invoice_write_off.down.sql`.
+
+To roll this back, revert the squash-merge, or deploy `a4aaba0a83aafdfd402b26d917c902f3edc3051d`. If the migration was applied, run `migrations/202701010003_billing_invoice_write_off.down.sql` after the code is no longer deployed. Rollback SHA: `a4aaba0a83aafdfd402b26d917c902f3edc3051d`.
+
 # Member invite V1 preview
 
 Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.

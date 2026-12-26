@@ -88,6 +88,7 @@ test("aging buckets and the chase order use amount, days late, and payment histo
     invoice({ id: "m3", dueOn: "2026-10-01", totalCents: 4000, clientId: "dee", clientName: "Dee" }),
     invoice({ id: "old", dueOn: "2026-08-01", totalCents: 5000, clientId: "eda", clientName: "Eda" }),
     invoice({ id: "paid", status: "paid", paidCents: 8000, totalCents: 8000, clientId: "ada" }),
+    invoice({ id: "bad", status: "uncollectible", totalCents: 99000, clientId: "bad", clientName: "Bad Debt" }),
   ];
   const totals = math.aging(rows, today);
   assert.equal(totals.buckets.current, 1000);
@@ -111,6 +112,8 @@ test("autopilot stops for a paid invoice, a recorded payment, and an imported or
   const settings = { ...math.DEFAULT_SETTINGS, enabled: true };
   const payments = [{ invoiceId: "partial", amountCents: 500, status: "succeeded" }];
   assert.equal(math.autopilotStop(invoice({ status: "paid", paidCents: 10000 }), [], settings), "paid");
+  assert.equal(math.autopilotStop(invoice({ status: "uncollectible" }), [], settings), "uncollectible");
+  assert.equal(math.shouldAutopilotSend(invoice({ status: "uncollectible", dueOn: "2026-12-17" }), [], settings, "2026-12-17", 10).send, false);
   assert.equal(math.autopilotStop(invoice({ id: "partial", paidCents: 500 }), payments, settings), "payment_recorded");
   assert.equal(math.autopilotStop(invoice({ source: "imported" }), [], settings), "imported");
   assert.equal(math.autopilotStop(invoice({ held: true }), [], settings), "held");

@@ -502,7 +502,7 @@ router.get(
     res.json({
       client: shown,
       horses: (shares ?? []).map((s) => ({ horseId: s.horse_id, name: horses.get(s.horse_id) ?? "Horse", shareBps: s.share_bps })),
-      invoices,
+      invoices: invoices.map((invoice) => withWriteOffFields(invoice as Record<string, unknown>)),
       charges: (charges ?? []).map(chargeOut),
       totals: {
         billed: issued.reduce((n, i) => n + i.total, 0),
@@ -723,6 +723,14 @@ router.post(
 
 /* ---------- Invoices ---------- */
 
+function withWriteOffFields<T extends Record<string, unknown>>(invoice: T) {
+  return {
+    ...invoice,
+    writtenOffAt: invoice.writtenOffAt ?? null,
+    writeOffReason: invoice.writeOffReason ?? null,
+  };
+}
+
 function invoiceBody(b: Record<string, unknown>) {
   if (!input.isUuid(b.clientId)) throw new BillingError(400, "client_not_found", "Choose who the invoice is for.");
   const taxRate = b.taxRateBps === undefined || b.taxRateBps === null ? 0 : input.bps(b.taxRateBps, { min: 0, max: 2500, label: "Tax rate" });
@@ -746,7 +754,7 @@ router.get(
     const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
     const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 100;
     const rows = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
-    const invoices = (rows ?? []).slice(0, limit);
+    const invoices = (rows ?? []).slice(0, limit).map((invoice) => withWriteOffFields(invoice as Record<string, unknown>));
     const hasMore = (rows ?? []).length > limit;
     const nextBefore = hasMore ? invoices[invoices.length - 1]?.createdAt ?? null : null;
     res.json({ invoices, hasMore, nextBefore, limit });
@@ -772,12 +780,12 @@ router.get(
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
     res.json({
-      invoice: {
+      invoice: withWriteOffFields({
         ...invoice,
         livemode: invoice.test === false,
         displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
         disputeRespondBy: openDispute?.respondBy ?? null,
-      },
+      }),
     });
   }),
 );
@@ -821,6 +829,20 @@ router.post(
   "/invoices/:id/void",
   handle(async (req, res) => {
     res.json(await rpc(supabase, "billing_invoice_void", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id }));
+  }),
+);
+
+router.post(
+  "/invoices/:id/write-off",
+  handle(async (req, res) => {
+    const reason = input.text(req.body?.reason, 500, { label: "Reason" });
+    const result = await rpc<{ invoice?: Record<string, unknown> }>(supabase, "billing_invoice_write_off", {
+      p_stable: st(req).id,
+      p_invoice: id(req),
+      p_actor: me(req).id,
+      p_reason: reason,
+    });
+    res.json(result?.invoice ? { ...result, invoice: withWriteOffFields(result.invoice) } : result);
   }),
 );
 
@@ -980,11 +1002,24 @@ router.get(
     let rows: unknown[][];
     if (req.query.kind === "invoices") {
       const list = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: null, p_limit: 200, p_before: null });
-      head = ["Invoice", "Status", "Client", "Client email", "Issued", "Due", "Total", "Paid", "Refunded", "Balance"];
+      head = ["Invoice", "Status", "Client", "Client email", "Issued", "Due", "Total", "Paid", "Refunded", "Balance", "Written off at", "Write-off reason"];
       rows = list
         .filter((i) => i.status !== "draft")
         .filter((i) => (!from || String(i.issuedAt ?? "").slice(0, 10) >= from) && (!to || String(i.issuedAt ?? "").slice(0, 10) <= to))
-        .map((i) => [i.number, i.status, i.billTo?.name, i.billTo?.email, String(i.issuedAt ?? "").slice(0, 10), i.dueOn, input.dollars(i.total), input.dollars(i.paid), input.dollars(Number(i.refunded ?? 0)), input.dollars(Math.max(0, i.total - i.paid))]);
+        .map((i) => [
+          i.number,
+          i.status === "uncollectible" ? "Written off" : i.status,
+          i.billTo?.name,
+          i.billTo?.email,
+          String(i.issuedAt ?? "").slice(0, 10),
+          i.dueOn,
+          input.dollars(i.total),
+          input.dollars(i.paid),
+          input.dollars(Number(i.refunded ?? 0)),
+          input.dollars(Math.max(0, i.total - i.paid)),
+          i.writtenOffAt ? String(i.writtenOffAt).slice(0, 10) : "",
+          i.writeOffReason ?? "",
+        ]);
     } else {
       const list = await rpc<{ createdAt: string; invoiceNumber: string; client: string; clientEmail: string; channel: string; method: { brand?: string; last4?: string; bankName?: string }; offlineKind: string | null; reference: string; amount: number; fee: number; net: number; refunded: number; status: string; test: boolean }[]>(
         supabase,

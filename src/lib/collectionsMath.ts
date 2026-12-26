@@ -111,6 +111,7 @@ export function autopilotStop(
   if (payments.some((payment) => payment.invoiceId === invoice.id && payment.amountCents > 0 && payment.status === "succeeded")) {
     return "payment_recorded";
   }
+  if (invoice.status === "uncollectible") return "uncollectible";
   if (invoice.status !== "open") return "not_open";
   if (invoice.source === "imported" && !settings.includeImported) return "imported";
   if (invoice.held && !settings.includeHeld) return "held";

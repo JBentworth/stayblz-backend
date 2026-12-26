@@ -884,7 +884,82 @@ test("exports: payments and invoices as CSV, safe for spreadsheets", async () =>
   assert.ok(csv.data.includes(",12.34,0.00,12.34,"), "amounts stay numbers");
   const invoices = await sb(ben, "/export.csv?kind=invoices");
   assert.match(invoices.data, /^Invoice,Status,Client/);
+  assert.match(invoices.data, /Written off at,Write-off reason/);
   assert.equal((await sb(dan, "/export.csv")).status, 403);
+});
+
+test("write-off: an open invoice with a balance becomes uncollectible and leaves open AR", async () => {
+  await setupStable();
+  const c = await client("Write Off Client");
+  const draft = await sb(ben, "/invoices", { body: { clientId: c, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 8000 }] } });
+  assert.equal(draft.status, 201, JSON.stringify(draft.data));
+  const draftOff = await sb(ben, `/invoices/${draft.data.invoice.id}/write-off`, { body: { reason: "too soon" } });
+  assert.equal(draftOff.status, 409);
+  assert.equal(draftOff.data.code, "invoice_is_draft");
+
+  const inv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 8000 }]);
+  const before = (await sb(ben, "/overview")).data.invoices;
+  assert.ok(before.openTotal >= 8000);
+  const tooLong = await sb(ben, `/invoices/${inv.id}/write-off`, { body: { reason: "x".repeat(501) } });
+  assert.equal(tooLong.status, 400);
+
+  const written = await sb(cat, `/invoices/${inv.id}/write-off`, { body: { reason: "  Client moved away and will not pay  " } });
+  assert.equal(written.status, 200, JSON.stringify(written.data));
+  assert.equal(written.data.invoice.status, "uncollectible");
+  assert.equal(written.data.invoice.writeOffReason, "Client moved away and will not pay");
+  assert.ok(written.data.invoice.writtenOffAt);
+  assert.equal(written.data.invoice.due, 0);
+  assert.equal(written.data.invoice.autoCollect, false);
+  assert.equal(written.data.invoice.nextAttemptAt, null);
+  assert.equal((await call(null, `/api/pay/${inv.payToken}`)).status, 404, "the pay link stops working");
+
+  const detail = (await sb(ben, `/invoices/${inv.id}`)).data.invoice;
+  assert.equal(detail.status, "uncollectible");
+  assert.equal(detail.writeOffReason, "Client moved away and will not pay");
+  assert.ok(detail.writtenOffAt);
+  assert.ok(detail.events.some((event) => event.event === "invoice.written_off" && event.detail.reason === "Client moved away and will not pay"));
+
+  const listed = await sb(ben, "/invoices?status=uncollectible");
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.invoices.some((row) => row.id === inv.id && row.status === "uncollectible" && row.writeOffReason === "Client moved away and will not pay"));
+  assert.equal(listed.data.invoices.every((row) => row.status === "uncollectible"), true);
+
+  const after = (await sb(ben, "/overview")).data.invoices;
+  assert.equal(after.openTotal, before.openTotal - 8000);
+  const clientPage = (await sb(ben, `/clients/${c}`)).data;
+  assert.equal(clientPage.totals.owed, 0);
+  assert.equal(clientPage.invoices.find((row) => row.id === inv.id).writtenOffAt, detail.writtenOffAt);
+
+  const again = await sb(ben, `/invoices/${inv.id}/write-off`, { body: {} });
+  assert.equal(again.status, 409);
+  assert.equal(again.data.code, "invoice_already_written_off");
+  assert.equal((await sb(dan, `/invoices/${inv.id}/write-off`, { body: {} })).status, 403);
+
+  const csv = await sb(ben, "/export.csv?kind=invoices");
+  assert.match(csv.data, /Written off/);
+  assert.ok(csv.data.includes("Client moved away and will not pay"));
+
+  const paidClient = await client("Paid Write Off");
+  const paid = await sentInvoice(paidClient, [{ category: "board", description: "Board", quantity: 1, unitCents: 2000 }]);
+  await sb(ben, `/invoices/${paid.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 2000, key: key() } });
+  const paidOff = await sb(ben, `/invoices/${paid.id}/write-off`, { body: { reason: "no" } });
+  assert.equal(paidOff.status, 409);
+  assert.equal(paidOff.data.code, "invoice_already_paid");
+
+  const voidClient = await client("Void Then Write Off");
+  const voided = await sentInvoice(voidClient, [{ category: "board", description: "Board", quantity: 1, unitCents: 1500 }]);
+  assert.equal((await sb(ben, `/invoices/${voided.id}/void`, { body: {} })).status, 200);
+  const voidOff = await sb(ben, `/invoices/${voided.id}/write-off`, { body: {} });
+  assert.equal(voidOff.status, 409);
+  assert.equal(voidOff.data.code, "invoice_already_void");
+
+  const partClient = await client("Partial Write Off");
+  const partial = await sentInvoice(partClient, [{ category: "board", description: "Board", quantity: 1, unitCents: 5000 }]);
+  await sb(ben, `/invoices/${partial.id}/payments`, { body: { channel: "offline", offlineKind: "check", amountCents: 1000, key: key() } });
+  const partOff = await sb(ben, `/invoices/${partial.id}/write-off`, { body: { reason: "Remainder uncollectible" } });
+  assert.equal(partOff.status, 200, JSON.stringify(partOff.data));
+  assert.equal(partOff.data.invoice.status, "uncollectible");
+  assert.equal(partOff.data.invoice.paid, 1000);
 });
 
 test("pay links: card-testing guard limits tries per address and per link", async () => {
