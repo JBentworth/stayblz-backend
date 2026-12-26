@@ -283,9 +283,7 @@ router.put(
   }),
 );
 
-router.get(
-  "/watchlist",
-  asyncRoute(async (req, res) => {
+const sendTargets = asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
       const started = Date.now();
@@ -304,8 +302,10 @@ router.get(
       if (fail(error, res)) return;
       throw error;
     }
-  }),
-);
+  });
+
+router.get("/watchlist", sendTargets);
+router.get("/targets", sendTargets);
 
 router.post(
   "/watchlist",

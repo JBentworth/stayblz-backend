@@ -277,6 +277,25 @@ test("commercial value stays null without earnings, age, sex, and a second signa
   }, stakes.aggregateStakesCredentials({ ownStakesWinner: false, ownStakesPlaced: false }), score.parseRaceRecord("11 sts: 3-5-3"));
   assert.equal(thin, null);
 
+  const saleOnly = score.estimateCommercialValue({
+    horseName: "Sale Comp",
+    sex: "filly",
+    age: 3,
+    claimingPrice: 20000,
+    optionalClaiming: false,
+    record: null,
+    earningsUsd: null,
+    salePriceUsd: 45000,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    ownStakesWinner: false,
+    ownStakesPlaced: false,
+    damStakesWinner: null,
+    damStakesPlaced: null,
+  }, stakes.aggregateStakesCredentials({ ownStakesWinner: false, ownStakesPlaced: false }), null);
+  assert.ok(saleOnly);
+  assert.match(saleOnly.basis.join(" "), /Prior sale/);
+
   const mare = score.buildClaimPickCard({
     horseName: "She's Lookin Lucky",
     sex: "mare",

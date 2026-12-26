@@ -12,6 +12,7 @@ import {
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
 import { cachedValueRow } from "./claimGameValue";
+import { collectClaimSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
 import {
   DEFAULT_SCOUT_RULES,
   TARGET_PICKS,
@@ -100,6 +101,10 @@ export type ClaimPick = {
   damBlackTypeText: string | null;
   firstDamText: string | null;
   salesHistoryText: string | null;
+  salePriceUsd: number | null;
+  comps: ClaimSaleComp[];
+  saleComps: ClaimSaleComp[];
+  compCount: number;
   highestStakesGrade: StakesGrade | null;
   stakesWins: StakesCount;
   stakesPlaced: StakesCount;
@@ -141,14 +146,16 @@ export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "value
 };
 
 function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
-  if (entry.pickCard && typeof entry.pickCard.stayblzScore === "number" && entry.pickCard.scoreBreakdown?.factorsTotalCount === 7) {
-    return entry.pickCard;
-  }
-  return buildClaimPickCard({
+  const salePriceUsd = facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null;
+  const cached = entry.pickCard && typeof entry.pickCard.stayblzScore === "number" && entry.pickCard.scoreBreakdown?.factorsTotalCount === 7
+    ? entry.pickCard
+    : null;
+  if (cached?.commercialValueEstimate) return cached;
+  const card = buildClaimPickCard({
     ...scoreInputFor(entry),
     record: facts.record,
     earningsUsd: facts.earningsUsd,
-    salePriceUsd: facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null,
+    salePriceUsd,
     ownBlackType: facts.ownConfirmed || entry.ownBlackType === true,
     ownBlackTypeText: facts.ownBlackTypeText,
     ownStakesWinner: entry.ownStakesWinner ?? null,
@@ -156,7 +163,13 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
     damBlackTypeText: facts.firstDamText,
+    studFee: cached ?? scoreInputFor(entry).studFee,
   });
+  if (cached && !card.commercialValueEstimate) return cached;
+  if (cached && card.commercialValueEstimate) {
+    return { ...cached, commercialValueEstimate: card.commercialValueEstimate };
+  }
+  return card;
 }
 
 export type { PicksWindow, RelativeValue, RulesSummary, ScoutRules, WindowSlice };
@@ -167,6 +180,8 @@ function text(value: unknown) {
 }
 
 function money(value: unknown) {
+  const parsed = parseClaimMoney(value);
+  if (parsed != null) return parsed;
   const number = typeof value === "number" ? value : Number(value);
   return Number.isFinite(number) ? number : null;
 }
@@ -327,7 +342,18 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
-    salePrice: money(sales?.max_sale_price_usd) ?? money(entry.value?.salesHistory?.maxSalePriceUsd),
+    salePrice: maxClaimSaleUsd({
+      maxSalePriceUsd: sales?.max_sale_price_usd ?? entry.value?.salesHistory?.maxSalePriceUsd,
+      salesPq: sales?.sales_pq ?? entry.value?.salesHistory?.salesPq,
+      catalogSales: sales?.catalog_sales ?? entry.value?.salesHistory?.catalogSales,
+      whyValue: row?.why_value ?? entry.value?.whyValue,
+    }),
+    saleComps: collectClaimSaleComps({
+      maxSalePriceUsd: sales?.max_sale_price_usd ?? entry.value?.salesHistory?.maxSalePriceUsd,
+      salesPq: sales?.sales_pq ?? entry.value?.salesHistory?.salesPq,
+      catalogSales: sales?.catalog_sales ?? entry.value?.salesHistory?.catalogSales,
+      whyValue: row?.why_value ?? entry.value?.whyValue,
+    }),
     earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd),
     damName,
   };
@@ -512,6 +538,10 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     damBlackTypeText: scored.facts.firstDamText,
     firstDamText: scored.facts.firstDamText,
     salesHistoryText: scored.facts.salesHistoryText,
+    salePriceUsd: scored.facts.salePrice,
+    comps: scored.facts.saleComps,
+    saleComps: scored.facts.saleComps,
+    compCount: scored.facts.saleComps.length,
     highestStakesGrade: card.highestStakesGrade,
     stakesWins: card.stakesWins,
     stakesPlaced: card.stakesPlaced,
@@ -900,6 +930,11 @@ function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], brie
     highestStakesGrade: pick.highestStakesGrade,
     scoreBreakdown: pick.scoreBreakdown,
     commercialValueEstimate: pick.commercialValueEstimate,
+    salePriceUsd: pick.salePriceUsd,
+    comps: pick.comps,
+    saleComps: pick.saleComps,
+    compCount: pick.compCount,
+    salesHistoryText: pick.salesHistoryText,
     stayblzScore: pick.stayblzScore,
     overallScore: pick.overallScore,
     valueTier: pick.valueTier,

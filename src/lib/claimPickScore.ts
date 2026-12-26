@@ -697,24 +697,25 @@ function gradePremium(grade: StakesGrade | null, female: boolean) {
 }
 
 export function estimateCommercialValue(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null): CommercialValueEstimate | null {
-  const earnings = input.earningsUsd;
+  const earnings = input.earningsUsd != null && input.earningsUsd >= 0 ? input.earningsUsd : null;
   const age = input.age;
   const sex = input.sex;
-  if (earnings == null || earnings < 0 || age == null || !sex) return null;
+  if (age == null || !sex) return null;
   const hasBlack = credentials.highestStakesGrade != null || input.ownBlackType || input.ownStakesWinner === true || input.ownStakesPlaced === true;
   const hasFee = (input.studFee?.sireStudFeeCents ?? 0) > 0;
   const hasSale = (input.salePriceUsd ?? 0) > 0;
   if (!hasBlack && !hasFee && !hasSale) return null;
+  if (earnings == null && !hasSale) return null;
 
   const basis: string[] = [];
   const female = isFemale(sex);
   const starts = record?.starts ?? null;
-  const eps = starts && starts > 0 ? earnings / starts : null;
+  const eps = starts && starts > 0 && earnings != null ? earnings / starts : null;
   let racing = 0;
   if (eps != null) {
     racing = eps * remainingStarts(age) * 0.55;
     basis.push(`Racing residual from ${usdLabel(eps)} earned per start and age ${age}`);
-  } else if (earnings > 0) {
+  } else if (earnings != null && earnings > 0) {
     racing = earnings * 0.18;
     basis.push(`Racing residual from $${Math.round(earnings).toLocaleString("en-US")} career earnings`);
   }
@@ -726,7 +727,7 @@ export function estimateCommercialValue(input: ClaimPickScoreInput, credentials:
     breeding = feeUsd * multiple;
     basis.push(`Broodmare residual from ${input.studFee.sireStudFeeYear ?? "stored"} sire fee ${input.studFee.sireStudFeeLabel ?? moneyLabel(input.studFee.sireStudFeeCents)}`);
   } else if (female && hasBlack) {
-    breeding = Math.max(earnings * 0.35, 15000) * gradePremium(credentials.highestStakesGrade, true);
+    breeding = Math.max((earnings ?? 0) * 0.35, 15000) * gradePremium(credentials.highestStakesGrade, true);
     basis.push("Broodmare residual from stored black type and earnings");
   }
 

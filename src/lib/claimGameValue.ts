@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { ClaimGameUnavailable, claimHorseKey, dayOf, isHistoricalRace } from "./claimGame";
+import { maxClaimSaleUsd, parseClaimMoney } from "./claimSaleComps";
 
 /**
  * A value report is the claiming sheet an admin imports.
@@ -245,9 +246,7 @@ function score(value: unknown) {
 }
 
 function money(value: unknown): number | null {
-  const amount = whole(value);
-  if (amount == null || amount < 0 || amount > 2_000_000_000) return null;
-  return amount;
+  return parseClaimMoney(value);
 }
 
 function https(value: unknown): string | null {
@@ -492,7 +491,12 @@ function readEntry(item: unknown, standouts: Row, sort: number, seenBase: Set<st
     sales_history: {
       sales_pq: text(sales.sales_pq, 200),
       catalog_sales: text(sales.catalog_sales, 2000),
-      max_sale_price_usd: money(sales.max_sale_price_usd),
+      max_sale_price_usd: maxClaimSaleUsd({
+        maxSalePriceUsd: sales.max_sale_price_usd,
+        salesPq: sales.sales_pq,
+        catalogSales: sales.catalog_sales,
+        whyValue: why,
+      }),
       sources: strings(sales.sources, 8),
       last_checked_mt: text(sales.last_checked_mt, 80),
     },
@@ -976,7 +980,12 @@ export function valueFromRow(row: Row): ClaimValue {
     salesHistory: {
       salesPq: text(sales.sales_pq, 200),
       catalogSales: text(sales.catalog_sales, 2000),
-      maxSalePriceUsd: money(sales.max_sale_price_usd),
+      maxSalePriceUsd: maxClaimSaleUsd({
+        maxSalePriceUsd: sales.max_sale_price_usd,
+        salesPq: sales.sales_pq,
+        catalogSales: sales.catalog_sales,
+        whyValue: row.why_value,
+      }),
       sources: strings(sales.sources, 8),
       lastCheckedMt: text(sales.last_checked_mt, 80),
     },
