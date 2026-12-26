@@ -187,6 +187,11 @@ export interface BoardEntry {
   damStakesWinner?: boolean | null;
   damStakesPlaced?: boolean | null;
   pickCard?: import("./claimPickScore").ClaimPickCard | null;
+  stayblzScore?: number | null;
+  overallScore?: number | null;
+  commercialValueEstimate?: import("./claimPickScore").ClaimPickCard["commercialValueEstimate"];
+  salesHistory?: ClaimValue["salesHistory"] | null;
+  auctionSales?: unknown;
   verifiedPhoto?: import("./horseVerifiedPhoto").ClaimPickPhoto | null;
   firstDamText?: string | null;
   classDrop?: boolean;
@@ -1872,6 +1877,8 @@ export interface BoardFilters {
   date: string | null;
   claimingOnly: boolean;
   nonClaiming: boolean;
+  minScore: number | null;
+  optionalClaiming: "all" | "only" | "exclude";
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1922,6 +1929,10 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     .slice(0, 8);
   const date = one(query.date, 10);
   if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "Enter the race date.", code: "date_invalid" };
+  const minScore = readCount(query.minScore ?? query.min_score, 100);
+  if (minScore === undefined) return { error: "Minimum Stayblz Score has to be a whole number from 0 to 100.", code: "min_score_invalid" };
+  const optionalClaiming = readOptionalClaiming(query);
+  if (optionalClaiming === undefined) return { error: "Optional claiming has to be all, only, or exclude.", code: "optional_claiming_invalid" };
   return {
     minPrice,
     maxPrice,
@@ -1942,7 +1953,35 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     date,
     claimingOnly: flag(query.claimingOnly) || flag(query.claiming_only),
     nonClaiming: flag(query.nonClaiming) || flag(query.non_claiming),
+    minScore,
+    optionalClaiming,
   };
+}
+
+function readOptionalClaiming(query: Row): BoardFilters["optionalClaiming"] | undefined {
+  const raw = query.optionalClaiming ?? query.optional_claiming;
+  const text = String(Array.isArray(raw) ? raw[0] : raw ?? "").trim().toLowerCase();
+  if (text === "straight" || text === "exclude") return "exclude";
+  if (text === "optional" || text === "only") return "only";
+  if (text === "all") return "all";
+  if (text) return undefined;
+  const flag = (value: unknown) => {
+    const item = String(Array.isArray(value) ? value[0] : value ?? "").trim().toLowerCase();
+    return item === "1" || item === "true" || item === "yes";
+  };
+  if (flag(query.optionalOnly) || flag(query.optional_only)) return "only";
+  if (flag(query.excludeOptional) || flag(query.exclude_optional)) return "exclude";
+  return "all";
+}
+
+function entryIsOptionalClaiming(entry: BoardEntry) {
+  return entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true;
+}
+
+function entryStayblzScore(entry: BoardEntry) {
+  if (typeof entry.stayblzScore === "number" && Number.isFinite(entry.stayblzScore)) return entry.stayblzScore;
+  if (typeof entry.pickCard?.stayblzScore === "number" && Number.isFinite(entry.pickCard.stayblzScore)) return entry.pickCard.stayblzScore;
+  return null;
 }
 
 function entryBase(input: {
@@ -2260,6 +2299,12 @@ export function applyFilters(entries: BoardEntry[], filters: BoardFilters, watch
     if (filters.search && !searchMatches(entry, filters.search)) return false;
     if (filters.watchlistOnly && !watched?.has(entry.horseKey)) return false;
     if (filters.signals.length && !filters.signals.some((signal) => signalMatches(entry, signal))) return false;
+    if (filters.minScore != null) {
+      const score = entryStayblzScore(entry);
+      if (score == null || score < filters.minScore) return false;
+    }
+    if (filters.optionalClaiming === "only" && !entryIsOptionalClaiming(entry)) return false;
+    if (filters.optionalClaiming === "exclude" && entryIsOptionalClaiming(entry)) return false;
     return true;
   });
 }
@@ -2461,7 +2506,22 @@ const REQUIREMENT_FIELDS = new Set([
   "raceType",
   "claimingPrice",
   "purse",
+  "stayblzScore",
+  "overallScore",
 ]);
+
+function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
+  const score = entryStayblzScore(entry);
+  if (score != null) {
+    next.stayblzScore = score;
+    next.overallScore = typeof entry.overallScore === "number" ? entry.overallScore : (entry.pickCard?.overallScore ?? score);
+  }
+  const commercial = entry.commercialValueEstimate ?? entry.pickCard?.commercialValueEstimate ?? null;
+  if (commercial) next.commercialValueEstimate = commercial;
+  const sales = entry.salesHistory ?? entry.value?.salesHistory ?? null;
+  if (sales && (sales.salesPq || sales.catalogSales || sales.maxSalePriceUsd != null)) next.salesHistory = sales;
+  if (entry.auctionSales != null) next.auctionSales = entry.auctionSales;
+}
 
 function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   const next: Row = {};
@@ -2485,6 +2545,7 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
     next.riskNotes = clipNote(entry.riskNotes, 160);
     next.scoutBriefId = entry.scoutBriefId;
     next.scoutBrief = compactBrief(entry);
+    preserveBoardScoreFields(entry, next);
     return next as BoardEntry;
   }
   next.summaryNotes = clipNote(entry.summaryNotes, 180);
@@ -2525,6 +2586,7 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
     };
   }
   next.value = value;
+  preserveBoardScoreFields(entry, next);
   return next as BoardEntry;
 }
 
@@ -2824,6 +2886,7 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
   }
+  stampBoardScores(entries);
   if (entries.some((entry) => entry.verifiedPhoto === undefined)) {
     void runAsBackground(async () => {
       await attachStoredHorsePhotos(entries);
@@ -2914,6 +2977,8 @@ async function loadPresentedEntries(userId: string, days: number) {
     summaryOnly: false,
     claimingOnly: false,
     nonClaiming: false,
+    minScore: null,
+    optionalClaiming: "all",
   };
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
@@ -2990,6 +3055,8 @@ export async function loadPicksBoard(userId: string) {
     summaryOnly: false,
     claimingOnly: false,
     nonClaiming: false,
+    minScore: null,
+    optionalClaiming: "all",
   };
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
@@ -3527,6 +3594,7 @@ async function buildSharedBoard(
   }
 
   const all = dedupeClaimEntries([...new Set(built.values())]);
+  await attachCarriedCareerFacts(all, imported.careerRows ?? [], boardValueFromRow);
   if (imported.reportOnly) applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);
@@ -3535,9 +3603,104 @@ async function buildSharedBoard(
   applyDamBlackTypeInMemory(all);
   await settleBoardEntries(all);
   await enrichClaimPickCards(all);
+  stampBoardScores(all);
   await attachStoredHorsePhotos(all);
   queueClaimPickPhotoEnrichment(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
+}
+
+function tagRatio(amount: number | null | undefined, price: number | null | undefined) {
+  if (amount == null || !(amount > 0) || price == null || !(price > 0)) return null;
+  return Math.round((amount / price) * 100) / 100;
+}
+
+function stampBoardScores(entries: BoardEntry[]) {
+  if (boardNeedsPickCards(entries)) attachLocalPickCards(entries);
+  for (const entry of entries) {
+    const card = entry.pickCard;
+    if (card && typeof card.stayblzScore === "number") {
+      entry.stayblzScore = card.stayblzScore;
+      entry.overallScore = typeof card.overallScore === "number" ? card.overallScore : card.stayblzScore;
+      if (card.commercialValueEstimate) entry.commercialValueEstimate = card.commercialValueEstimate;
+    }
+    if (entry.value?.salesHistory) entry.salesHistory = entry.value.salesHistory;
+  }
+}
+
+async function attachCarriedCareerFacts(
+  entries: BoardEntry[],
+  careerRows: Row[],
+  boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
+) {
+  if (!entries.length || !careerRows.length) return;
+  const { careerFactFor, indexCareerFacts } = await import("./claimGameValue.js");
+  const index = indexCareerFacts(careerRows);
+  let applied = 0;
+  for (const entry of entries) {
+    if (++applied % 80 === 0) await yieldLoop();
+    if (entry.value) continue;
+    const row = careerFactFor(index, entry.horseName) ?? careerFactFor(index, foldHorse(entry.horseName)) ?? careerFactFor(index, horseNameKey(entry.horseName));
+    if (!row) continue;
+    const carried = boardValueFromRow(row);
+    const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+    const sale = typeof carried.salesHistory?.maxSalePriceUsd === "number" ? carried.salesHistory.maxSalePriceUsd : null;
+    carried.race = {
+      track: entry.trackName,
+      trackSlug: entry.trackSlug,
+      date: entry.raceDate,
+      raceNumber: entry.raceNumber,
+      program: entry.programNumber,
+      postTime: entry.postTime,
+      postTimeLocal: entry.postTimeLocal,
+      distanceSurface: entry.distance,
+      conditions: entry.raceConditions,
+      restrictions: null,
+      claimingPrice: price,
+      purse: null,
+      purseAmount: entry.purse,
+      optionalClaiming: entry.isOptionalClaiming,
+      optionalClaimNote: entry.optionalClaimingNote,
+      alsoEligible: false,
+      scratched: false,
+      scratchNote: null,
+      trainer: entry.trainer,
+      jockey: entry.jockey,
+      entriesSource: null,
+    };
+    carried.earningsToTag = tagRatio(carried.earningsUsd, price);
+    carried.saleToTag = tagRatio(sale, price);
+    carried.standout = false;
+    carried.standoutRank = null;
+    carried.reEntered = entry.reEntered;
+    carried.reEnteredNote = entry.reEnteredNote;
+    if (carried.layoff && typeof carried.layoff === "object") {
+      carried.layoff = {
+        ...carried.layoff,
+        daysSinceLastStartForEntry: null,
+        isLongLayoffForEntry: null,
+      };
+    }
+    entry.value = carried;
+    entry.salesHistory = carried.salesHistory;
+    if (!entry.sire) entry.sire = carried.pedigree.sire;
+    if (!entry.dam) entry.dam = carried.pedigree.dam;
+    if (!entry.damSire) entry.damSire = carried.pedigree.damSire;
+    if (!entry.pedigree) entry.pedigree = carried.pedigree.line;
+    if (!entry.sex) entry.sex = carried.sex;
+    if (entry.age == null) entry.age = carried.age;
+    if (carried.ownBlackType.confirmed || carried.ownBlackType.text) {
+      entry.ownBlackType = true;
+      if (!entry.ownBlackTypeText) entry.ownBlackTypeText = carried.ownBlackType.text;
+    }
+    if (carried.firstDam.damBlackTypeConfirmed || carried.firstDam.damBlackTypeText) {
+      entry.damBlackType = true;
+      if (!entry.damBlackTypeText) entry.damBlackTypeText = carried.firstDam.damBlackTypeText;
+    }
+    if (!entry.summaryNotes) entry.summaryNotes = carried.whyValue;
+    if (!entry.blackTypeNotes) entry.blackTypeNotes = carried.blackTypeNotes;
+    if (!entry.riskNotes) entry.riskNotes = carried.riskNotes;
+    if (!entry.stayblzProfileUrl) entry.stayblzProfileUrl = carried.stayblzProfileUrl;
+  }
 }
 
 function storedBlackTypeFor(stored: Map<string, HorseBlackType>, name: string) {
@@ -4082,6 +4245,7 @@ async function presentBoard(
     settleBlackType(entry);
     inferEntrySex(entry);
   }
+  stampBoardScores(all);
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
@@ -4161,6 +4325,8 @@ async function presentBoard(
       date: filters.date,
       sire: filters.sire,
       sort: filters.sort || "hottest",
+      minScore: filters.minScore,
+      optionalClaiming: filters.optionalClaiming,
     },
     tiers,
     valueTiers,

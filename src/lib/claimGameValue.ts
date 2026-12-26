@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
-import { ClaimGameUnavailable, claimHorseKey, dayOf, isHistoricalRace } from "./claimGame";
+import { ClaimGameUnavailable, addDays, claimHorseKey, dayOf, isHistoricalRace } from "./claimGame";
 import { maxClaimSaleUsd, parseClaimMoney } from "./claimSaleComps";
 
 /**
@@ -22,6 +22,7 @@ const PAGE = 1000;
 const IN_BATCH = 100;
 const WINDOW_TTL_MS = 60_000;
 const WINDOW_STALE_MS = 10 * 60_000;
+const CAREER_LOOKBACK_DAYS = 90;
 const BOARD_COLUMNS = [
   "id",
   "report_id",
@@ -90,16 +91,20 @@ const BOARD_COLUMNS = [
 
 type WindowSlot = { at: number; rows: Row[] };
 const windowCache = new Map<string, WindowSlot>();
+const careerCache = new Map<string, WindowSlot>();
 const reportEntryCache = new Map<string, WindowSlot>();
 const windowInflight = new Map<string, Promise<Row[]>>();
+const careerInflight = new Map<string, Promise<Row[]>>();
 const reportInflight = new Map<string, Promise<Row[]>>();
 let cacheGeneration = 0;
 
 export function clearValueBoardCache() {
   cacheGeneration += 1;
   windowCache.clear();
+  careerCache.clear();
   reportEntryCache.clear();
   windowInflight.clear();
+  careerInflight.clear();
   reportInflight.clear();
 }
 
@@ -1095,27 +1100,80 @@ export function boardValueFromRow(row: Row): ClaimValue {
   };
 }
 
-export async function loadValueWindow(today: string, through: string, reportId: string | null, userId: string) {
-  let reportOnly = false;
-  if (reportId) {
-    const report = await supabase.from("claim_game_value_reports").select("id").eq("id", reportId).maybeSingle();
-    if (report.error) {
-      if (!schemaMissing(report.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
-      return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+function careerNameKey(name: unknown) {
+  return String(name ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function careerLookupKeys(name: unknown) {
+  const raw = String(name ?? "");
+  return [...new Set([
+    careerNameKey(raw),
+    careerNameKey(raw.replace(/['’.]/g, "")),
+    careerNameKey(raw.replace(/\s*\([^)]*\)\s*/g, " ")),
+  ].filter((key) => key.length >= 2))];
+}
+
+function salesFactsPresent(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const sales = value as Row;
+  return !!(text(sales.sales_pq, 200) || text(sales.catalog_sales, 2000) || money(sales.max_sale_price_usd) != null);
+}
+
+function hasCareerFacts(row: Row) {
+  const dam = asObject(row.first_dam);
+  return salesFactsPresent(row.sales_history)
+    || money(row.earnings_usd) != null
+    || !!text(row.why_value, 2000)
+    || !!text(row.record_text, 200)
+    || !!text(row.sire, 120)
+    || !!text(row.dam, 120)
+    || !!text(row.pedigree_line, 400)
+    || !!text(row.own_black_type_text, 4000)
+    || !!text(dam.dam_black_type_text, 4000);
+}
+
+/** Newest historical value-report row per horse name, looking back 90 days. */
+export function indexCareerFacts(rows: Row[]) {
+  const indexed = new Map<string, Row>();
+  const ordered = [...rows].sort((left, right) => {
+    const date = String(right.race_date ?? "").localeCompare(String(left.race_date ?? ""));
+    return date || String(right.id ?? "").localeCompare(String(left.id ?? ""));
+  });
+  for (const row of ordered) {
+    if (!hasCareerFacts(row)) continue;
+    const keys = [...careerLookupKeys(row.name_key), ...careerLookupKeys(row.horse_name)];
+    for (const key of keys) {
+      if (!indexed.has(key)) indexed.set(key, row);
     }
-    reportOnly = !!report.data;
   }
-  const cacheKey = `${today}|${through}|${reportOnly && reportId ? reportId : ""}`;
-  let rows: Row[];
+  return indexed;
+}
+
+export function careerFactFor(index: Map<string, Row>, horseName: string) {
+  for (const key of careerLookupKeys(horseName)) {
+    const row = index.get(key);
+    if (row) return row;
+  }
+  return null;
+}
+
+async function loadCareerRows(today: string, reportOnly: boolean, reportId: string | null) {
+  const since = addDays(today, -CAREER_LOOKBACK_DAYS);
+  const cacheKey = `career|${today}|${reportOnly && reportId ? reportId : ""}`;
   try {
-    rows = await cachedOrLoad(windowCache, windowInflight, cacheKey, async () => {
+    return await cachedOrLoad(careerCache, careerInflight, cacheKey, async () => {
       const entries = await readPages((from, to) => {
         let query = supabase
           .from("claim_game_value_entries")
           .select(BOARD_COLUMNS)
-          .gte("race_date", today)
-          .lte("race_date", through)
-          .order("sort_index")
+          .gte("race_date", since)
+          .lt("race_date", today)
+          .order("race_date", { ascending: false })
           .order("id")
           .range(from, to);
         if (reportOnly && reportId) query = query.eq("report_id", reportId);
@@ -1128,19 +1186,65 @@ export async function loadValueWindow(today: string, through: string, reportId: 
       return entries.rows;
     });
   } catch (error) {
+    if (error instanceof ClaimGameUnavailable && error.message === "missing") return [] as Row[];
+    throw error;
+  }
+}
+
+export async function loadValueWindow(today: string, through: string, reportId: string | null, userId: string) {
+  let reportOnly = false;
+  if (reportId) {
+    const report = await supabase.from("claim_game_value_reports").select("id").eq("id", reportId).maybeSingle();
+    if (report.error) {
+      if (!schemaMissing(report.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+      return { rows: [] as Row[], careerRows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+    }
+    reportOnly = !!report.data;
+  }
+  const cacheKey = `${today}|${through}|${reportOnly && reportId ? reportId : ""}`;
+  let rows: Row[];
+  let careerRows: Row[] = [];
+  try {
+    const [current, career] = await Promise.all([
+      cachedOrLoad(windowCache, windowInflight, cacheKey, async () => {
+        const entries = await readPages((from, to) => {
+          let query = supabase
+            .from("claim_game_value_entries")
+            .select(BOARD_COLUMNS)
+            .gte("race_date", today)
+            .lte("race_date", through)
+            .order("sort_index")
+            .order("id")
+            .range(from, to);
+          if (reportOnly && reportId) query = query.eq("report_id", reportId);
+          return query;
+        });
+        if (entries.error) {
+          if (schemaMissing(entries.error)) throw new ClaimGameUnavailable("missing");
+          throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+        }
+        return entries.rows;
+      }),
+      // Report-only boards list that report's upcoming rows, which already carry career facts.
+      reportOnly ? Promise.resolve([] as Row[]) : loadCareerRows(today, reportOnly, reportId),
+    ]);
+    rows = current;
+    careerRows = career;
+  } catch (error) {
     if (error instanceof ClaimGameUnavailable && error.message === "missing") {
-      return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+      return { rows: [] as Row[], careerRows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
     }
     throw error;
   }
   const ids = new Set(rows.map((row) => String(row.id)));
   const actions = ids.size && userId ? await userActions(userId, "*") : { rows: [] as Row[], error: null };
   if (actions.error) {
-    if (schemaMissing(actions.error)) return { rows, actions: new Map<string, Row>(), reportOnly, missing: false };
+    if (schemaMissing(actions.error)) return { rows, careerRows, actions: new Map<string, Row>(), reportOnly, missing: false };
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
   return {
     rows,
+    careerRows,
     actions: new Map(actions.rows.filter((row) => ids.has(String(row.entry_id))).map((row) => [String(row.entry_id), row])),
     reportOnly,
     missing: false,

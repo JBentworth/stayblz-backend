@@ -154,6 +154,11 @@ test("comps parser reads real-world sale strings and skips RNA prices", () => {
   assert.equal(comps.parseClaimMoney("25k"), 25000);
   assert.equal(comps.parseClaimSaleUsd("KEESEP'24 hip 12 $90,000"), 90000);
   assert.equal(comps.parseClaimSaleUsd("OBS April 2yo $25k"), 25000);
+  assert.equal(comps.parseClaimSaleUsd("OBSMAR'22 $260K"), 260000);
+  assert.equal(comps.parseClaimSaleUsd("KEESEP'18 $275K; FTKHRA'21 $180K"), 275000);
+  assert.equal(comps.parseClaimSaleUsd("$1.25M"), 1250000);
+  assert.equal(comps.parseClaimSaleUsd("$45,000"), 45000);
+  assert.equal(comps.parseClaimSaleUsd("$85k"), 85000);
   assert.equal(comps.parseClaimSaleUsd("RNA $12,000"), null);
   assert.equal(comps.parseClaimSaleUsd("Sold $45,000; RNA $12,000"), 45000);
   const collected = comps.collectClaimSaleComps({
