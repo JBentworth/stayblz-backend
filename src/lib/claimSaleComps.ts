@@ -140,25 +140,46 @@ export function saleInputFromHistory(history: unknown, whyValue?: unknown) {
   };
 }
 
+type SireSaleRow = { horse_name?: unknown; horseName?: unknown; sire?: unknown; sales_history?: unknown; salesHistory?: unknown };
+
+function saleNameKey(value: unknown) {
+  return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+const sireSaleIndex = new WeakMap<ReadonlyArray<SireSaleRow>, Map<string, Array<{ name: string; nameKey: string; comps: ClaimSaleComp[] }>>>();
+
+function indexSireSaleRows(rows: ReadonlyArray<SireSaleRow>) {
+  const cached = sireSaleIndex.get(rows);
+  if (cached) return cached;
+  const indexed = new Map<string, Array<{ name: string; nameKey: string; comps: ClaimSaleComp[] }>>();
+  for (const row of rows) {
+    const sireKey = saleNameKey(row.sire);
+    if (sireKey.length < 2) continue;
+    const own = collectClaimSaleComps(saleInputFromHistory(row.sales_history ?? row.salesHistory));
+    if (!own.length) continue;
+    const name = String(row.horse_name ?? row.horseName ?? "").trim();
+    const list = indexed.get(sireKey) ?? [];
+    list.push({ name, nameKey: saleNameKey(name), comps: own });
+    indexed.set(sireKey, list);
+  }
+  sireSaleIndex.set(rows, indexed);
+  return indexed;
+}
+
 /** Other stored sales by the same sire. These are progeny comps, not this horse's own sale. */
 export function collectSireSaleComps(
   sire: unknown,
   horseName: unknown,
   rows: Array<{ horse_name?: unknown; horseName?: unknown; sire?: unknown; sales_history?: unknown; salesHistory?: unknown }>,
 ): ClaimSaleComp[] {
-  const sireKey = String(sire ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-  const self = String(horseName ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const sireKey = saleNameKey(sire);
+  const self = saleNameKey(horseName);
   if (sireKey.length < 2) return [];
   const comps: ClaimSaleComp[] = [];
-  for (const row of rows) {
-    const rowSire = String(row.sire ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-    if (rowSire !== sireKey) continue;
-    const name = String(row.horse_name ?? row.horseName ?? "").trim();
-    const nameKey = name.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-    if (self && nameKey === self) continue;
-    const own = collectClaimSaleComps(saleInputFromHistory(row.sales_history ?? row.salesHistory));
-    for (const comp of own) {
-      pushComp(comps, comp.priceUsd, `${name ? `${name}: ` : ""}${comp.text}`, "sire_sale");
+  for (const row of indexSireSaleRows(rows).get(sireKey) ?? []) {
+    if (self && row.nameKey === self) continue;
+    for (const comp of row.comps) {
+      pushComp(comps, comp.priceUsd, `${row.name ? `${row.name}: ` : ""}${comp.text}`, "sire_sale");
     }
   }
   return comps.sort((left, right) => right.priceUsd - left.priceUsd).slice(0, 6);
