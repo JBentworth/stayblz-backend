@@ -1,3 +1,9 @@
+# Claim Game 1st-dam black type and filter speed
+
+Pre-merge `main` is `e55be18`. A pedigree-cache dam row's own black type now marks every foal, suffix name matches stay on chunked `IN` lookups, and Mares & Fillies plus 1st-dam black type reads the settled board. Status, filter counts, and filtered boards stay on the in-memory board. GitHub Actions runs the Claim Game regression tests on every pull request and before deploy. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `e55be18`. Rollback SHA: `e55be18`.
+
 # AQHA registry documents, saved signature, and returned papers
 
 Pre-merge `main` is `af9b5c8`. Prefill loads the owner's billing address and AQHA ID, Horse Name Change maps ADDRESS/CITY STATE/EMAIL/DATE, and Stayblz can save one signature, email a signed PDF to the catalog AQHA address, and store returned papers on Registration & papers. Migration `migrations/202612310008_registry_account_signature.sql` is additive and is not applied by deploy. Pair: `migrations/202612310008_registry_account_signature.down.sql`. Until that file is applied, signature routes answer `503` `schema_pending` and filings still save. `FEATURE_REGISTRY_DOCUMENT_CENTER=off` hides the document routes. pm2 stays fork mode, 1 instance.

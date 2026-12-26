@@ -767,9 +767,16 @@ function rowsForNameKeys(rows: Array<Record<string, unknown>>, field: string, na
   return rows.filter((row) => wanted.has(nameKey(textOrNull(row[field]) ?? "")));
 }
 
+function formfavKeysForNames(names: string[]) {
+  return [...new Set(names.flatMap((name) => {
+    const folded = fold(name);
+    return folded ? [`gallops|${folded}`, `harness|${folded}`] : [];
+  }))];
+}
+
 async function loadFormfavHorsesByNames(names: string[], deadline?: number) {
   if (!names.length) return [] as Array<Record<string, unknown>>;
-  const keys = names.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
+  const keys = formfavKeysForNames(names);
   const [byKey, byName] = await Promise.all([
     selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name", "horse_key", deadline),
     selectInChunks("formfav_horses", "horse_name", names, "id,horse_key,horse_name", deadline),
@@ -848,9 +855,9 @@ export async function storedRaceBlackType(names: string[], options?: { deadline?
     // Racing history is optional.
   }
   const missing = unmatchedNames(requested, seenNames);
-  // Suffix expansion stays on a short unmatched list. A full horse-table scan for a
-  // large board saturates PostgREST and must not run on the Claim Game rebuild.
-  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT && !pastDeadline(deadline)) {
+  // Suffix variants stay on chunked IN lookups. A full horse-table scan saturates
+  // PostgREST and must not run on the Claim Game rebuild.
+  if (missing.length && !pastDeadline(deadline)) {
     const fallback = suffixLookupNames(missing);
     try {
       await readFormfavRaceBlack(fallback, found, deadline);
@@ -903,8 +910,9 @@ function factsCacheOn() {
 function factsCacheKey(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
-  return `${raceDate ?? ""}|${runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`).sort().join(";")}`;
+  return `${raceDate ?? ""}|${options?.compact === true ? "c" : "f"}|${options?.skipRaceBlack === true ? "s" : "r"}|${runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`).sort().join(";")}`;
 }
 
 export function forgetStoredRunnerFacts() {
@@ -914,9 +922,16 @@ export function forgetStoredRunnerFacts() {
   nameIndexInflight.clear();
 }
 
+export type StoredRunnerFactsOptions = {
+  /** Large Claim Game boards skip full-table name scans and race-history fills. */
+  compact?: boolean;
+  skipRaceBlack?: boolean;
+};
+
 async function loadStoredRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
   const requested = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))];
   let wanted = compactLookupNames(requested);
@@ -1020,7 +1035,8 @@ async function loadStoredRunnerFacts(
 
   await Promise.all([readHorses(wanted), readProfiles(wanted), readValues(wanted)]);
   const missing = unmatchedNames(requested, seenHorseNames);
-  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT) {
+  const compact = options?.compact === true;
+  if (missing.length && (missing.length <= SUFFIX_FALLBACK_LIMIT || compact)) {
     wanted = [...new Set([...wanted, ...suffixLookupNames(missing)])];
     await Promise.all([readHorses(suffixLookupNames(missing)), readProfiles(suffixLookupNames(missing)), readValues(suffixLookupNames(missing))]);
   } else if (missing.length) {
@@ -1176,10 +1192,12 @@ async function loadStoredRunnerFacts(
     ...candidates.map((row) => (row.dam ?? "").trim()).filter(Boolean),
   ];
   let raceBlack = new Map<string, RaceBlackType>();
-  try {
-    raceBlack = await storedRaceBlackType([...requested, ...damNames]);
-  } catch {
-    // Stored race results are optional.
+  if (options?.skipRaceBlack !== true) {
+    try {
+      raceBlack = await storedRaceBlackType([...requested, ...damNames]);
+    } catch {
+      // Stored race results are optional.
+    }
   }
 
   for (const runner of runners) {
@@ -1222,14 +1240,15 @@ async function loadStoredRunnerFacts(
 export async function storedRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
+  options?: StoredRunnerFactsOptions,
 ) {
-  if (!factsCacheOn()) return loadStoredRunnerFacts(runners, raceDate);
-  const key = factsCacheKey(runners, raceDate);
+  if (!factsCacheOn()) return loadStoredRunnerFacts(runners, raceDate, options);
+  const key = factsCacheKey(runners, raceDate, options);
   const hit = factsCache.get(key);
   if (hit && Date.now() - hit.at <= FACTS_TTL_MS) return hit.value;
   const running = factsInflight.get(key);
   if (running) return running;
-  const job = loadStoredRunnerFacts(runners, raceDate).then((value) => {
+  const job = loadStoredRunnerFacts(runners, raceDate, options).then((value) => {
     factsCache.set(key, { at: Date.now(), value });
     if (factsCache.size > 20) {
       const oldest = factsCache.keys().next().value;

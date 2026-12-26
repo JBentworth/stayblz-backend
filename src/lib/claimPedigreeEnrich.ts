@@ -125,6 +125,10 @@ export function rememberHorsePedigree(name: string, fact: PedigreeFact) {
   const key = norm(name);
   if (!key || !useful(fact)) return;
   horses.set(key, mergeFact(horses.get(key) ?? emptyFact(), fact));
+  // A mare's own black type is first-dam black type for every foal on the board.
+  if (fact.ownBlackType) {
+    rememberDamPedigree(name, { blackType: true, text: fact.ownBlackTypeText, sire: fact.sire });
+  }
   if (fact.dam && (fact.damBlackType || fact.damSire)) {
     rememberDamPedigree(fact.dam, { blackType: fact.damBlackType, text: fact.damBlackTypeText, sire: fact.damSire });
   }
@@ -178,9 +182,9 @@ async function rememberRow(row: Record<string, unknown>) {
     sire: textOrNull(row.sire),
     dam: textOrNull(row.dam) ?? textOrNull(damObject.dam_name),
     damSire: textOrNull(row.dam_sire),
-    ownBlackType: !!ownText || ((row.own_black_type === true || row.own_black_type_confirmed === true) && !textOrNull(row.own_black_type_text)),
+    ownBlackType: !!ownText || row.own_black_type === true || row.own_black_type_confirmed === true,
     ownBlackTypeText: ownText,
-    damBlackType: !!damText || ((row.dam_black_type === true || damObject.dam_black_type_confirmed === true) && !textOrNull(row.dam_black_type_text) && !textOrNull(damObject.dam_black_type_text)),
+    damBlackType: !!damText || row.dam_black_type === true || damObject.dam_black_type_confirmed === true,
     damBlackTypeText: damText,
     ownChecked: row.own_checked === true || row.own_black_type === true || row.own_black_type === false || !!ownText,
     damChecked: row.dam_checked === true || row.dam_black_type === true || row.dam_black_type === false || !!damText,

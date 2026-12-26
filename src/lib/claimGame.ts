@@ -27,7 +27,7 @@ import {
   sireNameKey,
   stableHorseSex,
 } from "./claimGamePolish";
-import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType } from "./claimGameBlackType";
+import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
@@ -35,7 +35,7 @@ import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
 import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
-import { runAsBackground } from "./dbGate";
+import { runAsBackground, withDatabaseDeadline } from "./dbGate";
 import { attachLocalPickCards, boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
 import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
@@ -982,12 +982,31 @@ function transientClaimGameStatus(
   });
 }
 
+const STATUS_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 180;
+
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
+  const complimentary = isComplimentaryClaimGame(actor);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      withDatabaseDeadline(STATUS_READ_MS, () => loadStatusUncapped(userId, actor)),
+      new Promise<ClaimGameStatus>((resolve) => {
+        timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), STATUS_READ_MS);
+      }),
+    ]);
+  } catch {
+    warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
+    return transientClaimGameStatus(userId, complimentary);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
   try {
     if (complimentary) {
-      let probe = await readConsentProbe(userId, true);
-      if (probe.error && !schemaMissing(probe.error)) probe = await readConsentProbe(userId, true);
+      const probe = await readConsentProbe(userId, true);
       if (probe.error) {
         if (schemaMissing(probe.error)) {
           lastGoodStatus.delete(userId);
@@ -1019,8 +1038,7 @@ export async function loadStatus(userId: string, actor?: ClaimGameActor): Promis
       proSubscription(userId),
       readConsentProbe(userId, false),
     ]);
-    let probe = firstProbe;
-    if (probe.error && !schemaMissing(probe.error)) probe = await readConsentProbe(userId, false);
+    const probe = firstProbe;
     if (probe.error) {
       if (schemaMissing(probe.error)) {
         lastGoodStatus.delete(userId);
@@ -2213,19 +2231,28 @@ const CLASS_DROP = /\b(allowance|stakes|starter|drop(?:ping)? in class|class dro
 
 function entryHasOwnBlack(entry: BoardEntry) {
   if (entry.ownBlackType === true) return true;
-  return entry.ownStakesWinner === true || entry.ownStakesPlaced === true;
+  if (entry.ownStakesWinner === true || entry.ownStakesPlaced === true) return true;
+  return !!(storedBlackTypeText(entry.ownBlackTypeText) || storedBlackTypeText(entry.value?.ownBlackType.text));
 }
 
 function entryHasDamBlack(entry: BoardEntry) {
   if (entry.damBlackType === true) return true;
-  return entry.damStakesWinner === true || entry.damStakesPlaced === true;
+  if (entry.damStakesWinner === true || entry.damStakesPlaced === true) return true;
+  return !!(
+    storedBlackTypeText(entry.damBlackTypeText)
+    || storedBlackTypeText(entry.firstDamText)
+    || storedBlackTypeText(entry.value?.firstDam?.damBlackTypeText)
+  );
 }
 
 function signalMatches(entry: BoardEntry, signal: string) {
   const key = signal.trim().toLowerCase().replace(/[\s_-]+/g, "");
   if (key === "standouts" || key === "standout") return entry.value?.standout === true;
   if (key === "own" || key === "ownblacktype") return entryHasOwnBlack(entry);
-  if (key === "dam" || key === "damblacktype" || key === "firstdamblacktype") return entryHasDamBlack(entry);
+  if (
+    key === "dam" || key === "damblacktype" || key === "firstdamblacktype"
+    || key === "1stdamblacktype" || key === "firstdam" || key === "dambt"
+  ) return entryHasDamBlack(entry);
   if (key === "drop" || key === "classdrop") return entry.classDrop === true || entryClassDrop(entry);
   if (key === "breeding" || key === "breedingupside") return entry.breedingUpside === true || entryBreedingUpside(entry);
   return false;
@@ -2755,6 +2782,7 @@ export function restoreClaimBoardSnapshot() {
     return !!raceDate && raceDate >= today && raceDate <= through;
   });
   if (!entries.length) return false;
+  settleBoardEntries(entries);
   if (boardNeedsPickCards(entries)) {
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
@@ -2793,6 +2821,7 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
 
 function peekSharedBoard(today: string, through: string, reportId: string | null) {
   if (!claimCacheOn()) return undefined;
+  if (!reportId) restoreClaimBoardSnapshot();
   const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), reportId);
   const cached = boardCache.get(cacheKey);
   return cached && cached.entries.length > 0 ? cached : undefined;
@@ -3428,14 +3457,34 @@ async function buildSharedBoard(
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }
 
+function storedBlackTypeFor(stored: Map<string, HorseBlackType>, name: string) {
+  const key = horseNameKey(name) || foldHorse(name);
+  return stored.get(key) ?? stored.get(foldHorse(name)) ?? stored.get(name.trim().replace(/\s+/g, " ").toLowerCase());
+}
+
+function applyDamOwnBlackType(entry: BoardEntry, row: HorseBlackType) {
+  const text = storedBlackTypeText(row.ownBlackTypeText);
+  if (row.ownStakesWinner !== true && row.ownStakesPlaced !== true && !text) return;
+  entry.damBlackType = true;
+  if (row.ownStakesWinner === true) entry.damStakesWinner = true;
+  if (row.ownStakesPlaced === true) entry.damStakesPlaced = true;
+  if (text && !storedBlackTypeText(entry.damBlackTypeText)) entry.damBlackTypeText = text;
+}
+
 /** Prefer the stored booleans. If the table is missing, keep the source facts already on the entry. */
 async function syncStoredBlackType(entries: BoardEntry[]) {
-  const stored = await readHorseBlackType(entries.map((entry) => entry.horseName));
+  const stored = await readHorseBlackType([
+    ...entries.map((entry) => entry.horseName),
+    ...entries.map((entry) => entry.dam).filter((name): name is string => !!name),
+  ]);
   if (stored === "missing") return;
   const writes = [];
   for (const entry of entries) {
-    const key = horseNameKey(entry.horseName) || foldHorse(entry.horseName);
-    const row = stored.get(key) ?? stored.get(foldHorse(entry.horseName));
+    const row = storedBlackTypeFor(stored, entry.horseName);
+    if (entry.dam) {
+      const damRow = storedBlackTypeFor(stored, entry.dam);
+      if (damRow) applyDamOwnBlackType(entry, damRow);
+    }
     if (row) {
       applyStoredBlackType(entry, row);
       continue;
@@ -3516,7 +3565,6 @@ function applyRaceBlackType(
 }
 
 const BLACK_TYPE_NAME_BATCH = 80;
-const BLACK_TYPE_ENRICH_BUDGET_MS = 8_000;
 
 function mergeRaceBlackType(
   into: Map<string, { text: string; winner: boolean; placed: boolean }>,
@@ -3544,23 +3592,35 @@ export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
   } catch {
     // Pedigree cache is optional. The board still answers from the facts already on each entry.
   }
-  const names = [
-    ...new Set(entries.flatMap((entry) => {
-      const missingOwn = entry.ownBlackType !== true || !storedBlackTypeText(entry.ownBlackTypeText);
-      const missingDam = !!entry.dam && (entry.damBlackType !== true || !storedBlackTypeText(entry.damBlackTypeText));
-      return [
-        missingOwn ? entry.horseName : null,
-        missingDam ? entry.dam : null,
-      ];
-    }).filter((name): name is string => !!name)),
-  ];
+  for (const entry of entries) {
+    applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
+  }
+  try {
+    const storedDams = await readHorseBlackType(entries.map((entry) => entry.dam).filter((name): name is string => !!name));
+    if (storedDams !== "missing") {
+      for (const entry of entries) {
+        if (!entry.dam) continue;
+        const damRow = storedBlackTypeFor(storedDams, entry.dam);
+        if (damRow) applyDamOwnBlackType(entry, damRow);
+      }
+    }
+  } catch {
+    // Stored dam rows are optional. Pedigree facts and race history still fill the flag.
+  }
+  const damNames = [...new Set(entries.flatMap((entry) => {
+    const missingDam = !!entry.dam && (entry.damBlackType !== true || !storedBlackTypeText(entry.damBlackTypeText));
+    return missingDam && entry.dam ? [entry.dam] : [];
+  }))];
+  const ownNames = [...new Set(entries.flatMap((entry) => {
+    const missingOwn = entry.ownBlackType !== true || !storedBlackTypeText(entry.ownBlackTypeText);
+    return missingOwn ? [entry.horseName] : [];
+  }))];
+  const names = [...damNames, ...ownNames.filter((name) => !damNames.includes(name))];
   const raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
-  const deadline = Date.now() + BLACK_TYPE_ENRICH_BUDGET_MS;
   for (let index = 0; index < names.length; index += BLACK_TYPE_NAME_BATCH) {
-    if (Date.now() >= deadline) break;
     const batch = names.slice(index, index + BLACK_TYPE_NAME_BATCH);
     try {
-      mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch, { deadline }));
+      mergeRaceBlackType(raceBlack, await storedRaceBlackType(batch));
     } catch {
       // A failed batch leaves the flags already on the entry.
     }
@@ -3665,7 +3725,7 @@ async function applyNationwideFacts(entries: BoardEntry[]) {
         name: entry.horseName,
         sire: entry.sire,
         dam: entry.dam,
-      })));
+      })), undefined, { compact: true, skipRaceBlack: true });
     } catch {
       facts = new Map();
     }
@@ -3854,6 +3914,10 @@ async function presentBoard(
 ) {
   void userId;
   const watched = new Set(indexWatchRows(watchResult.rows).keys());
+  for (const entry of all) {
+    settleBlackType(entry);
+    inferEntrySex(entry);
+  }
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
