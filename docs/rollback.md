@@ -1,3 +1,9 @@
+# Foaling day-rate boarding and service billing
+
+Pre-merge `main` is `6e8e162`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e162`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `6e8e162`.
+
 # Claim Game career comps after snapshot restore
 
 Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.
