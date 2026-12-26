@@ -1,3 +1,9 @@
+# Mare pregnancy and foaling fields
+
+Pre-merge `main` is `ae9ff17`. `GET /mares` and mare detail return in-foal stallion, breed dates, conception, expected foaling, foal-watch start, and `foaledAt`. `PATCH /mares/:horseId` can write those fields onto the pregnancy, linked cycle, and foaling record. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `ae9ff17`. Rollback SHA: `ae9ff17`.
+
 # Claim Game warm-up event-loop freeze and RSS spike
 
 Pre-merge `main` is `de1934475e969ec5dd1605221d0fe8f993306196`. After `#436`, Claim Game board warm-up still froze `/api/health` for about 41 seconds and lifted `stayblz-api` RSS by about 166 MiB on the 903 MB instance. Board rebuild, picks scoring, photo matching, and stored-runner matching now yield every 40 horses. Snapshot restore drops the extra parsed copy. Lightweight boot warm-ups run before the Claim Game rebuild. A throttled event-loop lag warning names the active boot job. `#434`'s comps fields and in-memory 1st-dam fill stay in place. No migration. pm2 stays fork mode, 1 instance.
