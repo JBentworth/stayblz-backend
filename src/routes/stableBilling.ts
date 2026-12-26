@@ -452,9 +452,12 @@ router.get(
   handle(async (req, res) => {
     let q = supabase.from("billing_clients").select(CLIENT_COLUMNS).eq("stable_id", st(req).id);
     if (req.query.archived !== "1") q = q.eq("archived", false);
-    const { data, error } = await q.order("name").limit(1000);
+    // SB-079: the client rows and the open invoices they owe on do not depend on each other.
+    const [{ data, error }, { data: open }] = await Promise.all([
+      q.order("name").limit(1000),
+      supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open"),
+    ]);
     if (error) throw error;
-    const { data: open } = await supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open");
     const owed = new Map<string, { owed: number; overdue: number }>();
     const today = new Date().toISOString().slice(0, 10);
     for (const inv of open ?? []) {
@@ -484,16 +487,18 @@ router.get(
   handle(async (req, res) => {
     // The customer's page: who they are, their horses and shares, every invoice, totals, and charges waiting to be billed.
     const client = await ownClient(st(req).id, id(req));
-    const [{ data: shares }, invoices, { data: charges }] = await Promise.all([
+    // SB-079: the horse names and the Stayblz member/invite decoration used to run one after the other
+    // once the shares, invoices, and charges were back. Both now run beside those reads.
+    const [{ data: shares }, invoices, { data: charges }, horses, [shown]] = await Promise.all([
       supabase.from("billing_horse_owners").select("horse_id,share_bps").eq("client_id", client.id as string).eq("stable_id", st(req).id),
       rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: client.id, p_limit: 200, p_before: null }),
       supabase.from("billing_charges").select(CHARGE_COLUMNS).eq("stable_id", st(req).id).eq("client_id", client.id as string).eq("status", "unbilled"),
+      horseNames(st(req).id),
+      decorateClients(st(req).id, [clientOut(client)]),
     ]);
-    const horses = await horseNames(st(req).id);
     const today = new Date().toISOString().slice(0, 10);
     const issued = invoices.filter((i) => i.status !== "draft" && i.status !== "void");
     const open = invoices.filter((i) => i.status === "open");
-    const [shown] = await decorateClients(st(req).id, [clientOut(client)]);
     res.json({
       client: shown,
       horses: (shares ?? []).map((s) => ({ horseId: s.horse_id, name: horses.get(s.horse_id) ?? "Horse", shareBps: s.share_bps })),
@@ -572,8 +577,10 @@ router.post(
 
 /* ---------- Horses and who pays for them ---------- */
 
-async function horseNames(stableId: string) {
-  const { data } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId).limit(2000);
+async function horseNames(stableId: string, onlyIds?: string[]) {
+  let q = supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId);
+  if (onlyIds) q = q.in("id", onlyIds);
+  const { data } = await q.limit(2000);
   return new Map((data ?? []).map((h) => [h.id as string, String((h.inventory as { horseName?: string })?.horseName ?? "Horse")]));
 }
 
