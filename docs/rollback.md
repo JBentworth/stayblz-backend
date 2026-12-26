@@ -1,3 +1,9 @@
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
 # Claim Game career comps after snapshot restore
 
 Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.
