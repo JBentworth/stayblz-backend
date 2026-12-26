@@ -529,14 +529,43 @@ export function clearRefreshGraceCache() {
   refreshInflight.clear();
 }
 
+/**
+ * How long a sign-in renewal waits for the provider. When the provider answers 5xx or the connection
+ * drops, supabase-js retries the refresh with backoff for about 25 seconds before giving up, so an
+ * expired session sat on the splash or the old page for ~25 s (SB-078). After this budget the answer is
+ * "unavailable" (503, cookies kept); the renewal carries on in the background and, if it succeeds,
+ * is remembered below so the app's retry gets the new session without rotating again.
+ */
+export const REFRESH_WAIT_MS = 5_000;
+
 async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt> {
-  const { data, error } = await identity
-    .client()
-    .auth.refreshSession({ refresh_token: refreshToken });
-  if (providerUnavailable(error)) return { kind: "unavailable" };
-  if (error || !data.session || !data.user?.email_confirmed_at) return { kind: "signed_out" };
-  rememberRefresh(refreshToken, data.user, data.session);
-  return { kind: "ok", user: data.user, session: data.session };
+  const existing = refreshInflight.get(refreshTokenKey(refreshToken));
+  const rotation = existing ?? (async (): Promise<RefreshAttempt> => {
+    const { data, error } = await identity
+      .client()
+      .auth.refreshSession({ refresh_token: refreshToken });
+    if (providerUnavailable(error)) return { kind: "unavailable" };
+    if (error || !data.session || !data.user?.email_confirmed_at) return { kind: "signed_out" };
+    rememberRefresh(refreshToken, data.user, data.session);
+    return { kind: "ok", user: data.user, session: data.session };
+  })().catch((): RefreshAttempt => ({ kind: "unavailable" }));
+  if (!existing) {
+    const key = refreshTokenKey(refreshToken);
+    void rotation.finally(() => {
+      if (refreshInflight.get(key) === rotation) refreshInflight.delete(key);
+    });
+    refreshInflight.set(key, rotation);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const budget = new Promise<RefreshAttempt>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "unavailable" }), REFRESH_WAIT_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([rotation, budget]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -553,15 +582,8 @@ async function renewSession(req: Request, res: Response): Promise<User | "signed
     if (remembered) {
       return await startSession(res, remembered.user, remembered.session, persistentSession(req));
     }
-    const key = refreshTokenKey(refreshToken);
-    let pending = refreshInflight.get(key);
-    if (!pending) {
-      pending = rotateRefreshToken(refreshToken).finally(() => {
-        if (refreshInflight.get(key) === pending) refreshInflight.delete(key);
-      });
-      refreshInflight.set(key, pending);
-    }
-    const attempt = await pending;
+    // rotateRefreshToken shares one provider call per refresh token and answers within REFRESH_WAIT_MS.
+    const attempt = await rotateRefreshToken(refreshToken);
     if (attempt.kind === "unavailable") {
       res.status(503).json({
         error: "Session renewal is unavailable. Try again shortly.",
