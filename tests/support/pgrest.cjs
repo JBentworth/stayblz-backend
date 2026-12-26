@@ -490,6 +490,8 @@ const MIGRATIONS = [
   "202612310005_remaining_routes_speed.sql",
   // Not applied to production. Challenge drawn signatures up to a 1 MB Retina PNG.
   "202612310007_challenge_drawn_signature_size.sql",
+  // Not applied to production. Saved registry signature and filing email/papers columns.
+  "202612310008_registry_account_signature.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

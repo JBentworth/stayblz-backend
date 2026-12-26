@@ -193,6 +193,10 @@ export const r2Storage = {
 
   /** Store a file. Never overwrites: an existing key fails with code "exists". */
   async put(bucket: R2Bucket, key: string, body: Buffer, contentType: string, options: PutOptions = {}): Promise<void> {
+    if (typeof key !== "string" || typeof contentType !== "string")
+      throw new StorageError("bad_key", "A file key and content type must be strings.");
+    if (!Buffer.isBuffer(body) || !body.length) throw new StorageError("bad_key", "A file body must be a non-empty Buffer.");
+    const bytes = Buffer.from(body);
     const Key = r2Key(key);
     const { name, s3 } = target(bucket);
     try {
@@ -200,9 +204,9 @@ export const r2Storage = {
         new PutObjectCommand({
           Bucket: name,
           Key,
-          Body: body,
+          Body: bytes,
           ContentType: contentType,
-          ContentLength: body.length,
+          ContentLength: bytes.length,
           IfNoneMatch: "*",
           ...(options.cacheControl ? { CacheControl: options.cacheControl } : {}),
         }),

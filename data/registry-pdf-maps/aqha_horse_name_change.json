@@ -1,81 +1,25 @@
 {
   "text": [
-    {
-      "acroform": "HORSES CURRENT NAME",
-      "source": "horse.name",
-      "label": "Current name"
-    },
-    {
-      "acroform": "REGISTRATION NUMBER",
-      "source": "horse.registration_number",
-      "label": "Registration number"
-    },
-    {
-      "acroform": "1",
-      "source": "proposed_names.0",
-      "label": "First name choice"
-    },
-    {
-      "acroform": "2",
-      "source": "proposed_names.1",
-      "label": "Second name choice"
-    },
-    {
-      "acroform": "3",
-      "source": "proposed_names.2",
-      "label": "Third name choice"
-    },
-    {
-      "acroform": "NAME",
-      "source": "owner.full_name",
-      "label": "Owner name"
-    },
-    {
-      "acroform": "AQHA ID NUMBER",
-      "source": "owner.member_id",
-      "label": "Owner AQHA ID"
-    },
-    {
-      "acroform": "DAYTIME TELEPHONE NUMBER",
-      "source": "owner.phone",
-      "label": "Owner phone"
-    },
-    {
-      "acroform": "CITY STATE",
-      "source": "owner.city_state",
-      "label": "Owner city and state"
-    },
-    {
-      "acroform": "ZIP CODE",
-      "source": "owner.zip",
-      "label": "Owner ZIP"
-    },
-    {
-      "acroform": "EMAIL ADDRESS",
-      "source": "owner.email",
-      "label": "Owner email"
-    }
+    { "acroform": "HORSES CURRENT NAME", "source": "horse.name", "label": "Current name" },
+    { "acroform": "REGISTRATION NUMBER", "source": "horse.registration_number", "label": "Registration number" },
+    { "acroform": "1", "source": "proposed_names.0", "label": "First name choice" },
+    { "acroform": "2", "source": "proposed_names.1", "label": "Second name choice" },
+    { "acroform": "3", "source": "proposed_names.2", "label": "Third name choice" },
+    { "acroform": "DATE", "source": "form.date", "label": "Date" },
+    { "acroform": "NAME", "source": "owner.full_name", "label": "Owner name" },
+    { "acroform": "AQHA ID NUMBER", "source": "owner.member_id", "label": "Owner AQHA ID" },
+    { "acroform": "ADDRESS", "source": "owner.address", "label": "Owner address" },
+    { "acroform": "DAYTIME TELEPHONE NUMBER", "source": "owner.phone", "label": "Owner phone" },
+    { "acroform": "CITY STATE", "source": "owner.city_state", "label": "Owner city and state" },
+    { "acroform": "ZIP CODE", "source": "owner.zip", "label": "Owner ZIP" },
+    { "acroform": "EMAIL ADDRESS", "source": "owner.email", "label": "Owner email" }
   ],
   "checks": [
-    {
-      "acroform": "OPTIONAL Special Handling for 2day service  100      100",
-      "source": "choice.rush",
-      "when": "rush"
-    },
-    {
-      "acroform": "OVERNIGHT US                           35",
-      "source": "choice.overnight",
-      "when": "us"
-    },
-    {
-      "acroform": "OVERNIGHT International                      55",
-      "source": "choice.overnight",
-      "when": "international"
-    },
-    {
-      "acroform": "OVERNIGHT US 2Day Service                   10",
-      "source": "choice.overnight",
-      "when": "two_day"
-    }
+    { "acroform": "OPTIONAL Special Handling for 2day service  100      100", "source": "choice.rush", "when": "rush" },
+    { "acroform": "OVERNIGHT US                           35", "source": "choice.overnight", "when": "us" },
+    { "acroform": "OVERNIGHT International                      55", "source": "choice.overnight", "when": "international" },
+    { "acroform": "OVERNIGHT US 2Day Service                   10", "source": "choice.overnight", "when": "two_day" },
+    { "acroform": "CHECK", "source": "payment.method", "when": "check" },
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
   ]
 }
