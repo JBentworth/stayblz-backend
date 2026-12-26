@@ -13,9 +13,11 @@ test("apply runs the reproduction migrations, and rollback runs the down files",
   assert.equal(APPLY[0], "202612310001_reproduction.sql");
   assert.equal(APPLY[1], "202612310006_reproduction_hybrid.sql");
   assert.equal(APPLY[2], "202612310011_repro_foaling_cameras.sql");
-  assert.equal(ROLLBACK[0], "202612310011_repro_foaling_cameras.down.sql");
-  assert.equal(ROLLBACK[1], "202612310006_reproduction_hybrid.down.sql");
-  assert.equal(ROLLBACK[2], "202612310001_reproduction.down.sql");
+  assert.equal(APPLY[3], "202701010002_repro_boarding_stays.sql");
+  assert.equal(ROLLBACK[0], "202701010002_repro_boarding_stays.down.sql");
+  assert.equal(ROLLBACK[1], "202612310011_repro_foaling_cameras.down.sql");
+  assert.equal(ROLLBACK[2], "202612310006_reproduction_hybrid.down.sql");
+  assert.equal(ROLLBACK[3], "202612310001_reproduction.down.sql");
   assert.throws(() => filesFor("drop"), /apply or rollback/);
   assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
   assertFiles("rollback", filesFor("rollback").map((name) => path.join(dir, name)));
@@ -24,6 +26,7 @@ test("apply runs the reproduction migrations, and rollback runs the down files",
 
 test("schema checks require the reproduction tables after apply and none after rollback", () => {
   const tables = [
+    "repro_boarding_stays",
     "repro_camera_ai_events",
     "repro_client_shares",
     "repro_cycles",
@@ -55,4 +58,6 @@ test("the reproduction apply workflow is manual and does not run on push", () =>
   assert.match(text, /202612310006_reproduction_hybrid\.down\.sql/);
   assert.match(text, /202612310011_repro_foaling_cameras\.sql/);
   assert.match(text, /202612310011_repro_foaling_cameras\.down\.sql/);
+  assert.match(text, /202701010002_repro_boarding_stays\.sql/);
+  assert.match(text, /202701010002_repro_boarding_stays\.down\.sql/);
 });

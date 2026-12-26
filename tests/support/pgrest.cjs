@@ -498,6 +498,8 @@ const MIGRATIONS = [
   "202701010001_session_avatar_catalog_reads.sql",
   // Not applied to production. AI foaling camera watch tables.
   "202612310011_repro_foaling_cameras.sql",
+  // Not applied to production. Foaling day-rate boarding stays and billing_charges link.
+  "202701010002_repro_boarding_stays.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

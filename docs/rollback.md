@@ -1,8 +1,14 @@
 # AI Foaling Camera Watch
 
-Pre-merge `main` is `50f1e4a`. Staff routes live at `/api/workspace/reproduction/cameras`. Migration `migrations/202612310011_repro_foaling_cameras.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_foaling_cameras.down.sql`. Overnight watch starts with the other pm2 schedulers. `REPRO_CAMERA_WATCH=off` turns the job off.
+Pre-merge `main` is `f58ae0a` after `#445`. Staff routes live at `/api/workspace/reproduction/cameras`. Migration `migrations/202612310011_repro_foaling_cameras.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_foaling_cameras.down.sql`. Overnight watch starts with the other pm2 schedulers. `REPRO_CAMERA_WATCH=off` turns the job off. `#445`'s foaling boarding stays and `/foaling-billing` routes stay in place.
 
-To roll this back, revert the squash-merge, or deploy `50f1e4a`. If the migration was applied, run the down file only after the camera-watch code is gone. Rollback SHA: `50f1e4a`.
+To roll this back, revert the squash-merge, or deploy `f58ae0a`. If the migration was applied, run the down file only after the camera-watch code is gone. Rollback SHA: `f58ae0a`.
+
+# Foaling day-rate boarding and service billing
+
+Pre-merge `main` is `50f1e4a`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
 
 # Member profiles show Virtual Stable horses
 

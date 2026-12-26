@@ -1,6 +1,6 @@
 # Reproduction and foaling API
 
-Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310011_repro_foaling_cameras.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied.
+Barn staff only. Send `Authorization` and `X-Stayblz-Stable`. `FEATURE_REPRODUCTION` unset means on; `off` hides the routes. Apply `migrations/202612310001_reproduction.sql`, then `migrations/202612310006_reproduction_hybrid.sql`, then `migrations/202612310011_repro_foaling_cameras.sql`, then `migrations/202701010002_repro_boarding_stays.sql` by hand. Until `202612310001` is applied, staff reads and writes answer `503` `{ code: "schema_pending", migrationPending: true }`. Until `202612310006` is applied, existing mare, cycle, check, transfer, and frozen-embryo routes keep working and return `serviceMode: "in_house"` with `providerName` and `locationName` as `null`. ICSI session routes answer `503` `schema_pending` until that second file is applied. Until `202612310011` is applied, `/cameras` routes answer `503` `schema_pending`. Until `202701010002` is applied, `/foaling-billing` routes answer `503` `schema_pending`.
 
 Staff routes live at `/api/workspace/reproduction`. The same handlers are also mounted at `/api/reproduction` for the companion frontend contract. `/transfers` aliases `/embryo-transfers`. `/embryos` aliases `/frozen-embryos`.
 
@@ -45,6 +45,13 @@ Public client reports stay closed until staff creates a share. The token is the 
 | POST | `/reminders/:id/complete` `/dismiss` | | `{ reminder }` |
 | GET | `/billing/presets` | | `{ presets }` |
 | POST | `/billing/charge` | owner/manager; `{ memberHorseId, presetId?, description?, unitCents?, checkId?, embryoTransferId?, foalingRecordId?, billingClientId? }` | `{ charge }` |
+| GET | `/foaling-billing/overview` | owner/manager | `{ stays, charges, presets }` |
+| POST | `/foaling-billing/stays` | owner/manager; `{ memberHorseId, dayRateCents, billingClientId?, arrivedOn?, locationName?, notes?, reproMareId? }` | `201 { stay }` |
+| PATCH | `/foaling-billing/stays/:id` | owner/manager; `{ dayRateCents?, billingClientId?, locationName?, arrivedOn?, notes? }` | `{ stay }` |
+| POST | `/foaling-billing/stays/:id/bill-through` | owner/manager; `{ throughDate? }` | `{ billed, days, stay, charge }` |
+| POST | `/foaling-billing/stays/:id/depart` | owner/manager; `{ departedOn?, billRemaining? }` | `{ billed, days, stay, charge }` |
+| POST | `/foaling-billing/services` | owner/manager; `{ memberHorseId, presetId?, category?, description?, label?, amountCents?, unitCents?, quantity?, serviceOn?, billingClientId?, boardingStayId? }` | `201 { charge }` |
+| GET | `/foaling-billing/charges` | owner/manager; `?memberHorseId=` | `{ charges }` |
 | GET/POST | `/pregnancies` | POST also sets the carrying mare `in_foal` unless she is already `foal_watch` | `{ pregnancies }` / `{ pregnancy }` |
 | GET/PATCH | `/pregnancies/:id` | PATCH accepts `conceptionDate`, `stallionId`, `stallionName`, `breedDates`, `expectedFoalingDate`, `foalWatchStartDate` | `{ pregnancy, watchLogs, foaling }` |
 | GET/POST | `/pregnancies/:id/watch-logs` | | `{ watchLogs }` / `{ watchLog }` |
@@ -67,6 +74,8 @@ Each mare on `GET /mares`, `GET /mares/:horseId`, and `PATCH /mares/:horseId` in
 `serviceMode` is `in_house` or `outsourced` and defaults to `in_house` on mares, cycles, checks, and transfers. ICSI sessions default to `outsourced`. `providerName` is the clinic, lab, or outside vet. `locationName` is the current physical place, such as `At Ranch` or `At EMS Clinic`.
 
 Barn Office clients for owners and managers stay at `GET /api/workspace/billing/clients`. Barn staff, including members, can list picker clients at `GET /api/workspace/reproduction/clients` without invoice balances. `POST/PATCH /api/inventory` accepts `billingClientId` on `member_horses.inventory`.
+
+Foaling board stays live in `repro_boarding_stays`. Day-rate board and one-off foaling services write `public.billing_charges` (`status: unbilled`). They do not use `barn_day_rates`. `POST .../bill-through` inserts one board charge for the unbilled window and advances `billed_through` in one database step. A second call with no remaining days returns `{ billed: false, days: 0 }`. Quick service presets are Foaling Fee (`breeding`, $500), Vet Check / Ultrasound (`vet`, $75), Meds / Deslorelin (`vet`, $45), IgG / Foal Bloodwork (`vet`, $125), Farrier / Trim (`farrier`, $60), Plasma / Treatment (`vet`, $250), and Custom Service (`other`).
 
 ## Public
 
