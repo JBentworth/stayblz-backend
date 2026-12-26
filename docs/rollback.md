@@ -1,3 +1,9 @@
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
+
 # Client Foaling Tracker sharing
 
 Barn staff manage live read-only Foaling Tracker shares at `/api/workspace/reproduction/client-shares`. Signed-in clients read `/api/reproduction/shared-foaling-tracker`. A direct link uses `/api/reproduction/shared-foaling-tracker/token/:token`. `public.repro_client_shares` stays the one-horse report token table. Live multi-mare shares use `repro_client_foaling_shares` and `repro_client_foaling_share_mares`. Migration `migrations/202612310011_repro_client_foaling_shares.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_client_foaling_shares.down.sql`. Optional photo check-in and camera tables are read when present. Client payloads never include camera stream URLs or credentials.

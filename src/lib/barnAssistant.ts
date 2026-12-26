@@ -16,9 +16,9 @@ import { recordUserBillingConsent } from "./billing/consents";
 import { executeScheduleRun, listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
 import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
-import { aiConnection } from "./stayblzAiEngine";
+import { aiConnection, geminiAssistantConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
-import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
+import { accrueDayRates, explainDayRates, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
 import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
 import { billingPushSaved } from "./billing/alerts";
@@ -212,6 +212,192 @@ async function receivables(stableId: string) {
   return { reply, facts: { outstandingCents: totals.outstanding, clients: totals.clients, aging: totals.buckets, invoices } };
 }
 
+export type BarnBillingSummary = {
+  stableId: string;
+  outstandingCents: number;
+  outstanding: string;
+  clientsOwing: number;
+  overdueClients: { name: string; balance: string; daysLate: number; invoices: string[] }[];
+  recentInvoices: { number: string; clientName: string; status: string; balance: string; dueOn: string | null }[];
+  schedules: { dayOfMonth: number; category: string; amount: string }[];
+  dayRates: { dayRate: string | null; layupRate: string | null };
+  setup: { done: number; total: number; steps: { id: string; label: string; done: boolean }[] };
+};
+
+function barnAssistantModelAllowed() {
+  return !(process.env.NODE_ENV === "test" && process.env.BARN_ASSISTANT_AI_IN_TESTS !== "1");
+}
+
+export async function loadBarnBillingSummary(stableId: string): Promise<BarnBillingSummary> {
+  const today = denverToday();
+  const [board, invoices, schedules, rates, setup] = await Promise.all([
+    receivables(stableId),
+    loadStableInvoices(stableId).catch(() => [] as CollectionInvoice[]),
+    listSchedules(stableId).catch(() => []),
+    loadDayRates(stableId).catch(() => null),
+    setupChecklist(stableId).catch(() => ({ steps: [], done: 0, total: 0 })),
+  ]);
+  const open = invoices.filter((invoice) => invoice.status === "open" && balanceCents(invoice) > 0);
+  const overdueByClient = new Map<string, { name: string; balanceCents: number; daysLate: number; invoices: string[] }>();
+  for (const invoice of open) {
+    const daysLate = daysOverdue(invoice.dueOn, today);
+    if (daysLate <= 0) continue;
+    const row = overdueByClient.get(invoice.clientId) ?? { name: invoice.clientName, balanceCents: 0, daysLate: 0, invoices: [] };
+    row.balanceCents += balanceCents(invoice);
+    row.daysLate = Math.max(row.daysLate, daysLate);
+    if (invoice.number) row.invoices.push(invoice.number);
+    overdueByClient.set(invoice.clientId, row);
+  }
+  const recentInvoices = invoices
+    .slice()
+    .sort((a, b) => String(b.dueOn ?? "").localeCompare(String(a.dueOn ?? "")))
+    .slice(0, 8)
+    .map((invoice) => ({
+      number: invoice.number || "invoice",
+      clientName: invoice.clientName,
+      status: invoice.status,
+      balance: money(balanceCents(invoice)),
+      dueOn: invoice.dueOn,
+    }));
+  return {
+    stableId,
+    outstandingCents: board.facts.outstandingCents as number,
+    outstanding: money(Number(board.facts.outstandingCents) || 0),
+    clientsOwing: Number(board.facts.clients) || 0,
+    overdueClients: [...overdueByClient.values()]
+      .sort((a, b) => b.daysLate - a.daysLate)
+      .slice(0, 12)
+      .map((row) => ({ name: row.name, balance: money(row.balanceCents), daysLate: row.daysLate, invoices: row.invoices })),
+    recentInvoices,
+    schedules: (schedules as Row[]).slice(0, 8).map((row) => ({
+      dayOfMonth: Number(row.day_of_month) || 1,
+      category: text(row.category) || "board",
+      amount: money(Number(row.unit_cents) || 0),
+    })),
+    dayRates: {
+      dayRate: rates ? money(Number(rates.day_rate_cents) || 0) : null,
+      layupRate: rates && rates.layup_rate_cents != null ? money(Number(rates.layup_rate_cents) || 0) : null,
+    },
+    setup: {
+      done: setup.done,
+      total: setup.total,
+      steps: setup.steps.map((step) => ({ id: step.id, label: step.label, done: step.done })),
+    },
+  };
+}
+
+export function isNaturalBillingAsk(message: string, intent: AssistantIntent) {
+  if (intent.kind === "receivables" || intent.kind === "help" || intent.kind === "billing_status") return true;
+  if (intent.kind === "day_rate" && intent.explain && !intent.amountCents && !intent.accrue && !intent.status) return true;
+  if (intent.kind === "teach" && /\b(get(?:ting)? started|setup status|how far|checklist)\b/i.test(message)) return true;
+  if (intent.kind === "setup" && /\b(status|progress|checklist|how far|get(?:ting)? started)\b/i.test(message) && !/\b(set up my barn|invite|finish stripe)\b/i.test(message)) {
+    return true;
+  }
+  return /\b(who owes|what(?:'s| is) our balance|setup status|get(?:ting)? started|overdue clients?|recent invoices?)\b/i.test(message);
+}
+
+function deterministicBillingReply(summary: BarnBillingSummary, fallback: string, message: string) {
+  const lines = [fallback];
+  if (/\b(setup|started|checklist|progress)\b/i.test(message) || summary.setup.total) {
+    const remaining = summary.setup.steps.filter((step) => !step.done).map((step) => step.label);
+    lines.push(
+      summary.setup.total
+        ? `Barn Office setup is ${summary.setup.done}/${summary.setup.total}.${remaining.length ? ` Still open: ${remaining.join("; ")}.` : " The Barn Office checklist is complete."}`
+        : "",
+    );
+  }
+  if (summary.dayRates.dayRate && /\b(day rate|balance|setup|started)\b/i.test(message)) {
+    lines.push(`The saved day rate is ${summary.dayRates.dayRate}${summary.dayRates.layupRate ? `, laid-up ${summary.dayRates.layupRate}` : ""}.`);
+  }
+  if (summary.schedules.length && /\b(schedule|monthly|setup|started)\b/i.test(message)) {
+    lines.push(
+      `Monthly schedules: ${summary.schedules.map((row) => `${row.category} ${row.amount} on day ${row.dayOfMonth}`).join("; ")}.`,
+    );
+  }
+  return lines.filter(Boolean).join("\n");
+}
+
+async function answerBillingWithGemini(message: string, summary: BarnBillingSummary) {
+  const connection = geminiAssistantConnection();
+  if (!connection) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(connection.model)}:generateContent`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": connection.apiKey,
+        "User-Agent": "StayblzBarnAssistant/1.0",
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text: "You are Anna, the barn billing helper. Answer only from the barn billing summary. Use the live numbers. Do not invent clients, invoices, or amounts. Do not send messages or move money. If the owner asked to send or bill, say a confirm card is required. Write a clear, concise, helpful answer.",
+          }],
+        },
+        contents: [{ role: "user", parts: [{ text: `Question: ${message.slice(0, 500)}\nBarn billing summary:\n${JSON.stringify(summary)}` }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 700 },
+      }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const reply = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim() ?? "";
+    return reply || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function answerBillingWithChatModel(message: string, summary: BarnBillingSummary) {
+  const connection = aiConnection();
+  if (!connection) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`${connection.baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzBarnAssistant/1.0",
+      },
+      body: JSON.stringify({
+        model: connection.model,
+        temperature: 0.3,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are Anna, the barn billing helper. Answer only from the barn billing summary. Use the live numbers. Do not invent clients, invoices, or amounts. Do not send messages or move money. If the owner asked to send or bill, say a confirm card is required. Write a clear, concise, helpful answer.",
+          },
+          { role: "user", content: `Question: ${message.slice(0, 500)}\nBarn billing summary:\n${JSON.stringify(summary)}` },
+        ],
+      }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    return text(body.choices?.[0]?.message?.content).trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function naturalBillingAnswer(stableId: string, message: string) {
+  const [board, summary] = await Promise.all([receivables(stableId), loadBarnBillingSummary(stableId)]);
+  const fallback = deterministicBillingReply(summary, board.reply, message);
+  if (!barnAssistantModelAllowed()) return { reply: fallback, facts: { ...board.facts, billingSummary: summary }, usedModel: false };
+  const modeled = (await answerBillingWithGemini(message, summary)) ?? (await answerBillingWithChatModel(message, summary));
+  if (modeled) return { reply: modeled, facts: { ...board.facts, billingSummary: summary, grounded: true }, usedModel: true };
+  return { reply: fallback, facts: { ...board.facts, billingSummary: summary }, usedModel: false };
+}
+
 export async function setupChecklist(stableId: string) {
   const [{ data: merchant }, horses, clients, charges, invoices] = await Promise.all([
     supabase.from("billing_merchants").select("status,charges_enabled").eq("stable_id", stableId).maybeSingle(),
@@ -377,6 +563,9 @@ export async function runAssistantTurn(input: {
       usedModel = true;
     }
   }
+  if (isNaturalBillingAsk(message, intent) && barnAssistantModelAllowed() && (geminiAssistantConnection() || aiConnection())) {
+    usedModel = true;
+  }
   if (WRITE_INTENTS.has(intent.kind) && input.user && !input.betaFree) {
     await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
@@ -392,7 +581,12 @@ export async function runAssistantTurn(input: {
   let navigateTo: string | null = null;
   let highlight: string | null = null;
 
-  if (intent.kind === "receivables") {
+  if (isNaturalBillingAsk(message, intent) && intent.kind !== "remind_late" && intent.kind !== "bill_owners" && intent.kind !== "monthly_schedule" && intent.kind !== "promise") {
+    const answered = await naturalBillingAnswer(input.stableId, message);
+    reply = answered.reply;
+    facts = answered.facts;
+    if (answered.usedModel) usedModel = true;
+  } else if (intent.kind === "receivables") {
     const board = await receivables(input.stableId);
     reply = board.reply;
     facts = board.facts;
