@@ -8,7 +8,7 @@
 export type ClaimSaleComp = {
   priceUsd: number;
   text: string;
-  source: "max_sale_price" | "sales_pq" | "catalog_sales" | "why_value";
+  source: "max_sale_price" | "sales_pq" | "catalog_sales" | "why_value" | "sire_sale";
 };
 
 const MAX_USD = 2_000_000_000;
@@ -43,7 +43,11 @@ export function parseClaimMoney(value: unknown): number | null {
 }
 
 function amountsInText(text: string) {
-  const found: number[] = [];
+  return saleHitsInText(text).map((hit) => hit.priceUsd);
+}
+
+function saleHitsInText(text: string) {
+  const found: Array<{ priceUsd: number; text: string }> = [];
   // Dollar amounts must consume a trailing K/M so "$260K" is 260000, not 260.
   const pattern = /\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*([kKmM])?(?![A-Za-z])|\b(\d+(?:\.\d+)?)\s*([kKmM])\b/gi;
   let match: RegExpExecArray | null;
@@ -53,7 +57,10 @@ function amountsInText(text: string) {
     const amount = match[1]
       ? scaledUsd(Number(match[1].replace(/,/g, "")), match[2])
       : scaledUsd(Number(match[3]), match[4]);
-    if (amount != null) found.push(amount);
+    if (amount == null) continue;
+    const start = Math.max(0, text.lastIndexOf(";", match.index) + 1, text.lastIndexOf(",", match.index) + 1);
+    const snippet = text.slice(start, match.index + match[0].length).trim() || text.trim();
+    found.push({ priceUsd: amount, text: snippet.slice(0, 240) });
   }
   return found;
 }
@@ -87,9 +94,23 @@ export function collectClaimSaleComps(input: {
   const max = parseClaimSaleUsd(input.maxSalePriceUsd);
   if (max != null) pushComp(comps, max, `Sold $${max.toLocaleString("en-US")}`, "max_sale_price");
   const salesPq = typeof input.salesPq === "string" ? input.salesPq.trim() : "";
-  if (salesPq) pushComp(comps, parseClaimSaleUsd(salesPq), salesPq, "sales_pq");
+  if (salesPq) {
+    const hits = saleHitsInText(salesPq);
+    if (hits.length) {
+      for (const hit of hits) pushComp(comps, hit.priceUsd, hit.text || salesPq, "sales_pq");
+    } else {
+      pushComp(comps, parseClaimSaleUsd(salesPq), salesPq, "sales_pq");
+    }
+  }
   const catalog = typeof input.catalogSales === "string" ? input.catalogSales.trim() : "";
-  if (catalog) pushComp(comps, parseClaimSaleUsd(catalog), catalog, "catalog_sales");
+  if (catalog) {
+    const hits = saleHitsInText(catalog);
+    if (hits.length) {
+      for (const hit of hits) pushComp(comps, hit.priceUsd, hit.text || catalog, "catalog_sales");
+    } else {
+      pushComp(comps, parseClaimSaleUsd(catalog), catalog, "catalog_sales");
+    }
+  }
   const why = typeof input.whyValue === "string" ? input.whyValue.trim() : "";
   if (!comps.length && why) {
     const saleBits = why.split(/[.;]/).filter((part) => /\b(?:sold|sale|auction|yearling|weanling|kee(?:sep|nov)|obs|fasig|tattersall)\b/i.test(part)
@@ -107,4 +128,38 @@ export function maxClaimSaleUsd(input: {
 }): number | null {
   const comps = collectClaimSaleComps(input);
   return comps.length ? comps[0]!.priceUsd : null;
+}
+
+export function saleInputFromHistory(history: unknown, whyValue?: unknown) {
+  const sales = history && typeof history === "object" ? history as Record<string, unknown> : {};
+  return {
+    maxSalePriceUsd: sales.maxSalePriceUsd ?? sales.max_sale_price_usd,
+    salesPq: sales.salesPq ?? sales.sales_pq,
+    catalogSales: sales.catalogSales ?? sales.catalog_sales,
+    whyValue,
+  };
+}
+
+/** Other stored sales by the same sire. These are progeny comps, not this horse's own sale. */
+export function collectSireSaleComps(
+  sire: unknown,
+  horseName: unknown,
+  rows: Array<{ horse_name?: unknown; horseName?: unknown; sire?: unknown; sales_history?: unknown; salesHistory?: unknown }>,
+): ClaimSaleComp[] {
+  const sireKey = String(sire ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const self = String(horseName ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  if (sireKey.length < 2) return [];
+  const comps: ClaimSaleComp[] = [];
+  for (const row of rows) {
+    const rowSire = String(row.sire ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+    if (rowSire !== sireKey) continue;
+    const name = String(row.horse_name ?? row.horseName ?? "").trim();
+    const nameKey = name.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+    if (self && nameKey === self) continue;
+    const own = collectClaimSaleComps(saleInputFromHistory(row.sales_history ?? row.salesHistory));
+    for (const comp of own) {
+      pushComp(comps, comp.priceUsd, `${name ? `${name}: ` : ""}${comp.text}`, "sire_sale");
+    }
+  }
+  return comps.sort((left, right) => right.priceUsd - left.priceUsd).slice(0, 6);
 }
