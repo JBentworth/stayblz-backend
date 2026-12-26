@@ -506,7 +506,7 @@ export function mountRegistryDocuments(router: Router) {
           ownerId: me(req).id,
           documentKey: doc.key,
           title: doc.title,
-          file: { body: pdf, type: "application/pdf", name: filename },
+          file: { body: Buffer.from(pdf), type: "application/pdf", name: filename },
           number: opened.horse.registration_number,
         });
         savedCopy = { id: paper.id, kind: paper.kind, label: paper.label };
@@ -562,7 +562,10 @@ export function mountRegistryDocuments(router: Router) {
       const code = breedCode(opened.horse.breed);
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
       const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-      const file = paperFileOf(req.body as Buffer, type, String(req.query.name ?? `registration.${type === "application/pdf" ? "pdf" : "jpg"}`));
+      if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: "That file couldn't be read." });
+      const uploaded = Buffer.from(req.body);
+      const queryName = typeof req.query.name === "string" ? req.query.name : `registration.${type === "application/pdf" ? "pdf" : "jpg"}`;
+      const file = paperFileOf(uploaded, type, queryName);
       if (!file) return res.status(415).json({ error: "Upload a JPG, PNG, WebP, or PDF of the processed papers." });
       try {
         const paper = await storeReturnedPaper({

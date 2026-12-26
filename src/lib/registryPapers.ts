@@ -31,9 +31,11 @@ export async function storeSubmittedCopy(input: {
 }
 
 export function paperFileOf(body: Buffer, type: string, name: string): PaperFile | null {
+  if (!Buffer.isBuffer(body) || !body.length) return null;
+  const bytes = Buffer.from(body);
   const allowed = PAPER_FILE_TYPES[type];
-  if (!allowed || !Buffer.isBuffer(body) || !body.length || !allowed.looksRight(body)) return null;
-  return { body, type, name: name.slice(0, 120) || `registration.${allowed.extension}` };
+  if (!allowed || !allowed.looksRight(bytes)) return null;
+  return { body: bytes, type, name: name.slice(0, 120) || `registration.${allowed.extension}` };
 }
 
 /** Store a processed registration paper on the horse and mark the filing accepted. */
@@ -48,6 +50,8 @@ export async function storeReturnedPaper(input: {
 }) {
   const allowed = PAPER_FILE_TYPES[input.file.type];
   if (!allowed) throw new Error("bad_paper_type");
+  if (!Buffer.isBuffer(input.file.body) || !input.file.body.length) throw new Error("bad_paper_type");
+  const body = Buffer.from(input.file.body);
   const { count } = await supabase.from("owner_horse_papers").select("id", { count: "exact", head: true }).eq("horse_id", input.horseId);
   if ((count ?? 0) >= MAX_PAPERS_PER_HORSE) {
     const error = new Error("too_many") as Error & { code: string };
@@ -55,7 +59,7 @@ export async function storeReturnedPaper(input: {
     throw error;
   }
   const path = `papers/${input.horseId}/${randomUUID()}.${allowed.extension}`;
-  await communityStorage.upload(path, input.file.body, input.file.type);
+  await communityStorage.upload(path, body, input.file.type);
   const { data: paper, error } = await supabase
     .from("owner_horse_papers")
     .insert({
@@ -68,7 +72,7 @@ export async function storeReturnedPaper(input: {
       file_path: path,
       file_name: input.file.name,
       file_type: input.file.type,
-      file_size: input.file.body.length,
+      file_size: body.length,
     })
     .select("id,kind,label,number,file_name,file_type,file_size,created_at")
     .single();
