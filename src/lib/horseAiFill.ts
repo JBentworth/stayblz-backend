@@ -2,8 +2,9 @@
  * Gemini Google Search fill for the Add Horse form.
  * Used only on an explicit signed-in POST. Page views never call Gemini.
  * A field is kept when the horse name matches. A close sire spelling is treated
- * as the same sire and the published spelling is kept. Grounding chunks are used
- * only to build the sources list. Nothing is invented.
+ * as the same sire and the published spelling is kept. A verified registry
+ * number is returned without AQHA/QH/# labels. Grounding chunks are used only
+ * to build the sources list. Nothing is invented.
  *
  * Uses the same key and model as horse web search: GEMINI_API_KEY, then
  * GEMINI_HORSE_SEARCH_MODEL, else GEMINI_MODEL, else gemini-3.8-flash.
@@ -51,6 +52,7 @@ export const HORSE_AI_FILL_FIELDS = [
   "inFoalTo",
   "coverDate",
   "description",
+  "registrationNumber",
 ] as const;
 
 export type HorseAiFillField = (typeof HORSE_AI_FILL_FIELDS)[number];
@@ -73,6 +75,7 @@ export type HorseAiFillProfile = {
   inFoalTo: string | null;
   coverDate: string | null;
   description: string | null;
+  registrationNumber: string | null;
 };
 
 export type HorseAiFillMode = "registered" | "unregistered";
@@ -360,6 +363,65 @@ function coverDay(value: unknown): string | null {
   return raw;
 }
 
+const REGISTRATION_PLACEHOLDER = /^(unknown|n\/?a|none|null|pending|unregistered|not registered|unavailable|-|—)$/i;
+const REGISTRATION_LABEL =
+  /^(?:registration(?:\s+number)?|reg(?:istration)?(?:\s*(?:no\.?|number|#))?|aqha|american quarter horse(?: association)?|qh|quarter horse|jc|jockey club|the jockey club|tb|thoroughbred|usta|standardbred|apha)\s*[:#-]?\s*/i;
+
+/**
+ * Keep a published registry number in the form Stayblz stores on owner_horses:
+ * digits, optional JC letter prefix, no AQHA/QH/# labels. Unverified or junk
+ * values stay null. Nothing is invented.
+ */
+export function normalizeHorseAiFillRegistrationNumber(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (!Number.isInteger(value) || value < 0) return null;
+    value = String(value);
+  }
+  if (typeof value !== "string") return null;
+  let raw = value.replace(/\s+/g, " ").trim();
+  if (!raw || REGISTRATION_PLACEHOLDER.test(raw)) return null;
+  for (let step = 0; step < 4; step += 1) {
+    const next = raw.replace(REGISTRATION_LABEL, "").replace(/^#\s*/, "").trim();
+    if (next === raw) break;
+    raw = next;
+  }
+  if (!raw || REGISTRATION_PLACEHOLDER.test(raw)) return null;
+  let compact = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!compact) return null;
+  const withoutRegistry = compact.replace(/^(?:AQHA|QH|JC|TB|USTA|APHA)/, "");
+  if (withoutRegistry && /[0-9]{4,}/.test(withoutRegistry) && withoutRegistry !== compact) {
+    compact = withoutRegistry;
+  }
+  if (compact.length > 40) return null;
+  const digits = compact.replace(/[^0-9]/g, "");
+  if (digits.length < 4) return null;
+  if (/^[0-9]{4,8}[A-Z]?$/.test(compact)) return compact;
+  if (/^[A-Z]{1,2}[0-9]{5,10}$/.test(compact)) return compact;
+  if (/^[A-Z0-9]{4,12}$/.test(compact) && digits.length >= 4) return compact;
+  return null;
+}
+
+function registrationNumberOf(record: Record<string, unknown>) {
+  return normalizeHorseAiFillRegistrationNumber(
+    firstField(record, [
+      "registrationNumber",
+      "registration_number",
+      "registration",
+      "regNumber",
+      "reg_number",
+      "regNo",
+      "reg_no",
+      "aqhaNumber",
+      "aqha_number",
+      "aqha",
+      "jcNumber",
+      "jc_number",
+      "jockeyClubNumber",
+      "jockey_club_number",
+    ]),
+  );
+}
+
 function normalizeBreed(value: unknown): string | null {
   const raw = clip(value, 60);
   if (!raw) return null;
@@ -411,6 +473,7 @@ export function emptyHorseAiFillProfile(): HorseAiFillProfile {
     inFoalTo: null,
     coverDate: null,
     description: null,
+    registrationNumber: null,
   };
 }
 
@@ -728,6 +791,7 @@ function parseRegisteredRecord(
     inFoalTo: sex === "mare" || sex === "filly" ? nameOf(firstField(record, ["inFoalTo", "in_foal_to", "coveringSire", "covering_sire"])) : null,
     coverDate: coverDay(firstField(record, ["coverDate", "cover_date"])),
     description: descriptionOf(record),
+    registrationNumber: registrationNumberOf(record),
   };
   return { profile, reason: null };
 }
@@ -791,6 +855,7 @@ function parseUnregisteredRecord(
       inFoalTo: null,
       coverDate: null,
       description: descriptionOf(record),
+      registrationNumber: null,
     },
     reason: null,
   };
@@ -850,12 +915,13 @@ function promptFor(input: HorseAiFillRequest) {
     "When more than one horse shares this name, keep only the horse whose sire matches. A same-name horse of another breed with a different sire is the wrong horse.",
     "Minor spelling variations or typos in the user-provided sire name still count as the same horse. Return the official published sire spelling.",
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
-    "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description.",
+    "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description, registrationNumber.",
     "Write name, sire, dam, and damSire without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
     "sex is colt, filly, mare, stallion, gelding, or ridgling. Equibase abbreviations M, F, C, G, H, and R mean mare, filly, colt, gelding, stallion, and ridgling.",
     "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
     "status is racing, training, resting, injured, retired, for_sale, or breeding.",
     "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
+    "registrationNumber is the published AQHA, Jockey Club, or other registry number only, such as 4847210. Copy it only when a public page published it for this horse. Omit labels such as AQHA, QH, JC, or #. Return null when the number is not published. Do not invent a registration number.",
     "description is a crisp, compelling 2 to 4 sentence pedigree and career bio of this horse, up to 1,200 characters.",
     "Highlight verified pedigree, stakes wins or placings, earnings, Speed Index or grade, produce record, and trainer or breeder when a public page published them.",
     "Write complete sentences that end on a period. Do not cut a word. Do not stop mid-sentence.",
@@ -863,7 +929,7 @@ function promptFor(input: HorseAiFillRequest) {
     "Copy a field only when a public page you actually found published it for this horse and this sire.",
     "Only return facts you are confident are accurate; use null for unknown fields.",
     "Leave every unknown field null. If the name does not match, or the sire is a different horse rather than a minor spelling variation, return null for name and sire.",
-    "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL. Never invent facts that were not found in the search results.",
+    "Do not invent a pedigree, a year, a color, a trainer, a location, a registration number, or a URL. Never invent facts that were not found in the search results.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -882,17 +948,18 @@ function nameOnlyPrompt(input: HorseAiFillRequest) {
     "Cover Quarter Horse (AQHA, Equibase QH, Heritage Place, All Breed Pedigree), Thoroughbred, and Standardbred public records.",
     "When more than one horse shares this name, keep only the horse whose published sire is the same horse as the typed sire. A same-name horse with a different sire is the wrong horse.",
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
-    "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description.",
+    "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description, registrationNumber.",
     "Write name, sire, dam, and damSire without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
     "sex is colt, filly, mare, stallion, gelding, or ridgling. Equibase abbreviations M, F, C, G, H, and R mean mare, filly, colt, gelding, stallion, and ridgling.",
     "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
     "status is racing, training, resting, injured, retired, for_sale, or breeding.",
     "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
+    "registrationNumber is the published AQHA, Jockey Club, or other registry number only, such as 4847210. Copy it only when a public page published it for this horse. Omit labels such as AQHA, QH, JC, or #. Return null when the number is not published. Do not invent a registration number.",
     "description is a crisp, compelling 2 to 4 sentence pedigree and career bio of this horse, up to 1,200 characters.",
     "Copy a field only when a public page you actually found published it for this horse.",
     "Only return facts you are confident are accurate; use null for unknown fields.",
     "Leave every unknown field null. If the published sire is a different horse from the typed sire, return null for name and sire.",
-    "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL. Never invent facts that were not found in the search results.",
+    "Do not invent a pedigree, a year, a color, a trainer, a location, a registration number, or a URL. Never invent facts that were not found in the search results.",
     "Return JSON only. Do not include markdown, commentary, or extra text.",
   ]
     .filter(Boolean)
