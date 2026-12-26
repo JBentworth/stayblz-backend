@@ -1,8 +1,14 @@
 # Foaling alert recipients and daily Stayblz Chat DM summaries
 
-Pre-merge `main` is `6e8e162`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy.
+Pre-merge `main` is `50f1e4a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy.
 
-To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Leave the new table in place unless a down migration is approved. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. Leave the new tables in place unless a down migration is approved. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
 
 # Claim Game career comps after snapshot restore
 
