@@ -1,3 +1,9 @@
+# API health hangs, deploy 502 window, and refresh-token logout
+
+Pre-merge `main` is `4f6a543`. `/api/health` hung 12–30s after restart because boot imported every scheduler before listen and then started the heavy warm-ups together. The API now listens first, lazy-loads schedulers, and staggers Claim Game, FormFav, catalog, race briefing, racing overview, Challenge, horse career, and pedigree warm-ups. Claim Game snapshot reads use async file I/O and board building yields so health stays responsive. Deploy no longer starts a second Node process to download Fasig-Tipton catalogs after `pm2 reload`. A refresh token rotated in the last 25 seconds can be retried without `clearSession`. Actions → "Read server logs" prints a redacted pm2/nginx snapshot. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `4f6a543`. Rollback SHA: `4f6a543`.
+
 # Session and avatar tail latency
 
 Pre-merge `main` is `9c2aaf2`. `POST /api/auth/session` reads the account beside the provider check and does not start `ensure_account` after a failed account read. `GET /api/avatars/lookup` keeps a short per-id memory and answers 200 with a cached or empty map when the lookup is slow or fails. `/api/catalog/recent` waits at most 2.5 seconds on a cold read. Migration `migrations/202701010001_session_avatar_catalog_reads.sql` adds `auction_hip_index_recent` (if missing) and `auction_catalog_search_hip`. Deploy does not apply that file. Pair: `migrations/202701010001_session_avatar_catalog_reads.down.sql`. The routes work without the indexes. pm2 stays fork mode, 1 instance.

@@ -34,7 +34,8 @@ import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
-import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import { loadClaimBoardSnapshot, readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import { yieldLoop } from "./yieldLoop";
 import { runAsBackground, withDatabaseDeadline } from "./dbGate";
 import { attachLocalPickCards, boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
 import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
@@ -2767,22 +2768,13 @@ function startBoardBuild(
   return job;
 }
 
-/** Put the last saved board in memory so a restart or date rollover does not wait on a cold build. */
-export function restoreClaimBoardSnapshot() {
-  if (!claimCacheOn()) return false;
-  const today = utahToday();
-  const through = addDays(today, DEFAULT_DAYS);
-  const cacheKey = boardCacheKey(today, through, null);
-  const cached = boardCache.get(cacheKey);
-  if (cached && cached.entries.length > 0) return true;
-  const snapshot = readClaimBoardSnapshot();
-  if (!snapshot) return false;
+async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
   const entries = (snapshot.entries as BoardEntry[]).filter((entry) => {
     const raceDate = dayOf(entry.raceDate);
     return !!raceDate && raceDate >= today && raceDate <= through;
   });
   if (!entries.length) return false;
-  settleBoardEntries(entries);
+  await settleBoardEntries(entries);
   if (boardNeedsPickCards(entries)) {
     attachLocalPickCards(entries);
     void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
@@ -2802,11 +2794,33 @@ export function restoreClaimBoardSnapshot() {
   return true;
 }
 
+let snapshotRestore: Promise<boolean> | null = null;
+
+/** Put the last saved board in memory so a restart or date rollover does not wait on a cold build. */
+export async function restoreClaimBoardSnapshot() {
+  if (snapshotRestore) return snapshotRestore;
+  snapshotRestore = (async () => {
+    if (!claimCacheOn()) return false;
+    const today = utahToday();
+    const through = addDays(today, DEFAULT_DAYS);
+    const cacheKey = boardCacheKey(today, through, null);
+    const cached = boardCache.get(cacheKey);
+    if (cached && cached.entries.length > 0) return true;
+    const snapshot = readClaimBoardSnapshot() ?? await loadClaimBoardSnapshot();
+    if (!snapshot) return false;
+    await yieldLoop();
+    return applyRestoredSnapshot(snapshot, today, through, cacheKey);
+  })().finally(() => {
+    snapshotRestore = null;
+  });
+  return snapshotRestore;
+}
+
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
-  if (claimCacheOn() && !filters.reportId) restoreClaimBoardSnapshot();
+  if (claimCacheOn() && !filters.reportId) await restoreClaimBoardSnapshot();
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
@@ -2819,9 +2833,9 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   return startBoardBuild(filters.reportId ? userId : "", filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
 }
 
-function peekSharedBoard(today: string, through: string, reportId: string | null) {
+async function peekSharedBoard(today: string, through: string, reportId: string | null) {
   if (!claimCacheOn()) return undefined;
-  if (!reportId) restoreClaimBoardSnapshot();
+  if (!reportId) await restoreClaimBoardSnapshot();
   const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), reportId);
   const cached = boardCache.get(cacheKey);
   return cached && cached.entries.length > 0 ? cached : undefined;
@@ -2865,7 +2879,7 @@ async function loadPresentedEntries(userId: string, days: number) {
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const peeked = peekSharedBoard(today, through, filters.reportId);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
   if (peeked) {
     const cached = readPresentedBoard(userId, filters, peeked.at);
     if (cached) {
@@ -2903,7 +2917,7 @@ export type ClaimPicksOverlay = {
 export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
+  await restoreClaimBoardSnapshot();
   void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
@@ -2952,7 +2966,7 @@ export function overlayClaimEntries(entries: BoardEntry[], overlay: ClaimPicksOv
 export async function warmSharedBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
+  await restoreClaimBoardSnapshot();
   const filters = { reportId: null, days: DEFAULT_DAYS } as BoardFilters;
   const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
   const cacheKey = boardCacheKey(today, through, null);
@@ -2963,13 +2977,13 @@ export async function warmSharedBoard() {
 export async function prewarmClaimBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  restoreClaimBoardSnapshot();
+  await restoreClaimBoardSnapshot();
   await Promise.all([warmPostedResults(today, through), warmSharedBoard()]);
 }
 
 export function startClaimBoardWarm() {
   if (process.env.NODE_ENV === "test") return false;
-  restoreClaimBoardSnapshot();
+  void restoreClaimBoardSnapshot().catch(() => undefined);
   let rebuilding = false;
   const run = () => {
     if (rebuilding) return;
@@ -3166,7 +3180,9 @@ async function buildSharedBoard(
     if (!built.has(entry.horseKey)) built.set(entry.horseKey, existing);
   };
 
+  let builtCount = 0;
   for (const row of entries.rows) {
+    if (++builtCount % 60 === 0) await yieldLoop();
     if (row.scratched === true) continue;
     const raceDate = dayOf(row.race_date);
     if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
@@ -3226,6 +3242,7 @@ async function buildSharedBoard(
   }
 
   for (const runner of runners.rows) {
+    if (++builtCount % 60 === 0) await yieldLoop();
     if (runner.scratched === true) continue;
     const race = raceById.get(String(runner.race_id));
     const day = race ? dayById.get(String(race.day_id)) : undefined;
@@ -3293,6 +3310,7 @@ async function buildSharedBoard(
       const racePrice = publishedPrice(race.claimingPrice ?? race.claiming_price);
       const runners = Array.isArray(race.runners) ? race.runners : [];
       for (const raw of runners) {
+        if (++builtCount % 60 === 0) await yieldLoop();
         const runner = objectOf(raw);
         if (runner.scratched === true) continue;
         const horseName = blank(runner.name, 120);
@@ -3450,7 +3468,7 @@ async function buildSharedBoard(
   await syncStoredBlackType(all);
   await fillMissingBlackTypeText(all);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  settleBoardEntries(all);
+  await settleBoardEntries(all);
   await enrichClaimPickCards(all);
   await attachStoredHorsePhotos(all);
   queueClaimPickPhotoEnrichment(all);
@@ -3592,13 +3610,16 @@ export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
   } catch {
     // Pedigree cache is optional. The board still answers from the facts already on each entry.
   }
+  let scored = 0;
   for (const entry of entries) {
+    if (++scored % 80 === 0) await yieldLoop();
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
   }
   try {
     const storedDams = await readHorseBlackType(entries.map((entry) => entry.dam).filter((name): name is string => !!name));
     if (storedDams !== "missing") {
       for (const entry of entries) {
+        if (++scored % 80 === 0) await yieldLoop();
         if (!entry.dam) continue;
         const damRow = storedBlackTypeFor(storedDams, entry.dam);
         if (damRow) applyDamOwnBlackType(entry, damRow);
@@ -3627,6 +3648,7 @@ export async function fillMissingBlackTypeText(entries: BoardEntry[]) {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   for (const entry of entries) {
+    if (++scored % 80 === 0) await yieldLoop();
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
     applyRaceBlackType(entry, raceBlackTypeFor(raceBlack, entry.horseName), "own");
     if (!storedBlackTypeText(entry.ownBlackTypeText)) {
@@ -3677,9 +3699,11 @@ export function settleBlackType(entry: BoardEntry) {
   }
 }
 
-function settleBoardEntries(entries: BoardEntry[]) {
+async function settleBoardEntries(entries: BoardEntry[]) {
   const sires = new Map<string, string[]>();
+  let settled = 0;
   for (const entry of entries) {
+    if (++settled % 80 === 0) await yieldLoop();
     if (!entry.sire) continue;
     const key = sireNameKey(entry.sire);
     if (!key) continue;
@@ -3688,7 +3712,9 @@ function settleBoardEntries(entries: BoardEntry[]) {
     sires.set(key, list);
   }
   const canonical = new Map([...sires.entries()].map(([key, names]) => [key, canonicalSireName(names)]));
+  settled = 0;
   for (const entry of entries) {
+    if (++settled % 80 === 0) await yieldLoop();
     entry.horseName = displayHorseName(entry.horseName) || entry.horseName;
     if (entry.sire) entry.sire = canonical.get(sireNameKey(entry.sire)) || canonicalSireName([entry.sire]);
     if (entry.dam) entry.dam = sanitizeClaimText(entry.dam) ?? entry.dam;
@@ -3730,7 +3756,9 @@ async function applyNationwideFacts(entries: BoardEntry[]) {
       facts = new Map();
     }
   }
+  let applied = 0;
   for (const entry of entries) {
+    if (++applied % 80 === 0) await yieldLoop();
     applyFact(entry, facts.get(foldHorse(entry.horseName)) ?? facts.get(horseNameKey(entry.horseName)));
     applyFact(entry, pedigreeFactFor(entry.horseName, entry.dam));
     if (entry.age == null) {
@@ -3914,7 +3942,9 @@ async function presentBoard(
 ) {
   void userId;
   const watched = new Set(indexWatchRows(watchResult.rows).keys());
+  let presented = 0;
   for (const entry of all) {
+    if (++presented % 80 === 0) await yieldLoop();
     settleBlackType(entry);
     inferEntrySex(entry);
   }
