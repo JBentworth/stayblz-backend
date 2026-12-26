@@ -1,3 +1,9 @@
+# Barn Office QuickBooks and Google Sheets invoice import
+
+Pre-merge `main` is `fde6338f071eef92342abf95f7f33ea1dee6db08`. Preview reads pasted Google Sheets and barn CSV files, `GET /status` reports whether Intuit OAuth is configured, and import matches existing barn clients and horses. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. No migration.
+
+To roll this back, revert the squash-merge, or deploy `fde6338f071eef92342abf95f7f33ea1dee6db08`. Rollback SHA: `fde6338f071eef92342abf95f7f33ea1dee6db08`.
+
 # SB-078 expired-session renewal budget
 
 Pre-merge `main` is `b7d0584f398f`. `/api/auth/session` and `/api/auth/refresh` stop waiting on a provider refresh after 5 s and answer 503 without clearing cookies. No migration.
