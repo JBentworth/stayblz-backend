@@ -7,9 +7,7 @@
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { search } from "./formFav";
-import { equibaseRegistry, lookupEquibaseProfile, type EquibaseRegistry } from "./equibaseProfile";
-import { inferPublicBreed, namedBreed } from "./publicHorseBreed";
-import { directoryBreedForParent, peekStallionNameIndex } from "./stallionNameIndex";
+import { lookupEquibaseProfile } from "./equibaseProfile";
 import {
   formFavFamilyRecord,
   formFavPedigreeTree,
@@ -108,9 +106,6 @@ export type PublicHorseProfile = {
   fetchedAt: string | null;
   pqCheckedAt: string | null;
   equibaseCheckedAt?: string | null;
-  /** Equibase horse id and registry (T or Q) found by an earlier fill. */
-  equibaseRefno?: string | null;
-  equibaseRegistry?: EquibaseRegistry | null;
   fillVersion?: number;
   refreshing: boolean;
 };
@@ -534,48 +529,19 @@ function familyRecordFromEquibase(page: Awaited<ReturnType<typeof lookupEquibase
   };
 }
 
-async function lookupFamilyPage(name: string | null, refno?: string | null, registry?: EquibaseRegistry | null) {
+async function lookupFamilyPage(name: string | null, refno?: string | null) {
   if (!name) return null;
-  return lookupEquibaseProfile(name, refno, registry).catch(() => null);
-}
-
-/** Quarter Horse when stored evidence says so, without any network read. */
-async function storedQuarterHorseHint(code: "gallops" | "harness", name: string, profile: PublicHorseProfile): Promise<boolean> {
-  if (code !== "gallops") return false;
-  if (namedBreed(profile.breed) === "Quarter Horse") return true;
-  const directory = peekStallionNameIndex();
-  if (namedBreed(directoryBreedForParent(profile.sire, directory)) === "Quarter Horse") return true;
-  if (namedBreed(directoryBreedForParent(profile.damSire, directory)) === "Quarter Horse") return true;
-  const key = horseKey(name, code);
-  const horses = await quiet<Row[]>(() => supabase.from("formfav_horses").select("id").eq("horse_key", key).limit(1));
-  const horseId = horses?.[0]?.id;
-  if (!horseId) return false;
-  const starts = await quiet<Row[]>(() =>
-    supabase.from("formfav_starts").select("race_id").eq("horse_id", horseId).limit(20),
-  );
-  const raceIds = [...new Set((starts ?? []).map((row) => row.race_id).filter((id) => id != null))];
-  if (!raceIds.length) return false;
-  const races = await quiet<Row[]>(() =>
-    supabase.from("formfav_races").select("race_name,race_class,distance").in("id", raceIds).limit(20),
-  );
-  return (
-    inferPublicBreed({
-      code,
-      raceTexts: (races ?? []).flatMap((row) => [text(row.race_name), text(row.race_class)]),
-      distances: (races ?? []).map((row) => text(row.distance)),
-    }) === "Quarter Horse"
-  );
+  return lookupEquibaseProfile(name, refno).catch(() => null);
 }
 
 async function fillEquibaseFamily(
   profile: PublicHorseProfile,
   sources: string[],
   refs?: { sire?: string | null; dam?: string | null; damSire?: string | null },
-  registry?: EquibaseRegistry | null,
 ) {
-  const sire = await lookupFamilyPage(profile.sire, refs?.sire, registry);
-  const dam = await lookupFamilyPage(profile.dam, refs?.dam, registry);
-  const damsire = await lookupFamilyPage(profile.damSire, refs?.damSire, registry);
+  const sire = await lookupFamilyPage(profile.sire, refs?.sire);
+  const dam = await lookupFamilyPage(profile.dam, refs?.dam);
+  const damsire = await lookupFamilyPage(profile.damSire, refs?.damSire);
   const pages = new Map<string, NonNullable<Awaited<ReturnType<typeof lookupEquibaseProfile>>>>();
   for (const page of [sire, dam, damsire]) {
     if (page) pages.set(page.name.toLowerCase(), page);
@@ -766,19 +732,7 @@ async function fillProfile(
     if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
   }
   if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
-  const previous = await readCache(horseKey(name, code));
-  const storedRegistry = equibaseRegistry(previous?.equibaseRegistry) ?? equibaseRegistry(profile.equibaseRegistry);
-  const storedRefno = text(previous?.equibaseRefno, 12) ?? text(profile.equibaseRefno, 12);
-  const registryHint =
-    storedRegistry ?? ((await storedQuarterHorseHint(code, name, profile).catch(() => false)) ? "Q" : null);
-  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno ?? storedRefno, registryHint);
-  if (equibase) {
-    profile.equibaseRefno = equibase.refno;
-    profile.equibaseRegistry = equibase.registry ?? registryHint ?? null;
-  } else if (storedRefno) {
-    profile.equibaseRefno = storedRefno;
-    profile.equibaseRegistry = storedRegistry;
-  }
+  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
   profile.equibaseCheckedAt = new Date().toISOString();
   if (equibase) {
     if (!sources.includes("equibase")) sources.push("equibase");
@@ -815,7 +769,7 @@ async function fillProfile(
     sire: equibase?.sireRefno,
     dam: equibase?.damRefno,
     damSire: equibase?.damSireRefno,
-  }, equibase?.registry ?? registryHint);
+  });
   const card = profile.workouts.length || workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
   if (!profile.workouts.length) {
     profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);

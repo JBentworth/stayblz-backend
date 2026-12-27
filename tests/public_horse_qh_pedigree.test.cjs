@@ -1,4 +1,4 @@
-// Quarter Horse breed on gallops, registry=Q Equibase links, kept dam sire,
+// Quarter Horse breed on gallops, kept dam sire,
 // aligned profile career, and stored-first pedigree links.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -10,7 +10,6 @@ process.env.ENABLE_PUBLIC_DEMO = "true";
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { inferPublicBreed, quarterHorseSprint } = require("../dist/lib/publicHorseBreed");
-const { equibaseHorseUrl, equibaseRefMatchFromText, parseEquibaseProfile, lookupEquibaseProfile, setEquibaseFetch } = require("../dist/lib/equibaseProfile");
 const { pedigreeLinksFor, setStallionNameIndexForTest } = require("../dist/lib/stallionNameIndex");
 const { publicHorseTokenFacts } = require("../dist/lib/horseShare");
 
@@ -69,7 +68,6 @@ before(async () => {
 });
 
 after(async () => {
-  setEquibaseFetch(null);
   setStallionNameIndexForTest(null);
   delete process.env.FEATURE_HORSE_PAGE_HISTORY_1223;
   if (server) await new Promise((resolve) => server.close(resolve));
@@ -92,49 +90,6 @@ test("gallops breed comes from evidence, and 1,000y is not a Quarter Horse sprin
   assert.equal(inferPublicBreed({ code: "gallops", sireStallionBreed: "quarter_horse" }), "Quarter Horse");
   assert.equal(inferPublicBreed({ code: "gallops", storedBreed: "thoroughbred", distances: ["350y"] }), "Thoroughbred");
   assert.equal(inferPublicBreed({ code: "harness", raceTexts: ["Qtr Horse"] }), "Standardbred");
-});
-
-test("Equibase links carry registry=Q for Quarter Horses and keep registry=T for Thoroughbreds", () => {
-  assert.equal(equibaseHorseUrl("10740572"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T");
-  assert.equal(equibaseHorseUrl("11623525", "Q"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=11623525&registry=Q");
-  assert.equal(equibaseHorseUrl("11623525", "X"), null);
-  assert.deepEqual(
-    equibaseRefMatchFromText('href="https://www.equibase.com/profiles/Results.cfm?type=Horse&amp;refno=11623525&amp;registry=Q"'),
-    { refno: "11623525", registry: "Q" },
-  );
-});
-
-test("Quarter Horse yard workouts parse beside furlong workouts", () => {
-  const qh = parseEquibaseProfile(
-    "Title: Horse Profile for Test Royal Sweet\nTest Royal Sweet\nLos Alamitos 11/20/2026 Dirt 350Y 18.10 Breezing 3/40\nLos Alamitos 11/10/2026 Dirt 440 Yards 22.40 Handily 5/30",
-    "Test Royal Sweet",
-    "11623525",
-  );
-  assert.ok(qh);
-  assert.deepEqual(qh.workouts.map((row) => row.distance), ["350Y", "440 Yards"]);
-  const tb = parseEquibaseProfile(
-    "Title: Horse Profile for Classic Legacy\nClassic Legacy (KY)\nOaklawn Park 12/17/2026 Dirt 4F 48.80 Breezing 20/81",
-    "Classic Legacy",
-    "10740572",
-  );
-  assert.equal(tb.workouts[0].distance, "4F");
-});
-
-test("a Quarter Horse lookup with registry hint Q asks Equibase for registry=Q", async () => {
-  const seen = [];
-  setEquibaseFetch(async (url) => {
-    seen.push(decodeURIComponent(String(url)));
-    return new Response("Title: Horse Profile for Test Royal Sweet\nTest Royal Sweet\nCareer Statistics*\n5 0 3 0 $13,142", { status: 200 });
-  });
-  try {
-    const profile = await lookupEquibaseProfile("Test Royal Sweet", "11623525", "Q");
-    assert.equal(profile.registry, "Q");
-    assert.equal(profile.starts, 5);
-    assert.equal(seen.length, 1);
-    assert.match(seen[0], /registry=Q/);
-  } finally {
-    setEquibaseFetch(null);
-  }
 });
 
 test("pedigree links go to the directory on an exact breed-aware match, otherwise the horse page", () => {
