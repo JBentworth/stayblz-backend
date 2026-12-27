@@ -16,8 +16,18 @@ export type EquibaseWorkout = {
   rank: string | null;
 };
 
+/** Equibase registry: T for Thoroughbred, Q for Quarter Horse. */
+export type EquibaseRegistry = "T" | "Q";
+
+export function equibaseRegistry(value: unknown): EquibaseRegistry | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim().toUpperCase();
+  return raw === "T" || raw === "Q" ? raw : null;
+}
+
 export type EquibaseProfile = {
   refno: string;
+  registry?: EquibaseRegistry;
   name: string;
   breeder: string | null;
   stateBred: string | null;
@@ -64,12 +74,14 @@ export function setEquibaseFetch(fn: EquibaseFetch | null) {
   readerCache.clear();
 }
 
-export function equibaseHorseUrl(refno: string): string | null {
+export function equibaseHorseUrl(refno: string, registry: EquibaseRegistry = "T"): string | null {
   if (!/^\d{1,12}$/.test(refno)) return null;
+  const wanted = equibaseRegistry(registry);
+  if (!wanted) return null;
   const url = new URL("https://www.equibase.com/profiles/Results.cfm");
   url.searchParams.set("type", "Horse");
   url.searchParams.set("refno", refno);
-  url.searchParams.set("registry", "T");
+  url.searchParams.set("registry", wanted);
   if (url.protocol !== "https:" || url.hostname !== "www.equibase.com" || url.pathname !== "/profiles/Results.cfm") return null;
   if (url.searchParams.get("refno") !== refno) return null;
   return url.toString();
@@ -100,8 +112,17 @@ export function jinaReaderUrl(target: string): string | null {
 }
 
 export function equibaseRefFromText(text: string): string | null {
-  const match = text.match(/equibase\.com\/profiles\/Results\.cfm\?[^"'<\s]*refno=(\d{1,12})/i);
-  return match?.[1] ?? null;
+  return equibaseRefMatchFromText(text)?.refno ?? null;
+}
+
+/** First Equibase horse link in the text, with its registry when the link names one. */
+export function equibaseRefMatchFromText(text: string): { refno: string; registry: EquibaseRegistry | null } | null {
+  const match = text.match(/equibase\.com\/profiles\/Results\.cfm\?([^"'<\s]*)/i);
+  if (!match) return null;
+  const query = match[1].replace(/&amp;/gi, "&");
+  const refno = query.match(/(?:^|&)refno=(\d{1,12})/i)?.[1];
+  if (!refno) return null;
+  return { refno, registry: equibaseRegistry(query.match(/(?:^|&)registry=([TQ])\b/i)?.[1] ?? null) };
 }
 
 function unwrapMarkdown(html: string) {
@@ -170,7 +191,7 @@ function breedingFrom(html: string) {
 
 function workoutsFrom(html: string): EquibaseWorkout[] {
   const workouts: EquibaseWorkout[] = [];
-  const table = /\|\s*(?:\[([^\]]+)\]\([^)]+\)|([A-Za-z0-9 .'-]{3,40}))\s*\|\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*\|\s*(Dirt|Turf|Synthetic|All Weather)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(?:\[(\d+\/\d+)\]\([^)]+\)|(\d+\/\d+))\s*\|/gi;
+  const table = /\|\s*(?:\[([^\]]+)\]\([^)]+\)|([A-Za-z0-9 .'-]{3,40}))\s*\|\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*\|\s*(Dirt|Turf|Synthetic|All Weather|Sand)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(?:\[(\d+\/\d+)\]\([^)]+\)|(\d+\/\d+))\s*\|/gi;
   for (const match of html.matchAll(table)) {
     workouts.push({
       track: (match[1] ?? match[2] ?? "").trim() || null,
@@ -185,7 +206,7 @@ function workoutsFrom(html: string): EquibaseWorkout[] {
   if (workouts.length) return workouts;
   const text = plain(html);
   const workPattern =
-    /([A-Za-z .'-]{3,40})\s+(\d{1,2}\/\d{1,2}\/\d{4})\s+(Dirt|Turf|Synthetic|All Weather)\s+(\d(?:\.\d)?F|\d+F)\s+(\d{1,2}:\d{2}(?:\.\d{1,2})?|\d{2}\.\d{2})\s+(Breezing|Handily|Driving|[A-Za-z]+)\s+(\d+\/\d+)/gi;
+    /([A-Za-z .'-]{3,40})\s+(\d{1,2}\/\d{1,2}\/\d{4})\s+(Dirt|Turf|Synthetic|All Weather|Sand)\s+(\d(?:\.\d)?F|\d+F|\d{2,4}\s*(?:Y|Yds?|Yards?))\s+(\d{1,2}:\d{2}(?:\.\d{1,2})?|\d{2}\.\d{2})\s+(Breezing|Handily|Driving|[A-Za-z]+)\s+(\d+\/\d+)/gi;
   for (const match of text.matchAll(workPattern)) {
     workouts.push({
       track: match[1].trim(),
@@ -274,18 +295,32 @@ async function readReader(target: string): Promise<string | null> {
   return body;
 }
 
-export async function lookupEquibaseProfile(name: string, refnoHint?: string | null): Promise<EquibaseProfile | null> {
+export async function lookupEquibaseProfile(
+  name: string,
+  refnoHint?: string | null,
+  registryHint?: EquibaseRegistry | null,
+): Promise<EquibaseProfile | null> {
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
   let refno = refnoHint && /^\d{1,12}$/.test(refnoHint) ? refnoHint : null;
+  let found: EquibaseRegistry | null = null;
   if (!refno) {
     const search = equibaseSearchUrl(name);
     const page = search ? await readReader(search) : null;
-    refno = page ? equibaseRefFromText(page) : null;
+    const match = page ? equibaseRefMatchFromText(page) : null;
+    refno = match?.refno ?? null;
+    found = match?.registry ?? null;
   }
   if (!refno) return null;
-  const profileUrl = equibaseHorseUrl(refno);
-  if (!profileUrl) return null;
-  const html = await readReader(profileUrl);
-  if (!html) return null;
-  return parseEquibaseProfile(html, name, refno);
+  const hint = equibaseRegistry(registryHint);
+  // A registry named on the search link wins; otherwise the caller's hint; otherwise Thoroughbred.
+  const order: EquibaseRegistry[] = found ? [found] : hint === "Q" ? ["Q", "T"] : hint === "T" ? ["T"] : ["T", "Q"];
+  for (const registry of order) {
+    const profileUrl = equibaseHorseUrl(refno, registry);
+    if (!profileUrl) return null;
+    const html = await readReader(profileUrl);
+    if (!html) continue;
+    const profile = parseEquibaseProfile(html, name, refno);
+    if (profile) return { ...profile, registry };
+  }
+  return null;
 }
