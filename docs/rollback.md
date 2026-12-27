@@ -1,3 +1,9 @@
+# Multi-horse handoff V1 API
+
+Pre-merge `main` is `638184ba`. Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`). Deploy does not apply that file. Until it is applied by hand, the routes answer 503 `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `638184ba99f78da34c6e5863415df87b2593417c`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `638184ba99f78da34c6e5863415df87b2593417c`.
+
 # Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
 
 Pre-merge `main` is `d504436`. `gallops` Quarter Horses are labeled from race, token, stallion-directory, or short-sprint evidence instead of defaulting to Thoroughbred. The PR uses only Stayblz's own stored data; `equibaseProfile.ts` is unchanged from `d504436`. An empty stored dam sire does not clear a known one, `/share` fills empty pedigree fields from the `ff_` token, `profile.career` follows a fuller stored career, and history and share responses add stored-first `pedigreeLinks`. No migration.

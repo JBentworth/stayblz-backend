@@ -504,6 +504,8 @@ const MIGRATIONS = [
   "202701010004_sb079_billing_clients_indexes.sql",
   // Not applied to production. Client Foaling Tracker shares, scoped to one client's mares.
   "202612310011_repro_client_foaling_shares.sql",
+  // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
+  "202701010005_horse_handoffs.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
