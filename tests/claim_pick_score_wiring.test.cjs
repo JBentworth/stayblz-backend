@@ -84,12 +84,18 @@ test("scoreInputFor falls back to stored profile career facts when the value row
   assert.equal(input.salePriceUsd, 45000);
 
   const kept = enrich.scoreInputFor(baseEntry({
+    value: { record: "12 sts: 3-2-1", earningsUsd: 50000, salesHistory: { maxSalePriceUsd: 30000 } },
+    profileCareer: { record: "11 sts: 3-2-1", earningsUsd: 84200, salePriceUsd: 45000 },
+  }));
+  assert.equal(kept.record, "12 sts: 3-2-1");
+  assert.equal(kept.earningsUsd, 50000);
+  assert.equal(kept.salePriceUsd, 30000);
+
+  const fullerProfile = enrich.scoreInputFor(baseEntry({
     value: { record: "8 sts: 2-1-1", earningsUsd: 50000, salesHistory: { maxSalePriceUsd: 30000 } },
     profileCareer: { record: "11 sts: 3-2-1", earningsUsd: 84200, salePriceUsd: 45000 },
   }));
-  assert.equal(kept.record, "8 sts: 2-1-1");
-  assert.equal(kept.earningsUsd, 50000);
-  assert.equal(kept.salePriceUsd, 30000);
+  assert.equal(fullerProfile.record, "11 sts: 3-2-1");
 });
 
 test("same-horse guard rejects a filly Blue Card by City of Light against a gelding profile", () => {

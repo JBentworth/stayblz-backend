@@ -28,6 +28,7 @@ import {
   stableHorseSex,
 } from "./claimGamePolish";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
+import { reconcileTagMultiples } from "./claimPickScore";
 import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
@@ -3929,6 +3930,7 @@ function careerRaceFor(entry: BoardEntry, carried: ClaimValue) {
   };
   carried.earningsToTag = tagRatio(carried.earningsUsd, price);
   carried.saleToTag = tagRatio(sale, price);
+  if (carried.whyValue && price > 0) carried.whyValue = reconcileTagMultiples(carried.whyValue, price);
   carried.standout = false;
   carried.standoutRank = null;
   carried.reEntered = entry.reEntered;
@@ -3956,7 +3958,10 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
       entry.value.earningsToTag = tagRatio(carried.earningsUsd, price);
     }
     if (!entry.value.record && carried.record) entry.value.record = carried.record;
-    if (!entry.value.whyValue && carried.whyValue) entry.value.whyValue = carried.whyValue;
+    if (!entry.value.whyValue && carried.whyValue) {
+      const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+      entry.value.whyValue = price > 0 ? reconcileTagMultiples(carried.whyValue, price) : carried.whyValue;
+    }
     if (!entry.value.pedigree?.sire && carried.pedigree.sire) entry.value.pedigree = { ...entry.value.pedigree, ...carried.pedigree };
     if (!entry.value.ownBlackType) entry.value.ownBlackType = carried.ownBlackType;
     if (!entry.value.firstDam) entry.value.firstDam = carried.firstDam;
@@ -3985,7 +3990,10 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
     entry.damBlackType = true;
     if (!entry.damBlackTypeText) entry.damBlackTypeText = carried.firstDam.damBlackTypeText;
   }
-  if (!entry.summaryNotes) entry.summaryNotes = carried.whyValue;
+  if (!entry.summaryNotes && carried.whyValue) {
+    const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+    entry.summaryNotes = price > 0 ? reconcileTagMultiples(carried.whyValue, price) : carried.whyValue;
+  }
   if (!entry.blackTypeNotes) entry.blackTypeNotes = carried.blackTypeNotes;
   if (!entry.riskNotes) entry.riskNotes = carried.riskNotes;
   if (!entry.stayblzProfileUrl) entry.stayblzProfileUrl = carried.stayblzProfileUrl;
