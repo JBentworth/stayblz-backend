@@ -394,8 +394,11 @@ async function raceDataCard(code: IndexCode, name: string, key: string, by: { na
   }
   const sample = rows[0];
   const indexStarts = live?.starts ?? 0;
-  const log = await raceLogStats(rows.map((row) => String(row.id)));
   const useWindow = !!live && indexStarts > 0;
+  // The race log only fills the card when the 30-day index has no starts, so skip that read otherwise.
+  const log = useWindow
+    ? { starts: 0, wins: 0, top3: 0, recentRaces: 0 }
+    : await raceLogStats(rows.map((row) => String(row.id)));
   const year = (sample?.foaled_year as number | null) ?? null;
   const display = live?.name || text(sample?.formfav_name) || text(sample?.name) || name;
   const communityId = await visibleCommunityHorseId(viewer, code, display).catch(() => null);

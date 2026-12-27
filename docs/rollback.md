@@ -1,3 +1,9 @@
+# Public horse profile share speed
+
+Pre-merge `main` is `638184ba99f78da34c6e5863415df87b2593417c`. `GET /api/public/horses/:id/share`, `GET /api/public/horses/:id/card`, and `GET /api/public/racing-horses/share` reuse the stored facts and photo that the history load already read, skip the unused Virtual Stable race-log read, start the claim value read beside the card read, and remember a guest share with no `ref` in process for 30 seconds. No migration, flag, or data change.
+
+To roll this back, revert the squash-merge, or deploy `638184ba99f78da34c6e5863415df87b2593417c`. Rollback SHA: `638184ba99f78da34c6e5863415df87b2593417c`.
+
 # Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
 
 Pre-merge `main` is `d504436`. `gallops` Quarter Horses are labeled from race, token, stallion-directory, or short-sprint evidence instead of defaulting to Thoroughbred. The PR uses only Stayblz's own stored data; `equibaseProfile.ts` is unchanged from `d504436`. An empty stored dam sire does not clear a known one, `/share` fills empty pedigree fields from the `ff_` token, `profile.career` follows a fuller stored career, and history and share responses add stored-first `pedigreeLinks`. No migration.

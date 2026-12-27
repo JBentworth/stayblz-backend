@@ -24,6 +24,7 @@ import {
   horseCardHtml,
   horseShareUrl,
   publicHorse,
+  publicHorseName,
   publicHorseRaceRef,
   publicRaceByName,
   SHARE_NETWORKS,
@@ -74,6 +75,40 @@ function viewerOf(req: Request) {
 }
 
 const SHARE_CLAIM_MS = 800;
+
+/**
+ * Guest share answers, kept in this process for a short time. pm2 runs one fork, so one copy is enough.
+ * A remembered answer is at most SHARE_MEMORY_MS old, well inside the 60s browser cache.
+ */
+const SHARE_MEMORY_MS = 30_000;
+const SHARE_MEMORY_MAX = 500;
+const guestShares = new Map<string, { at: number; body: Record<string, unknown> }>();
+
+function shareMemoryOn() {
+  return process.env.NODE_ENV !== "test" || process.env.SHARE_MEMORY_CACHE === "on";
+}
+
+function recallGuestShare(key: string): Record<string, unknown> | null {
+  if (!shareMemoryOn()) return null;
+  const hit = guestShares.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > SHARE_MEMORY_MS) {
+    guestShares.delete(key);
+    return null;
+  }
+  return structuredClone(hit.body);
+}
+
+function keepGuestShare(key: string, body: Record<string, unknown>) {
+  if (!shareMemoryOn()) return;
+  guestShares.delete(key);
+  guestShares.set(key, { at: Date.now(), body: structuredClone(body) });
+  while (guestShares.size > SHARE_MEMORY_MAX) {
+    const oldest = guestShares.keys().next().value;
+    if (oldest === undefined) break;
+    guestShares.delete(oldest);
+  }
+}
 
 function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -209,21 +244,42 @@ router.get(
   shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
+    // A guest share with no referrer is the same answer for everyone. Remember it briefly so a
+    // repeat open does not repeat the card, history, claim, and photo reads. Signed-in viewers
+    // can get a community profile path, so their reads are never served from this cache.
+    const guestKey =
+      !viewerOf(req) && !refOf(req) ? `guest:${req.params.id.trim().toLowerCase()}` : null;
+    const remembered = guestKey ? recallGuestShare(guestKey) : null;
+    if (remembered) {
+      res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.json(remembered);
+      return;
+    }
     const raceRef = publicHorseRaceRef(req.params.id);
     const historyWait =
       raceRef && horsePageHistory1223On()
         ? loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
         : Promise.resolve(null);
+    // The claim value read only needs the horse name, which a race-data id already carries.
+    // Start it beside the card read instead of after it.
+    const earlyName = raceRef?.name ?? publicHorseName(req.params.id);
+    const earlyValue = earlyName
+      ? loadClaimValueProfile({ horseId: req.params.id, horseName: earlyName }).catch(() => null)
+      : null;
+    const earlyValueAt = Date.now();
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
+    const sameName = !!earlyName && !!loaded.name && earlyName.trim().toLowerCase() === loaded.name.trim().toLowerCase();
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
         ? raceRef && raceRef.code === loaded.formfavCode && raceRef.name.toLowerCase() === loaded.name.toLowerCase()
           ? historyWait
           : loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
         : Promise.resolve(null),
-      withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
+      earlyValue && (sameName || !loaded.name)
+        ? withBudget(earlyValue, SHARE_CLAIM_MS - (Date.now() - earlyValueAt))
+        : withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
     ]);
     const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history) : { card: loaded, photo: null };
     const card = filled.card;
@@ -250,6 +306,9 @@ router.get(
         shows: typeof body.shows === "number" ? body.shows : card.shows ?? 0,
         earningsUsd: card.earnings,
       }));
+    }
+    if (guestKey && !(history?.historyRefreshing || history?.profileRefreshing || history?.profile?.refreshing)) {
+      keepGuestShare(guestKey, body);
     }
     res.json(body);
   }),

@@ -14,8 +14,9 @@ export async function fillRaceDataHeader(
   const pageHistory = horsePageHistory1223On();
   const missing = card.statsWindow === "none" || card.starts == null || card.wins == null || (card.starts === 0 && (card.wins === 0 || card.wins == null));
   let next = card;
+  let history: PublicHorseHistory | null = null;
   if (pageHistory) {
-    const history = historyHint !== undefined ? historyHint : await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
+    history = historyHint !== undefined ? historyHint : await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
     const stats = history?.careerStats ?? null;
     const finished = history?.races.filter((race) => race.status === "finished").length ?? 0;
     if (stats && stats.starts > 0) {
@@ -51,7 +52,7 @@ export async function fillRaceDataHeader(
         about: history.about ?? next.about ?? null,
       };
     }
-    if (!next.sex && historyHint === undefined) {
+    if (!next.sex && historyHint === undefined && !history) {
       const detail = await loadHorsePageDetail(card.formfavCode, card.name).catch(() => null);
       if (detail?.sex) next = { ...next, sex: detail.sex };
     }
@@ -71,7 +72,10 @@ export async function fillRaceDataHeader(
       next = { ...card, starts: null, wins: null, top3: null };
     }
   }
-  if (next.formfavCode && next.name && (!next.sire || !next.dam || !next.color || next.about == null)) {
+  // The history load already read the stored facts (and the page detail) for this horse.
+  // Reading them again only repeats database round trips when a field is simply not on file.
+  const historyReadFacts = pageHistory && history != null;
+  if (!historyReadFacts && next.formfavCode && next.name && (!next.sire || !next.dam || !next.color || next.about == null)) {
     const facts = await loadStoredPublicHorseFacts(next.formfavCode, next.name).catch(() => null);
     if (facts) {
       next = {
@@ -94,8 +98,12 @@ export async function fillRaceDataHeader(
     const rates = ratesFromRecord(next.starts, next.wins, places, next.shows ?? 0);
     next = { ...next, winRate: rates.winRate, inTheMoneyPct: rates.inTheMoneyPct };
   }
+  // A loaded history already ran the stored photo lookup. A null photo there means none is on file,
+  // so do not repeat the same lookup.
   const photo =
-    historyHint?.photo ??
+    history != null
+      ? history.photo ?? null
+      : historyHint?.photo ??
     (await loadPublicHorsePhoto({
       name: next.name,
       code: next.formfavCode,
