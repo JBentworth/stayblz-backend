@@ -6,6 +6,7 @@
  * Missing migration -> 503 { code: "schema_pending" }.
  */
 import { Router, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
@@ -135,8 +136,20 @@ router.patch("/:id/horses/:horseId/strategy", asyncRoute(async (req, res) => {
 export const publicHandoffRoutes = Router();
 const lookupLimit = authLimit("horse-handoff-lookup", 60, 10 * 60_000);
 const acceptLimit = authLimit("horse-handoff-accept", 30, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+// CodeQL only recognizes express-rate-limit as a rate limiter, so the public preview (which reads the
+// optional session) also carries this one. Same 60 per 10 minutes per visitor as lookupLimit.
+const previewLimit = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 60,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
 
-publicHandoffRoutes.get("/:token", lookupLimit, optionalAuth, asyncRoute(async (req, res) => {
+publicHandoffRoutes.get("/:token", lookupLimit, previewLimit, optionalAuth, asyncRoute(async (req, res) => {
   try {
     const viewer = (req as Partial<AuthenticatedRequest>).user?.id ?? null;
     res.json(await previewHandoff(req.params.token, viewer));
