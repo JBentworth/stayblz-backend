@@ -79,10 +79,12 @@ export type WorkoutFact = {
 };
 
 /** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
-export const CLAIM_PICK_CARD_VERSION = 2;
+export const CLAIM_PICK_CARD_VERSION = 3;
 
 export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   cardVersion: number;
+  /** Label of the parsed lifetime record the score and "across N outings" prose use. */
+  recordLabel?: string | null;
   siblingsAvailable: false;
   siblingsNote: "Not on file";
   stayblzScore: number;
@@ -300,6 +302,12 @@ export function pickBestCareerRecord(...candidates: Array<string | null | undefi
  * Reconcile stale claiming-tag multiples embedded in carried/archived why_value or summary_notes
  * prose (e.g. "Auction sale $47,000 (9.4x $5,000 tag)") against the current entry's claiming price.
  */
+/** Half-up one-decimal tag multiple, dropping a trailing .0. Matches the frontend formatTagMultiple. */
+export function formatTagMultiple(multiple: number): string {
+  const rounded = Math.round(multiple * 10) / 10;
+  return rounded.toFixed(1).replace(/\.0$/, "");
+}
+
 export function reconcileTagMultiples(textValue: string | null | undefined, currentTag: number | null | undefined): string | null {
   if (textValue == null) return null;
   if (currentTag == null || !Number.isFinite(currentTag) || currentTag <= 0) return textValue;
@@ -953,6 +961,7 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
     ...studFee,
     ...credentials,
     cardVersion: CLAIM_PICK_CARD_VERSION,
+    recordLabel: record?.label ?? null,
     siblingsAvailable: false,
     siblingsNote: "Not on file",
     stayblzScore: combined.stayblzScore,

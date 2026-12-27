@@ -11,7 +11,7 @@ import {
 } from "./claimGame";
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
-import { pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
+import { formatTagMultiple, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
 import { utahToday } from "./appTime";
@@ -173,6 +173,27 @@ export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "value
   missedRules: string[];
 };
 
+/**
+ * The record badge must show the same lifetime record the score card used for
+ * "earned per start across N outings" (and "N sts" / "N-for-N" lines). The card can count
+ * stored career starts that the record text does not, so prefer the card's parsed label.
+ */
+function authoritativeRecordLabel(card: ClaimPickCard, fallback: string | null): string | null {
+  if (card.recordLabel) return card.recordLabel;
+  const lines = [
+    ...(card.whatsGood ?? []),
+    ...(card.whatsNotGood ?? []),
+    ...(card.scoreBreakdown?.factors ?? []).map((factor) => factor.note ?? ""),
+  ];
+  for (const line of lines) {
+    const labeled = /^(\d+)\s*sts\s*:\s*\d+\s*-\s*\d+\s*-\s*\d+/i.exec(line.trim());
+    if (labeled) return labeled[0].replace(/\s+/g, " ");
+  }
+  // Without the card's own label, keep the stored record rather than pairing a different
+  // starts count with wins-places-shows from another source.
+  return fallback;
+}
+
 function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
   const salePriceUsd = facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null;
   const cached = cardIsCurrent(entry.pickCard) ? entry.pickCard ?? null : null;
@@ -199,11 +220,16 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
   });
   const resolved = { ...card, commercialResolved: true };
   if (cached && !resolved.commercialValueEstimate) {
-    entry.pickCard = { ...cached, commercialResolved: true };
+    entry.pickCard = { ...cached, commercialResolved: true, recordLabel: cached.recordLabel ?? resolved.recordLabel ?? null };
     return entry.pickCard;
   }
   if (cached && resolved.commercialValueEstimate) {
-    entry.pickCard = { ...cached, commercialValueEstimate: resolved.commercialValueEstimate, commercialResolved: true };
+    entry.pickCard = {
+      ...cached,
+      commercialValueEstimate: resolved.commercialValueEstimate,
+      commercialResolved: true,
+      recordLabel: cached.recordLabel ?? resolved.recordLabel ?? null,
+    };
     return entry.pickCard;
   }
   entry.pickCard = resolved;
@@ -492,13 +518,22 @@ function moneyLabel(amount: number) {
   return `$${Math.round(amount).toLocaleString("en-US")}`;
 }
 
+/** Display multiple from the card's own amounts when known, else the stored ratio. */
+function displayMultiple(amount: number | null | undefined, tag: number | null | undefined, stored: number | null): number | null {
+  if (amount != null && amount > 0 && tag != null && tag > 0) return amount / tag;
+  return stored;
+}
+
 function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) {
   const pills: string[] = [];
-  if (scored.facts.earningsToTag != null && scored.facts.earningsToTag > 1) pills.push(`Earned ${scored.facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
+  const price = claimingAmount(entry);
+  const earningsMultiple = displayMultiple(scored.facts.earningsUsd, price, scored.facts.earningsToTag);
+  const saleMultipleValue = displayMultiple(scored.facts.salePrice, price, scored.facts.saleToTag);
+  if (earningsMultiple != null && earningsMultiple > 1) pills.push(`Earned ${formatTagMultiple(earningsMultiple)}× tag`);
   if (scored.facts.ownConfirmed) pills.push(/won|winner|stakes/i.test(scored.facts.ownBlackTypeText ?? "") ? "Black-type winner" : "Black-type placed");
   if (scored.facts.damConfirmed) pills.push("Black-type dam");
   if (scored.facts.salePrice != null && scored.facts.salePrice > 0 && scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
-    pills.push(`Sold ${moneyLabel(scored.facts.salePrice)} (${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag)`);
+    pills.push(`Sold ${moneyLabel(scored.facts.salePrice)} (${formatTagMultiple(saleMultipleValue ?? scored.facts.saleToTag ?? 0)}× tag)`);
   }
   if (scored.drop) pills.push("Class drop");
   if (breedingUpside(entry)) pills.push("Breeding upside");
@@ -519,7 +554,8 @@ function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>
   const facts = scored.facts;
   const parts: string[] = [];
   if (facts.earningsUsd != null && price != null) {
-    const multiple = facts.earningsToTag != null ? ` (${facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
+    const earningsMultiple = displayMultiple(facts.earningsUsd, price, facts.earningsToTag);
+    const multiple = earningsMultiple != null ? ` (${formatTagMultiple(earningsMultiple)}× the tag)` : "";
     parts.push(`${entry.horseName} has earned ${moneyWords(facts.earningsUsd)} against a ${moneyWords(price)} tag${multiple}`);
   } else if (price != null) {
     parts.push(`${entry.horseName} is entered for a ${moneyWords(price)} claiming tag`);
@@ -532,7 +568,8 @@ function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>
   }
   if (facts.ownConfirmed && facts.ownBlackTypeText) parts.push("the horse's own record includes black type that matches this runner's age and sex");
   if (facts.salePrice != null && facts.salePrice > 0 && price != null) {
-    const saleMultiple = facts.saleToTag != null ? ` (${facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
+    const saleMultipleValue = displayMultiple(facts.salePrice, price, facts.saleToTag);
+    const saleMultiple = saleMultipleValue != null ? ` (${formatTagMultiple(saleMultipleValue)}× the tag)` : "";
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}${saleMultiple}`);
   } else if (facts.salePrice != null && facts.salePrice > 0) {
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}`);
@@ -607,7 +644,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     status: entry.status ?? entry.reviewStatus ?? null,
     reviewStatus: entry.reviewStatus ?? entry.status ?? null,
     scoutBrief: scored.facts.scoutBrief,
-    record: scored.facts.record,
+    record: authoritativeRecordLabel(card, scored.facts.record),
     ownBlackType: entry.ownBlackType === true || card.ownStakesWinner === true || card.ownStakesPlaced === true || !!scored.facts.ownBlackTypeText
       ? true
       : entry.ownBlackType === false || (entry.ownStakesWinner === false && entry.ownStakesPlaced === false)

@@ -1,3 +1,9 @@
+# Claim Game polish follow-ups (record badge starts, tag multiple rounding)
+
+Pre-merge `main` is `638184b`. Claim Game pick `record` now uses the score card's parsed lifetime record label (`recordLabel`, card version 3), and pick pills / `whySummary` tag multiples round half-up. No migration.
+
+To roll this back, revert the squash-merge, or deploy `638184ba99f78da34c6e5863415df87b2593417c`. Cards rebuilt at version 3 are rebuilt again by the older code only if its version check differs; version 2 code treats version 3 cards as stale and rebuilds them. Rollback SHA: `638184ba99f78da34c6e5863415df87b2593417c`.
+
 # Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
 
 Pre-merge `main` is `d504436`. `gallops` Quarter Horses are labeled from race, token, stallion-directory, or short-sprint evidence instead of defaulting to Thoroughbred. The PR uses only Stayblz's own stored data; `equibaseProfile.ts` is unchanged from `d504436`. An empty stored dam sire does not clear a known one, `/share` fills empty pedigree fields from the `ff_` token, `profile.career` follows a fuller stored career, and history and share responses add stored-first `pedigreeLinks`. No migration.
