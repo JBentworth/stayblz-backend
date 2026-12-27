@@ -1,3 +1,9 @@
+# SB-079 Barn Office Clients read indexes
+
+Pre-merge `main` is `c284724`. Migration `migrations/202701010004_sb079_billing_clients_indexes.sql` adds `billing_invoices_stable_open`, `billing_invoices_stable_client_created`, `billing_horse_owners_client_stable`, `billing_charges_stable_client_status`, and `accounts_lower_email`. Deploy does not apply that file. Pair: `migrations/202701010004_sb079_billing_clients_indexes.down.sql`, which drops only those five indexes. The Clients list and client detail return the same answers without the indexes. No route change. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c284724ebfd852169baf6b1e22c179528099ba6e`. If the indexes were applied, they can stay, or drop only them with `migrations/202701010004_sb079_billing_clients_indexes.down.sql`. Rollback SHA: `c284724ebfd852169baf6b1e22c179528099ba6e`.
+
 # Claim Game comma-separated sex filter (#301)
 
 Pre-merge `main` is `248c33eb0254d18b904e8b90e413b8ae4ecfb54a`. Signed-in `GET /api/claim-game/board` and `GET /api/claim-game/entries` accept `sex` as one token or a comma list such as `fm,ce`, and a horse matches when its sex fits any listed token. `#380`'s My Targets hydration and `#377`'s trainer cards stay. No migration.
