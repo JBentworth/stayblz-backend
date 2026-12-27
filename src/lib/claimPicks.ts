@@ -11,6 +11,7 @@ import {
 } from "./claimGame";
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
+import { pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
 import { utahToday } from "./appTime";
@@ -373,11 +374,13 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
   const salesHistoryText = [text(saleInput.salesPq), text(saleInput.catalogSales)]
     .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
     .join(" · ") || null;
-  const record = text(row?.record_text) ?? text(entry.value?.record) ?? text(entry.profileCareer?.record);
-  const whyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
+  const currentPrice = claimingAmount(entry);
+  const record = pickBestCareerRecord(text(row?.record_text), text(entry.value?.record), text(entry.profileCareer?.record));
+  const rawWhyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
+  const whyValue = reconcileTagMultiples(rawWhyValue, currentPrice);
   const riskFlags = Array.isArray(row?.risk_flags) ? row.risk_flags.map((item: unknown) => text(item)).filter((item: string | null): item is string => !!item) : (entry.value?.riskFlags ?? []);
   const briefNotes = [
-    text(brief?.summary_notes),
+    reconcileTagMultiples(text(brief?.summary_notes), currentPrice),
     sanitizeOwnBlackType(text(brief?.black_type_notes), entry),
     text(brief?.cross_notes),
     text(brief?.re_entered_note),
@@ -387,6 +390,17 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     ? briefNotes
     : [whyValue, ownBlackTypeText, firstDamText, salesHistoryText, text(row?.risk_flags)].filter((line): line is string => !!line);
   const equibaseUrl = httpsUrl(brief?.equibase_url) ?? httpsUrl(entry.equibaseUrl) ?? httpsUrl(row?.equibase_status);
+  const salePrice = maxClaimSaleUsd(saleInput) ?? (entry.profileCareer?.salePriceUsd != null && entry.profileCareer.salePriceUsd > 0 ? entry.profileCareer.salePriceUsd : null);
+  const earningsUsd = money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd) ?? money(entry.profileCareer?.earningsUsd);
+  const storedTag = money(row?.claiming_price) ?? money(entry.value?.race?.claimingPrice);
+  const tagChanged = currentPrice != null && currentPrice > 0 && storedTag != null && storedTag > 0
+    && Math.round(storedTag) !== Math.round(currentPrice);
+  const computedEarningsToTag = currentPrice != null && currentPrice > 0 && earningsUsd != null && earningsUsd > 0
+    ? Math.round((earningsUsd / currentPrice) * 100) / 100
+    : null;
+  const computedSaleToTag = currentPrice != null && currentPrice > 0 && salePrice != null && salePrice > 0
+    ? Math.round((salePrice / currentPrice) * 100) / 100
+    : null;
   return {
     ownBlackTypeText,
     firstDamText,
@@ -398,9 +412,13 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     equibaseUrl,
     ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || entry.ownBlackType === true || !!rawOwn),
     damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
-    earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
-    saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
-    salePrice: maxClaimSaleUsd(saleInput) ?? (entry.profileCareer?.salePriceUsd != null && entry.profileCareer.salePriceUsd > 0 ? entry.profileCareer.salePriceUsd : null),
+    earningsToTag: tagChanged
+      ? (computedEarningsToTag ?? ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag))
+      : (ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag) ?? computedEarningsToTag),
+    saleToTag: tagChanged
+      ? (computedSaleToTag ?? ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag))
+      : (ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag) ?? computedSaleToTag),
+    salePrice,
     saleComps: (() => {
       const own = collectClaimSaleComps(saleInput);
       if (own.length) return own;
@@ -415,7 +433,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
       : entry.profileCareer?.salePriceUsd
         ? { salesPq: null, catalogSales: null, maxSalePriceUsd: entry.profileCareer.salePriceUsd }
         : null,
-    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd) ?? money(entry.profileCareer?.earningsUsd),
+    earningsUsd,
     damName,
   };
 }
