@@ -84,7 +84,13 @@ export function featureFlags() {
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
+    stakesUpcomingPast: stakesUpcomingPastOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
+export function stakesUpcomingPastOn() {
+  return (process.env.FEATURE_STAKES_UPCOMING_PAST ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
