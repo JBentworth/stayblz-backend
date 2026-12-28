@@ -135,7 +135,10 @@ export function aggregateStakesCredentials(input: {
   for (const start of input.starts ?? []) {
     const finish = start.finishPosition;
     if (finish !== 1 && finish !== 2 && finish !== 3) continue;
-    const text = [start.raceName, start.raceType].filter((part) => typeof part === "string" && part.trim()).join(" ");
+    const labels = [start.raceName, start.raceType]
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .map((part) => part.trim());
+    const text = [...new Set(labels)].join(" ");
     if (!text) continue;
     const key = `${start.raceDate ?? ""}|${start.trackName ?? ""}|${text}|${finish}`;
     if (seen.has(key)) continue;

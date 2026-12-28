@@ -79,7 +79,7 @@ export type WorkoutFact = {
 };
 
 /** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
-export const CLAIM_PICK_CARD_VERSION = 2;
+export const CLAIM_PICK_CARD_VERSION = 3;
 
 export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   cardVersion: number;

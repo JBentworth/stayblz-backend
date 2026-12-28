@@ -73,10 +73,10 @@ export type EnrichableEntry = {
   profileCareer?: ProfileCareerFact | null;
 };
 
-const START_COLUMNS = "horse_key,horse_name,race_date,track_name,race_type,finish_position,rating";
-const START_COLUMNS_NAMED = `${START_COLUMNS},race_name`;
+/** Columns that exist on `horse_career_starts`. The table has `race_type`, not `race_name`. */
+export const CLAIM_CAREER_START_COLUMNS = "horse_key,horse_name,race_date,track_name,race_type,finish_position,rating";
+const START_COLUMNS = CLAIM_CAREER_START_COLUMNS;
 const START_COLUMNS_LEGACY = "horse_key,horse_name,race_date,track_name,race_type,finish_position";
-const START_COLUMNS_NAMED_LEGACY = `${START_COLUMNS_LEGACY},race_name`;
 const STALLION_COLUMNS = "name,breed,season_year,fee_cents,fee_currency,fee_terms,farm,status";
 const PROFILE_COLUMNS = "horse_key,horse_name,sex,sire,dam,career_prize,details";
 const RACING_HORSE_COLUMNS = "id,name,sex,sire,dam";
@@ -323,9 +323,11 @@ function careerKeys(name: string, code?: "gallops" | "harness" | null) {
 }
 
 function startFact(row: Row): CareerStartFact {
+  const raceType = text(row.race_type);
   return {
-    raceType: text(row.race_type),
-    raceName: text(row.race_name),
+    raceType,
+    // `horse_career_starts` stores the published race label in `race_type`.
+    raceName: raceType,
     finishPosition: num(row.finish_position),
     raceDate: text(row.race_date)?.slice(0, 10) ?? null,
     trackName: text(row.track_name),
@@ -346,16 +348,8 @@ async function loadCareerStarts(entries: EnrichableEntry[]) {
     byName.set(key, list);
   };
   try {
-    let fields = START_COLUMNS_NAMED;
+    let fields = START_COLUMNS;
     let keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
-    if (keyed.error && schemaMissing(keyed.error)) {
-      fields = START_COLUMNS;
-      keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
-    }
-    if (keyed.error && schemaMissing(keyed.error)) {
-      fields = START_COLUMNS_NAMED_LEGACY;
-      keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
-    }
     if (keyed.error && schemaMissing(keyed.error)) {
       fields = START_COLUMNS_LEGACY;
       keyed = await readIn("horse_career_starts", "horse_key", keys, fields);

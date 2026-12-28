@@ -1,3 +1,9 @@
+# Claim Game horse_career_starts.race_name read
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f` (older-three redaction target fix, #470). Claim Game card enrichment in `src/lib/claimPickEnrich.ts` now reads `horse_career_starts` with `race_type`, `race_date`, and the other columns that exist on that table. It no longer selects `race_name`, which is not on `horse_career_starts`. Stakes grading uses the stored `race_type` label. Cached pick cards rebuild because `CLAIM_PICK_CARD_VERSION` is 3. No migration. Existing career-start rows are unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
 # Older /messages redaction target fix
 
 Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.
