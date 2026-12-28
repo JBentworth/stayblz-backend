@@ -1,8 +1,8 @@
 # Multi-horse handoff V1 API
 
-Pre-merge `main` is `4b3db367` (read-only Dec 11 /messages inspection workflow, #464). Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`, five indexes). Jason Berry approved (Dec 27, 2026, 8:37 PM MT) merging this and applying the migration by hand. Deploy does not apply that file; it is applied by Actions -> "Apply horse handoff migration". Until it is applied, the routes answer 503 `schema_pending`. The apply runner checks that both tables and the five indexes exist after apply. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `443e5464` (Dec 11 messages inspection progress and bounded scans, #465). Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`, five indexes). Jason Berry approved (Dec 27, 2026, 8:37 PM MT) merging this and applying the migration by hand. Deploy does not apply that file; it is applied by Actions -> "Apply horse handoff migration". Until it is applied, the routes answer 503 `schema_pending`. The apply runner checks that both tables and the five indexes exist after apply. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `4b3db3672b994f41eef77869a7863a871a5c6a92`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `4b3db3672b994f41eef77869a7863a871a5c6a92`.
+To roll this back, revert the squash-merge, or deploy `443e5464c15cf29e6d166498717102d4c4abee4d`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `443e5464c15cf29e6d166498717102d4c4abee4d`.
 
 # Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
 
