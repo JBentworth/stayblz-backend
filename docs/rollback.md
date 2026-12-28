@@ -1,8 +1,14 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` on 2026-12-28 was `a17470de2d90846cf575b80957ed60c3a52af35d`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+Pre-merge `main` on 2026-12-28 was `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
 
-To roll this back, deploy `a17470de2d90846cf575b80957ed60c3a52af35d` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+To roll this back, deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
 
 # Barn Office QuickBooks and Google Sheets invoice import
 
