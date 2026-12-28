@@ -1,3 +1,9 @@
+# Claim Game test date-rollover fix
+
+Pre-merge `main` is `f6c087aa2e5a8b401d021926375dadb7569e5b4f` (Dec 11 messages preview redaction workflow, #466). Test-only: `tests/claim_game_career_snapshot.test.cjs` and `tests/claim_picks_filtered_speed.test.cjs` pin the Claim Game board clock to midday Utah time on the seeded Utah-today date, so they no longer fail between Eastern midnight and Utah midnight. No app code, migration, or production behavior change. pm2 stays fork mode, 1 instance.
+
+To roll back, revert the squash-merge, or deploy `f6c087aa2e5a8b401d021926375dadb7569e5b4f`. Rollback SHA: `f6c087aa2e5a8b401d021926375dadb7569e5b4f`.
+
 # Multi-horse handoff V1 API
 
 Pre-merge `main` is `443e5464` (Dec 11 messages inspection progress and bounded scans, #465). Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`, five indexes). Jason Berry approved (Dec 27, 2026, 8:37 PM MT) merging this and applying the migration by hand. Deploy does not apply that file; it is applied by Actions -> "Apply horse handoff migration". Until it is applied, the routes answer 503 `schema_pending`. The apply runner checks that both tables and the five indexes exist after apply. pm2 stays fork mode, 1 instance.
