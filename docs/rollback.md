@@ -1,3 +1,27 @@
+# Claim Game valuation V2 flag
+
+Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
+
+To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
+
+# Barn Office QuickBooks and Google Sheets invoice import
+
+Pre-merge `main` is `387224ecf4d05009fe29b8867825a731b3ae00cd`. Preview reads pasted Google Sheets and barn CSV files, `GET /status` reports whether Intuit OAuth is configured, and import matches existing barn clients and horses. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. No migration. `#454`'s invite preview and `#387`'s Challenge slot fixes stay in place.
+
+To roll this back, revert the squash-merge, or deploy `387224ecf4d05009fe29b8867825a731b3ae00cd`. Rollback SHA: `387224ecf4d05009fe29b8867825a731b3ae00cd`.
+
+# Stakes upcoming vs past buckets
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Nominations / Stakes can split upcoming races from past races, keep a late or supplemental payment window on the upcoming list, and attach a stored Stayblz result to a past stake only when track, date, and stakes name match one verified chart. Hidden unless `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. While off, `GET /api/nominations/races` stays the mixed list and race cards omit `statusBucket`, `latePayAvailable`, and `result`. No migration. Equibase is not requested. pm2 stays fork mode, 1 instance.
+
+To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`, then deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
 # Older /messages redaction target fix
 
 Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.
@@ -56,6 +80,7 @@ To roll this back, revert the squash-merge, or deploy `fe6fb35dabe8273358858dfe0
 Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
 
 To roll this back, revert the squash-merge, or deploy `d487b24f77cc8015d2ff7395d37c551105908908`. Rollback SHA: `d487b24f77cc8015d2ff7395d37c551105908908`.
+
 
 # SB-078 expired-session renewal budget
 

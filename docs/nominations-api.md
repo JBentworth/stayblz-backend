@@ -292,6 +292,7 @@ Query:
 - `breed` is `quarter_horse` or `thoroughbred`.
 - `region` (slug), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`) stay as before. A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. When more than one filter is set, all of them must match.
 - `limit` is 1 to 100, default 50. `offset` is zero or more, default 0.
+- `status` is `upcoming`, `past`, or `all`. It is read only when `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. While that flag is off, `status` is ignored and the list stays mixed.
 
 Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. When `month`, `from`, and `to` are all omitted, those rows start at today in Utah (America/Denver) and run forward, so the cap keeps upcoming dates. Sending any of those three keeps that window, including past dates. Which races match does not change: with no window, every visible race still matches. Each race card includes `state` and `track.slug`. `purseCents` is the added purse, or the estimated purse when the added purse is empty, and it is left off when neither is on file. `distance`, `formUrl` (the official form), `age` (`min` and `max`), and `sex` are included only when that fact is on file. Each card also includes `trialsText`, `finalsText`, `eligibilityNote`, `raceDateEnd`, `purseAddedCents`, `purseEstimatedCents`, and `officialPageUrl`. A missing text or link is `null`. Each `deadlines` item keeps `dueOn` and `label`, and also includes `amountCents`, `kind`, and `dueNote`.
 
@@ -328,6 +329,21 @@ Only published races with a verified published deadline are returned. Soonest ne
 ```
 
 `race` is the shared race shape. `deadlines` are the visible ones, ordered by `seq`.
+
+### Upcoming and past stakes
+
+`FEATURE_STAKES_UPCOMING_PAST` is on only when the value is exactly `on`. `GET /api/features` then reports `stakesUpcomingPast: true`. While the flag is off, race cards, race detail, and hub season stakes keep the earlier shape.
+
+When the flag is on, `GET /api/nominations/races` defaults to `status=upcoming`. `status=past` returns races that already ran, or whose payment windows (including late or supplemental pay) are closed and no future race day remains. `status=all` returns both. Each card adds:
+
+- `statusBucket`: `upcoming` or `past`
+- `latePayAvailable`: true when the race has not run and a late, double-late, or supplemental deadline is still open, or a published late-option note remains after the original nomination date
+- `nextPaymentDeadline`: the next open payment date, or `null`
+- `latePayDeadline`: the next open late or supplemental date, or `null`
+- `raceOn`: the final date, else the race date, else the last trial, or `null`
+- `result`: on a past card, a stored Stayblz result or `null`
+
+A result is attached only when one stored FormFav history row, Stayblz racing chart, or results-archive chart matches the stakes name, track, and race date window, and that stored chart already has a winner. Two stored races with different winners stay unmatched. Stayblz does not guess a finish and does not request Equibase. `GET /api/nominations/races/:raceId` adds the same fields. Hub track season stakes add them too.
 
 ### `GET /api/nominations/horses/:horseId`
 

@@ -10,6 +10,7 @@ All under `/api/ai/assistant`, behind sign-in:
 
 - `POST /chat` `{ message, route?, pathname?, threadId?, conversationId?, history?, pageContext?, attachments?, liveVision?, voiceMode? }`
 - `POST /chat/stream` same body as `POST /chat`. Server-sent events for incremental replies.
+- `POST /speech` `{ text }` returns natural US English audio. Signed-in, rate-limited, 1,500 characters after Markdown is stripped.
 - `POST /confirm` `{ id }` or `{ actionId }` runs a pending customer or Barn Office confirm card.
 - `GET /proactive`
 - `GET /reminders`
@@ -22,6 +23,8 @@ All under `/api/ai/assistant`, behind sign-in:
 - `PATCH /admin/knowledge/:id` `{ status: "approved"|"rejected"|"draft" }`
 
 Barn Office writes still come back as confirm cards. A second tap cannot send or bill twice.
+
+Chat reads `stableId` from the body, query, `X-Stayblz-Stable`, or `pageContext.stableId`. Membership is still checked, so each barn sees only its own billing rows. If no stable was sent and the member owns or manages exactly one barn, that barn is used. Two or more barns still ask the member to pick. Read-only billing questions such as who owes money, the barn balance, or setup status send that barn's live summary to the configured chat model. If the model is missing or times out, Anna answers from the same live numbers. `POST /speech` uses `GEMINI_API_KEY` (`gemini-2.5-flash-preview-tts`, voice `Aoede`) or `OPENAI_API_KEY` (`gpt-4o-mini-tts`, then `tts-1`). Gemini PCM is wrapped as WAV. A missing key or a failed TTS call answers `503` `speech_unavailable`.
 
 Race-run questions and reminders (`remind me when Kiss n rose runs`, `when does Kiss n rose run`) look up the stored horse and upcoming entry. The reply quotes a verified track, race date, race number, and post time in America/Denver. If no upcoming entry is listed, the assistant says so and does not invent tomorrow at 9:00 AM. Plain undated to-dos may use tomorrow at 9:00 AM only when that default is labeled as changeable. User-facing copy never mentions assistant tables or migrations.
 

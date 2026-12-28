@@ -236,15 +236,19 @@ async function ownedStableIds(userId: string) {
     .map((row) => String(row.stable_id));
 }
 
+function barnBillingAsk(message: string) {
+  return /\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all|setup status|get(?:ting)? started|our balance|day rates?)\b/i.test(message);
+}
+
 function billingIntent(message: string, route: string) {
-  if (isAdviceOrOpenAsk(message) && !/\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all)\b/i.test(message)) {
+  if (isAdviceOrOpenAsk(message) && !barnBillingAsk(message)) {
     return false;
   }
   if (isBarnOfficeRoute(route)) return true;
-  if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message) && !/\banna\b/i.test(message)) {
+  if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message) && !barnBillingAsk(message)) {
     return false;
   }
-  if (/\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all)\b/i.test(message)) return true;
+  if (barnBillingAsk(message)) return true;
   const planned = planAssistantTurn(message);
   return planned.kind !== "help" && planned.kind !== "teach";
 }
@@ -903,12 +907,24 @@ function reinforceGroundedReply(reply: string, message: string, facts: LiveStayb
   return next;
 }
 
+async function ownedBarnChoices(userId: string, message: string): Promise<AssistantChoice[]> {
+  const ids = await ownedStableIds(userId);
+  if (ids.length < 2) return [];
+  const { data } = await supabase.from("member_stables").select("id,name").in("id", ids);
+  const names = new Map(((data ?? []) as Row[]).map((row) => [String(row.id), text(row.name, 80) || "Barn"]));
+  return ids.map((id) => {
+    const label = names.get(id) || "Barn";
+    return { label, prompt: `${message} in ${label}`, barnId: id };
+  });
+}
+
 async function annaTurn(input: {
   user: User;
   message: string;
+  route: string;
   stableId: string | null;
   role: "owner" | "manager" | "member" | null;
-}): Promise<Pick<GlobalChatTurn, "reply" | "speaker" | "navigateTo" | "highlight" | "chips" | "pendingAction" | "facts" | "unanswered"> | null> {
+}): Promise<Pick<GlobalChatTurn, "reply" | "speaker" | "navigateTo" | "highlight" | "chips" | "choices" | "pendingAction" | "facts" | "unanswered"> | null> {
   if (input.stableId && (input.role === "owner" || input.role === "manager")) {
     try {
       const turn = await runAssistantTurn({
@@ -925,6 +941,7 @@ async function annaTurn(input: {
         navigateTo: turn.navigateTo,
         highlight: turn.highlight,
         chips: pageForRoute("/workspace/billing").chips,
+        choices: [],
         pendingAction: turn.pendingAction,
         facts: turn.facts,
         unanswered: false,
@@ -941,6 +958,7 @@ async function annaTurn(input: {
         navigateTo: article?.path ?? page.path,
         highlight: article?.highlight ?? page.highlight,
         chips: page.chips,
+        choices: [],
         pendingAction: null,
         facts: { help: annaHelpCatalog().slice(0, 4) },
         unanswered: !article,
@@ -957,6 +975,7 @@ async function annaTurn(input: {
         navigateTo: turn.payPath,
         highlight: turn.payPath ? "pay" : null,
         chips: turn.payPath ? [{ label: "Open pay link", navigateTo: turn.payPath, highlight: "pay" }] : [],
+        choices: [],
         pendingAction: null,
         facts: null,
         unanswered: false,
@@ -965,15 +984,17 @@ async function annaTurn(input: {
   } catch {
     // Owner Anna is optional when no barn bill is linked.
   }
-  if (isBarnOfficeRoute("/workspace/billing") && billingIntent(input.message, "/workspace/billing")) {
+  if (billingIntent(input.message, input.route)) {
+    const choices = await ownedBarnChoices(input.user.id, input.message).catch(() => [] as AssistantChoice[]);
     return {
       reply: "Barn Office billing answers need a stable you own or manage. Choose that stable, then ask again.",
       speaker: "Anna",
       navigateTo: "/workspace/billing",
       highlight: "overview",
       chips: pageForRoute("/workspace/billing").chips,
+      choices,
       pendingAction: null,
-      facts: null,
+      facts: choices.length ? { choices } : null,
       unanswered: true,
     };
   }
@@ -1020,14 +1041,24 @@ export async function runGlobalChat(input: {
   if (!message && attachments.length) message = liveVision ? "What do you see?" : "What do you see in this photo?";
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Stayblz to do.");
   const spoken = normalizeAssistantSpeech(message);
-  const route = normalizeRoute(input.route);
+  const pageContext = input.pageContext && typeof input.pageContext === "object" ? (input.pageContext as Record<string, unknown>) : null;
+  const route = normalizeRoute(input.route ?? pageContext?.route ?? pageContext?.pathname);
   const stream = input.stream;
   throwIfAborted(stream?.signal);
   stream?.onStatus?.({ phase: "thinking" });
   const lookupMs = assistantLookupMs();
+  let requestedStableId = input.stableId ?? null;
+  if (!requestedStableId) {
+    const owned = await boundLookup(
+      () => withDatabaseDeadline(lookupMs, () => ownedStableIds(input.user.id)),
+      [] as string[],
+      lookupMs,
+    );
+    if (owned.length === 1) requestedStableId = owned[0];
+  }
   const [ready, member] = await Promise.all([
     boundLookup(() => withDatabaseDeadline(lookupMs, () => globalAssistantTablesReady()), false, lookupMs),
-    boundLookup(() => withDatabaseDeadline(lookupMs, () => membership(input.user.id, input.stableId ?? null)), null, lookupMs),
+    boundLookup(() => withDatabaseDeadline(lookupMs, () => membership(input.user.id, requestedStableId)), null, lookupMs),
   ]);
   throwIfAborted(stream?.signal);
   const clientConversationId = assistantConversationId(input.conversationId ?? input.threadId ?? null);
@@ -1171,7 +1202,7 @@ export async function runGlobalChat(input: {
               user: input.user,
               message,
               spoken,
-              stableId: member?.stableId ?? input.stableId ?? null,
+              stableId: member?.stableId ?? requestedStableId ?? null,
             }),
           ),
         null,
@@ -1198,7 +1229,8 @@ export async function runGlobalChat(input: {
     const anna = await annaTurn({
       user: input.user,
       message: spoken,
-      stableId: member?.stableId ?? input.stableId ?? null,
+      route,
+      stableId: member?.stableId ?? requestedStableId ?? null,
       role: member?.role ?? null,
     });
     if (anna) {
@@ -1207,6 +1239,7 @@ export async function runGlobalChat(input: {
       navigateTo = anna.navigateTo;
       highlight = anna.highlight;
       chips = anna.chips.length ? anna.chips : chips;
+      choices = anna.choices.length ? anna.choices : choices;
       pendingAction = anna.pendingAction;
       facts = anna.facts;
       unanswered = anna.unanswered;
@@ -1237,7 +1270,7 @@ export async function runGlobalChat(input: {
     throwIfAborted(stream?.signal);
     const context = await raceAbort(
       stream?.signal,
-      loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null),
+      loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? requestedStableId ?? null),
     );
     const grounded = followUp || attachments.length ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
@@ -1278,7 +1311,7 @@ export async function runGlobalChat(input: {
                 userId: input.user.id,
                 message: spoken,
                 context,
-                stableId: member?.stableId ?? input.stableId ?? null,
+                stableId: member?.stableId ?? requestedStableId ?? null,
                 route,
                 signal: stream?.signal,
               }),
@@ -1359,7 +1392,7 @@ export async function runGlobalChat(input: {
     chips = [];
   }
   if (!reply) {
-    const fallback = fallbackAssistantReply(spoken, await loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null));
+    const fallback = fallbackAssistantReply(spoken, await loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? requestedStableId ?? null));
     reply = fallback.reply;
     unanswered = true;
   }
