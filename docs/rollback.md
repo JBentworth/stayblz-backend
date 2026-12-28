@@ -1,8 +1,14 @@
 # Horse-follow and care notification links
 
-Pre-merge `main` on 2026-12-28 was `67127933d3692a3a9645f7be4bd8ec2ca5c1ee47`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+Pre-merge `main` on 2026-12-28 was `a17470de2d90846cf575b80957ed60c3a52af35d`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
 
-To roll this back, deploy `67127933d3692a3a9645f7be4bd8ec2ca5c1ee47` and reload. No tables change.
+To roll this back, deploy `a17470de2d90846cf575b80957ed60c3a52af35d` and reload. No tables change.
+
+# Barn Office QuickBooks and Google Sheets invoice import
+
+Pre-merge `main` is `387224ecf4d05009fe29b8867825a731b3ae00cd`. Preview reads pasted Google Sheets and barn CSV files, `GET /status` reports whether Intuit OAuth is configured, and import matches existing barn clients and horses. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. No migration. `#454`'s invite preview and `#387`'s Challenge slot fixes stay in place.
+
+To roll this back, revert the squash-merge, or deploy `387224ecf4d05009fe29b8867825a731b3ae00cd`. Rollback SHA: `387224ecf4d05009fe29b8867825a731b3ae00cd`.
 
 # Stakes upcoming vs past buckets
 
@@ -68,6 +74,7 @@ To roll this back, revert the squash-merge, or deploy `fe6fb35dabe8273358858dfe0
 Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
 
 To roll this back, revert the squash-merge, or deploy `d487b24f77cc8015d2ff7395d37c551105908908`. Rollback SHA: `d487b24f77cc8015d2ff7395d37c551105908908`.
+
 
 # SB-078 expired-session renewal budget
 
