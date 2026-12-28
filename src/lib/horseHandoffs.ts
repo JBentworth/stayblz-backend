@@ -249,18 +249,44 @@ async function sendText(to: string, text: string): Promise<"sent" | "failed" | "
   }
 }
 
+/**
+ * A text or email provider that hangs must not hold the owner's request open. Each channel gets
+ * DELIVERY_CHANNEL_TIMEOUT_MS; past that the channel is recorded as failed and the link stays shareable.
+ */
+export const DELIVERY_CHANNEL_TIMEOUT_MS = 8_000;
+/** How long create/resend waits for delivery before answering with the delivery still running. */
+export const DELIVERY_RESPONSE_WAIT_MS = 4_000;
+
+function channelTimeout(ms: number) {
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<"failed">((resolve) => {
+    timer = setTimeout(() => resolve("failed"), ms);
+    timer.unref?.();
+  });
+  return { promise, clear: () => clearTimeout(timer) };
+}
+
+async function bounded<T>(work: Promise<T>, ms: number): Promise<T | "failed"> {
+  const t = channelTimeout(ms);
+  try {
+    return await Promise.race([work.catch(() => "failed" as const), t.promise]);
+  } finally {
+    t.clear();
+  }
+}
+
 async function deliver(row: Row, senderName: string, horseNames: string, reminder: boolean) {
   const url = handoffUrl(row.token);
   const role = row.recipient_role as string;
   let sms: string = "none";
   let email: string = "none";
-  if (row.recipient_phone) sms = await sendText(row.recipient_phone, handoffSmsText({ sender: senderName, horses: horseNames, role, url, reminder }));
+  if (row.recipient_phone) sms = await bounded(sendText(row.recipient_phone, handoffSmsText({ sender: senderName, horses: horseNames, role, url, reminder })), DELIVERY_CHANNEL_TIMEOUT_MS);
   if (row.recipient_email) {
     if (!transactionalEmailConfigured()) email = "off";
     else {
       const purpose = role === "breeding_farm" ? "breeding farm care" : "training";
       const title = reminder ? `Reminder: ${horseNames} ${horseNames.includes(" and ") || horseNames.includes(",") ? "are" : "is"} waiting for you` : `${senderName} sent you ${horseNames}`;
-      const result = await sendTransactionalEmail({
+      const result = await bounded(sendTransactionalEmail({
         to: row.recipient_email,
         subject: reminder ? `Reminder: accept ${horseNames} on Stayblz` : `${senderName} sent you ${horseNames} on Stayblz`,
         text: `${senderName} sent you ${horseNames} for ${purpose} on Stayblz.${row.note ? `\n\nNote: ${row.note}` : ""}\n\nReview and accept: ${url}`,
@@ -275,8 +301,8 @@ async function deliver(row: Row, senderName: string, horseNames: string, reminde
           buttonUrl: url,
           footer: "If you weren't expecting this, you can ignore it or decline on the page.",
         }),
-      });
-      email = result.sent ? "sent" : result.reason === "off" || result.reason === "test" ? "off" : "failed";
+      }), DELIVERY_CHANNEL_TIMEOUT_MS);
+      email = typeof result === "string" ? "failed" : result.sent ? "sent" : result.reason === "off" || result.reason === "test" ? "off" : "failed";
     }
   }
   return { sms, email };
@@ -286,37 +312,154 @@ async function senderName(id: string) {
   return (await accountNames([id])).get(id) ?? "A Stayblz owner";
 }
 
-export async function createHandoff(userId: string, body: Row) {
+/** Same open handoff sent again within this window returns the first one instead of a duplicate. */
+export const DUPLICATE_WINDOW_MS = 5 * 60_000;
+const IDEMPOTENCY_TTL_MS = 30 * 60_000;
+const idempotencyKeys = new Map<string, { handoffId: string; at: number }>();
+const senderLocks = new Map<string, Promise<unknown>>();
+
+/** One create at a time per sender inside the single pm2 fork, so two quick taps can't both pass the duplicate check. */
+async function withSenderLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  const prev = senderLocks.get(userId) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const mine = prev.catch(() => undefined).then(() => gate);
+  senderLocks.set(userId, mine);
+  await prev.catch(() => undefined);
+  try {
+    return await work();
+  } finally {
+    release();
+    if (senderLocks.get(userId) === mine) senderLocks.delete(userId);
+  }
+}
+
+export function cleanIdempotencyKey(value: unknown) {
+  if (typeof value !== "string") return null;
+  const key = value.trim();
+  return /^[A-Za-z0-9._:-]{8,200}$/.test(key) ? key : null;
+}
+
+function rememberIdempotency(userId: string, key: string | null, handoffId: string) {
+  if (!key) return;
+  const now = Date.now();
+  for (const [k, v] of idempotencyKeys) if (now - v.at > IDEMPOTENCY_TTL_MS) idempotencyKeys.delete(k);
+  idempotencyKeys.set(userId + ":" + key, { handoffId, at: now });
+}
+
+const sameText = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+
+/** An open (status sent) handoff from this sender to the same recipient and role with exactly the same horses, sent in the last 5 minutes. */
+async function findRecentDuplicate(userId: string, input: ReturnType<typeof parseCreate>) {
+  const since = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
+  const { data, error } = await supabase
+    .from("horse_handoffs")
+    .select("*")
+    .eq("sender_id", userId)
+    .eq("status", "sent")
+    .eq("recipient_role", input.role)
+    .gte("sent_at", since)
+    .order("sent_at", { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  const candidates = ((data ?? []) as Row[]).filter(
+    (row) =>
+      sameText(row.recipient_name, input.recipientName) &&
+      (row.recipient_phone ?? null) === (input.phone ?? null) &&
+      (row.recipient_email ?? null) === (input.email ?? null),
+  );
+  if (!candidates.length) return null;
+  const links = await linksFor(candidates.map((row) => row.id));
+  const want = [...input.horseIds].sort().join(",");
+  return candidates.find((row) => (links.get(row.id) ?? []).map((l) => l.horse_id as string).sort().join(",") === want) ?? null;
+}
+
+async function viewOf(row: Row) {
+  const [view] = await ownerViews([row]);
+  return view;
+}
+
+/**
+ * Sends the text/email, then stores the delivery status. Never throws: the handoff row already exists,
+ * so a delivery problem is reported in delivery, not as a failed request.
+ */
+async function deliverAndRecord(row: Row, userId: string, horseIds: string[], reminder: boolean): Promise<Row> {
+  try {
+    const horses = await horseSummaries(horseIds);
+    const delivery = await deliver(row, await senderName(userId), names(horseIds.map((id) => ({ name: horses.get(id)?.name ?? "a horse" }))), reminder);
+    const updated = await supabase.from("horse_handoffs").update({ sms_status: delivery.sms, email_status: delivery.email }).eq("id", row.id).select("*").single();
+    return (updated.data as Row) ?? { ...row, sms_status: delivery.sms, email_status: delivery.email };
+  } catch (error) {
+    console.warn("[horse-handoff] delivery failed", error instanceof Error ? error.message : "");
+    return row;
+  }
+}
+
+/** Waits up to DELIVERY_RESPONSE_WAIT_MS for delivery; otherwise answers now and lets delivery finish in the background. */
+async function settleDelivery(job: Promise<Row>, row: Row): Promise<Row> {
+  const t = channelTimeout(DELIVERY_RESPONSE_WAIT_MS);
+  try {
+    const result = await Promise.race([job, t.promise.then(() => null)]);
+    return result ?? row;
+  } finally {
+    t.clear();
+  }
+}
+
+export type CreateResult = { handoff: Awaited<ReturnType<typeof viewOf>>; deduplicated: boolean };
+
+export async function createHandoff(userId: string, body: Row, idempotencyKey?: unknown): Promise<CreateResult> {
   const input = parseCreate(body ?? {});
   const owned = await ownedHorseIds(userId, input.horseIds);
   if (input.horseIds.some((id) => !owned.has(id))) throw new HandoffError(403, "not_your_horse", "You can only send horses you own.");
-  const token = randomBytes(32).toString("hex");
-  const inserted = await supabase
-    .from("horse_handoffs")
-    .insert({
-      sender_id: userId,
-      recipient_role: input.role,
-      recipient_name: input.recipientName,
-      recipient_phone: input.phone,
-      recipient_email: input.email,
-      note: input.note,
-      token,
-      status: "sent",
-    })
-    .select("*")
-    .single();
-  if (inserted.error) throw inserted.error;
-  const row = inserted.data as Row;
-  const links = await supabase.from("horse_handoff_horses").insert(input.horseIds.map((horse_id) => ({ handoff_id: row.id, horse_id })));
-  if (links.error) {
-    await supabase.from("horse_handoffs").delete().eq("id", row.id);
-    throw links.error;
-  }
-  const horses = await horseSummaries(input.horseIds);
-  const delivery = await deliver(row, await senderName(userId), names(input.horseIds.map((id) => ({ name: horses.get(id)?.name ?? "a horse" }))), false);
-  const updated = await supabase.from("horse_handoffs").update({ sms_status: delivery.sms, email_status: delivery.email }).eq("id", row.id).select("*").single();
-  const [view] = await ownerViews([(updated.data as Row) ?? row]);
-  return view;
+  const key = cleanIdempotencyKey(idempotencyKey);
+  return withSenderLock(userId, async () => {
+    if (key) {
+      const seen = idempotencyKeys.get(userId + ":" + key);
+      if (seen && Date.now() - seen.at <= IDEMPOTENCY_TTL_MS) {
+        const prior = await supabase.from("horse_handoffs").select("*").eq("id", seen.handoffId).eq("sender_id", userId).maybeSingle();
+        if (prior.error) throw prior.error;
+        if (prior.data) return { handoff: await viewOf(prior.data as Row), deduplicated: true };
+      }
+    }
+    const duplicate = await findRecentDuplicate(userId, input);
+    if (duplicate) {
+      rememberIdempotency(userId, key, duplicate.id);
+      return { handoff: await viewOf(duplicate), deduplicated: true };
+    }
+    const token = randomBytes(32).toString("hex");
+    const inserted = await supabase
+      .from("horse_handoffs")
+      .insert({
+        sender_id: userId,
+        recipient_role: input.role,
+        recipient_name: input.recipientName,
+        recipient_phone: input.phone,
+        recipient_email: input.email,
+        note: input.note,
+        token,
+        status: "sent",
+      })
+      .select("*")
+      .single();
+    if (inserted.error) throw inserted.error;
+    const row = inserted.data as Row;
+    const links = await supabase.from("horse_handoff_horses").insert(input.horseIds.map((horse_id) => ({ handoff_id: row.id, horse_id })));
+    if (links.error) {
+      await supabase.from("horse_handoffs").delete().eq("id", row.id);
+      throw links.error;
+    }
+    rememberIdempotency(userId, key, row.id);
+    const job = deliverAndRecord(row, userId, input.horseIds, false);
+    const settled = await settleDelivery(job, row);
+    try {
+      return { handoff: await viewOf(settled), deduplicated: false };
+    } catch {
+      return { handoff: await viewOf(row), deduplicated: false };
+    }
+  });
 }
 
 export async function listSent(userId: string) {
@@ -338,16 +481,12 @@ export async function resendHandoff(userId: string, id: string) {
   if (row.status !== "sent") throw new HandoffError(409, "not_pending", "Only a handoff waiting for acceptance can be resent.");
   const links = (await linksFor([row.id])).get(row.id) ?? [];
   const horses = await horseSummaries(links.map((l) => l.horse_id));
-  const delivery = await deliver(row, await senderName(userId), names(links.map((l) => ({ name: horses.get(l.horse_id)?.name ?? "a horse" }))), true);
   const now = new Date().toISOString();
-  const updated = await supabase
-    .from("horse_handoffs")
-    .update({ last_reminded_at: now, sms_status: delivery.sms, email_status: delivery.email, updated_at: now })
-    .eq("id", row.id)
-    .select("*")
-    .single();
-  if (updated.error) throw updated.error;
-  const [view] = await ownerViews([updated.data as Row]);
+  const stamped = await supabase.from("horse_handoffs").update({ last_reminded_at: now, updated_at: now }).eq("id", row.id).select("*").single();
+  if (stamped.error) throw stamped.error;
+  const job = deliverAndRecord(row, userId, links.map((l) => l.horse_id), true);
+  const settled = await settleDelivery(job, (stamped.data as Row) ?? row);
+  const [view] = await ownerViews([settled]);
   return view;
 }
 
