@@ -8,7 +8,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-28: Merged main `a7f9f48eeab097e914ea933eb199bd10c7bf0967` into the tune-in preview. Anna live billing answers and assistant speech from main stay, and `/api/features` still carries `raceTuneIn`.
+- 2026-12-28: Merged main `a7f9f48eeab097e914ea933eb199bd10c7bf0967` into the tune-in preview. Anna live billing answers and assistant speech from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1973 with 1 skip. Flag not turned on. No real notification sent.
 - 2026-12-28: Merged main `a17470de2d90846cf575b80957ed60c3a52af35d` into the tune-in preview. The QuickBooks and Google Sheets invoice import from main stays, and `/api/features` still carries `raceTuneIn`.
 - 2026-12-28: Merged main `67127933d3692a3a9645f7be4bd8ec2ca5c1ee47` into the tune-in preview. The stakes upcoming-versus-past flag from main stays, and `/api/features` still carries `raceTuneIn`.
 - 2026-12-28: Merged main `e766e2b0985779433e50777823aac77bbf1e5d7f` into the tune-in preview. Main's later work stays, and `/api/features` still carries `raceTuneIn`. The unapplied tune-in migration is now `202701010006_race_tune_in.sql`, after main's `202701010005_horse_handoffs.sql`.
@@ -342,6 +342,7 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
+2026-12-28: Merged main `a7f9f48` into the tune-in preview. Anna live billing answers and assistant speech from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1973 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-28: Merged main `6712793` into the tune-in preview. The stakes upcoming-versus-past flag from main stays, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. Tune-in, care-flag, and stakes tests passed 13/13. Flag not turned on. No real notification sent.
 2026-12-28: Merged main `e766e2b` into the tune-in preview. Main's schedulers, notification kinds, and migrations stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. The unapplied migration is `202701010006_race_tune_in.sql`. `npm run build` passed. `npm test` passed 1955 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-21: Tune-in alerts. `FEATURE_RACE_TUNE_IN` is off unless exactly `on`. SQL audience includes Virtual Stayblz followers, stable members, owners, accepted co-owners, and published horse or family follows, and drops strangers, mutes, and entry alerts off. The job skips scratch, unknown post time, and a started race, and saves once per follower per race. After merging main `33c8fce`, `npm run build` passed and `npm test` passed 1004 with 1 skip. Migration `202701010006_race_tune_in.sql` is not applied. Flag not turned on. No real notification sent.
