@@ -10,7 +10,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-28: Merged main `77ed3c1` into the horse-page branch. The Dec 28 nomination seed updates from main stay. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match.
+- 2026-12-28: Merged main `77ed3c1` into the horse-page branch. The Dec 28 nomination seed updates from main stay. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, nomination seed tests (9), `npm test` (1972 passed, 1 skip).
 
 - 2026-12-28: Merged `origin/main` `ca00670` into PR #472. The only conflict was `PROJECT_NOTES.md`; this branch's Dec 28 nomination seed note and every entry already on main were kept.
 - 2026-12-28: Nomination shop seed is `src/data/nominationStakesSeed.json` (378 races, 1,861 deadlines, 113 payees). Added Sweetwater Downs 2027 Wyoming Bred Derby (SWD), Futurity (SWD), and Maturity (SWD), and Thunder Plains 2027 Wyoming Stallion Breeder's Stallion Nomination, as published seed rows. Louisiana Downs 2027 Mardi Gras Derby, Mardi Gras Futurity, Mardi Gras Oaks, and Louisiana Downs Open Futurity (G3) now have the calendar trials and finals dates. Sweetwater Downs 2027 QH Futurity and QH Derby form URLs now point at the official PDFs. The seed is merged into the catalog in memory. A database row with the same track, name, and year is not overwritten. No migration and no database write. Do not merge until Jason Berry approves.
