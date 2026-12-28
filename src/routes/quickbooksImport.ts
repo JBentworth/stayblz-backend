@@ -14,12 +14,15 @@ import {
   applyImport,
   disconnectQuickbooks,
   finishQuickbooksConnect,
+  getQuickbooksStatus,
   previewFromQuickbooks,
   previewFromUpload,
   savePreview,
   startQuickbooksConnect,
+  stayblzInvoiceTemplateCsv,
   undoImport,
 } from "../lib/quickbooksImport";
+import type { QbColumnMapping } from "../lib/quickbooksParse";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -38,6 +41,25 @@ function fail(res: Response, error: unknown) {
   console.error("[quickbooks] request failed");
   res.status(500).json({ error: "QuickBooks import is unavailable right now.", code: "quickbooks_unavailable" });
 }
+
+function readMapping(value: unknown): QbColumnMapping | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const mapping: QbColumnMapping = {};
+  for (const [key, field] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof field === "string" || typeof field === "number") mapping[key] = String(field);
+  }
+  return Object.keys(mapping).length ? mapping : undefined;
+}
+
+router.get("/status", asyncRoute(async (_req, res) => {
+  res.json(getQuickbooksStatus());
+}));
+
+router.get("/template.csv", asyncRoute(async (_req, res) => {
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="stayblz-invoice-template.csv"');
+  res.send(stayblzInvoiceTemplateCsv());
+}));
 
 router.post("/connect", asyncRoute(async (req, res) => {
   try {
@@ -74,12 +96,18 @@ router.post("/disconnect", asyncRoute(async (req, res) => {
 
 router.post("/preview", asyncRoute(async (req, res) => {
   try {
-    const source = req.body?.source === "desktop" ? "desktop" : "qbo";
-    const preview = source === "desktop"
+    const pasted = typeof req.body?.text === "string" ? req.body.text : "";
+    const body = pasted || (typeof req.body?.body === "string" ? req.body.body : "");
+    const bodyBase64 = typeof req.body?.bodyBase64 === "string" ? req.body.bodyBase64 : undefined;
+    const mapping = readMapping(req.body?.mapping);
+    const desktop = req.body?.source === "desktop" || !!pasted || (!!body && req.body?.source !== "qbo") || !!bodyBase64;
+    const source = desktop ? "desktop" : "qbo";
+    const preview = desktop
       ? previewFromUpload(
-          typeof req.body?.filename === "string" ? req.body.filename : "export.csv",
-          typeof req.body?.body === "string" ? req.body.body : "",
-          typeof req.body?.bodyBase64 === "string" ? req.body.bodyBase64 : undefined,
+          typeof req.body?.filename === "string" ? req.body.filename : pasted ? "paste.tsv" : "export.csv",
+          body,
+          bodyBase64,
+          mapping,
         )
       : await previewFromQuickbooks(st(req).id);
     res.json(await savePreview(st(req).id, me(req).id, source, preview));
