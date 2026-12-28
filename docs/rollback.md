@@ -1,8 +1,8 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` on 2026-12-28 was `ca006703ca4c7c92b8ee44a10b743541f648bdc6`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
 
-To roll this back, deploy `ca006703ca4c7c92b8ee44a10b743541f648bdc6` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
 
 # Claim Game valuation V2 flag
 
