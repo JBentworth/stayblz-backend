@@ -4,6 +4,14 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { UPDATE_KINDS, UPDATE_REACTIONS, UpdateError, updateStore, type UpdateKind, type UpdateReaction } from "../lib/updates";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { runAsBackground } from "../lib/dbGate";
+
+const FEED_CACHE = { ttlMs: 15_000, staleMs: 5 * 60_000, timeoutMs: 4_000 };
+
+export function dropUpdatesFeedCache() {
+  dropFreshPrefix("updates:");
+}
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const reader = (req: unknown) => (req as Partial<AuthenticatedRequest>).user ?? null;
@@ -32,39 +40,42 @@ router.get(
       res.status(400).json({ error: "Those filters aren't valid." });
       return;
     }
-    try {
-      const feed = await updateStore.list({
+    const user = reader(req);
+    const beforeIso = before ? new Date(before).toISOString() : null;
+    const account = user && isUuid(user.id) ? user.id : null;
+    const loadFeed = async () => {
+      const feed = await updateStore.listWithReactions({
         members,
         kind,
         query: query || null,
-        before: before ? new Date(before).toISOString() : null,
+        before: beforeIso,
         limit,
+        account,
       });
       const updates = Array.isArray(feed?.updates) ? feed.updates : [];
       const pinned = Array.isArray(feed?.pinned) ? feed.pinned : [];
-      const slugs = [
-        ...new Set(
-          [...updates, ...pinned]
-            .map((item) => (item && typeof item === "object" && typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : ""))
-            .filter(Boolean),
-        ),
-      ];
-      const user = reader(req);
-      let reactions: Record<string, { counts: Record<string, number>; mine: string[] }> = {};
-      if (slugs.length) {
-        try {
-          reactions = (await updateStore.reactions(slugs, members, user && isUuid(user.id) ? user.id : null)) ?? {};
-        } catch {
-          reactions = {};
-        }
-      }
+      const reactions = feed?.reactions && typeof feed.reactions === "object" ? feed.reactions : {};
       const attach = (items: unknown[]) =>
         items.map((item) => {
           if (!item || typeof item !== "object") return item;
           const slug = typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : "";
           return { ...(item as object), reactions: reactions[slug] ?? { counts: {}, mine: [] } };
         });
-      res.json({ ...feed, updates: attach(updates), pinned: attach(pinned), signedIn: members });
+      return {
+        updates: attach(updates),
+        pinned: attach(pinned),
+        hasMore: feed?.hasMore,
+        signedIn: members,
+      };
+    };
+    try {
+      const started = Date.now();
+      const cacheKey = `updates:${account ? `user:${account}` : "guest"}:${kind ?? ""}:${query}:${beforeIso ?? ""}:${limit}`;
+      const body = await remember(cacheKey, FEED_CACHE, loadFeed);
+      // Signed-in readers see members-only posts and their own reactions, so this answer is never shared.
+      res.set("Cache-Control", "private, no-store");
+      res.set("Server-Timing", `updates;dur=${Date.now() - started}`);
+      res.json(body);
     } catch {
       res.status(503).json({ error: "Updates are unavailable right now. Try again shortly." });
     }
@@ -118,6 +129,7 @@ router.post(
     }
     try {
       const summary = await updateStore.react(user.id, slug, reaction as UpdateReaction, on);
+      dropUpdatesFeedCache();
       res.json({ reactions: summary ?? { counts: {}, mine: [] } });
     } catch (error) {
       const code = error instanceof UpdateError ? error.code : "unavailable";
@@ -153,5 +165,39 @@ router.get(
     }
   }),
 );
+
+/** Fill the guest Updates feed after boot so the first page load is not a cold pair of reads. */
+export function startUpdatesFeedWarm() {
+  if (process.env.NODE_ENV === "test") return false;
+  const run = () => {
+    void runAsBackground(() =>
+      remember("updates:guest:::12", FEED_CACHE, async () => {
+        const feed = await updateStore.listWithReactions({
+          members: false,
+          kind: null,
+          query: null,
+          before: null,
+          limit: 12,
+          account: null,
+        });
+        const updates = Array.isArray(feed?.updates) ? feed.updates : [];
+        const pinned = Array.isArray(feed?.pinned) ? feed.pinned : [];
+        const reactions = feed?.reactions && typeof feed.reactions === "object" ? feed.reactions : {};
+        const attach = (items: unknown[]) =>
+          items.map((item) => {
+            if (!item || typeof item !== "object") return item;
+            const slug = typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : "";
+            return { ...(item as object), reactions: reactions[slug] ?? { counts: {}, mine: [] } };
+          });
+        return { updates: attach(updates), pinned: attach(pinned), hasMore: feed?.hasMore, signedIn: false };
+      }),
+    ).catch(() => undefined);
+  };
+  const first = setTimeout(run, 0);
+  first.unref?.();
+  const timer = setInterval(run, 20_000);
+  timer.unref?.();
+  return true;
+}
 
 export default router;

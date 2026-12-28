@@ -7,14 +7,16 @@
  *   version moves past the one the browser has, then reads the database once.
  * - Each person has a version too, bumped when something reaches them (a new message in any of their chats, an
  *   alert, a friend request). The site-wide `/unread?uv=&wait=` poll waits on it, so badges, the bell and device
- *   notifications follow within a moment instead of half a minute.
+ *   notifications follow within a moment instead of half a minute. A wait is capped at 8 seconds so the site proxy
+ *   still gets a 200 before nginx's read timeout.
  *
  * Versions are only compared for equality with what the browser sent: a restart (versions back at 0) or a
  * different number answers immediately.
  */
-import { forgetUser } from "./userCache";
+import { clearUserCache, forgetUser, forgetUserPrefix } from "./userCache";
 
-const MAX_WAIT_MS = 15_000;
+/** Stay under nginx's default 60s read timeout even when the unread reads after the wait are slow. */
+const MAX_WAIT_MS = 8_000;
 const MAX_ENTRIES = 20_000;
 const MEMBERS_TTL_MS = 30 * 60_000;
 
@@ -82,6 +84,12 @@ export const personVersion = (userId: string) => channel(people, userId).version
 /** Something in this chat changed: wake everyone waiting on it. */
 export function bumpChat(kind: string, conversation: string) {
   bump(chats, chatKey(kind, conversation));
+  // Its line in everyone's chat list may have changed too (an edit, an unsent message, a new name or photo).
+  for (const id of membersOf(kind, conversation)) forgetUserPrefix(id, "messages:");
+}
+/** Someone started or stopped typing: only the open chat shows that. */
+export function bumpTyping(kind: string, conversation: string) {
+  bump(chats, chatKey(kind, conversation));
 }
 /** Something reached these people (an alert, a new message): wake their site-wide poll. */
 export function bumpPeople(ids: Iterable<string>) {
@@ -89,6 +97,12 @@ export function bumpPeople(ids: Iterable<string>) {
     bump(people, id);
     forgetUser(id);
   }
+}
+
+/** Stayblz news reached every member's bell. */
+export function bumpEveryone() {
+  clearUserCache();
+  for (const id of [...people.keys()]) bump(people, id);
 }
 
 export function waitForChat(kind: string, conversation: string, known: number | null, ms: number, onCancel?: (cancel: () => void) => void) {

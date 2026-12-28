@@ -4,8 +4,11 @@
  * No generic horse photo, namesake, or agency/stock image is returned.
  */
 import { supabase } from "./supabase";
+import { dropFreshPrefix } from "./freshCache";
+import { horseKey } from "./formFavIndex";
 import { schemaMissing } from "./schemaGap";
 import { siteOrigin } from "./site";
+import { loadVerifiedPhotoForHorse, photoSourceBlocked } from "./horseVerifiedPhoto";
 
 export type PublicHorsePhoto = {
   url: string;
@@ -20,6 +23,8 @@ export type PhotoHorse = {
   breed?: string | null;
   sex?: string | null;
   foalYear?: number | null;
+  sire?: string | null;
+  dam?: string | null;
 };
 
 const CACHE_MS = 6 * 60 * 60_000;
@@ -63,13 +68,45 @@ function namesMatch(stored: string, wanted: string) {
   return fold(stored) === fold(wanted) && fold(wanted).length >= 2;
 }
 
+/**
+ * A member's photo counts only when their horse is linked to this race record (formfav_key).
+ * Anyone can give a horse a famous name, so a matching name alone is not proof.
+ */
+export function ownerPhotoLinked(horse: PhotoHorse, formfavKey: unknown): boolean {
+  const code = horse.code;
+  if (code !== "gallops" && code !== "harness") return false;
+  return typeof formfavKey === "string" && formfavKey === horseKey(horse.name.trim(), code).slice(0, 120);
+}
+
 async function storedPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
   const name = horse.name.trim();
-  const owned = await quiet<Record<string, unknown>[]>(() =>
-    supabase.from("owner_horses").select("id,name,visibility,cover_image_id,formfav_key,owner_id").ilike("name", name).limit(8),
-  );
+  const verified = await loadVerifiedPhotoForHorse({
+    horseName: name,
+    sire: horse.sire,
+    dam: horse.dam,
+    formfavCode: horse.code === "harness" || horse.code === "gallops" ? horse.code : null,
+  }).catch(() => null);
+  if (verified) {
+    return {
+      url: verified.url,
+      credit: verified.credit,
+      sourceUrl: verified.sourceUrl,
+      verifiedMatch: true,
+    };
+  }
+  const code = horse.code;
+  const owned = code !== "gallops" && code !== "harness"
+    ? []
+    : await quiet<Record<string, unknown>[]>(() =>
+        supabase
+          .from("owner_horses")
+          .select("id,name,visibility,cover_image_id,formfav_key,owner_id")
+          .eq("formfav_key", horseKey(name, code).slice(0, 120))
+          .order("id")
+          .limit(8),
+      );
   for (const row of owned ?? []) {
-    if (!namesMatch(String(row.name ?? ""), name) || !row.cover_image_id) continue;
+    if (!ownerPhotoLinked(horse, row.formfav_key) || !row.cover_image_id) continue;
     const visibility = String(row.visibility ?? "inherit");
     if (visibility === "private" || visibility === "followers") continue;
     if (visibility !== "members") {
@@ -128,7 +165,6 @@ async function storedPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> 
   return null;
 }
 
-const BLOCKED = /\b(getty|associated press|\bap photo\b|reuters|afp|shutterstock|alamy|adobe stock|istock|dreamstime|depositphotos|stock photo|watermark)\b/i;
 const RACING = /\b(thoroughbred|quarter horse|racehorse|race horse|stallion|mare|filly|colt|gelding|racetrack|race track|stakes|jockey|paddock)\b/i;
 const GENERIC = /^(horse|horses|thoroughbred|racehorse|race horse|equine)s?$/i;
 
@@ -169,13 +205,17 @@ export function commonsPhotoAccepted(input: {
   const title = input.title.replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "");
   const blob = `${title} ${input.description}`;
   if (GENERIC.test(fold(title))) return false;
-  if (BLOCKED.test(blob)) return false;
+  if (photoSourceBlocked(blob)) return false;
   if (input.mime && !/^image\/(jpeg|png|webp|gif)$/i.test(input.mime)) return false;
   const exact = new RegExp(`(?:^|[^a-z0-9])${fold(input.horse.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[^a-z0-9]|$)`);
   if (!exact.test(fold(blob))) return false;
   if (!RACING.test(blob)) return false;
   if (breedConflict(blob, input.horse) || yearConflict(blob, input.horse.foalYear) || sexConflict(blob, input.horse.sex)) return false;
   return true;
+}
+
+export async function lookupCommonsHorsePhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
+  return commonsPhoto(horse);
 }
 
 async function commonsPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
@@ -224,7 +264,30 @@ async function commonsPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null>
   return photo;
 }
 
+const photoLookups = new Set<string>();
+
+function photoKey(horse: PhotoHorse) {
+  return `${horse.code ?? ""}|${fold(horse.name)}|${horse.foalYear ?? ""}|${horse.sex ?? ""}`;
+}
+
+export function horsePhotoRefreshing(horse: PhotoHorse) {
+  return photoLookups.has(photoKey(horse));
+}
+
+/** Stored photos return at once. A Commons lookup fills the cache in the background. */
 export async function loadPublicHorsePhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
   if (!horse.name.trim()) return null;
-  return (await storedPhoto(horse)) ?? (await commonsPhoto(horse));
+  const stored = await storedPhoto(horse);
+  if (stored) return stored;
+  const key = photoKey(horse);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.photo;
+  if (!photoLookups.has(key)) {
+    photoLookups.add(key);
+    void commonsPhoto(horse).finally(() => {
+      photoLookups.delete(key);
+      dropFreshPrefix(`horse-history:${horse.code ?? ""}:${horse.name.trim().toLowerCase()}`);
+    });
+  }
+  return null;
 }

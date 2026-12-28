@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { catalogPaywallOn, featureGate } from "../lib/features";
+import { catalogPaywallOn, featureGate, qhCatalogsOn } from "../lib/features";
 import { CatalogBusyError, catalogChoices, findBuiltCatalog, hipChoiceRow, provenanceOf } from "../lib/auction/catalogBuilt";
 import { publishCatalog } from "../lib/auction/catalogBuild";
 import { listedHorse, listedTitle } from "../lib/auction/facts";
@@ -45,19 +45,22 @@ async function privateNote(viewer: string, ownerId: string, horseId: string, nam
  * Private notes are a separate read and are refused unless the viewer is the owner or someone that owner granted.
  */
 /** GET /api/catalog/recent Pages opened lately. A signed-out caller gets the same public list. */
-const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 };
+const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 2_500, keepLast: true };
 
 router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Response) => {
   try {
-    const recent = await remember("catalog-recent", CATALOG, async () => {
-      const found = await supabase
+    const recent = await remember(`catalog-recent:${qhCatalogsOn() ? "qh" : "tb"}`, CATALOG, async () => {
+      let query = supabase
         .from("auction_hip_index")
-        .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house")
+        .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house,breed")
         .neq("catalog_url", "")
         .order("fetched_at", { ascending: false })
-        .limit(12);
+        .limit(24);
+      if (!qhCatalogsOn()) query = query.eq("breed", "TB");
+      const found = await query;
       if (found.error) throw found.error;
-      return (found.data ?? []).map((row) => listedHorse(row)).map((row) => ({
+      const rows = (found.data ?? []).filter((row) => qhCatalogsOn() || (row.breed !== "QH" && !isQhHouse(String(row.house ?? ""))));
+      const recent = rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
         hipIndexId: row.id,
         catalogPageId: row.id,
         displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
@@ -66,13 +69,25 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
         saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
         sire: row.sire,
         dam: row.dam,
+        damSire: "",
         foalingYear: row.foaling_year,
         officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
         source: "index",
         identity: row.registered_name ? "exact" : "suggested",
         matchReason: "name",
       }));
+      const hips = [...new Set(recent.map((row) => row.hip).filter(Boolean))];
+      if (!hips.length) return recent;
+      // Hip numbers repeat across sales. The hip index (when applied) keeps this IN read cheap;
+      // matching sale/sire/dam still happens in memory. A failed damsire fill leaves the list intact.
+      const foundSearch = await supabase.from("auction_catalog_search").select("hip,sale_name,sire,dam,damsire").in("hip", hips).limit(80);
+      const searchRows = foundSearch.data ?? [];
+      return recent.map((row) => {
+        const match = searchRows.find((item) => item.hip === row.hip && (!row.sale || item.sale_name === row.sale) && (!row.sire || item.sire === row.sire) && (!row.dam || item.dam === row.dam));
+        return match?.damsire ? { ...row, damSire: String(match.damsire) } : row;
+      });
     });
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
     res.json({ recent });
   } catch {
     res.status(503).json({ error: "Recent catalog pages aren't available right now.", code: "catalog_unavailable" });
@@ -124,6 +139,8 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
   const sire = nameOf(req.query.sire);
   const dam = nameOf(req.query.dam);
   const hipId = nameOf(req.query.hipId);
+  const breedRaw = nameOf(req.query.breed).toUpperCase().replace(/[^A-Z]/g, "");
+  const breed = breedRaw === "QH" || breedRaw === "QUARTERHORSE" ? "QH" : breedRaw === "TB" || breedRaw === "THOROUGHBRED" ? "TB" : "";
   if (hipId && !isUuid(hipId)) return res.status(400).json({ error: "That catalog hip is not on file." });
   if (!hipId && name.length < 2) return res.status(400).json({ error: "Name the horse." });
   if ([name, sire, dam].some((part) => part && (part.length > 120 || !NAME.test(part)))) return res.status(400).json({ error: "Check the horse's name, sire and dam." });
@@ -166,10 +183,12 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
       return sendBuilt(res, built);
     }
     const choose = name.length >= 2
-      ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => catalogChoices(name, { sire, dam, year }))
+      ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => catalogChoices(name, { sire, dam, year, breed }))
       : [];
-    if (choose.length > 1) return res.json({ choose });
-    const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
+    const fitted = breed ? choose.filter((horse) => horse.breed === breed) : choose;
+    if (fitted.length > 1) return res.json({ choose: fitted });
+    if (breed === "QH" && !fitted.length) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
+    const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     sendBuilt(res, built);
   } catch (error) {

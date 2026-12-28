@@ -1,0 +1,57 @@
+# Turns the Keeneland January boot-time hip cache warm off and prints the warm log plus nginx timeout.
+# A push to main that changes this file runs it once. Later runs stay manual.
+name: Turn off hip analysis cache warm
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, cursor/hip-ai-cost-aa03]
+    paths:
+      - .github/workflows/hip-analysis-prewarm-off.yml
+
+concurrency:
+  group: hip-analysis-prewarm-off
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set HIP_ANALYSIS_PREWARM off, reload, and read the logs
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            cp .env ".env.before-hip-prewarm-off-$(date -u +%Y%m%d%H%M%S)"
+            if grep -q '^HIP_ANALYSIS_PREWARM=' .env; then
+              sed -i 's/^HIP_ANALYSIS_PREWARM=.*/HIP_ANALYSIS_PREWARM=off/' .env
+            else
+              printf '\nHIP_ANALYSIS_PREWARM=off\n' >> .env
+            fi
+            grep -q '^HIP_ANALYSIS_PREWARM=off$' .env
+            if grep -q '^HIP_ANALYSIS_GEMINI_DAILY_USD_CAP=' .env; then
+              true
+            else
+              printf '\nHIP_ANALYSIS_GEMINI_DAILY_USD_CAP=3\n' >> .env
+            fi
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            echo "HIP_PREWARM health $(curl -fsS localhost:4000/api/health)"
+            echo "HIP_PREWARM flag $(grep '^HIP_ANALYSIS_PREWARM=' .env)"
+            echo "HIP_PREWARM cap $(grep '^HIP_ANALYSIS_GEMINI_DAILY_USD_CAP=' .env || true)"
+            pm2 logs stayblz-api --lines 400 --nostream 2>/dev/null | grep -E 'cache warm|Keeneland January hip analysis|cache hit|cache miss|daily spend' | tail -n 30 || true
+            echo "HIP_PREWARM nginx $(cat /etc/nginx/conf.d/stayblz-ai-timeout.conf 2>/dev/null || echo missing)"
+            sudo -n nginx -T 2>/dev/null | grep -n 'proxy_read_timeout' || echo "HIP_PREWARM nginx -T proxy_read_timeout not readable"

@@ -14,6 +14,11 @@ function cacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
 }
 
+/** Tests and background fills: whether per-person answers are being kept. */
+export function userCacheOn() {
+  return cacheOn();
+}
+
 function store(slotKey: string, value: unknown) {
   slots.set(slotKey, { at: Date.now(), value });
   while (slots.size > MAX_SLOTS) {
@@ -26,15 +31,22 @@ function store(slotKey: string, value: unknown) {
 function start<T>(slotKey: string, load: () => Promise<T>): Promise<T> {
   const running = inflight.get(slotKey) as Promise<T> | undefined;
   if (running) return running;
-  const work = load().then((value) => {
-    store(slotKey, value);
-    return value;
-  });
-  inflight.set(slotKey, work);
-  work.then(
-    () => inflight.delete(slotKey),
-    () => inflight.delete(slotKey),
+  // A write drops the slot from `inflight`. A read that started before that write must not save its older answer.
+  const current = () => inflight.get(slotKey) === work;
+  const work: Promise<T> = load().then(
+    (value) => {
+      if (current()) {
+        store(slotKey, value);
+        inflight.delete(slotKey);
+      }
+      return value;
+    },
+    (error) => {
+      if (current()) inflight.delete(slotKey);
+      throw error;
+    },
   );
+  inflight.set(slotKey, work);
   return work;
 }
 
@@ -49,12 +61,13 @@ function refresh<T>(slotKey: string, load: () => Promise<T>) {
     });
 }
 
-export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>): Promise<T> {
+export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>, ttlMs = TTL_MS): Promise<T> {
   if (!cacheOn() || !userId) return load();
   const slotKey = `${userId}:${key}`;
   const hit = slots.get(slotKey);
   const age = hit ? Date.now() - hit.at : Infinity;
-  if (hit && age < TTL_MS) return hit.value as T;
+  const freshMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : TTL_MS;
+  if (hit && age < freshMs) return hit.value as T;
   if (hit && age < STALE_MS) {
     refresh(slotKey, load);
     return hit.value as T;
@@ -99,6 +112,19 @@ export function forgetUser(userId: string) {
   const prefix = `${userId}:`;
   for (const key of [...slots.keys()]) if (key.startsWith(prefix)) slots.delete(key);
   for (const key of [...inflight.keys()]) if (key.startsWith(prefix)) inflight.delete(key);
+}
+
+/**
+ * For a person's own writes: drops their saved answers just before the answer goes out, so the next read they make
+ * (the chat list after sending, Claim Game after adding a card) is never the one from before the write.
+ */
+export function forgetBeforeAnswer(userId: string, res: { json: (body?: any) => any }, keyPrefix = "") {
+  const json = res.json.bind(res);
+  res.json = (body?: any) => {
+    if (keyPrefix) forgetUserPrefix(userId, keyPrefix);
+    else forgetUser(userId);
+    return json(body);
+  };
 }
 
 export function clearUserCache() {

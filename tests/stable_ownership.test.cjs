@@ -88,7 +88,11 @@ async function draft(team, clientId, cents) {
   return ok(await call(olive, "/api/workspace/billing/invoices", { team, body: { clientId, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: cents }] } }), 201).invoice;
 }
 const sent = async (team, clientId, cents) => ok(await call(olive, `/api/workspace/billing/invoices/${(await draft(team, clientId, cents)).id}/send`, { team, body: {} })).invoice;
-const payLink = async (invoice) => ok(await call(null, `/api/pay/${invoice.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } }));
+const { withFeeAcceptance } = require("./support/feeAccept.cjs");
+const payLink = async (invoice) => {
+  const body = await withFeeAcceptance((path, options) => call(null, path, options), `/api/pay/${invoice.payToken}/quote`, { type: "card", token: "tok_visa", key: key() });
+  return ok(await call(null, `/api/pay/${invoice.payToken}/pay`, { body }));
+};
 const payOutAll = async (team) => ok(await call(olive, "/api/workspace/billing/payouts", { team, body: { key: key() } }));
 const check = async (team) => ok(await call(olive, "/api/workspaces/deletion", { team }));
 const remove = (team, name, user = olive) => call(user, "/api/workspaces/delete", { team, body: { name } });

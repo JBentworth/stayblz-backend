@@ -217,7 +217,22 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     delete process.env.STAYBLZ_AI_OVERAGE_CENTS;
   });
 
+  test("members use Stayblz AI with no card while Paid access is off", async () => {
+    await db.query("update billing_settings set enforce_paywalls = false");
+    const blocked = await call("/api/ai/status", { who: other });
+    assert.equal(blocked.data.hasPaymentMethod, false);
+    assert.equal(blocked.data.complimentary, false);
+    assert.equal(blocked.data.hasAccess, true);
+    assert.equal(blocked.data.hasConsent, true);
+    scripted = { json: { answer: "Paywalls are off.", suggestedActions: [], notChecked: [] } };
+    const run = await call("/api/ai/barn-copilot", { method: "POST", who: other, body: { question: "Who is in the barn?" } });
+    assert.equal(run.status, 200, JSON.stringify(run.data));
+    assert.equal(run.data.usage.overageCents, 0);
+  });
+
   test("status shows the Stayblz price, and a missing card is 402", async () => {
+    calls.length = 0;
+    await db.query("update billing_settings set enforce_paywalls = true");
     const signedOut = await call("/api/ai/status", { who: "nope" });
     assert.equal(signedOut.status, 401);
     const open = await call("/api/ai/status");
@@ -258,9 +273,11 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(priced.data.code, "CONSENT_REQUIRED");
     assert.equal(priced.data.priceCents, 1900);
     assert.equal(calls.length, 0);
+    await db.query("update billing_settings set enforce_paywalls = false");
   });
 
   test("consent is stored at the Stayblz price, and a US bank unlocks it", async () => {
+    await db.query("update billing_settings set enforce_paywalls = true");
     const accepted = await call("/api/ai/consent", { method: "POST", body: { accepted: true } });
     assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
     assert.equal(accepted.data.consented, true);

@@ -7,6 +7,7 @@ import { catalogFetch } from "./http";
 import { extractPdfText } from "./pdfText";
 import { supabase } from "../supabase";
 import { dropFreshPrefix } from "../freshCache";
+import { dropAuctionSaleReads } from "./saleCache";
 import { CALENDAR_SOURCES, VERIFIED_SALES, isoToday, saleWindow } from "./publicCalendar";
 import { GOLD_COAST_PDF, GOLD_COAST_SALE, parseGoldCoastCatalog } from "./magicMillions";
 import { KEENELAND_JANUARY, fillFromHipPage, isJanuarySale, januaryKeys, mergeJanuaryHips, parseHipPage, publishedHipNumbers } from "./keenelandJanuary";
@@ -248,6 +249,7 @@ export async function syncHouseCatalogs(load?: Loader): Promise<CatalogSyncRepor
         await saveResult(id, hipId, row, read.url);
         saved += 1;
       }
+      dropAuctionSaleReads(id);
       hips += saved;
       sources.push({ id: source.id, status: "ok", hips: saved, note: read.catalog.note, url: read.url });
     } catch (error) {
@@ -323,6 +325,7 @@ export async function syncGoldCoastCatalog() {
     }
   }
   await supabase.from("auction_sales").update({ listed_hips: saved, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+  dropAuctionSaleReads(saleId);
   return { hips: saved, note: "Gold Coast yearling lots were read from the published catalogue." };
 }
 
@@ -367,6 +370,7 @@ async function saveJanuaryHips(ids: string[], hips: ReturnType<typeof mergeJanua
       });
     }
     await supabase.from("auction_sales").update({ listed_hips: hips.length, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+    dropAuctionSaleReads(saleId);
   }
 }
 
@@ -463,6 +467,7 @@ export async function syncHeritageWinterCatalog() {
       });
     }
     await supabase.from("auction_sales").update({ listed_hips: unique.length, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+    dropAuctionSaleReads(saleId);
   }
   return { hips: unique.length, note: "Heritage Winter hips were read from the published session books." };
 }

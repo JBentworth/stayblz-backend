@@ -2,8 +2,8 @@
  * One catalog page as a small PDF the Stayblz app can show.
  * The source file is fetched only from a known auction-house host, or read from the private catalog bucket.
  */
-import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { supabase } from "../supabase";
@@ -26,6 +26,8 @@ const PAGE_DIR = "/tmp/stayblz-catalog-pages";
 const MAX_SOURCE_BYTES = 45 * 1024 * 1024;
 const MAX_PAGE_FILES = 400;
 const MAX_PAGE_BYTES = 80 * 1024 * 1024;
+const MAX_SOURCE_FILES = 40;
+const MAX_SOURCE_TOTAL_BYTES = 300 * 1024 * 1024;
 const sourceInflight = new Map<string, Promise<Buffer>>();
 
 export class CatalogPageError extends Error {
@@ -115,27 +117,40 @@ async function readCached(dir: string, key: string) {
 
 async function writeCached(dir: string, key: string, body: Buffer) {
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, cacheName(key)), body);
+  // Written beside its place, then moved in: a reader never gets half a file.
+  const target = path.join(dir, cacheName(key));
+  const part = `${target}.${randomUUID()}.part`;
+  try {
+    await writeFile(part, body);
+    await rename(part, target);
+  } catch (error) {
+    await unlink(part).catch(() => undefined);
+    throw error;
+  }
 }
 
-async function trimPageCache() {
-  await mkdir(PAGE_DIR, { recursive: true });
-  const names = await readdir(PAGE_DIR);
+/** Deletes the oldest files until the folder is inside both limits. The server's disk is small. */
+export async function trimCache(dir: string, maxFiles: number, maxBytes: number) {
+  await mkdir(dir, { recursive: true });
+  const names = await readdir(dir);
   const files = [];
   for (const name of names) {
-    const full = path.join(PAGE_DIR, name);
+    const full = path.join(dir, name);
     const info = await stat(full).catch(() => null);
     if (info?.isFile()) files.push({ full, mtime: info.mtimeMs, size: info.size });
   }
   files.sort((a, b) => a.mtime - b.mtime);
   let bytes = files.reduce((sum, file) => sum + file.size, 0);
-  while (files.length > MAX_PAGE_FILES || bytes > MAX_PAGE_BYTES) {
+  while (files.length > maxFiles || bytes > maxBytes) {
     const oldest = files.shift();
     if (!oldest) break;
     bytes -= oldest.size;
     await unlink(oldest.full).catch(() => undefined);
   }
 }
+
+const trimPageCache = () => trimCache(PAGE_DIR, MAX_PAGE_FILES, MAX_PAGE_BYTES);
+const trimSourceCache = () => trimCache(SOURCE_DIR, MAX_SOURCE_FILES, MAX_SOURCE_TOTAL_BYTES);
 
 async function downloadCatalog(url: string) {
   if (!catalogPdfUrlAllowed(url)) throw new CatalogPageError(400, "That catalog address is not one Stayblz will fetch.");
@@ -175,20 +190,30 @@ async function sourcePdf(url: string, storagePath?: string | null) {
         const body = Buffer.from(await stored.data.arrayBuffer());
         if (body.subarray(0, 4).toString("latin1") === "%PDF") {
           await writeCached(SOURCE_DIR, key, body);
+          await trimSourceCache();
           return body;
         }
       }
     }
     const body = await downloadCatalog(url);
     await writeCached(SOURCE_DIR, key, body);
+    await trimSourceCache();
     return body;
   })().finally(() => sourceInflight.delete(key));
   sourceInflight.set(key, job);
   return job;
 }
 
-/** Copy one page into a new PDF. A one-page source is returned unchanged. */
-export async function extractCatalogPage(source: Buffer, pageNumber: number) {
+let extracting: Promise<unknown> = Promise.resolve();
+
+/** Copy one page into a new PDF. A one-page source is returned unchanged. One at a time: a whole catalog is up to 45 MB in memory. */
+export function extractCatalogPage(source: Buffer, pageNumber: number) {
+  const work = extracting.then(() => copyPage(source, pageNumber));
+  extracting = work.catch(() => undefined);
+  return work;
+}
+
+async function copyPage(source: Buffer, pageNumber: number) {
   const pdf = await PDFDocument.load(source, { ignoreEncryption: true });
   const pageCount = pdf.getPageCount();
   const page = clampPage(pageNumber, pageCount);

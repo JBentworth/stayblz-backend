@@ -1,6 +1,7 @@
 import { remember } from "./lib/freshCache";
 import { probeTimedOut, statusResponse, type DatabaseState } from "./lib/apiStatus";
 import { pushConfig } from "./lib/push";
+import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
@@ -35,9 +36,12 @@ import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
 import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, providerInvites } from "./routes/care";
 import clientInviteRoutes from "./routes/clientInvitesPublic";
+import horseHandoffRoutes, { publicHandoffRoutes } from "./routes/horseHandoffs";
+import invitePreviewRoutes from "./routes/invitePreview";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
+import registryAccountRoutes from "./routes/registryAccount";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
@@ -48,38 +52,50 @@ import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
+import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
+import { quickbooksCallback } from "./routes/quickbooksImport";
 import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
 import { adminSmsRouter } from "./routes/smsBilling";
-import payRoutes from "./routes/pay";
+import payRoutes, { payProcessor } from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
+import marketplaceShareRoutes from "./routes/marketplaceShare";
 import publicPostRoutes from "./routes/publicPosts";
-import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseShare, sendBrand } from "./routes/publicHorses";
+import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseHistoryBackfill, racingHorseHistoryChart, racingHorseShare, sendBrand } from "./routes/publicHorses";
 import dashboardGrowthRoutes from "./routes/dashboardGrowth";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
+import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import globalAssistantRoutes from "./routes/globalAssistant";
+import hipAiPaywallRoutes from "./routes/hipAiPaywall";
+import horsePublicFactsRoutes from "./routes/horsePublicFacts";
+import horseAiFillRoutes from "./routes/horseAiFill";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
-import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
+import catalogHipRoutes, { catalogRefund, horseCatalogConfirm, horseCatalogDismiss, horseCatalogUnlink } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./lib/site";
+import alertRoutes, { alertAdminRoutes } from "./routes/alerts";
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
+import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
+import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -129,11 +145,26 @@ app.use((req, res, next) => {
   if (!directCallRefused(req)) return next();
   res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
 });
+// Answer before the rate limiter, JSON parsing, and the PostgREST gate. CORS still runs so the store can read health.
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    service: "stayblz-api",
+    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
+    authProvider: createHash("sha256")
+      .update(process.env.SUPABASE_URL ?? "")
+      .digest("hex")
+      .slice(0, 12),
+    time: new Date().toISOString(),
+  });
+});
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );
 // Timings only, for the Status page's speed check (lib/serverLoad.ts).
 app.use(measureRequests);
+// Live requests keep the full PostgREST cap; background jobs share a smaller slice.
+app.use(markHttpRequest);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
@@ -154,8 +185,15 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 // in the call in a single request, so the small limit refused them once four people were in a call (and the
 // browser tried the same batch for ever: "Connecting…"). The route still caps the count and size of each signal.
 const callSignals = express.json({ limit: "256kb" });
+// Stayblz AI photo attachments are parsed on the signed-in chat routes, up to 3 images of 4 MB each.
+const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
+// Challenge e-sign: a drawn iPhone Retina signature is a PNG data URL well over 32 KB.
+// routes/challenge.ts reads up to 2 MB on these two POSTs, only after sign-in.
+const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
+  if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
@@ -164,6 +202,17 @@ app.use((req, res, next) => {
   if (req.path === "/api/nominations/mail/postgrid") return next();
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
+  if (req.path === "/api/ai/hip-analysis/webhook") return next();
+  if (req.path === "/api/challenge/webhook") return next();
+  if (req.path === "/api/alerts/sms/inbound") return next();
+  // Saved drawn signatures and inbound registry mail with PDF attachments are larger than 32 KB.
+  if (req.method === "PUT" && req.path === "/api/registry-documents/signature") return next();
+  if (req.method === "POST" && req.path === "/api/internal/registry-inbound") return next();
+  if (req.method === "POST" && /^\/api\/my-horses\/[^/]+\/registry-documents\/[^/]+\/papers$/.test(req.path)) return next();
+  // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
+  // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
+  if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
+    return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -176,19 +225,6 @@ app.use("/api", (req, res, next) => {
     return;
   }
   next();
-});
-
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
-    ok: true,
-    service: "stayblz-api",
-    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
-    authProvider: createHash("sha256")
-      .update(process.env.SUPABASE_URL ?? "")
-      .digest("hex")
-      .slice(0, 12),
-    time: new Date().toISOString(),
-  });
 });
 
 app.get("/api/db-health", async (_req: Request, res: Response) => {
@@ -267,6 +303,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Phone/computer alerts while Stayblz is closed (Web Push): "off" means the server has no PUSH_VAPID_* keys.
     // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
     pushAlerts: pushConfig() ? "on" : "off",
+    // Invoice and invite delivery. Booleans only: whether Resend and Telnyx settings are present.
+    delivery: deliveryReadiness(),
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
     // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
     callRelay: relayState(),
@@ -285,6 +323,12 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
+app.use("/api/challenge", challengeRoutes);
+// Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
+// is not read as a job id by /hip-analysis/:jobId.
+app.use("/api", hipAiPaywallRoutes);
+// Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
+app.use("/api/ai/assistant", globalAssistantRoutes);
 app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
@@ -297,18 +341,26 @@ app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/public/racing/horses/:id/catalog-pages", ...horseCatalogPages);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
-// Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
+// Marketplace cards without anything about the seller; one listing's public details for share pages.
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
+// Facebook / social Open Graph HTML for a public listing. The marketplace itself still needs sign-in.
+app.use("/api/share", marketplaceShareRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
 // Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.
 app.get("/api/public/brand.png", sendBrand);
 app.get("/api/public/racing-horses/share", ...racingHorseShare);
 app.get("/api/public/racing-horses/history", ...racingHorseHistory);
+app.get("/api/public/racing-horses/history/chart", ...racingHorseHistoryChart);
+app.post("/api/public/racing-horses/history/backfill", ...racingHorseHistoryBackfill);
 app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public/client-invites", clientInviteRoutes);
+app.use("/api/public/handoffs", publicHandoffRoutes);
+app.use("/api/horse-handoffs", horseHandoffRoutes);
+// Member invite preview for /join?ref=<member id>: display name, role label, and up to 4 member-visible horses.
+app.use("/api/public", invitePreviewRoutes);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
@@ -325,10 +377,20 @@ app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, featureConsentRoutes);
+// Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
+app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproClientShareStaff);
+app.use("/api/reproduction/share", reproductionPublic);
+// Signed-in clients and token links must mount before the staff-only /api/reproduction stable gate.
+app.use("/api/reproduction/shared-foaling-tracker", reproFoalingTrackerClient);
+app.use("/api/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
+app.get("/api/pay/processor", ...payProcessor);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
 app.use("/api/dashboard", dashboardGrowthRoutes);
@@ -342,10 +404,17 @@ app.use("/api/ownership-transfers", ownershipTransfers);
 app.use("/api/internal/registry-evidence", registryIngestRoutes);
 app.use("/api/internal/registry-inbound", registryInbound);
 app.use("/api/registry-memberships", registryMembershipRoutes);
+app.use("/api/registry-documents", registryAccountRoutes);
 app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
+app.post("/api/horses/:horseId/catalog-hips/:hipId/confirm", ...horseCatalogConfirm);
+app.post("/api/horses/:horseId/catalog-hips/:hipId/dismiss", ...horseCatalogDismiss);
+app.post("/api/horses/:horseId/catalog-hips/:hipId/unlink", ...horseCatalogUnlink);
+app.delete("/api/horses/:horseId/catalog-hips/:hipId", ...horseCatalogUnlink);
+app.use("/api/horses", horsePublicFactsRoutes);
+app.use("/api/horses", horseAiFillRoutes);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
@@ -359,6 +428,8 @@ app.use("/api/tv", workoutVideos);
 app.use("/api/workout-horses", workoutIndexRoutes);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
 app.use("/api/stayblz-data/formfav", formFavRoutes);
+// Stayblz Data Results: stored charts for today through the past 14 days (signed in).
+app.use("/api/stayblz-data/results", resultsArchiveRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
@@ -372,6 +443,8 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/alerts", alertRoutes);
+app.use("/api/admin/alerts", alertAdminRoutes);
 app.use("/api/nominations", nominationMailRoutes);
 app.use("/api/nominations", nominationPayRoutes);
 app.use("/api/nominations", nominationRoutes);

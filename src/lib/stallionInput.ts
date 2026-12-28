@@ -6,6 +6,7 @@ import { cleanGenetics, type Genetics } from "./stallionGenetics";
 import { MARE_DEPTH, STALLION_DEPTH, pedigreePaths, type Pedigree } from "./stallionPedigree";
 
 export const BREEDS = ["thoroughbred", "quarter_horse", "standardbred", "arabian", "paint", "appaloosa", "warmblood", "other"] as const;
+export const DISCIPLINES = ["racing", "barrel", "performance", "other"] as const;
 export const AVAILABILITY = ["open", "limited", "full", "private", "closed"] as const;
 export const FEE_TERMS = ["live_foal", "return_privilege", "no_guarantee", "other"] as const;
 export const METHODS = ["live_cover", "cooled", "frozen"] as const;
@@ -286,10 +287,15 @@ export function stallionInput(body: any, options?: { attest?: "owner" | "public"
   if (attest === "public" && body.attestPublic !== true) throw bad("Confirm that these details come from the farm's public information.");
   const farm = line(body.farm, 80, "the farm");
   if (attest !== "owner" && !farm) throw bad("Add the farm where he stands.");
+  const disciplineRaw = typeof body.discipline === "string" ? body.discipline.trim().toLowerCase() : "";
+  if (disciplineRaw && !DISCIPLINES.includes(disciplineRaw as any)) throw bad("Choose racing, barrel, performance, or other.");
+  // Discipline is a Quarter Horse split. Other breeds stay blank.
+  const discipline = breed === "quarter_horse" ? disciplineRaw : "";
 
   return {
     name,
     breed,
+    discipline,
     registry: registryName,
     registration: line(body.registration, 40, "the registration number"),
     foaled_year: foaled,
@@ -338,6 +344,7 @@ export function searchInput(query: Record<string, unknown>) {
   };
   const flag = (v: unknown) => v === "1" || v === "true";
   const breed = text(query.breed);
+  const discipline = text(query.discipline).toLowerCase();
   const region = text(query.region).toUpperCase();
   const availability = text(query.availability);
   const method = text(query.method);
@@ -347,6 +354,7 @@ export function searchInput(query: Record<string, unknown>) {
   return {
     q: text(query.q, 60),
     breed: BREEDS.includes(breed as any) ? breed : "",
+    discipline: DISCIPLINES.includes(discipline as any) ? discipline : "",
     region: REGIONS.has(region) ? region : "",
     availability: AVAILABILITY.includes(availability as any) ? availability : "",
     method: METHODS.includes(method as any) ? method : "",

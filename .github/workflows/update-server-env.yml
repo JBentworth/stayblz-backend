@@ -1,0 +1,510 @@
+# Upserts selected API settings on the EC2 server from this repo's Actions secrets.
+# Run by hand: Actions → "Update server env" → Run workflow.
+# Does not run on push. Does not deploy code. Does not print secret values.
+#
+# Live process: pm2 starts stayblz-api from ecosystem.config.cjs (fork, 1 instance, cwd ~/stayblz-backend).
+# loadEnv reads ~/stayblz-backend/.env, then /etc/secrets/.env if that file exists.
+# A value already in the process environment, including pm2's saved copy, wins over those files.
+# This workflow writes the files, exports the new values, reloads with --update-env, and saves pm2.
+# If the start-up log still says a written name has a different value, it starts the API once with those names unset
+# so loadEnv reads the files.
+# GitHub Actions allows at most 25 workflow_dispatch inputs. Feature flags share one feature_flags string.
+name: Update server env
+
+on:
+  workflow_dispatch:
+    inputs:
+      sms_provider:
+        description: "SMS_PROVIDER. Blank leaves the server value untouched."
+        type: string
+        default: telnyx
+      email_provider:
+        description: "EMAIL_PROVIDER. Blank leaves the server value untouched."
+        type: string
+        default: resend
+      email_from:
+        description: "EMAIL_FROM. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      feature_sms:
+        description: "FEATURE_SMS. Blank leaves it untouched. The only value that turns texting on is on."
+        type: string
+        default: ""
+      feature_flags:
+        description: "Comma- or space-separated NAME=on or NAME=off pairs. Blank leaves every listed flag untouched. Names: FEATURE_BARN_ASSISTANT, FEATURE_QUICKBOOKS_IMPORT, FEATURE_AI_COLLECTIONS, FEATURE_BANK_LINK, FEATURE_GUEST_ACH, FEATURE_CATALOG_PAYWALL, FEATURE_HIP_AI_PAYWALL, FEATURE_PAYWALL_WINBACK, NOMINATION_CHECKS, NOMINATIONS_BULK_VERIFY, NOMINATIONS_HUB_REFRESH, FEATURE_NOMINATION_MAIL, FEATURE_QH_CATALOGS, CATALOG_RESOLVE_ONLINE, FEATURE_TRACK_PHOTO_UPLOAD. Example: FEATURE_QH_CATALOGS=on,FEATURE_TRACK_PHOTO_UPLOAD=on"
+        type: string
+        default: ""
+      stayblz_ai_model:
+        description: "STAYBLZ_AI_MODEL, e.g. grok-3-mini, grok-4, or gpt-4o-mini. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_base_url:
+        description: "STAYBLZ_AI_BASE_URL. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_provider:
+        description: "STAYBLZ_AI_PROVIDER. Use gemini to switch Stayblz AI chat to Google Gemini. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_web_search:
+        description: "STAYBLZ_AI_WEB_SEARCH. on or off. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      gemini_model:
+        description: "GEMINI_MODEL, e.g. gemini-3.8-flash. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_vision_model:
+        description: "STAYBLZ_AI_VISION_MODEL. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      rollback_backup:
+        description: "Undo: path of a backup printed by an earlier run, such as /home/ubuntu/stayblz-backend/.env.bak-20261224T131500Z. Blank updates settings."
+        type: string
+        default: ""
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check server secrets are visible
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          [ -n "$EC2_HOST" ] && echo "EC2_HOST: set" || echo "EC2_HOST: EMPTY"
+          [ -n "$EC2_USER" ] && echo "EC2_USER: set" || echo "EC2_USER: EMPTY"
+          [ -n "$EC2_SSH_KEY" ] && echo "EC2_SSH_KEY: set" || echo "EC2_SSH_KEY: EMPTY"
+          [ -n "$EC2_HOST" ] && [ -n "$EC2_USER" ] && [ -n "$EC2_SSH_KEY" ]
+
+      - name: Upsert server env and reload
+        uses: appleboy/ssh-action@v1
+        env:
+          NEW_STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          NEW_TELNYX_API_KEY: ${{ secrets.TELNYX_API_KEY }}
+          NEW_TELNYX_PUBLIC_KEY: ${{ secrets.TELNYX_PUBLIC_KEY }}
+          NEW_TELNYX_FROM_NUMBER: ${{ secrets.TELNYX_FROM_NUMBER }}
+          NEW_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          NEW_XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          NEW_STAYBLZ_AI_API_KEY: ${{ secrets.STAYBLZ_AI_API_KEY }}
+          NEW_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NEW_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IN_SMS_PROVIDER: ${{ inputs.sms_provider }}
+          IN_EMAIL_PROVIDER: ${{ inputs.email_provider }}
+          IN_EMAIL_FROM: ${{ inputs.email_from }}
+          IN_FEATURE_SMS: ${{ inputs.feature_sms }}
+          IN_FEATURE_FLAGS: ${{ inputs.feature_flags }}
+          IN_STAYBLZ_AI_MODEL: ${{ inputs.stayblz_ai_model }}
+          IN_STAYBLZ_AI_BASE_URL: ${{ inputs.stayblz_ai_base_url }}
+          IN_STAYBLZ_AI_PROVIDER: ${{ inputs.stayblz_ai_provider }}
+          IN_STAYBLZ_AI_WEB_SEARCH: ${{ inputs.stayblz_ai_web_search }}
+          IN_GEMINI_MODEL: ${{ inputs.gemini_model }}
+          IN_STAYBLZ_AI_VISION_MODEL: ${{ inputs.stayblz_ai_vision_model }}
+          IN_ROLLBACK_BACKUP: ${{ inputs.rollback_backup }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          envs: NEW_STRIPE_SECRET_KEY,NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_TELNYX_FROM_NUMBER,NEW_RESEND_API_KEY,NEW_XAI_API_KEY,NEW_STAYBLZ_AI_API_KEY,NEW_OPENAI_API_KEY,NEW_GEMINI_API_KEY,IN_SMS_PROVIDER,IN_EMAIL_PROVIDER,IN_EMAIL_FROM,IN_FEATURE_SMS,IN_FEATURE_FLAGS,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_BASE_URL,IN_STAYBLZ_AI_PROVIDER,IN_STAYBLZ_AI_WEB_SEARCH,IN_GEMINI_MODEL,IN_STAYBLZ_AI_VISION_MODEL,IN_ROLLBACK_BACKUP
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            umask 077
+
+            echo "loadEnv reads $(pwd)/.env"
+            if [ -f /etc/secrets/.env ]; then
+              echo "/etc/secrets/.env is present and is read after the cwd .env"
+            else
+              echo "/etc/secrets/.env is not present"
+            fi
+
+            stamp=$(date -u +%Y%m%dT%H%M%SZ)
+            backup_one() {
+              local file="$1"
+              local dest="$2"
+              if [ ! -f "$file" ]; then
+                echo "no file to back up: $file"
+                return 0
+              fi
+              cp -p "$file" "$dest"
+              chmod 600 "$dest"
+              echo "backup $dest"
+            }
+
+            export_from_file() {
+              local file="$1"
+              local name="$2"
+              local line
+              line=$(grep -E "^${name}=" "$file" | tail -n1 || true)
+              [ -n "$line" ] || return 0
+              export "${name}=${line#*=}"
+            }
+
+            reload_api() {
+              local names="STRIPE_SECRET_KEY TELNYX_API_KEY TELNYX_PUBLIC_KEY TELNYX_FROM_NUMBER RESEND_API_KEY XAI_API_KEY STAYBLZ_AI_API_KEY OPENAI_API_KEY GEMINI_API_KEY STAYBLZ_AI_MODEL STAYBLZ_AI_BASE_URL STAYBLZ_AI_PROVIDER STAYBLZ_AI_WEB_SEARCH GEMINI_MODEL STAYBLZ_AI_VISION_MODEL SMS_PROVIDER EMAIL_PROVIDER EMAIL_FROM FEATURE_SMS FEATURE_BARN_ASSISTANT FEATURE_QUICKBOOKS_IMPORT FEATURE_AI_COLLECTIONS FEATURE_BANK_LINK FEATURE_GUEST_ACH FEATURE_CATALOG_PAYWALL FEATURE_HIP_AI_PAYWALL FEATURE_PAYWALL_WINBACK NOMINATION_CHECKS NOMINATIONS_BULK_VERIFY NOMINATIONS_HUB_REFRESH FEATURE_NOMINATION_MAIL FEATURE_QH_CATALOGS CATALOG_RESOLVE_ONLINE FEATURE_TRACK_PHOTO_UPLOAD"
+              local name
+              for name in $names; do
+                export_from_file .env "$name"
+              done
+              export RENDER_GIT_COMMIT
+              RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+              pm2 reload ecosystem.config.cjs --update-env
+              pm2 save
+              local i
+              for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+                sleep 3
+              done
+              sleep 2
+              if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "STRIPE_SECRET_KEY|TELNYX_API_KEY|TELNYX_PUBLIC_KEY|TELNYX_FROM_NUMBER|RESEND_API_KEY|XAI_API_KEY|STAYBLZ_AI_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|STAYBLZ_AI_MODEL|STAYBLZ_AI_BASE_URL|STAYBLZ_AI_PROVIDER|STAYBLZ_AI_WEB_SEARCH|GEMINI_MODEL|STAYBLZ_AI_VISION_MODEL|SMS_PROVIDER|EMAIL_PROVIDER|EMAIL_FROM|FEATURE_SMS|FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD"; then
+                echo "pm2 held old copies: starting the API once with a clean environment"
+                local clean=""
+                for name in $names; do clean="$clean -u $name"; done
+                # shellcheck disable=SC2086
+                env $clean pm2 delete stayblz-api
+                env $clean pm2 start ecosystem.config.cjs
+                pm2 save
+                for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                  if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+                  sleep 3
+                done
+              fi
+            }
+
+            check_api() {
+              local health status processor mode
+              health=$(curl -fsS localhost:4000/api/health) || { echo "health request failed"; exit 1; }
+              node -e '
+                const health = JSON.parse(process.argv[1]);
+                console.log("health", health.ok === true ? "ok" : "not-ok", "version", health.version || "");
+                if (health.ok !== true) process.exit(1);
+              ' "$health"
+              status=$(curl -fsS localhost:4000/api/status) || { echo "status request failed"; exit 1; }
+              node -e '
+                const status = JSON.parse(process.argv[1]);
+                const delivery = status.delivery || {};
+                console.log("status", status.ok === true ? "ok" : "not-ok", "database", status.database || "");
+                console.log("delivery", JSON.stringify(delivery));
+              ' "$status"
+              processor=$(curl -fsS localhost:4000/api/pay/processor) || { echo "processor request failed"; exit 1; }
+              node -e '
+                const body = JSON.parse(process.argv[1]);
+                const processor = body.processor || {};
+                const readiness = body.readiness || {};
+                console.log("processor", JSON.stringify({
+                  provider: processor.provider || null,
+                  live: processor.live === true,
+                  secretKey: readiness.secretKey || null,
+                  secretKeyKind: readiness.secretKeyKind || null,
+                  publishableKey: readiness.publishableKey || null,
+                  webhookSecret: readiness.webhookSecret || null,
+                  connectWebhookSecret: readiness.connectWebhookSecret || null
+                }));
+              ' "$processor"
+              mode=$(pm2 jlist | node -e '
+                let s = "";
+                process.stdin.on("data", (d) => s += d);
+                process.stdin.on("end", () => {
+                  const apps = JSON.parse(s).filter((p) => p.name === "stayblz-api");
+                  if (apps.length !== 1) { console.log("pm2 stayblz-api count " + apps.length); process.exit(1); }
+                  const env = apps[0].pm2_env || {};
+                  console.log("pm2", env.exec_mode || "", "instances", env.instances == null ? 1 : env.instances);
+                  if (env.exec_mode !== "fork_mode" && env.exec_mode !== "fork") process.exit(1);
+                  if (Number(env.instances || 1) !== 1) process.exit(1);
+                });
+              ')
+              echo "$mode"
+              local features
+              features=$(curl -fsS localhost:4000/api/features)
+              node -e '
+                const features = JSON.parse(process.argv[1]);
+                console.log("features sms", features.sms === true);
+              ' "$features"
+            }
+
+            rollback="${IN_ROLLBACK_BACKUP:-}"
+            if [ -n "$rollback" ]; then
+              case "$rollback" in
+                *.env.bak-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
+                *) echo "rollback_backup must be a .env.bak-<UTC> path"; exit 1 ;;
+              esac
+              case "$rollback" in
+                /*) backup_path="$rollback" ;;
+                *) backup_path="$(pwd)/$rollback" ;;
+              esac
+              case "$backup_path" in
+                "$(pwd)"/.env.bak-*|/etc/secrets/.env.bak-*) ;;
+                *) echo "rollback_backup must stay in the API folder or /etc/secrets"; exit 1 ;;
+              esac
+              if [ ! -f "$backup_path" ]; then
+                echo "backup not found"
+                exit 1
+              fi
+              case "$backup_path" in
+                /etc/secrets/.env.bak-*) target=/etc/secrets/.env ;;
+                *) target="$(pwd)/.env" ;;
+              esac
+              backup_one "$target" "${target}.bak-${stamp}"
+              cp -p "$backup_path" "$target"
+              chmod 600 "$target"
+              echo "restored $target from $backup_path"
+              reload_api
+              check_api
+              exit 0
+            fi
+
+            feature="${IN_FEATURE_SMS:-}"
+            if [ -n "$feature" ] && [ "$feature" != "on" ]; then
+              echo "FEATURE_SMS must be blank or on"
+              exit 1
+            fi
+
+            IN_FEATURE_BARN_ASSISTANT=""
+            IN_FEATURE_QUICKBOOKS_IMPORT=""
+            IN_FEATURE_AI_COLLECTIONS=""
+            IN_FEATURE_BANK_LINK=""
+            IN_FEATURE_GUEST_ACH=""
+            IN_FEATURE_CATALOG_PAYWALL=""
+            IN_FEATURE_HIP_AI_PAYWALL=""
+            IN_FEATURE_PAYWALL_WINBACK=""
+            IN_NOMINATION_CHECKS=""
+            IN_NOMINATIONS_BULK_VERIFY=""
+            IN_NOMINATIONS_HUB_REFRESH=""
+            IN_FEATURE_NOMINATION_MAIL=""
+            IN_FEATURE_QH_CATALOGS=""
+            IN_CATALOG_RESOLVE_ONLINE=""
+            IN_FEATURE_TRACK_PHOTO_UPLOAD=""
+
+            apply_feature_flags() {
+              local raw="${IN_FEATURE_FLAGS:-}"
+              local token name value seen=""
+              case "$raw" in
+                *$'\n'*|*$'\r'*)
+                  echo "feature_flags must be a single line of NAME=on or NAME=off pairs"
+                  exit 1
+                  ;;
+              esac
+              raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+              if [ -z "$raw" ]; then
+                return 0
+              fi
+              raw=$(printf '%s' "$raw" | tr ',' ' ')
+              for token in $raw; do
+                case "$token" in
+                  *=*) ;;
+                  *)
+                    echo "feature_flags entries must be NAME=on or NAME=off"
+                    exit 1
+                    ;;
+                esac
+                name=${token%%=*}
+                value=${token#*=}
+                if [ -z "$name" ] || [ -z "$value" ]; then
+                  echo "feature_flags entries must be NAME=on or NAME=off"
+                  exit 1
+                fi
+                case "$value" in
+                  *=*)
+                    echo "feature_flags entries must be NAME=on or NAME=off"
+                    exit 1
+                    ;;
+                esac
+                case "$name" in
+                  FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD) ;;
+                  *)
+                    echo "feature_flags name $name is not an approved flag"
+                    exit 1
+                    ;;
+                esac
+                case "$value" in
+                  on|off) ;;
+                  *)
+                    echo "$name must be on or off"
+                    exit 1
+                    ;;
+                esac
+                case " $seen " in
+                  *" $name "*)
+                    echo "feature_flags repeats $name"
+                    exit 1
+                    ;;
+                esac
+                seen="$seen $name"
+                case "$name" in
+                  FEATURE_BARN_ASSISTANT) IN_FEATURE_BARN_ASSISTANT="$value" ;;
+                  FEATURE_QUICKBOOKS_IMPORT) IN_FEATURE_QUICKBOOKS_IMPORT="$value" ;;
+                  FEATURE_AI_COLLECTIONS) IN_FEATURE_AI_COLLECTIONS="$value" ;;
+                  FEATURE_BANK_LINK) IN_FEATURE_BANK_LINK="$value" ;;
+                  FEATURE_GUEST_ACH) IN_FEATURE_GUEST_ACH="$value" ;;
+                  FEATURE_CATALOG_PAYWALL) IN_FEATURE_CATALOG_PAYWALL="$value" ;;
+                  FEATURE_HIP_AI_PAYWALL) IN_FEATURE_HIP_AI_PAYWALL="$value" ;;
+                  FEATURE_PAYWALL_WINBACK) IN_FEATURE_PAYWALL_WINBACK="$value" ;;
+                  NOMINATION_CHECKS) IN_NOMINATION_CHECKS="$value" ;;
+                  NOMINATIONS_BULK_VERIFY) IN_NOMINATIONS_BULK_VERIFY="$value" ;;
+                  NOMINATIONS_HUB_REFRESH) IN_NOMINATIONS_HUB_REFRESH="$value" ;;
+                  FEATURE_NOMINATION_MAIL) IN_FEATURE_NOMINATION_MAIL="$value" ;;
+                  FEATURE_QH_CATALOGS) IN_FEATURE_QH_CATALOGS="$value" ;;
+                  CATALOG_RESOLVE_ONLINE) IN_CATALOG_RESOLVE_ONLINE="$value" ;;
+                  FEATURE_TRACK_PHOTO_UPLOAD) IN_FEATURE_TRACK_PHOTO_UPLOAD="$value" ;;
+                esac
+              done
+            }
+            apply_feature_flags
+            export IN_FEATURE_BARN_ASSISTANT IN_FEATURE_QUICKBOOKS_IMPORT IN_FEATURE_AI_COLLECTIONS IN_FEATURE_BANK_LINK IN_FEATURE_GUEST_ACH IN_FEATURE_CATALOG_PAYWALL IN_FEATURE_HIP_AI_PAYWALL IN_FEATURE_PAYWALL_WINBACK IN_NOMINATION_CHECKS IN_NOMINATIONS_BULK_VERIFY IN_NOMINATIONS_HUB_REFRESH IN_FEATURE_NOMINATION_MAIL IN_FEATURE_QH_CATALOGS IN_CATALOG_RESOLVE_ONLINE IN_FEATURE_TRACK_PHOTO_UPLOAD
+
+            check_flag() {
+              local name="$1"
+              local value="$2"
+              if [ -n "$value" ] && [ "$value" != "on" ] && [ "$value" != "off" ]; then
+                echo "$name must be blank, on, or off"
+                exit 1
+              fi
+            }
+            check_flag FEATURE_BARN_ASSISTANT "${IN_FEATURE_BARN_ASSISTANT:-}"
+            check_flag FEATURE_QUICKBOOKS_IMPORT "${IN_FEATURE_QUICKBOOKS_IMPORT:-}"
+            check_flag FEATURE_AI_COLLECTIONS "${IN_FEATURE_AI_COLLECTIONS:-}"
+            check_flag FEATURE_BANK_LINK "${IN_FEATURE_BANK_LINK:-}"
+            check_flag FEATURE_GUEST_ACH "${IN_FEATURE_GUEST_ACH:-}"
+            check_flag FEATURE_CATALOG_PAYWALL "${IN_FEATURE_CATALOG_PAYWALL:-}"
+            check_flag FEATURE_HIP_AI_PAYWALL "${IN_FEATURE_HIP_AI_PAYWALL:-}"
+            check_flag FEATURE_PAYWALL_WINBACK "${IN_FEATURE_PAYWALL_WINBACK:-}"
+            check_flag NOMINATION_CHECKS "${IN_NOMINATION_CHECKS:-}"
+            check_flag NOMINATIONS_BULK_VERIFY "${IN_NOMINATIONS_BULK_VERIFY:-}"
+            check_flag NOMINATIONS_HUB_REFRESH "${IN_NOMINATIONS_HUB_REFRESH:-}"
+            check_flag FEATURE_NOMINATION_MAIL "${IN_FEATURE_NOMINATION_MAIL:-}"
+            check_flag FEATURE_QH_CATALOGS "${IN_FEATURE_QH_CATALOGS:-}"
+            check_flag CATALOG_RESOLVE_ONLINE "${IN_CATALOG_RESOLVE_ONLINE:-}"
+            check_flag FEATURE_TRACK_PHOTO_UPLOAD "${IN_FEATURE_TRACK_PHOTO_UPLOAD:-}"
+            provider="${IN_STAYBLZ_AI_PROVIDER:-}"
+            if [ -n "$provider" ] && [ "$provider" != "gemini" ] && [ "$provider" != "xai" ] && [ "$provider" != "openai" ] && [ "$provider" != "stayblz" ]; then
+              echo "STAYBLZ_AI_PROVIDER must be blank, gemini, xai, openai, or stayblz"
+              exit 1
+            fi
+            search="${IN_STAYBLZ_AI_WEB_SEARCH:-}"
+            if [ -n "$search" ] && [ "$search" != "on" ] && [ "$search" != "off" ]; then
+              echo "STAYBLZ_AI_WEB_SEARCH must be blank, on, or off"
+              exit 1
+            fi
+
+            touch .env
+            chmod 600 .env
+            backup_one .env "$(pwd)/.env.bak-${stamp}"
+            if [ -f /etc/secrets/.env ]; then
+              if [ -w /etc/secrets/.env ] || [ -w /etc/secrets ]; then
+                backup_one /etc/secrets/.env "/etc/secrets/.env.bak-${stamp}"
+              else
+                echo "/etc/secrets/.env is present but not writable; cwd .env is still updated"
+              fi
+            fi
+
+            node <<'NODE'
+            const fs = require("fs");
+            const path = require("path");
+
+            const updates = [
+              ["STRIPE_SECRET_KEY", process.env.NEW_STRIPE_SECRET_KEY],
+              ["TELNYX_API_KEY", process.env.NEW_TELNYX_API_KEY],
+              ["TELNYX_PUBLIC_KEY", process.env.NEW_TELNYX_PUBLIC_KEY],
+              ["TELNYX_FROM_NUMBER", process.env.NEW_TELNYX_FROM_NUMBER],
+              ["RESEND_API_KEY", process.env.NEW_RESEND_API_KEY],
+              ["XAI_API_KEY", process.env.NEW_XAI_API_KEY],
+              ["STAYBLZ_AI_API_KEY", process.env.NEW_STAYBLZ_AI_API_KEY],
+              ["OPENAI_API_KEY", process.env.NEW_OPENAI_API_KEY],
+              ["GEMINI_API_KEY", process.env.NEW_GEMINI_API_KEY],
+              ["SMS_PROVIDER", process.env.IN_SMS_PROVIDER],
+              ["EMAIL_PROVIDER", process.env.IN_EMAIL_PROVIDER],
+              ["EMAIL_FROM", process.env.IN_EMAIL_FROM],
+              ["FEATURE_SMS", process.env.IN_FEATURE_SMS],
+              ["FEATURE_BARN_ASSISTANT", process.env.IN_FEATURE_BARN_ASSISTANT],
+              ["FEATURE_QUICKBOOKS_IMPORT", process.env.IN_FEATURE_QUICKBOOKS_IMPORT],
+              ["FEATURE_AI_COLLECTIONS", process.env.IN_FEATURE_AI_COLLECTIONS],
+              ["FEATURE_BANK_LINK", process.env.IN_FEATURE_BANK_LINK],
+              ["FEATURE_GUEST_ACH", process.env.IN_FEATURE_GUEST_ACH],
+              ["FEATURE_CATALOG_PAYWALL", process.env.IN_FEATURE_CATALOG_PAYWALL],
+              ["FEATURE_HIP_AI_PAYWALL", process.env.IN_FEATURE_HIP_AI_PAYWALL],
+              ["FEATURE_PAYWALL_WINBACK", process.env.IN_FEATURE_PAYWALL_WINBACK],
+              ["NOMINATION_CHECKS", process.env.IN_NOMINATION_CHECKS],
+              ["NOMINATIONS_BULK_VERIFY", process.env.IN_NOMINATIONS_BULK_VERIFY],
+              ["NOMINATIONS_HUB_REFRESH", process.env.IN_NOMINATIONS_HUB_REFRESH],
+              ["FEATURE_NOMINATION_MAIL", process.env.IN_FEATURE_NOMINATION_MAIL],
+              ["FEATURE_QH_CATALOGS", process.env.IN_FEATURE_QH_CATALOGS],
+              ["CATALOG_RESOLVE_ONLINE", process.env.IN_CATALOG_RESOLVE_ONLINE],
+              ["FEATURE_TRACK_PHOTO_UPLOAD", process.env.IN_FEATURE_TRACK_PHOTO_UPLOAD],
+              ["STAYBLZ_AI_MODEL", process.env.IN_STAYBLZ_AI_MODEL],
+              ["STAYBLZ_AI_BASE_URL", process.env.IN_STAYBLZ_AI_BASE_URL],
+              ["STAYBLZ_AI_PROVIDER", process.env.IN_STAYBLZ_AI_PROVIDER],
+              ["STAYBLZ_AI_WEB_SEARCH", process.env.IN_STAYBLZ_AI_WEB_SEARCH],
+              ["GEMINI_MODEL", process.env.IN_GEMINI_MODEL],
+              ["STAYBLZ_AI_VISION_MODEL", process.env.IN_STAYBLZ_AI_VISION_MODEL],
+            ];
+
+            function currentValue(text, name) {
+              let found = null;
+              for (const raw of text.split(/\r?\n/)) {
+                const line = raw.trim();
+                if (!line || line.startsWith("#")) continue;
+                const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+                if (match && match[1] === name) found = match[2];
+              }
+              return found;
+            }
+
+            function upsert(file, name, value) {
+              const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+              const before = currentValue(text, name);
+              if (before === value) {
+                console.log(name + " unchanged in " + file);
+                return;
+              }
+              const lines = text.length ? text.split(/\r?\n/) : [];
+              if (lines.length && lines[lines.length - 1] === "") lines.pop();
+              let replaced = false;
+              const next = lines.map((line) => {
+                const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line.trim());
+                if (!replaced && match && match[1] === name) {
+                  replaced = true;
+                  return name + "=" + value;
+                }
+                return line;
+              });
+              if (!replaced) next.push(name + "=" + value);
+              fs.writeFileSync(file, next.join("\n") + "\n", { mode: 0o600 });
+              fs.chmodSync(file, 0o600);
+              console.log(name + " set in " + file);
+            }
+
+            const files = [path.resolve(".env")];
+            if (fs.existsSync("/etc/secrets/.env")) {
+              try {
+                fs.accessSync("/etc/secrets/.env", fs.constants.W_OK);
+                files.push("/etc/secrets/.env");
+              } catch {
+                // The warning was already printed by the shell.
+              }
+            }
+
+            for (const [name, raw] of updates) {
+              const value = String(raw ?? "").trim();
+              if (!value) {
+                console.log(name + " unchanged");
+                continue;
+              }
+              if (/[\r\n]/.test(value)) {
+                console.error(name + " was refused because the value contains a line break");
+                process.exit(1);
+              }
+              for (const file of files) upsert(file, name, value);
+            }
+            NODE
+
+            chmod 600 .env
+            if [ -f /etc/secrets/.env ] && [ -w /etc/secrets/.env ]; then chmod 600 /etc/secrets/.env; fi
+            reload_api
+            check_api

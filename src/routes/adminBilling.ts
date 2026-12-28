@@ -4,9 +4,10 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { liveProviderConfigured, paymentProvider } from "../lib/billing/provider";
-import { refundPayment } from "../lib/billing/engine";
+import { clearBillingSettingsCache, refundPayment } from "../lib/billing/engine";
 import { runBillingSweep } from "../lib/billing/schedule";
 import * as input from "../lib/billing/input";
+import { configuredHipAiFreeLookups, hipAiPrices, setConfiguredHipAiFreeLookups, setHipAiPrices } from "../lib/hipAiPaywall";
 
 /**
  * Billing administration (admin and up; changing fees, the paywall switch or the mode needs superadmin).
@@ -49,6 +50,10 @@ router.get(
         costs: settings.costs,
         payoutDelayDays: settings.payout_delay_days,
         bankSettleMinutes: settings.bank_settle_minutes,
+        hipAiFreeLookups: settings.hip_ai_free_lookups ?? null,
+        hipAiPriceCents: settings.hip_ai_price_cents ?? 99,
+        hipAiPackCents: settings.hip_ai_pack_cents ?? 799,
+        hipAiMonthPassCents: settings.hip_ai_month_pass_cents ?? 999,
         updatedAt: settings.updated_at,
       },
       provider: { name: paymentProvider().name, label: paymentProvider().label, live: paymentProvider().live, liveAvailable: liveProviderConfigured() },
@@ -142,8 +147,32 @@ router.put(
     const switched = switching ? await rpc(supabase, "billing_set_mode", { p_mode: switching, p_provider: paymentProvider().name, p_actor: me(req).id }) : null;
     const { error } = await supabase.from("billing_settings").update(row).eq("id", true);
     if (error) throw error;
+    clearBillingSettingsCache();
     await audit(req, "settings.updated", { enforcePaywalls: row.enforce_paywalls, fees: row.fees });
     res.json({ ok: true, ...(switched ? { mode: switched } : {}) });
+  }),
+);
+
+router.put(
+  "/hip-ai-pricing",
+  handle(async (req, res) => {
+    superOnly(req);
+    const b = req.body ?? {};
+    if (b.freeLookups !== undefined) {
+      const saved = await setConfiguredHipAiFreeLookups(Number(b.freeLookups));
+      if (!saved.ok) throw new BillingError(400, "invalid_input", saved.error);
+    }
+    if (b.priceCents !== undefined || b.packPriceCents !== undefined || b.monthPassCents !== undefined) {
+      const current = await hipAiPrices();
+      const saved = await setHipAiPrices({
+        priceCents: b.priceCents === undefined ? current.priceCents : Number(b.priceCents),
+        packPriceCents: b.packPriceCents === undefined ? current.packPriceCents : Number(b.packPriceCents),
+        monthPassCents: b.monthPassCents === undefined ? current.monthPassCents : Number(b.monthPassCents),
+      });
+      if (!saved.ok) throw new BillingError(400, "invalid_input", saved.error);
+    }
+    await audit(req, "hip_ai_pricing.updated", { freeLookups: b.freeLookups ?? null });
+    res.json({ ok: true, freeLookups: await configuredHipAiFreeLookups(), prices: await hipAiPrices() });
   }),
 );
 

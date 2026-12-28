@@ -6,6 +6,7 @@
  */
 import { catalogFetch } from "./http";
 import { supabase } from "../supabase";
+import { dropAuctionSaleReads } from "./saleCache";
 
 export type AuctionBreed = "TB" | "QH";
 
@@ -527,6 +528,7 @@ export async function syncPublicCalendar(load: Loader = liveLoad): Promise<Calen
     error: failures.length ? `${failures.length} sales did not save` : "",
   };
   latest = report;
+  dropAuctionSaleReads();
   try {
     await remember(report);
   } catch {

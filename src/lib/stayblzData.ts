@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { presentRaceMoney, resolveClaiming, type RaceMoneyFields } from './raceMoney';
+import { sexRestrictionOf, type SexRestriction } from './sexRestriction';
 
 /**
  * Stayblz Data: the Equibase race day scraped through Apify and kept as JSON in data/horse-racing.
@@ -37,6 +38,7 @@ export interface RaceSummary {
   claimingPrice: number | null;
   claimingPriceMin: number | null;
   claimingPriceMax: number | null;
+  sexRestriction: SexRestriction | null;
   post_time: string | null;
   track_condition: string | null;
   entries_count: number;
@@ -128,6 +130,7 @@ function load(): Store {
     surface: str(r.surface),
     purse_usd: num(r.purse_usd),
     ...equibaseMoney(r).money,
+    sexRestriction: sexRestrictionOf(r),
     post_time: str(r.post_time),
     track_condition: str(r.track_condition),
     entries_count: num(r.entries_count) ?? arr(r.entries_detail).length,
@@ -224,7 +227,7 @@ export function getRace(id: string) {
     claimingPrice: priced.perRunner[index] ?? null,
   }));
   const { entries: _entries, exotic_payouts: _exotic, ...rest } = race;
-  return { ...rest, ...priced.money, entries_detail: entries };
+  return { ...rest, ...priced.money, sexRestriction: sexRestrictionOf(race), entries_detail: entries };
 }
 
 export function getHorse(refno: string) {

@@ -3,6 +3,10 @@ import { schemaMissing } from "./schemaGap";
 import { isUuid } from "../middleware/stable";
 import { publicHorse, publicHorseName } from "./horseShare";
 import { valueFromRow, type ClaimValue } from "./claimGameValue";
+import { utahToday } from "./appTime";
+import { claimingFromText } from "./raceMoney";
+import { horseKey } from "./formFavIndex";
+import { startStillUpcoming, warmPostedResults, type BoardEntry } from "./claimGame";
 
 /**
  * A horse profile reads the Claim Game value that was saved on import.
@@ -67,6 +71,18 @@ export interface ClaimValueProfile {
   reportGenerated: string | null;
   entries: ClaimValueStart[];
   notChecked: string[];
+  stayblzScore?: number;
+  overallScore?: number;
+  overallGrade?: string;
+  scoreTrack?: string;
+  dataConfidence?: string;
+  dataCoveragePct?: number;
+  valueTier?: number;
+  valueTierLabel?: string;
+  valueTierPhrase?: string;
+  scoreBreakdown?: unknown;
+  factorsAvailableCount?: number;
+  factorsTotalCount?: number;
 }
 
 export function horseNameKey(name: string) {
@@ -334,5 +350,151 @@ export async function loadClaimValueProfile(input: {
   if (input.entryId && seed) rows = [seed, ...rows.filter((row) => String(row.id) !== String(seed?.id))];
   if (!rows.length) return emptyProfile(name, false);
   const generated = await reportGenerated(rows[0].report_id ? String(rows[0].report_id) : null);
-  return profileFrom(rows, generated);
+  const profile = profileFrom(rows, generated);
+  if (!name || input.raceDate || input.entryId) return profile;
+  return showCurrentEntry(profile, name);
+}
+
+type LiveStart = { raceDate: string; trackName: string; raceNumber: number | null; claimingPrice: number | null; postTime: string | null; trackSlug: string | null };
+
+async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
+  const today = utahToday();
+  const key = horseKey(horseName, "gallops");
+  const found: LiveStart[] = [];
+  try {
+    const entries = await supabase
+      .from("formfav_entries")
+      .select("race_date,slug,race_number,horse_name,scratched")
+      .eq("horse_key", key)
+      .gte("race_date", today)
+      .limit(40);
+    if (!entries.error) {
+      const upcoming = (entries.data ?? []).flatMap((row) => {
+        if (row.scratched === true) return [];
+        const raceDate = String(row.race_date ?? "").slice(0, 10);
+        const slug = String(row.slug ?? "");
+        const raceNumber = Number(row.race_number);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !slug) return [];
+        return [{ raceDate, slug, raceNumber }];
+      });
+      const dates = [...new Set(upcoming.map((row) => row.raceDate))];
+      const cards = dates.length
+        ? await supabase
+            .from("formfav_cards")
+            .select("track,claiming,race_class,race_name,conditions,start_time,slug,race_date,race_number")
+            .in("race_date", dates)
+            .limit(400)
+        : { data: [] as Array<Record<string, unknown>> };
+      const cardByRace = new Map(
+        ((cards.data ?? []) as Array<Record<string, unknown>>).map((card) => [
+          `${String(card.race_date ?? "").slice(0, 10)}|${card.slug}|${card.race_number}`,
+          card,
+        ]),
+      );
+      for (const row of upcoming) {
+        const race = cardByRace.get(`${row.raceDate}|${row.slug}|${row.raceNumber}`);
+        const tagged = claimingFromText(race?.claiming, race?.race_class, race?.race_name, race?.conditions)?.price ?? null;
+        const digits = String(race?.claiming ?? "").replace(/[^0-9]/g, "");
+        const price = tagged ?? (digits ? Number(digits) : null);
+        found.push({
+          raceDate: row.raceDate,
+          trackName: String(race?.track ?? row.slug),
+          raceNumber: Number.isInteger(row.raceNumber) ? row.raceNumber : null,
+          claimingPrice: price != null && price > 0 ? price : null,
+          postTime: typeof race?.start_time === "string" ? race.start_time : null,
+          trackSlug: row.slug,
+        });
+      }
+    }
+  } catch {
+    // Live cards are optional. The saved profile still answers.
+  }
+  try {
+    const ahead = await supabase.from("entries_ahead_cards").select("race_date,track_slug,track_name,races").gte("race_date", today).limit(400);
+    if (!ahead.error) {
+      const want = horseName.trim().toLowerCase();
+      for (const card of ahead.data ?? []) {
+        const races = Array.isArray(card.races) ? card.races : [];
+        for (const race of races) {
+          if (!race || typeof race !== "object") continue;
+          const row = race as { number?: unknown; startTime?: unknown; claimingPrice?: unknown; runners?: unknown };
+          const runners = Array.isArray(row.runners) ? row.runners : [];
+          const hit = runners.find((runner) => runner && typeof runner === "object" && String((runner as { name?: unknown }).name ?? "").trim().toLowerCase() === want && (runner as { scratched?: unknown }).scratched !== true);
+          if (!hit) continue;
+          const price = Number((hit as { claimingPrice?: unknown }).claimingPrice ?? row.claimingPrice);
+          found.push({
+            raceDate: String(card.race_date ?? "").slice(0, 10),
+            trackName: String(card.track_name ?? card.track_slug ?? ""),
+            raceNumber: Number.isInteger(Number(row.number)) ? Number(row.number) : null,
+            claimingPrice: Number.isFinite(price) && price > 0 ? price : null,
+            postTime: typeof row.startTime === "string" ? row.startTime : null,
+            trackSlug: String(card.track_slug ?? ""),
+          });
+        }
+      }
+    }
+  } catch {
+    // Entries ahead is optional.
+  }
+  void warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today)).catch(() => undefined);
+  const upcoming = found
+    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.raceDate))
+    .filter((row) =>
+      startStillUpcoming({
+        raceDate: row.raceDate,
+        postTime: row.postTime,
+        trackName: row.trackName,
+        trackSlug: row.trackSlug,
+        postTimeZone: null,
+      } as BoardEntry),
+    )
+    .sort((a, b) => a.raceDate.localeCompare(b.raceDate) || (a.raceNumber ?? 0) - (b.raceNumber ?? 0));
+  return upcoming[0] ?? null;
+}
+
+function sameStart(entry: ClaimValueStart, live: LiveStart) {
+  return entry.raceDate === live.raceDate && (live.raceNumber == null || entry.raceNumber == null || entry.raceNumber === live.raceNumber);
+}
+
+function liveStartView(live: LiveStart): ClaimValueStart {
+  return {
+    id: `live|${live.raceDate}|${live.raceNumber ?? ""}`,
+    raceDate: live.raceDate,
+    trackName: live.trackName || null,
+    raceNumber: live.raceNumber,
+    claimingPrice: live.claimingPrice,
+    tier: null,
+    standout: false,
+    age: null,
+    ownBlackType: { confirmed: null, text: null, source: null, status: NOT_CHECKED },
+    firstDamBlackType: { confirmed: null, text: null, damName: null, source: null, status: NOT_CHECKED },
+    record: null,
+    earningsUsd: null,
+    earningsToTag: null,
+    earningsComparedWithTag: null,
+    salesHistory: { salesPq: null, catalogSales: null, maxSalePriceUsd: null, sources: [], lastCheckedMt: null },
+    saleToTag: null,
+    saleComparedWithTag: null,
+    whyValue: null,
+    riskFlags: [],
+    scratched: false,
+    alsoEligible: false,
+    longLayoff: NOT_CHECKED,
+    layoffDays: null,
+    lastStartDate: null,
+    vetsList: { checked: null, onList: null, status: NOT_CHECKED, statusNote: null },
+    sources: [],
+    checkedAt: null,
+    notChecked: ["claiming value"],
+  };
+}
+
+async function showCurrentEntry(profile: ClaimValueProfile, horseName: string): Promise<ClaimValueProfile> {
+  const live = await liveUpcomingStart(horseName);
+  if (!live) return profile;
+  const match = profile.entries.find((entry) => sameStart(entry, live));
+  const current = match
+    ? { ...match, raceDate: live.raceDate, trackName: live.trackName || match.trackName, raceNumber: live.raceNumber ?? match.raceNumber, claimingPrice: live.claimingPrice ?? match.claimingPrice }
+    : liveStartView(live);
+  return { ...profile, entries: [current, ...profile.entries.filter((entry) => entry.id !== current.id)] };
 }

@@ -103,7 +103,11 @@ async function invoice(cents = 50000, name = "Client " + key().slice(0, 6)) {
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   return sent.data.invoice;
 }
-const payLink = (inv, body) => call(null, `/api/pay/${inv.payToken}/pay`, { body: { key: key(), ...body } });
+const { withFeeAcceptance } = require("./support/feeAccept.cjs");
+const payLink = async (inv, body) => {
+  const quoted = await withFeeAcceptance((path, options) => call(null, path, options), `/api/pay/${inv.payToken}/quote`, { key: key(), ...body });
+  return call(null, `/api/pay/${inv.payToken}/pay`, { body: quoted });
+};
 const balance = async () => (await sb(ben, "/payouts")).data.balance;
 /** Sends a signed test webhook (the same pattern as a real processor: HMAC over "timestamp.body"). */
 function hook(event, { secret = WEBHOOK_SECRET, at, path = "/api/billing/webhook/test", signature } = {}) {
@@ -292,7 +296,7 @@ test("refunds and payouts that fail later come back to the balance once", async 
   const bounced = { id: "evt_rf_1", kind: "refund", providerRef: ref, ok: false, message: "The card was closed." };
   assert.equal((await hook(bounced)).status, 200);
   await hook({ ...bounced, id: "evt_rf_2" });
-  assert.equal((await balance()).available, afterRefund + 20000);
+  assert.equal((await balance()).available, afterRefund + pay.data.payment.amount - pay.data.payment.platformFee);
   const p = (await db.query("select amount_refunded_cents::int r from billing_payments where id=$1", [pay.data.payment.id])).rows[0];
   assert.equal(p.r, 0, "the payment shows as not refunded again");
   await billingAlertsSettled();
@@ -414,7 +418,8 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     };
     provider.setPaymentProviderForTests(null);
     const testPaid = await invoice(7000);
-    assert.equal((await call(eve, `/api/pay/${testPaid.payToken}/pay`, { body: { key: key(), type: "card", token: "tok_visa" } })).status, 200);
+    const evePay = await withFeeAcceptance((path, options) => call(eve, path, options), `/api/pay/${testPaid.payToken}/quote`, { key: key(), type: "card", token: "tok_visa" });
+    assert.equal((await call(eve, `/api/pay/${testPaid.payToken}/pay`, { body: evePay })).status, 200);
     const cash = await invoice(6000);
     assert.equal((await sb(ben, `/invoices/${cash.id}/payments`, { body: { key: key(), channel: "offline", offlineKind: "cash", amountCents: 6000 } })).status, 200);
     for (const i of [testPaid, cash, inv]) assert.deepEqual(await marks(i), [true, true], "everything is a test while billing is in test mode");
@@ -459,7 +464,7 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     assert.deepEqual(row, { provider: "fakepay", test: false });
     assert.equal(real.data.invoice.test, false, "a real receipt never says test");
     assert.deepEqual(await marks(inv), [false, false]);
-    assert.equal((await balance()).available, 25000 - real.data.payment.fee, "only real money in the balance");
+    assert.equal((await balance()).available, real.data.payment.amount - real.data.payment.fee, "only real money in the balance");
     const out = await sb(ben, "/payouts", { body: { key: key() } });
     assert.equal(out.data.payout.status, "paid");
 
