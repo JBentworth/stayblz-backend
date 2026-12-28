@@ -35,6 +35,9 @@ import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
 import { horseDisplayName } from "./horseDisplayName";
+import { stakesUpcomingPastOn } from "./features";
+import { parseStakeStatusFilter, stakeStatus, type StakeStatus } from "./nominationStakeStatus";
+import { matchStakeResults, type StakeMatchNeed, type StakeResult } from "./nominationStakeResults";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
@@ -738,6 +741,35 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
   };
 }
 
+function statusFor(catalog: Catalog, race: Record<string, unknown>, events: Record<string, unknown>[], today: string): StakeStatus {
+  return stakeStatus(race, deadlinesFor(catalog, race.id as string), events, today);
+}
+
+function matchNeed(catalog: Catalog, race: Record<string, unknown>, status: StakeStatus): StakeMatchNeed {
+  const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+  return {
+    raceId: String(race.id),
+    raceName: cleanRaceName(race.name, race.year, track?.name),
+    trackName: text(track?.name),
+    trackSlug: text(track?.slug),
+    dateStart: day(race.race_date_start) ?? status.raceOn,
+    dateEnd: day(race.race_date_end) ?? status.raceOn,
+    raceOn: status.raceOn,
+  };
+}
+
+function withStakeStatus<T extends Record<string, unknown>>(card: T, status: StakeStatus, result: StakeResult | null) {
+  return {
+    ...card,
+    statusBucket: status.statusBucket,
+    latePayAvailable: status.latePayAvailable,
+    nextPaymentDeadline: status.nextPaymentDeadline,
+    latePayDeadline: status.latePayDeadline,
+    raceOn: status.raceOn,
+    result: status.statusBucket === "past" ? result : null,
+  };
+}
+
 function listedFacts(race: Record<string, unknown>) {
   const rules = rulesOf(race);
   const facts: Record<string, unknown> = {};
@@ -911,6 +943,9 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   if (!Number.isInteger(offset) || offset < 0) throw new NominationError(400, "Offset is zero or more.", "invalid");
   const picked = parseTypes(text(query.types));
   if (picked.error) throw new NominationError(400, picked.error, "invalid");
+  const splitOn = stakesUpcomingPastOn();
+  const askedStatus = parseStakeStatusFilter(text(query.status));
+  if (splitOn && askedStatus.error) throw new NominationError(400, askedStatus.error, "invalid");
   const today = utahToday();
   const catalogPromise = loadCatalog(false);
   const horsePromise = viewer
@@ -952,19 +987,46 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
     return inRange(race, deadlines, raceEvents, from, to);
   });
-  const ordered = matched
+  const statusByRace = new Map<string, StakeStatus>();
+  if (splitOn) {
+    for (const race of matched) {
+      statusByRace.set(String(race.id), statusFor(catalog, race, events.get(race.id as string) ?? [], today));
+    }
+  }
+  const wantedStatus = splitOn ? (askedStatus.status || "upcoming") : "";
+  const visible = splitOn && wantedStatus !== "all"
+    ? matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === wantedStatus)
+    : matched;
+  const ordered = visible
     .map((race) => card(catalog, race, today))
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
   const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
   const pageIds = page.map((race) => race.id as string);
   const fits = fitsByRace(viewer, catalog, pageIds, horses, facts);
   const counts = allCounts;
-  const withCounts = page.map((race) => ({
-    ...race,
-    documentCount: counts.get(race.id as string) ?? 0,
-    fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
-    fitsYourHorses: (fits.get(race.id as string)?.eligible ?? 0) > 0,
-  }));
+  const pastNeeds = splitOn
+    ? page
+      .filter((race) => statusByRace.get(String(race.id))?.statusBucket === "past")
+      .map((race) => {
+        const stored = catalog.races.find((row) => row.id === race.id);
+        const status = statusByRace.get(String(race.id));
+        return stored && status ? matchNeed(catalog, stored, status) : null;
+      })
+      .filter((row): row is StakeMatchNeed => !!row)
+    : [];
+  const results = pastNeeds.length ? await matchStakeResults(pastNeeds) : new Map<string, StakeResult | null>();
+  const withCounts = page.map((race) => {
+    const base = {
+      ...race,
+      documentCount: counts.get(race.id as string) ?? 0,
+      fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
+      fitsYourHorses: (fits.get(race.id as string)?.eligible ?? 0) > 0,
+    };
+    if (!splitOn) return base;
+    const status = statusByRace.get(String(race.id));
+    if (!status) return base;
+    return withStakeStatus(base, status, results.get(String(race.id)) ?? null);
+  });
   // A from, to, or month keeps that window. Otherwise items start today, so the cap is the next dates.
   const windowAsked = Boolean(month || askedFrom || askedTo);
   const items = calendarItems(
@@ -976,7 +1038,19 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   )
     .filter((item) => !picked.types || picked.types.has(item.type))
     .slice(0, CALENDAR_ITEM_CAP);
-  return { races: withCounts, items, total: matched.length, limit, offset };
+  if (!splitOn) return { races: withCounts, items, total: matched.length, limit, offset };
+  const upcomingCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "upcoming").length;
+  const pastCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "past").length;
+  return {
+    races: withCounts,
+    items,
+    total: visible.length,
+    limit,
+    offset,
+    status: wantedStatus,
+    upcomingCount,
+    pastCount,
+  };
 }
 
 function groupEvents(rows: Record<string, unknown>[]) {
@@ -1101,7 +1175,60 @@ export async function raceDetail(raceId: string, admin: boolean) {
   const loaded = await eventsFor([raceId], !admin);
   if (loaded.error) throwDb(loaded.error);
   const events = loaded.rows.map(presentEvent);
-  return { race: { ...presented, deadlines, events, documentCount: counts.get(raceId) ?? 0 }, deadlines, events };
+  let raceOut: Record<string, unknown> = { ...presented, deadlines, events, documentCount: counts.get(raceId) ?? 0 };
+  if (stakesUpcomingPastOn() && !admin) {
+    const status = stakeStatus(race, deadlinesFor(catalog, raceId), loaded.rows, utahToday());
+    let result: StakeResult | null = null;
+    if (status.statusBucket === "past") {
+      const catalogForMatch = catalog;
+      const found = await matchStakeResults([matchNeed(catalogForMatch, race, status)]);
+      result = found.get(raceId) ?? null;
+    }
+    raceOut = withStakeStatus(raceOut, status, result);
+  }
+  return { race: raceOut, deadlines, events };
+}
+
+type HubSeasonStake = {
+  id: string;
+  name: string;
+  placeholder?: boolean;
+  sourceRaceId?: string;
+  ranOn?: string | null;
+};
+
+type HubSeason = { year: number; closed: boolean; stakes: HubSeasonStake[] };
+
+/** Adds upcoming/past fields and verified past results on hub season stakes. No-op when the flag is off. */
+export async function enrichHubSeasons(catalog: Catalog, seasons: HubSeason[], today = utahToday()) {
+  if (!stakesUpcomingPastOn()) return seasons;
+  const loaded = await loadPublishedEvents();
+  if (loaded.error) throwDb(loaded.error);
+  const events = groupEvents(loaded.rows);
+  const needs: StakeMatchNeed[] = [];
+  const statusById = new Map<string, StakeStatus>();
+  for (const season of seasons) {
+    for (const stake of season.stakes) {
+      if (stake.placeholder) continue;
+      const raceId = String(stake.sourceRaceId || stake.id);
+      const race = catalog.races.find((row) => String(row.id) === raceId);
+      if (!race) continue;
+      const status = statusFor(catalog, race, events.get(raceId) ?? [], today);
+      statusById.set(raceId, status);
+      if (status.statusBucket === "past") needs.push(matchNeed(catalog, race, status));
+    }
+  }
+  const results = needs.length ? await matchStakeResults(needs) : new Map<string, StakeResult | null>();
+  return seasons.map((season) => ({
+    ...season,
+    stakes: season.stakes.map((stake) => {
+      if (stake.placeholder) return stake;
+      const raceId = String(stake.sourceRaceId || stake.id);
+      const status = statusById.get(raceId);
+      if (!status) return stake;
+      return withStakeStatus(stake as Record<string, unknown>, status, results.get(raceId) ?? null);
+    }),
+  }));
 }
 
 export async function raceTimeline(raceId: string) {
