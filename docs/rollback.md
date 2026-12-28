@@ -1,3 +1,9 @@
+# Stakes upcoming vs past buckets
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Nominations / Stakes can split upcoming races from past races, keep a late or supplemental payment window on the upcoming list, and attach a stored Stayblz result to a past stake only when track, date, and stakes name match one verified chart. Hidden unless `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. While off, `GET /api/nominations/races` stays the mixed list and race cards omit `statusBucket`, `latePayAvailable`, and `result`. No migration. Equibase is not requested. pm2 stays fork mode, 1 instance.
+
+To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`, then deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
 # Older /messages redaction target fix
 
 Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.
