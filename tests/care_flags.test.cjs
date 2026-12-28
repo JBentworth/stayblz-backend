@@ -88,6 +88,19 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     googleSignIn: false,
     passkeys: false,
     claimGameTrackTrainers: false,
+    entriesAhead: false,
+    resultsArchive: false,
+    hipAnalysisGemini: false,
+    hipAiPaywall: false,
+    paywallWinback: false,
+    horseAiFill: false,
+    horsePageHistory1223: false,
+    searchUpcomingEntries1223: false,
+    communityHorseProfile1223: "off",
+    guestAch: false,
+    barnAssistant: false,
+    quickbooksImport: false,
+    reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
   process.env.FEATURE_STABLE_INVENTORY_CARDS = "ON";

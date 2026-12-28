@@ -1,0 +1,10 @@
+begin;
+drop table if exists public.hip_ai_paywall_events;
+drop table if exists public.hip_ai_credit_holds;
+drop table if exists public.hip_ai_entitlements;
+drop table if exists public.hip_ai_sale_passes;
+drop table if exists public.hip_ai_free_uses;
+drop table if exists public.hip_ai_price_arms;
+drop table if exists public.stayblz_credit_wallets;
+notify pgrst, 'reload schema';
+commit;

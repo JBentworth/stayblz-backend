@@ -127,6 +127,10 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(signedOut.data.careerStats.places, 1);
   assert.equal(signedOut.data.careerStats.shows, 0);
   assert.match(signedOut.data.videoCoverageNote, /Aqueduct/);
+  assert.equal(typeof signedOut.data.stayblzScore, "number");
+  assert.equal(signedOut.data.stayblzScore >= 0 && signedOut.data.stayblzScore <= 100, true);
+  assert.equal(signedOut.data.scoreBreakdown.factorsTotalCount, 7);
+  assert.match(signedOut.data.valueTierPhrase, /^Stayblz Score \d+ · /);
 
   const id = formfavShareId({ code: "gallops", name: "History Star" });
   const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
@@ -135,6 +139,9 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(share.data.starts, 4);
   assert.equal(share.data.wins, 1);
   assert.equal(share.data.places, 2);
+  assert.equal(typeof share.data.stayblzScore, "number");
+  assert.equal(share.data.scoreBreakdown.factorsTotalCount, 7);
+  assert.equal(share.data.stayblzScore, share.data.overallScore);
 
   const blankId = formfavShareId({ code: "gallops", name: "No Record Horse" });
   const blank = await call("/api/public/horses/" + encodeURIComponent(blankId) + "/share");
@@ -143,6 +150,11 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(blank.data.starts, null);
   assert.equal(blank.data.wins, null);
   assert.equal(blank.data.photo, null);
+
+  const older = await call("/api/public/horses/" + encodeURIComponent("gallops|art collector") + "/share");
+  assert.equal(older.status, 200, JSON.stringify(older.data));
+  assert.equal(older.data.name, "art collector");
+  assert.equal(older.data.source, "race_data");
 
   const missing = await call("/api/public/racing-horses/history?code=gallops");
   assert.equal(missing.status, 400);

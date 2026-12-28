@@ -9,7 +9,7 @@ const SUFFIX = /^(jr|jnr|sr|snr|ii|iii|iv)$/i;
 
 export function personTokens(name: string): string[] {
   const words = name
-    .replace(/[.'’]/g, " ")
+    .replace(/[.'’,]/g, " ")
     .replace(/[()]/g, " ")
     .trim()
     .replace(/\s+/g, " ")

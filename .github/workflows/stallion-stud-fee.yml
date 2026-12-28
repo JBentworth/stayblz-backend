@@ -1,0 +1,29 @@
+# Hermetic stallion stud-fee regression. Runs on every pull request.
+# Fixtures live in tests/fixtures/stallion-fees. The parser must read Constitution's
+# own $110,000 fee, never Cogburn's $20,000 carousel fee, and must return null
+# (Contact farm) when a page is ambiguous.
+name: Stallion stud-fee regression
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+permissions:
+  contents: read
+jobs:
+  fees:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Stud-fee fixture regression
+        run: node --require ./tests/support/env.cjs --test tests/stallion_stud_fee.test.cjs
+      - name: Fixtures are present
+        run: test -f tests/fixtures/stallion-fees/winstar-constitution.html && test -f tests/fixtures/stallion-fees/ambiguous-dollars.html

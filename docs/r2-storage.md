@@ -79,7 +79,9 @@ files (no Supabase copy), such as big videos streamed with `open()`.
 
 **Profile pictures** (`/api/avatars`, signed in only): `GET /lookup?ids=a,b` returns `{ avatars: { id: version } }`
 (at most 100 ids; suspended accounts left out), `GET /:id/:version` streams the picture, and `POST /me` (raw
-JPG, PNG or WebP, up to 2 MB) or `POST /me/remove` change your own. The frontend batches lookups
+JPG, PNG or WebP, up to 2 MB) or `POST /me/remove` change your own. Lookup remembers each account id for a
+few seconds, shares one in-flight read across concurrent callers, and answers 200 with the cached or empty
+map if the database is slow. The frontend batches lookups
 (`components/account/avatars.ts`) and shows initials when there's no picture (`AvatarFace`).
 
 ## Known gaps

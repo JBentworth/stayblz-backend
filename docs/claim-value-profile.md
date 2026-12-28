@@ -10,6 +10,8 @@ Migration `migrations/202612280005_claim_game_value_profile.sql` adds a name key
 
 `:id` is the public profile id (`ff_…`, `gallops|name`, or a horse uuid). No sign-in. The same object is `claimValue` on `GET /api/public/horses/:id/share` when a row is stored.
 
+The public horse profile also carries the Stayblz Score. `GET /api/public/horses/:id/share`, `GET /api/public/racing-horses/share`, `GET /api/public/racing-horses/history`, and this claim-value route add `stayblzScore`, `overallScore`, `scoreTrack`, `dataConfidence`, `dataCoveragePct`, `valueTier`, `valueTierLabel`, `valueTierPhrase`, and `scoreBreakdown`. Scoring reads stored starts, claim rows, workouts, and a published sire fee. It does not call Equibase, FormFav, or another live source. The claiming tag is the upcoming entry price when one is stored, otherwise the latest stored claiming tag. With no tag, earnings-per-start and sales history stay at the neutral `0.45` baseline and `dataCoveragePct` counts only the factors that were actually on file.
+
 ```json
 {
   "stored": true,

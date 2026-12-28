@@ -3,6 +3,8 @@ import { supabase } from "./supabase";
 import { FormFavError, isNorthAmerica, search } from "./formFav";
 import * as idx from "./formFavIndex";
 import { historyHorse } from "./formFavHistory";
+import { findLocalHorseForFollow } from "./searchUpcomingEntries";
+import { searchUpcomingEntries1223On } from "./features";
 
 /**
  * Linking a Stayblz horse to a race-data horse (FormFav, through the A–Z index in lib/formFavIndex.ts): Virtual
@@ -152,6 +154,11 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
   const older = await historyHorse(idx.horseKey(name, c), null);
   if (older)
     return { name: older.name, code: c, key: idx.horseKey(older.name, c), horse: null, trainer: older.starts[0]?.trainer ?? null, runnerId: null };
+
+  if (searchUpcomingEntries1223On()) {
+    const local = await findLocalHorseForFollow(c, name);
+    if (local) return { name: local.name, code: c, key: local.key, horse: null, trainer: local.trainer, runnerId: local.runnerId };
+  }
 
   if (idx.indexStatus().building) throw new LinkError(503, "Race data is still loading. Try again in a minute.");
 

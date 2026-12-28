@@ -8,8 +8,9 @@
 import { createHash } from "crypto";
 import { catalogDocument } from "./formFavCatalog";
 import { supabase } from "./supabase";
+import { isDatabaseBusy } from "./dbBusy";
 
-const CONCURRENCY = 2;
+const CONCURRENCY = 1;
 const LOG_GAP_MS = 30_000;
 const MISSING_GAP_MS = 5 * 60_000;
 
@@ -189,9 +190,11 @@ async function writeArchive(row: Row) {
     const { error } = await supabase.from("formfav_archive").upsert(row, { onConflict: "sha256", ignoreDuplicates: true });
     if (error) {
       if (missingObject(error, "formfav_archive")) mutedUntil = Date.now() + MISSING_GAP_MS;
+      if (isDatabaseBusy(error)) mutedUntil = Date.now() + 15_000;
       noteFailure(row.endpoint, error);
     }
   } catch (error) {
+    if (isDatabaseBusy(error)) mutedUntil = Date.now() + 15_000;
     noteFailure(row.endpoint, error as { message?: string; code?: string });
   }
 }
@@ -208,9 +211,11 @@ async function writeSnapshot(row: Row) {
     });
     if (error) {
       if (missingObject(error, "formfav_snapshot")) snapshotMutedUntil = Date.now() + MISSING_GAP_MS;
+      if (isDatabaseBusy(error)) snapshotMutedUntil = Date.now() + 15_000;
       noteFailure(row.endpoint, error);
     }
   } catch (error) {
+    if (isDatabaseBusy(error)) snapshotMutedUntil = Date.now() + 15_000;
     noteFailure(row.endpoint, error as { message?: string; code?: string });
   }
 }
@@ -223,9 +228,11 @@ async function writeCatalog(row: Row) {
     const { error } = await supabase.rpc("formfav_catalog_upsert", { p_doc: doc });
     if (error) {
       if (missingObject(error, "formfav_catalog")) catalogMutedUntil = Date.now() + MISSING_GAP_MS;
+      if (isDatabaseBusy(error)) catalogMutedUntil = Date.now() + 15_000;
       noteFailure(row.endpoint, error);
     }
   } catch (error) {
+    if (isDatabaseBusy(error)) catalogMutedUntil = Date.now() + 15_000;
     noteFailure(row.endpoint, error as { message?: string; code?: string });
   }
 }

@@ -1,8 +1,11 @@
 /**
  * Trainers currently associated with a Claim Game track.
  * The set is the distinct trainer names on stored race-card entries for that
- * track (`formfav_cards` joined to `formfav_entries`). Stored race history is
- * left out, because it includes trainers who only appear in older starts.
+ * track (`formfav_cards` joined to `formfav_entries`) and on entries-ahead
+ * cards for the same canonical track. Card track names and slugs are matched
+ * on the Claim Game canonical track, so `Parx` and `Parx Racing`, and
+ * `Sam Houston` and `Sam Houston Race Park`, share one list. Stored race
+ * history is left out, because it includes trainers who only appear in older starts.
  * Claim Game value rows are left out, because those rows spell the same
  * trainers differently and would list one person twice.
  * Race-card spellings of the same trainer are merged before the list is stored:
@@ -21,6 +24,9 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { hubTrackByName, trackDisplayName } from "./nominationHub";
 import { mergeTrainerNames } from "./trainerNameMerge";
 import { utahToday } from "./appTime";
+import { canonicalTrack, trackLookupAliases } from "./trackNames";
+import { listAheadCards } from "./entriesAhead";
+import { yieldLoop } from "./yieldLoop";
 
 type Row = Record<string, unknown>;
 
@@ -65,6 +71,7 @@ const PAGE = 1000;
 const VERIFIED_TRACK_WEBSITES: { match: string; website: string }[] = [
   { match: "belmont park", website: "https://www.nyra.com/belmont/" },
   { match: "mahoning valley", website: "https://www.pennentertainment.com/hollywood-mahoning/" },
+  { match: "turf paradise", website: "https://turfparadise.org/" },
 ];
 
 const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -73,7 +80,19 @@ export function tracksMatch(left: string, right: string) {
   const a = fold(left);
   const b = fold(right);
   if (!a || !b) return false;
-  return a === b || a.includes(b) || b.includes(a);
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  const leftKey = canonicalTrack(left)?.key;
+  const rightKey = canonicalTrack(right)?.key;
+  return !!leftKey && leftKey === rightKey;
+}
+
+function cardMatchesTrack(card: Row, wantedKey: string | null, requested: string, needles: string[]) {
+  if (wantedKey) {
+    if (canonicalTrack(card.track)?.key === wantedKey) return true;
+    if (canonicalTrack(card.slug)?.key === wantedKey) return true;
+  }
+  const track = String(card.track ?? "");
+  return tracksMatch(track, requested) || needles.some((needle) => tracksMatch(track, needle));
 }
 
 function officialWebsite(value: string | null | undefined) {
@@ -81,7 +100,11 @@ function officialWebsite(value: string | null | undefined) {
   if (!/^https:\/\//i.test(url)) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "sedo.com" || host.endsWith(".sedo.com")) return null;
+    if (host === "turfparadise.com" || host === "www.turfparadise.com") return "https://turfparadise.org/";
+    return parsed.toString();
   } catch {
     return null;
   }
@@ -111,8 +134,14 @@ function addTrainer(into: Map<string, string>, value: unknown) {
 
 export { mergeTrainerNameGroups, mergeTrainerNames } from "./trainerNameMerge";
 
-function likeNeedles(track: string, hubName: string | null) {
-  return [...new Set([track, hubName ?? ""].map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 2))];
+function likeNeedles(track: string, hubName: string | null, aliases: string[] = []) {
+  const required = [track, hubName ?? ""].map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 2);
+  const extra = aliases.map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 4);
+  return [...new Set([...required, ...extra])];
+}
+
+function slugNeedles(slugs: string[]) {
+  return [...new Set(slugs.map((slug) => slug.toLowerCase()).filter((slug) => /^[a-z0-9-]{2,80}$/.test(slug)))];
 }
 
 async function pageRows(
@@ -130,6 +159,7 @@ async function pageRows(
       const rows = result.data ?? [];
       out.push(...rows);
       if (rows.length < PAGE) break;
+      await yieldLoop();
     }
   } catch {
     return { rows: out, ok: false };
@@ -137,33 +167,108 @@ async function pageRows(
   return { rows: out, ok: true };
 }
 
-function trackFilter(column: string, needles: string[]) {
-  return needles.map((needle) => `${column}.ilike.%${needle.replace(/[%_,]/g, "")}%`).join(",");
+function trackFilter(needles: string[]) {
+  return needles.map((needle) => `track.ilike.%${needle.replace(/[%_,]/g, "")}%`).join(",");
 }
 
 function matchTrackColumn<T extends { or: (value: string) => T; ilike: (column: string, value: string) => T }>(
   query: T,
-  column: string,
   needles: string[],
 ) {
-  if (needles.length === 1) return query.ilike(column, `%${needles[0].replace(/[%_,]/g, "")}%`);
-  return query.or(trackFilter(column, needles));
+  if (needles.length === 1) return query.ilike("track", `%${needles[0].replace(/[%_,]/g, "")}%`);
+  return query.or(trackFilter(needles));
 }
 
-async function trainersFromCards(needles: string[], track: string, into: Map<string, string>) {
-  const cards = await pageRows("claim-game-card-trainers", (from, to) =>
-    matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), "track", needles).order("id").range(from, to),
+function cardRowKey(card: Row) {
+  return `${card.code}|${card.race_date}|${card.slug}|${card.race_number}`;
+}
+
+async function cardsForTrack(needles: string[], slugs: string[]) {
+  const rows: Row[] = [];
+  const seen = new Set<string>();
+  const take = (batch: Row[]) => {
+    for (const card of batch) {
+      const key = cardRowKey(card);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(card);
+    }
+  };
+  if (needles.length) {
+    const cards = await pageRows("claim-game-card-trainers", (from, to) =>
+      matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), needles).order("id").range(from, to),
+    );
+    if (!cards.ok) return { rows, ok: false };
+    take(cards.rows);
+  }
+  if (slugs.length) {
+    const cards = await pageRows("claim-game-card-trainers", (from, to) =>
+      supabase.from("formfav_cards").select("code,race_date,slug,race_number,track").in("slug", slugs).order("id").range(from, to),
+    );
+    if (!cards.ok) return { rows, ok: false };
+    take(cards.rows);
+  }
+  return { rows, ok: true };
+}
+
+function aheadCardMatches(card: { track?: unknown; slug?: unknown; track_name?: unknown; track_slug?: unknown }, wantedKey: string | null, requested: string, needles: string[]) {
+  return cardMatchesTrack(
+    { track: card.track ?? card.track_name, slug: card.slug ?? card.track_slug },
+    wantedKey,
+    requested,
+    needles,
   );
+}
+
+function addAheadTrainers(card: { races?: unknown }, into: Map<string, string>) {
+  const races = Array.isArray(card.races) ? card.races : [];
+  for (const race of races) {
+    if (!race || typeof race !== "object") continue;
+    const runners = Array.isArray((race as Row).runners) ? ((race as Row).runners as unknown[]) : [];
+    for (const runner of runners) {
+      if (!runner || typeof runner !== "object") continue;
+      addTrainer(into, (runner as Row).trainer);
+    }
+  }
+}
+
+/** Entries-ahead cards carry the trainers printed on Horse Racing Nation and harness programs. */
+async function trainersFromAhead(needles: string[], slugs: string[], track: string, wantedKey: string | null, into: Map<string, string>) {
+  const seen = new Set<string>();
+  const take = (card: Row) => {
+    const key = `${card.race_date ?? card.date}|${card.code}|${card.track_slug ?? card.slug}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!aheadCardMatches(card, wantedKey, track, needles) && !(slugs.length && slugs.includes(String(card.track_slug ?? card.slug ?? "").toLowerCase()))) return;
+    addAheadTrainers(card, into);
+  };
+  for (const card of listAheadCards("2000-01-01", "2100-01-01")) take(card as unknown as Row);
+  const stored = await pageRows("claim-game-ahead-trainers", (from, to) => {
+    let query = supabase.from("entries_ahead_cards").select("race_date,code,track_slug,track_name,races").order("race_date");
+    if (slugs.length) query = query.in("track_slug", slugs);
+    else if (needles.length === 1) query = query.ilike("track_name", `%${needles[0].replace(/[%_,]/g, "")}%`);
+    return query.range(from, to);
+  });
+  if (!stored.ok && stored.rows.length === 0) {
+    // A missing entries-ahead table is not a failed FormFav read.
+  } else {
+    for (const card of stored.rows) take(card);
+  }
+  return stored.ok || stored.rows.length > 0 || into.size > 0;
+}
+
+async function trainersFromCards(needles: string[], slugs: string[], track: string, wantedKey: string | null, into: Map<string, string>) {
+  const cards = await cardsForTrack(needles, slugs);
   if (!cards.ok) return false;
   const keys = new Set(
     cards.rows
-      .filter((card) => tracksMatch(String(card.track ?? ""), track) || needles.some((needle) => tracksMatch(String(card.track ?? ""), needle)))
-      .map((card) => `${card.code}|${card.race_date}|${card.slug}|${card.race_number}`),
+      .filter((card) => cardMatchesTrack(card, wantedKey, track, needles))
+      .map((card) => cardRowKey(card)),
   );
-  const slugs = [...new Set(cards.rows.map((card) => String(card.slug ?? "")).filter(Boolean))];
-  if (!keys.size || !slugs.length) return true;
-  for (let i = 0; i < slugs.length; i += 50) {
-    const chunk = slugs.slice(i, i + 50);
+  const cardSlugs = [...new Set(cards.rows.map((card) => String(card.slug ?? "")).filter(Boolean))];
+  if (!keys.size || !cardSlugs.length) return true;
+  for (let i = 0; i < cardSlugs.length; i += 50) {
+    const chunk = cardSlugs.slice(i, i + 50);
     const entries = await pageRows("claim-game-entry-trainers", (from, to) =>
       supabase.from("formfav_entries").select("code,race_date,slug,race_number,trainer_name").in("slug", chunk).order("id").range(from, to),
     );
@@ -259,25 +364,69 @@ function payloadFrom(track: string, matchedTrack: string | null, website: string
   return { track, matchedTrack, website, trainers, updatedAt };
 }
 
-async function buildLiveTrainers(needles: string[], track: string) {
+async function buildLiveTrainers(needles: string[], slugs: string[], track: string, wantedKey: string | null) {
   const names = new Map<string, string>();
-  const ok = await trainersFromCards(needles, track, names);
-  return { ok, trainers: trainerRows([...names.values()]) };
+  const cardsOk = await trainersFromCards(needles, slugs, track, wantedKey, names);
+  const aheadOk = await trainersFromAhead(needles, slugs, track, wantedKey, names);
+  return { ok: cardsOk || aheadOk, trainers: trainerRows([...names.values()]) };
+}
+
+const trainerMemory = new Map<string, { at: number; payload: TrackTrainersPayload }>();
+const trainerInflight = new Map<string, Promise<TrackTrainersPayload>>();
+const TRAINER_TTL_MS = 60_000;
+const TRAINER_STALE_MS = 10 * 60_000;
+
+function trainerCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+export function clearTrackTrainerCache() {
+  trainerMemory.clear();
+  trainerInflight.clear();
 }
 
 export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
-  const hub = hubTrackByName(requested);
+  const cacheKey = requested.toLowerCase();
+  if (trainerCacheOn()) {
+    const hit = trainerMemory.get(cacheKey);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (hit && age < TRAINER_TTL_MS) return { ...hit.payload, track: requested };
+    if (hit && age < TRAINER_STALE_MS) {
+      void loadTrackTrainersUncached(requested).then((payload) => {
+        trainerMemory.set(cacheKey, { at: Date.now(), payload });
+      }).catch(() => undefined);
+      return { ...hit.payload, track: requested };
+    }
+    const running = trainerInflight.get(cacheKey);
+    if (running) return running;
+    const work = loadTrackTrainersUncached(requested).then((payload) => {
+      trainerMemory.set(cacheKey, { at: Date.now(), payload });
+      return payload;
+    }).finally(() => {
+      if (trainerInflight.get(cacheKey) === work) trainerInflight.delete(cacheKey);
+    });
+    trainerInflight.set(cacheKey, work);
+    return work;
+  }
+  return loadTrackTrainersUncached(requested);
+}
+
+async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPayload> {
+  const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
+  const aliases = trackLookupAliases(requested);
+  const hub = hubTrackByName(aliases?.names[0] ?? requested) ?? hubTrackByName(requested);
   const hubName = hub ? trackDisplayName(hub.name) : null;
-  const needles = likeNeedles(requested, hub?.name ?? hubName);
+  const needles = likeNeedles(requested, hub?.name ?? hubName, aliases?.names ?? []);
+  const slugs = slugNeedles(aliases?.slugs ?? []);
   const website = officialWebsite(hub?.website ?? null) || verifiedWebsite(requested, hubName);
-  const trackKey = fold(requested).slice(0, 120);
+  const trackKey = (aliases?.key ?? fold(requested)).slice(0, 120);
   const month = denverMonth();
   const stored = trackKey.length >= 2 ? await readSnapshot(trackKey) : "missing";
   if (stored && stored !== "missing" && stored.month === month) {
     return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
   }
-  const live = await buildLiveTrainers(needles, requested);
+  const live = await buildLiveTrainers(needles, slugs, requested, aliases?.key ?? null);
   const updatedAt = now().toISOString();
   if (live.ok && live.trainers.length) {
     const payload = payloadFrom(requested, hubName, website, live.trainers, updatedAt);

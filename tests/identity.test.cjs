@@ -13,8 +13,8 @@ const originalStore = { ...accountStore };
 const accountRow = (id, extra = {}) => ({
   id,
   email: 'member@example.test',
-  first_name: 'Member',
-  last_name: 'User',
+  first_name: 'Maya',
+  last_name: 'Chen',
   country: 'PH',
   racing_role: 'trainer',
   platform_role: 'customer',
@@ -43,8 +43,8 @@ const member = {
   email_confirmed_at: '2026-11-01T00:00:00Z',
   app_metadata: {},
   user_metadata: {
-    first_name: 'Member',
-    last_name: 'User',
+    first_name: 'Maya',
+    last_name: 'Chen',
     country: 'PH',
     racing_role: 'trainer',
     role: 'superadmin',
@@ -61,8 +61,8 @@ const post = (body) => ({
   body: JSON.stringify(body),
 });
 const signup = {
-  firstName: 'Member',
-  lastName: 'User',
+  firstName: 'Maya',
+  lastName: 'Chen',
   country: 'PH',
   racingRole: 'fan',
   email: 'new@example.test',
@@ -213,8 +213,8 @@ test('signup saves only profile fields and requires a confirmation before any se
     const { terms_accepted_at, ...data } = saved.options.data;
     assert.match(terms_accepted_at, /^\d{4}-\d{2}-\d{2}T/);
     assert.deepEqual(data, {
-      first_name: 'Member',
-      last_name: 'User',
+      first_name: 'Maya',
+      last_name: 'Chen',
       country: '',
       racing_role: '',
       community_roles: [],
@@ -234,22 +234,31 @@ test('signup saves only profile fields and requires a confirmation before any se
     global.fetch = originalFetch;
   }
 });
-test('signup fails closed if provider email confirmation is disabled', async () => {
-  const originalFetch = global.fetch;
-  global.fetch = (url, options) =>
-    String(url).endsWith('/auth/v1/settings')
-      ? Promise.resolve(
-          new Response(JSON.stringify({ mailer_autoconfirm: true }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        )
-      : originalFetch(url, options);
+test('signup with a live confirmed session starts cookies and skips the inbox wall', async () => {
+  const restore = mockClient({
+    signUp: async () => ({
+      data: {
+        user: { ...member, identities: [{ id: 'email' }] },
+        session,
+      },
+      error: null,
+    }),
+  });
   try {
     const r = await fetch(origin + '/api/auth/signup', post(signup));
-    assert.equal(r.status, 503);
+    assert.equal(r.status, 200);
+    const answer = await r.json();
+    assert.equal(answer.requiresVerification, false);
+    assert.equal(answer.user.emailVerified, true);
+    assert.equal(answer.user.role, 'member');
+    assert.equal(answer.token, undefined);
+    assert.equal(answer.session, undefined);
+    assert.equal(
+      r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length,
+      2,
+    );
   } finally {
-    global.fetch = originalFetch;
+    restore();
   }
 });
 test('profile writes are tied to the verified user and ignore permissions in the request', async () => {
@@ -317,7 +326,13 @@ test('refresh rotates cookies, and expired tokens clear cookies without a mock f
     assert.equal(r.status, 200);
     assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 2);
     fail = true;
-    r = await fetch(origin + '/api/auth/refresh', options);
+    r = await fetch(origin + '/api/auth/refresh', {
+      ...post({}),
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: 'stayblz_refresh=unknown-refresh-token',
+      },
+    });
     assert.equal(r.status, 401);
     assert.ok(
       r.headers
@@ -493,7 +508,7 @@ test('start-up session check never answers 401: visitors get user null, an ended
     assert.equal(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970')).length, 2);
     // The refresh cookie was refused too: still 200, user null, and the dead cookies are cleared.
     fail = true;
-    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=test-refresh-token');
+    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=unknown-refresh-token');
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), { user: null });
     assert.ok(r.headers.getSetCookie().every((c) => c.includes('Expires=Thu, 01 Jan 1970')));

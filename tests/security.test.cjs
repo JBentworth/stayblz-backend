@@ -46,9 +46,18 @@ const post = (body, headers = {}) => ({
  */
 const PUBLIC_ROUTES = [
   'GET /api/features/', // which care-network features are switched on; booleans only, no private data
+  'GET /api/challenge/pool-summary', // Supreme Q quarterly pool totals; no account or payment details
+  'GET /api/challenge/leaderboard', // Supreme Q division standings; horse names and points only
+  'GET /api/challenge/slots', // Supreme Q stallion slot scarcity; counts only
+  'GET /api/challenge/config', // Supreme Q fees, splits, wave schedule, and founding slots remaining; no account data
+  'GET /api/challenge/pricing-quote', // Supreme Q stallion program-slot price preview; fees only
+  'GET /api/challenge/activity', // Supreme Q public activity ticker; headlines and counts only
+  'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
+  'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
+  'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'POST /api/auth/login',
   'POST /api/auth/signup',
   'POST /api/auth/resend',
@@ -66,6 +75,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/',
   'GET /api/public/stallions/compare',
   'GET /api/public/stallions/lookup',
+  'GET /api/public/stallions/by-name', // published stallion facts for a horse-page sire name
   'POST /api/public/stallions/pedigree-fill',
   'POST /api/public/stallions/matches',
   'GET /api/public/stallions/media/:file',
@@ -96,11 +106,23 @@ const PUBLIC_ROUTES = [
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
   'GET /api/public/marketplace/',
+  'GET /api/public/marketplace/listings/:id', // one active listing: public horse facts, catalog pedigree/race/videos/badges, photos, description, seller display name. No email, phone, billing, documents, or account id.
   'GET /api/public/marketplace/photos/:file',
+  'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Human browsers get a 302 to the listing. Missing or inactive listings are 404.
   // A care invite preview: horse name, breed and the sender's first name. The token is the permission.
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
   'GET /api/public/client-invites/:token',
+  // Horse handoff claim link: the recipient opens it from a text or email before signing in.
+  'GET /api/public/handoffs/:token',
+  'GET /api/public/handoffs/:token/horses/:horseId/photo',
+  // Member invite preview for /join?ref=<member id>: display name, role label, up to 4 member-visible horses; { valid: false } otherwise.
+  'GET /api/public/invite-preview',
+  // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
+  'GET /api/reproduction/share/:token',
+  'GET /api/reproduction/share/:token/media/:mediaId',
+  // A barn-issued Foaling Tracker link. The unguessable share token is the permission. Revoked tokens 404.
+  'GET /api/reproduction/shared-foaling-tracker/token/:token',
   // A community post the author marked shareable (or already set to public). Private posts are 404.
   'GET /api/public/posts/:id',
   'GET /api/public/posts/:id/avatar',
@@ -116,6 +138,8 @@ const PUBLIC_ROUTES = [
   'POST /api/public/horses/:id/share',
   'GET /api/public/racing-horses/share', // race-data horse by code and name
   'GET /api/public/racing-horses/history', // stored race history and matched Stayblz TV clips; public fields only
+  'GET /api/public/racing-horses/history/chart', // in-app race chart for a public horse page; 404 while FEATURE_HORSE_PAGE_HISTORY_1223 is off
+  'GET /api/search/upcoming-entries', // stored race entries and results by horse name; 404 while FEATURE_SEARCH_UPCOMING_ENTRIES_1223 is off
   'GET /h/:id', // same HTML card on the short link
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
@@ -138,6 +162,8 @@ const PUBLIC_ROUTES = [
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
   'POST /api/pay/:token/pay',
+  'POST /api/pay/:token/quote', // card fee quote on a pay link; the token is the permission.
+  'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.
   // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
   'POST /api/pay/:token/payments/:id/check',
   // Which card fields to show (processor name + publishable key): public config, never a secret.
@@ -163,6 +189,12 @@ const PUBLIC_ROUTES = [
   'POST /api/paddock/live/knock/:id/cancel',
   'POST /api/paddock/live/knock/:id/join',
   'POST /api/paddock/live/rejoin',
+  // Alert click and email unsubscribe links. The signed token or delivery id is the permission; no private account data.
+  'GET /api/alerts/open',
+  'GET /api/alerts/unsubscribe',
+  'POST /api/alerts/unsubscribe',
+  // Telnyx engagement-alert webhook. The Ed25519 signature is the permission. Hidden in production until TELNYX_PUBLIC_KEY is set.
+  'POST /api/alerts/sms/inbound',
 ];
 
 /** Lists every route in the app as "METHOD /path" (Express 4 router stack). */
@@ -536,7 +568,7 @@ test('sign-up needs the current Terms version (or the previous one for a while) 
       ? Promise.resolve(new Response(JSON.stringify({ mailer_autoconfirm: false }), { status: 200 }))
       : originalFetch(url, options);
   const body = (termsVersion, email) => ({
-    firstName: 'Terms', lastName: 'Check', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
+    firstName: 'Tara', lastName: 'Wells', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
     acceptTerms: true, ageConfirmed: true, termsVersion,
   });
   try {

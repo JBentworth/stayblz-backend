@@ -4,8 +4,10 @@
  */
 import { deflateSync } from "node:zlib";
 
-const WIDTH = 1200;
-const HEIGHT = 630;
+export const BRAND_WIDTH = 1200;
+export const BRAND_HEIGHT = 630;
+const WIDTH = BRAND_WIDTH;
+const HEIGHT = BRAND_HEIGHT;
 
 function crc32(buf: Buffer) {
   let c = ~0;

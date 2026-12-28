@@ -21,6 +21,17 @@ import { bumpChat, bumpPeople, bumpTyping, chatVersion, liveParams, membersOf, m
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
 import { rememberUser } from "../lib/userCache";
+import {
+  dropChatCache,
+  dropMediaCache,
+  etagMatches,
+  photoEtag,
+  readChatCache,
+  readMediaCache,
+  writeChatCache,
+  writeMediaCache,
+} from "../lib/chatMediaCache";
+import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, withPlayCopies, writeStream } from "../lib/chatVideoTranscode";
 
 /**
  * Stayblz Chat endpoints shared by personal chats (/api/messages) and team chats (/api/team-messages).
@@ -167,18 +178,30 @@ export function chatRoutes(kind: ChatKind) {
       const others = [...new Set(rows.map((c) => c.otherId).filter(isUuid))] as string[];
       if (others.length) {
         const me = user(req).id;
-        const { data: hidden } = await supabase
-          .from("chat_profiles")
-          .select("user_id")
-          .in("user_id", [...others, me])
-          .eq("show_active", false);
-        const off = new Set((hidden ?? []).map((r: any) => r.user_id));
+        const loadHidden = async () => {
+          const { data } = await supabase
+            .from("chat_profiles")
+            .select("user_id")
+            .in("user_id", [...others, me])
+            .eq("show_active", false);
+          return (data ?? []).map((r: any) => r.user_id as string);
+        };
+        // Team list is on the Barn Office path. Personal /api/messages keeps the same short cache.
+        const hiddenIds = await rememberUser(
+          me,
+          kind === "team"
+            ? `team-chat-hidden:${[...others, me].sort().join(",")}`
+            : `chat-hidden:${others.slice().sort().join(",")}`,
+          loadHidden,
+        );
+        const off = new Set(hiddenIds);
         for (const c of rows) {
           const shown = !off.has(me) && !!c.otherId && !off.has(c.otherId);
           c.presence = shown ? presenceOf(c.otherId) : null;
           c.active = shown && isActive(c.otherId);
         }
       }
+      res.setHeader("Cache-Control", "private, max-age=5");
       res.json({ conversations: rows });
     }),
   );
@@ -390,13 +413,23 @@ export function chatRoutes(kind: ChatKind) {
         p_forwarded: false,
       });
       if (error) {
-        if (!existing) await chatStorage.remove([path]).catch(() => undefined);
+        if (!existing) await chatStorage.remove(withPlayCopies([path])).catch(() => undefined);
         return chatError(res, error);
       }
       res.status(201).json({ message: data });
       if (!existing && data?.id) {
         messageArrived(kind, req.params.id, me.id);
         void notifyChat(kind, req.params.id, me.id, { type: "message", messageId: data.id });
+        if (rule.video) {
+          queueVideoTranscode({
+            label: `chat ${data.id}`,
+            load: async (dest) => {
+              const stored = await chatStorage.open(path);
+              await writeStream(stored.stream, dest, 100 * 1024 * 1024);
+            },
+            save: (body) => chatStorage.upload(playPath(path), body, "video/mp4"),
+          });
+        }
       }
     }),
   );
@@ -415,18 +448,35 @@ export function chatRoutes(kind: ChatKind) {
       const rule = ALLOWED_TYPES[data?.type];
       const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
       let file;
+      let servedType = rule ? data.type : "application/octet-stream";
+      let servedName = String(data.name);
+      let servedSize = Number(data.size) || 0;
+      const openStored = async (storagePath: string) => chatStorage.open(storagePath, range);
       try {
-        file = await chatStorage.open(data.path, range);
+        if (rule?.video && chatVideoTranscodeOn()) {
+          try {
+            file = await openStored(playPath(data.path));
+            servedType = "video/mp4";
+            servedName = mp4FileName(servedName);
+            if (file.size !== null) servedSize = file.size;
+          } catch (playError) {
+            if ((playError as Error).message === "range_not_satisfiable") throw playError;
+            file = await openStored(data.path);
+          }
+        } else {
+          file = await openStored(data.path);
+        }
       } catch (e) {
         if ((e as Error).message === "range_not_satisfiable") {
-          res.setHeader("Content-Range", `bytes */${Number(data.size) || 0}`);
+          res.setHeader("Content-Range", `bytes */${servedSize}`);
           return res.status(416).end();
         }
         return res.status(404).json({ error: "This file is no longer available." });
       }
+      if (servedType === "video/mp4") servedName = mp4FileName(servedName);
       const inline = !!rule?.image && req.query.download !== "1";
       res.status(file.partial ? 206 : 200);
-      res.setHeader("Content-Type", rule ? data.type : "application/octet-stream");
+      res.setHeader("Content-Type", servedType);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Accept-Ranges", "bytes");
       if (file.size !== null) res.setHeader("Content-Length", String(file.size));
@@ -434,7 +484,7 @@ export function chatRoutes(kind: ChatKind) {
       res.setHeader("Cache-Control", "private, max-age=86400");
       res.setHeader(
         "Content-Disposition",
-        `${inline ? "inline" : "attachment"}; filename="${String(data.name).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(data.name)}`,
+        `${inline ? "inline" : "attachment"}; filename="${servedName.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(servedName)}`,
       );
       // Stop reading from storage as soon as the viewer leaves.
       res.on("close", () => file.stream.destroy());
@@ -533,7 +583,7 @@ export function chatRoutes(kind: ChatKind) {
         p_message: req.params.message,
       });
       if (error) return chatError(res, error);
-      if (data?.removePath) await chatStorage.remove([data.removePath]).catch(() => undefined);
+      if (data?.removePath) await chatStorage.remove(withPlayCopies([data.removePath])).catch(() => undefined);
       res.json({ message: data?.message });
       bumpChat(kind, req.params.id);
     }),
@@ -682,6 +732,8 @@ export function chatRoutes(kind: ChatKind) {
         return chatError(res, error);
       }
       if (data?.old) await chatStorage.remove([data.old]).catch(() => undefined);
+      dropChatCache(`${kind}:${req.params.id}:`);
+      dropMediaCache(`gphoto:${kind}:${req.params.id}:`);
       res.status(201).json({ photo: path.slice(path.lastIndexOf("/") + 1) });
       bumpChat(kind, req.params.id);
     }),
@@ -698,6 +750,8 @@ export function chatRoutes(kind: ChatKind) {
       });
       if (error) return chatError(res, error);
       if (data?.old) await chatStorage.remove([data.old]).catch(() => undefined);
+      dropChatCache(`${kind}:${req.params.id}:`);
+      dropMediaCache(`gphoto:${kind}:${req.params.id}:`);
       res.json({ photo: null });
       bumpChat(kind, req.params.id);
     }),
@@ -706,11 +760,32 @@ export function chatRoutes(kind: ChatKind) {
   router.get(
     "/:id/photo/:version",
     asyncRoute(async (req, res) => {
-      const { data: chat, error } = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
-      if (error) return chatError(res, error);
+      const chatKey = `${kind}:${req.params.id}:${user(req).id}`;
+      let chat = readChatCache(chatKey) as { photo?: string | null } | null;
+      if (!chat) {
+        const got = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
+        if (got.error) return chatError(res, got.error);
+        chat = got.data;
+        writeChatCache(chatKey, chat);
+      }
       const path: string | null = chat?.photo ?? null;
       if (!path || !isUuid(req.params.version) || !path.endsWith("/" + req.params.version))
         return res.status(404).json({ error: "That photo isn't available." });
+      const mediaKey = `gphoto:${kind}:${req.params.id}:${req.params.version}`;
+      const cached = readMediaCache(mediaKey);
+      if (cached) {
+        if (etagMatches(req.headers["if-none-match"], cached.etag)) {
+          res.setHeader("ETag", cached.etag);
+          res.setHeader("Cache-Control", "private, max-age=86400");
+          return res.status(304).end();
+        }
+        res.setHeader("Content-Type", cached.type);
+        res.setHeader("Content-Length", String(cached.bytes.length));
+        res.setHeader("Content-Disposition", "inline");
+        res.setHeader("ETag", cached.etag);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        return res.end(cached.bytes);
+      }
       let file: Buffer;
       try {
         file = await chatStorage.download(path);
@@ -719,9 +794,17 @@ export function chatRoutes(kind: ChatKind) {
       }
       const head = file.subarray(0, 16);
       const type = PHOTO_TYPES.find((t) => IMAGE_TYPES[t]?.(head)) ?? "application/octet-stream";
+      const etag = photoEtag(file);
+      writeMediaCache(mediaKey, type, file, etag);
+      if (etagMatches(req.headers["if-none-match"], etag)) {
+        res.setHeader("ETag", etag);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        return res.status(304).end();
+      }
       res.setHeader("Content-Type", type);
       res.setHeader("Content-Length", String(file.length));
       res.setHeader("Content-Disposition", "inline");
+      res.setHeader("ETag", etag);
       res.setHeader("Cache-Control", "private, max-age=86400");
       res.end(file);
     }),
@@ -780,7 +863,7 @@ export function chatRoutes(kind: ChatKind) {
       if (error) return chatError(res, error);
       const paths = Array.isArray(data?.removePaths) ? data.removePaths.filter((p: unknown) => typeof p === "string") : [];
       if (data?.deleted && typeof before?.photo === "string") paths.push(before.photo);
-      if (paths.length) await chatStorage.remove(paths).catch(() => undefined);
+      if (paths.length) await chatStorage.remove(withPlayCopies(paths)).catch(() => undefined);
       res.json({ ok: true });
       bumpChat(kind, req.params.id);
       bumpPeople([user(req).id]); // its unread count leaves your badge

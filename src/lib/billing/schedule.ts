@@ -1,7 +1,8 @@
 import { supabase } from "../supabase";
 import { paymentProvider, providerFor, type PaymentProvider, type RefundOutcome } from "./provider";
 import { rpc } from "./errors";
-import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
+import { announceRefund, billingSettings, chargeRequest, finishPayment, GUEST_ACH_REF, lockPlatformFee, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
+import { platformFeeConfig } from "./platformFee";
 import { afterFailure, afterPayment } from "./outcomes";
 import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
@@ -53,7 +54,26 @@ async function neverAnswered(provider: PaymentProvider, p: StaleRow): Promise<Pa
   // The same request with the same key (never a second charge). It must be the SAME request as the first try,
   // off-session flag included (p.auto, as payInvoice sent it): a processor that gets a different request under a used
   // key refuses it instead of answering, and the payment would stay pending until the key is forgotten.
-  return provider.charge(chargeRequest(p, p.auto));
+  const ready = await lockPlatformFee(p);
+  if (ready.methodRef === GUEST_ACH_REF && provider.startGuestBank) {
+    return provider.startGuestBank({
+      idempotencyKey: ready.paymentId,
+      amountCents: ready.amount,
+      currency: "usd",
+      channel: "bank",
+      customerRef: null,
+      offSession: false,
+      merchant: ready.issuer === "stable" ? { ref: ready.merchantRef, feeCents: ready.fee, statementName: ready.statementName ?? "" } : null,
+      description: `Stayblz ${ready.issuer === "stable" ? "invoice" : "bill"} ${ready.invoiceNumber ?? ""}`.trim(),
+      metadata: {
+        paymentId: ready.paymentId,
+        invoiceId: ready.invoiceId,
+        ...(ready.stableId ? { stableId: ready.stableId } : {}),
+        ...(ready.issuer === "stable" ? { stayblz_fee_cents: String(ready.fee), fee_bps: String(platformFeeConfig().platformBps) } : {}),
+      },
+    });
+  }
+  return provider.charge(chargeRequest(ready, ready.auto));
 }
 
 async function reconcile(out: SweepReport) {

@@ -4,9 +4,10 @@ Plans and subscriptions, saved cards and bank accounts, invoices and receipts, o
 ("Barn office": clients, owner shares, charges, invoices, pay links, payouts), refunds, a money ledger and admin
 reports. Built 2026-11-21. Migration `migrations/202611210002_billing.sql`.
 
-**It runs in test mode.** No payment processor is connected, so the Stayblz test processor
-(`src/lib/billing/testProcessor.ts`) stands in: only the test numbers below work, nothing real is ever charged or
-paid out, and every row is marked `test = true`. Real card numbers are refused in the browser before they're sent.
+**Production billing is Stripe live** (`BILLING_PROVIDER=stripe`, live keys, billing mode live as of 2026-12-22).
+The Stayblz test processor (`src/lib/billing/testProcessor.ts`) is still the default when `BILLING_PROVIDER` is unset:
+only the test numbers below work, nothing real is charged, and every row is marked `test = true`. Real card numbers
+never reach this API; Stripe hosted fields collect them in the browser.
 
 ## Test cards and bank accounts
 
@@ -118,9 +119,10 @@ so paying people are never locked out by an outage).
 Clients → owner shares per horse (basis points, up to 100%; the rest is the stable's) → charges (day rates, board,
 vet, farrier, shipping, entry fees, jockey, supplies, breeding/stud fees, sales, credits) → **Bill owners** (one draft
 per owner, each horse charge split by share, rounded per line) → send (number `PREFIX-0001`, pay link, the client's
-Stayblz account sees it when the email matches) → paid by link (card/ACH, no account), saved card, autopay, card by
-phone (keyed), card reader (simulated in test), or recorded cash/cheque (part payments allowed) → payout to the
-stable's bank (owner only). CSV exports of payments and invoices for an accountant / QuickBooks.
+Stayblz account sees it when the email matches) → paid by link (card, no account; guest ACH only while
+`FEATURE_GUEST_ACH` is exactly `on`), saved card or bank, autopay, card by phone (keyed), card reader (simulated in
+test), or recorded cash/cheque (part payments allowed) → payout to the stable's bank (owner only). CSV exports of
+payments and invoices for an accountant / QuickBooks.
 
 ## Fees: the boss's proposed rates vs. processor costs (checked 2026-11-21)
 
@@ -138,11 +140,10 @@ What that means (Billing admin → Fees & settings shows it as a margin table):
 
 ## Going live (connecting a real processor)
 
-Everything around the processor is built and tested (2026-12-03): processor + mode on every row and the interlock,
-the go-live cutover, the bank check (3-D Secure), webhooks, disputes, refunds/payouts that fail later, stable processor
-accounts and onboarding, and the browser's switch to a processor's hosted fields. What's left is the processor's own
-calls (one `PaymentProvider` object) and its hosted card fields. **Step-by-step guide, Stripe mapping, "done when"
-checklist and the boss's open decisions: `docs/billing-processor-handoff.md`.**
+Stripe is connected. Processor + mode on every row, the interlock, go-live, 3-D Secure, webhooks, disputes, refunds
+and payouts that fail later, stable Connect accounts, and hosted card fields are in place. Saved US bank accounts
+can be charged. Guest ACH on a public pay link stays off unless `FEATURE_GUEST_ACH` is exactly `on`. Card readers
+are still not built. **Stripe mapping and remaining dashboard checks: `docs/billing-processor-handoff.md`.**
 
 Test card for the bank check (test processor): **4000 0025 0000 3155** (asks the payer to confirm; automatic
 charges with it fail with "authentication_required").
