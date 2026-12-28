@@ -313,7 +313,7 @@ test("feature flag off hides Barn View from signed-in users", async () => {
 });
 
 test("email grants, upload tokens, and heartbeat rate limits work", async () => {
-  await db.query("update accounts set email=$2 where id=$1", [trainer, "terry@barnview.test"]);
+  await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [trainer, "terry@barnview.test", "Terry", "Trainer"]);
   const grant = await call(`/api/barn-view/cameras/${cameraId}/grants`, {
     as: owner,
     json: { email: "terry@barnview.test", granteeRole: "trainer", level: "view" },
@@ -322,7 +322,11 @@ test("email grants, upload tokens, and heartbeat rate limits work", async () => 
   assert.equal(grant.data.grant.granteeRole, "trainer");
   const listed = await call(`/api/barn-view/cameras/${cameraId}/grants`, { as: owner });
   assert.equal(listed.status, 200);
-  assert.ok(listed.data.grants.some((row) => row.granteeRole === "trainer"));
+  const trainerGrant = listed.data.grants.find((row) => row.granteeRole === "trainer");
+  assert.ok(trainerGrant);
+  assert.equal(trainerGrant.name, "Terry Trainer");
+  assert.equal(trainerGrant.email, "terry@barnview.test");
+  assert.equal(listed.data.access.find((row) => row.id === trainerGrant.id).name, "Terry Trainer");
 
   const detail = await call(`/api/barn-view/cameras/${cameraId}`, { as: owner });
   assert.equal(detail.status, 200, JSON.stringify(detail.data));
@@ -332,6 +336,15 @@ test("email grants, upload tokens, and heartbeat rate limits work", async () => 
     body: JPEG,
   });
   assert.equal(viewerUpload.status, 403);
+  const removed = await call(`/api/barn-view/cameras/${cameraId}/grants/${trainerGrant.id}`, { as: owner, method: "DELETE" });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  const afterRemove = await call(`/api/barn-view/cameras/${cameraId}/grants`, { as: owner });
+  assert.equal(afterRemove.data.grants.some((row) => row.id === trainerGrant.id), false);
+  const restored = await call(`/api/barn-view/cameras/${cameraId}/access`, {
+    as: owner,
+    json: { granteeUserId: trainer, granteeRole: "trainer", canViewLive: true, canReceiveAlerts: true },
+  });
+  assert.equal(restored.status, 201, JSON.stringify(restored.data));
 
   const created = await call("/api/barn-view/cameras", {
     as: owner,

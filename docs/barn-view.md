@@ -31,7 +31,7 @@ Live playback uses MediaMTX. Set `MEDIAMTX_PUBLIC_HLS_BASE` to the public HLS or
 - `GET /compatible-cameras`
 - `GET/POST /cameras`, `GET/PATCH/DELETE /cameras/:id`
 - `POST /cameras/:id/horses`, `DELETE /cameras/:id/horses/:horseId`
-- `GET/POST/DELETE /cameras/:id/access` and `/cameras/:id/grants`
+- `GET/POST/DELETE /cameras/:id/access` and `/cameras/:id/grants`, plus `DELETE /cameras/:id/access/:grantId` and `/cameras/:id/grants/:grantId`
 - `POST /cameras/:id/playback-token`
 - `POST /cameras/:id/frame`, `GET /cameras/:id/frame`
 - `GET /cameras/:id/events`, `POST /events/:eventId/acknowledge`

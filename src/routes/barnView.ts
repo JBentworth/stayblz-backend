@@ -539,25 +539,41 @@ router.get(
     if (!access?.canManage) return res.status(access ? 403 : 404).json({ error: "You cannot manage that camera." });
     const { data, error } = await supabase.from("camera_access_grants").select("*").eq("camera_id", loaded.camera.id).order("created_at");
     if (error) return schemaPending(res, error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
-    res.json({
-      grants: (data ?? []).map((row) => ({
+    const userIds = [...new Set((data ?? []).map((row) => row.grantee_user_id).filter((id): id is string => isUuid(id)))];
+    const [{ data: accounts }, { data: members }] = userIds.length
+      ? await Promise.all([
+          supabase.from("accounts").select("id,email,first_name,last_name").in("id", userIds),
+          supabase.from("stable_memberships").select("user_id,display_name").eq("stable_id", loaded.camera.stable_id).in("user_id", userIds),
+        ])
+      : [{ data: [] }, { data: [] }];
+    const accountById = new Map((accounts ?? []).map((row) => [row.id as string, row]));
+    const memberById = new Map((members ?? []).map((row) => [row.user_id as string, row]));
+    const grantOut = (row: Row) => {
+      const account = accountById.get(String(row.grantee_user_id));
+      const member = memberById.get(String(row.grantee_user_id));
+      const name =
+        [account?.first_name, account?.last_name].filter((part) => typeof part === "string" && part.trim()).join(" ") ||
+        (typeof member?.display_name === "string" ? member.display_name : "") ||
+        null;
+      return {
         id: row.id,
         cameraId: row.camera_id,
         granteeUserId: row.grantee_user_id,
         granteeRole: row.grantee_role,
         role: row.grantee_role,
         level: row.can_manage ? "manage" : row.can_receive_alerts ? "alert" : "view",
+        name,
+        email: typeof account?.email === "string" ? account.email : null,
         canViewLive: row.can_view_live,
         canManage: row.can_manage,
         canReceiveAlerts: row.can_receive_alerts,
         grantedBy: row.granted_by,
         createdAt: row.created_at,
-      })),
-      access: (data ?? []).map((row) => ({
-        id: row.id,
-        role: row.grantee_role,
-        level: row.can_manage ? "manage" : row.can_receive_alerts ? "alert" : "view",
-      })),
+      };
+    };
+    res.json({
+      grants: (data ?? []).map((row) => grantOut(row as Row)),
+      access: (data ?? []).map((row) => grantOut(row as Row)),
     });
   }),
 );
@@ -633,7 +649,7 @@ router.delete(
 );
 
 router.delete(
-  "/cameras/:id/access/:grantId",
+  ["/cameras/:id/access/:grantId", "/cameras/:id/grants/:grantId"],
   asyncRoute(async (req, res) => {
     const loaded = await loadCamera(req.params.id);
     if ("error" in loaded && loaded.error) return schemaPending(res, loaded.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
