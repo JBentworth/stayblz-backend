@@ -166,7 +166,10 @@ function indexSireSaleRows(rows: ReadonlyArray<SireSaleRow>) {
   return indexed;
 }
 
-/** Other stored sales by the same sire. These are progeny comps, not this horse's own sale. */
+/**
+ * Other stored sales by the same sire. These are progeny comps, not this horse's own sale.
+ * Valuation V2 may use them only as light broodmare support, never as this horse's sale anchor.
+ */
 export function collectSireSaleComps(
   sire: unknown,
   horseName: unknown,
