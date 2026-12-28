@@ -27,10 +27,19 @@ const CAMERA_SECRET_KEYS = [
   "auth_token",
   "api_key",
   "secret",
+  "rtsp_path_encrypted",
+  "rtspPathEncrypted",
+  "bridge_token",
+  "bridgeToken",
+  "bridge_token_hash",
+  "pairing_code",
+  "pairingCode",
+  "stream_key",
+  "streamKey",
 ];
 
-const SAFE_FRAME_KEYS = ["latest_frame_url", "public_frame_url", "frame_url", "latestFrameUrl", "publicFrameUrl"];
-const WATCH_STATE_KEYS = ["ai_watch_state", "watch_state", "last_ai_state", "alert_level", "status", "aiWatchState", "watchState"];
+const SAFE_FRAME_KEYS = ["latest_frame_url", "public_frame_url", "frame_url", "latestFrameUrl", "publicFrameUrl", "last_frame_url", "lastFrameUrl", "snapshot_url", "snapshotUrl"];
+const WATCH_STATE_KEYS = ["ai_watch_state", "watch_state", "last_ai_state", "alert_level", "status", "aiWatchState", "watchState", "watch_mode", "watchMode"];
 
 type Row = Record<string, unknown>;
 
@@ -204,23 +213,84 @@ export function publicCameraState(camera: Row | null, event: Row | null) {
 
 export function payloadHasCameraSecrets(value: unknown): boolean {
   const text = JSON.stringify(value ?? {});
-  return /stream_url|snapshot_url|rtsp:\/\/|camera_password|camera_username/i.test(text);
+  return /stream_url|rtsp:\/\/|rtsp_path|camera_password|camera_username|bridge_token|pairing_code/i.test(text);
 }
 
 async function cameraRowsFor(stableId: string, mareIds: string[], horseIds: string[]) {
-  const cameras = await rowsOrEmpty("repro_foaling_cameras", () =>
-    supabase.from("repro_foaling_cameras").select("*").eq("stable_id", stableId),
+  const barnCameras = await rowsOrEmpty("barn_cameras", () =>
+    supabase.from("barn_cameras").select("*").eq("stable_id", stableId),
   );
-  const events = await rowsOrEmpty("repro_camera_ai_events", () =>
-    supabase.from("repro_camera_ai_events").select("*").eq("stable_id", stableId).order("created_at", { ascending: false }).limit(200),
-  );
+  const barnLinks = barnCameras.length
+    ? await rowsOrEmpty("barn_camera_horses", () =>
+        supabase.from("barn_camera_horses").select("*").in(
+          "camera_id",
+          barnCameras.map((row) => String(row.id)),
+        ),
+      )
+    : [];
+  const barnEvents = barnCameras.length
+    ? await rowsOrEmpty("camera_ai_events", () =>
+        supabase.from("camera_ai_events").select("*").eq("stable_id", stableId).order("created_at", { ascending: false }).limit(200),
+      )
+    : [];
+  const cameras = barnCameras.length
+    ? barnCameras
+    : await rowsOrEmpty("repro_foaling_cameras", () =>
+        supabase.from("repro_foaling_cameras").select("*").eq("stable_id", stableId),
+      );
+  const events = barnCameras.length
+    ? barnEvents.map((row) => ({
+        ...row,
+        mare_id: row.mare_id ?? null,
+        frame_url: row.snapshot_url ?? row.frame_url ?? null,
+        last_ai_state: row.watch_mode ?? row.last_ai_state ?? null,
+      }))
+    : await rowsOrEmpty("repro_camera_ai_events", () =>
+        supabase.from("repro_camera_ai_events").select("*").eq("stable_id", stableId).order("created_at", { ascending: false }).limit(200),
+      );
+  const linksByCamera = new Map<string, Row[]>();
+  for (const link of barnLinks) {
+    const list = linksByCamera.get(String(link.camera_id)) ?? [];
+    list.push(link);
+    linksByCamera.set(String(link.camera_id), list);
+  }
+  const memberHorses = horseIds.length
+    ? ((await supabase.from("member_horses").select("id,owner_horse_id").eq("stable_id", stableId).in("id", horseIds)).data ?? []) as Row[]
+    : [];
+  const ownerByMember = new Map(memberHorses.map((row) => [String(row.id), String(row.owner_horse_id ?? "")]));
   const mareSet = new Set(mareIds);
   const horseSet = new Set(horseIds);
+  const expanded: Row[] = [];
+  for (const camera of cameras) {
+    const links = linksByCamera.get(String(camera.id)) ?? [];
+    if (!links.length) {
+      expanded.push({
+        ...camera,
+        latest_frame_url: camera.last_frame_url ?? camera.latest_frame_url ?? null,
+        last_ai_state: camera.last_ai_state ?? camera.watch_mode ?? camera.status ?? null,
+      });
+      continue;
+    }
+    for (const link of links) {
+      const memberHorseId =
+        horseIds.find((id) => id === String(link.horse_id) || ownerByMember.get(id) === String(link.horse_id)) ?? String(link.horse_id);
+      expanded.push({
+        ...camera,
+        mare_id: link.repro_mare_id ?? camera.mare_id ?? null,
+        repro_mare_id: link.repro_mare_id ?? camera.repro_mare_id ?? null,
+        member_horse_id: memberHorseId,
+        latest_frame_url: camera.last_frame_url ?? camera.latest_frame_url ?? null,
+        last_ai_state: camera.last_ai_state ?? camera.watch_mode ?? camera.status ?? null,
+      });
+    }
+  }
   const match = (row: Row) =>
-    mareSet.has(String(row.mare_id ?? row.repro_mare_id ?? "")) || horseSet.has(String(row.member_horse_id ?? ""));
+    mareSet.has(String(row.mare_id ?? row.repro_mare_id ?? "")) || horseSet.has(String(row.member_horse_id ?? row.horse_id ?? ""));
+  const matched = expanded.filter(match);
+  const matchedIds = new Set(matched.map((row) => String(row.id)));
   return {
-    cameras: cameras.filter(match),
-    events: events.filter(match),
+    cameras: matched,
+    events: events.filter((row) => matchedIds.has(String(row.camera_id ?? "")) || match(row)),
   };
 }
 

@@ -53,6 +53,7 @@ async function startLightSchedulers() {
     { startHipAnalysisPrewarm },
     { startChallengeSchedule },
     { startReproReminders },
+    { startBarnViewMonitor },
     { startReproDailySummary },
   ] = await Promise.all([
     import('./lib/workoutTranscode.js'),
@@ -89,6 +90,7 @@ async function startLightSchedulers() {
     import('./lib/hipAnalysisPrewarm.js'),
     import('./lib/challenge/sync.js'),
     import('./lib/reproReminders.js'),
+    import('./lib/barnViewMonitor.js'),
     import('./lib/reproDailySummary.js'),
   ]);
 
@@ -128,6 +130,7 @@ async function startLightSchedulers() {
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
   if (startReproReminders()) console.log('Reproduction reminders on.');
+  if (startBarnViewMonitor()) console.log('Barn View AI Watch on.');
   if (startReproDailySummary()) console.log('Reproduction daily foaling summaries on.');
   {
     const { startHorseHandoffReminders } = await import('./lib/horseHandoffs.js');

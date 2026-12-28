@@ -96,6 +96,7 @@ import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
+import barnViewRoutes from "./routes/barnView";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -212,6 +213,9 @@ app.use((req, res, next) => {
   // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
   // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
   if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
+    return next();
+  // Barn View stall frames from a spare phone, Barn Bridge, or snapshot relay are larger than 32 KB.
+  if (req.method === "POST" && /^\/api\/(barn-view|workspace\/reproduction)\/cameras\/[0-9a-f-]{36}\/frame$/.test(req.path))
     return next();
   smallJson(req, res, next);
 });
@@ -380,6 +384,10 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 // Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
 app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/barn-view", barnViewRoutes);
+// Reproduction-page aliases. Mounted before the staff stable gate so Barn View can
+// authorize cameras itself; unmatched paths fall through to Reproduction.
+app.use("/api/workspace/reproduction", barnViewRoutes);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/reproduction/share", reproductionPublic);

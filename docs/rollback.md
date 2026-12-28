@@ -1,3 +1,9 @@
+# Stayblz Barn View V1
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Adds Barn View behind `ENABLE_BARN_VIEW === "on"` and additive migration `migrations/202701010006_barn_view.sql` (tables `barn_bridges`, `barn_cameras`, `barn_camera_horses`, `camera_ai_events`, `camera_access_grants`). `202612310011` stays the client foaling shares migration. Deploy does not apply the Barn View file. Pair: `migrations/202701010006_barn_view.down.sql`. Client Foaling Tracker shares still strip stream URLs and credentials; `include_camera_snapshots` stays default false and snapshot-only.
+
+To roll this back, revert the squash-merge, or deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010006_barn_view.down.sql` (with approval). Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
 # Older /messages redaction target fix
 
 Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.

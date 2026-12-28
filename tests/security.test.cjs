@@ -193,6 +193,12 @@ const PUBLIC_ROUTES = [
   'POST /api/alerts/unsubscribe',
   // Telnyx engagement-alert webhook. The Ed25519 signature is the permission. Hidden in production until TELNYX_PUBLIC_KEY is set.
   'POST /api/alerts/sms/inbound',
+  // MediaMTX publish/read hook. Bridge token or a 60-second playback token is the permission.
+  'POST /api/barn-view/mediamtx/auth',
+  'POST /api/workspace/reproduction/mediamtx/auth',
+  // Barn Bridge pairing and heartbeat. Pairing code or hashed bridge token is the permission.
+  'POST /api/barn-view/bridges/heartbeat',
+  'POST /api/workspace/reproduction/bridges/heartbeat',
 ];
 
 /** Lists every route in the app as "METHOD /path" (Express 4 router stack). */

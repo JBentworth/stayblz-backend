@@ -99,6 +99,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     guestAch: false,
     barnAssistant: false,
     quickbooksImport: false,
+    barnView: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

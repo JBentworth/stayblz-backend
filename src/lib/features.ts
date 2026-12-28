@@ -83,6 +83,7 @@ export function featureFlags() {
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
+    barnView: process.env.ENABLE_BARN_VIEW === "on",
   };
 }
 
