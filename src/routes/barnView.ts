@@ -762,7 +762,7 @@ router.post(
     const pathName = String(body.path ?? body.Path ?? "").replace(/^\//, "");
     const query = String(body.query ?? body.Query ?? "");
     const mediaUser = String(body.user ?? body.User ?? "");
-    const mediaSecret = String(body.password ?? body.Password ?? body.token ?? "");
+    const mediaSecret = String(body.password ?? body.Password ?? "");
     const params = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
     const streamKey = pathName.split("/")[0] || mediaUser || params.get("stream_key") || "";
     if (!streamKey) return res.status(401).json({ error: "MediaMTX auth failed." });
@@ -780,7 +780,7 @@ router.post(
       return res.status(200).json({ ok: true });
     }
 
-    const playback = params.get("token") || mediaSecret || String(body.playbackToken ?? "");
+    const playback = params.get("token") || (typeof body.playbackToken === "string" ? body.playbackToken : "") || (typeof body.token === "string" ? body.token : "");
     const verified = verifyPlaybackToken(playback);
     if (!verified || verified.cameraId !== camera.id) return res.status(401).json({ error: "MediaMTX read refused." });
     const access = await accessForCamera(verified.userId, camera);
