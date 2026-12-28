@@ -2,7 +2,7 @@
  * Barn View secrets: hashed bridge tokens, encrypted RTSP paths, and 60-second
  * HMAC playback tokens bound to user_id + camera_id. Raw tokens never persist.
  */
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 export const PLAYBACK_TTL_SEC = 60;
 
@@ -20,7 +20,7 @@ function keyBytes() {
 }
 
 export function hashBridgeToken(token: string) {
-  return createHash("sha256").update(token).digest("hex");
+  return scryptSync(token, keyBytes(), 32).toString("hex");
 }
 
 export function newBridgeToken() {
@@ -31,7 +31,7 @@ export function newPairingCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = randomBytes(8);
   let out = "";
-  for (let i = 0; i < 8; i++) out += alphabet[bytes[i]! % alphabet.length];
+  for (let i = 0; i < 8; i++) out += alphabet[bytes[i]! & 31];
   return out;
 }
 

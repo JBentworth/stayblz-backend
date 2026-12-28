@@ -4,6 +4,7 @@
  * pairing response and the paired bridge config download.
  */
 import express, { Router, type NextFunction, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
@@ -32,6 +33,17 @@ import { WATCH_MODES } from "../lib/barnViewAi";
 const router = Router();
 const frameJson = express.json({ limit: "8mb" });
 const rawFrame = express.raw({ type: () => true, limit: 6 * 1024 * 1024 });
+// CodeQL only recognizes express-rate-limit as a rate limiter on authorization routes.
+const barnViewLimit = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 120,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
 
 function isBarnViewPath(path: string) {
   return (
@@ -252,6 +264,7 @@ async function bridgeFromRequest(req: Request) {
   return data ?? null;
 }
 
+router.use(barnViewLimit);
 router.use((req, res, next) => {
   if (req.path === "/mediamtx/auth" || req.path === "/bridges/heartbeat") return next();
   if (req.method === "POST" && /^\/cameras\/[^/]+\/frame$/.test(req.path)) return optionalAuth(req, res, next);
@@ -551,6 +564,7 @@ router.get(
 
 router.post(
   "/cameras/:id/frame",
+  barnViewLimit,
   optionalAuth,
   (req, res, next) => {
     if (!barnViewOn()) {
@@ -680,6 +694,7 @@ router.delete(
 
 router.post(
   "/bridges/heartbeat",
+  barnViewLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
     if (!barnViewOn()) {
@@ -736,6 +751,7 @@ router.post(
 
 router.post(
   "/mediamtx/auth",
+  barnViewLimit,
   asyncRoute(async (req, res) => {
     if (!barnViewOn()) {
       barnViewDisabled(res);
@@ -745,18 +761,18 @@ router.post(
     const action = String(body.action ?? body.Action ?? "").toLowerCase();
     const pathName = String(body.path ?? body.Path ?? "").replace(/^\//, "");
     const query = String(body.query ?? body.Query ?? "");
-    const user = String(body.user ?? body.User ?? "");
-    const password = String(body.password ?? body.Password ?? body.token ?? "");
+    const mediaUser = String(body.user ?? body.User ?? "");
+    const mediaSecret = String(body.password ?? body.Password ?? body.token ?? "");
     const params = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
-    const streamKey = pathName.split("/")[0] || user || params.get("stream_key") || "";
+    const streamKey = pathName.split("/")[0] || mediaUser || params.get("stream_key") || "";
     if (!streamKey) return res.status(401).json({ error: "MediaMTX auth failed." });
     const cameraLoad = await supabase.from("barn_cameras").select("*").eq("stream_key", streamKey).maybeSingle();
     if (cameraLoad.error) return schemaPending(res, cameraLoad.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
     if (!cameraLoad.data) return res.status(401).json({ error: "MediaMTX auth failed." });
     const camera = cameraLoad.data as BarnCameraRow & Row;
 
-    if (action === "publish" || action === "publish_done" || (!action && (password || user))) {
-      const token = password || params.get("bridge_token") || String(body.bridgeToken ?? "");
+    if (action === "publish" || action === "publish_done" || (!action && (mediaSecret || mediaUser))) {
+      const token = mediaSecret || params.get("bridge_token") || String(body.bridgeToken ?? "");
       if (!token || !camera.bridge_id) return res.status(401).json({ error: "MediaMTX publish refused." });
       const bridge = await supabase.from("barn_bridges").select("bridge_token_hash,status").eq("id", camera.bridge_id).maybeSingle();
       if (!bridge.data?.bridge_token_hash || bridge.data.status === "revoked") return res.status(401).json({ error: "MediaMTX publish refused." });
@@ -764,7 +780,7 @@ router.post(
       return res.status(200).json({ ok: true });
     }
 
-    const playback = params.get("token") || password || String(body.playbackToken ?? "");
+    const playback = params.get("token") || mediaSecret || String(body.playbackToken ?? "");
     const verified = verifyPlaybackToken(playback);
     if (!verified || verified.cameraId !== camera.id) return res.status(401).json({ error: "MediaMTX read refused." });
     const access = await accessForCamera(verified.userId, camera);
