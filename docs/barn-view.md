@@ -20,7 +20,7 @@ Live playback uses MediaMTX. Set `MEDIAMTX_PUBLIC_HLS_BASE` to the public HLS or
 | `ENABLE_BARN_VIEW` | Must be exactly `on` |
 | `MEDIAMTX_PUBLIC_HLS_BASE` | Public HLS origin for signed playback URLs |
 | `MEDIAMTX_RTSP_PUBLISH_BASE` | Optional RTSP publish origin returned to a paired Barn Bridge |
-| `BARN_VIEW_PLAYBACK_SECRET` | HMAC secret for playback, bridge, and upload tokens. Production fails closed if this, `BARN_VIEW_RTSP_KEY`, and `SUPABASE_SECRET_KEY` are all unset |
+| `BARN_VIEW_PLAYBACK_SECRET` | HMAC secret for playback tokens and RTSP encryption. Bridge and upload tokens use salted scrypt. Production fails closed if this, `BARN_VIEW_RTSP_KEY`, and `SUPABASE_SECRET_KEY` are all unset |
 | `BARN_VIEW_RTSP_KEY` | Optional RTSP encryption secret. Falls back to the playback secret |
 | `GEMINI_API_KEY` | AI Watch vision |
 

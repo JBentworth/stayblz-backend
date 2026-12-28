@@ -18,6 +18,7 @@ import {
   hashBridgeToken,
   hashUploadToken,
   hlsPlaybackUrl,
+  splitBridgeCredential,
   mediamtxPublishBase,
   newBridgeToken,
   newPairingCode,
@@ -25,8 +26,9 @@ import {
   newUploadToken,
   signPlaybackToken,
   sparePhonePath,
-  tokensEqual,
+  verifyBridgeToken,
   verifyPlaybackToken,
+  verifyUploadToken,
   PLAYBACK_TTL_SEC,
 } from "../lib/barnViewCrypto";
 import { compatibleCameraCatalog } from "../lib/barnViewCatalog";
@@ -324,11 +326,13 @@ async function bridgeFromRequest(req: Request) {
   const header = String(req.get("X-Barn-Bridge-Token") || req.get("Authorization") || "");
   const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : header.trim();
   const body = bodyOf(req);
-  const token = bearer || clip(body.bridgeToken ?? body.bridge_token, 128);
+  const token = bearer || clip(body.bridgeToken ?? body.bridge_token, 160);
   if (!token) return null;
-  const hash = hashBridgeToken(token);
-  const { data } = await supabase.from("barn_bridges").select("*").eq("bridge_token_hash", hash).maybeSingle();
-  return data ?? null;
+  const parsed = splitBridgeCredential(token);
+  if (!parsed || !isUuid(parsed.bridgeId)) return null;
+  const { data } = await supabase.from("barn_bridges").select("*").eq("id", parsed.bridgeId).maybeSingle();
+  if (!data?.bridge_token_hash || data.status === "revoked") return null;
+  return verifyBridgeToken(parsed.secret, data.bridge_token_hash) ? data : null;
 }
 
 router.use(barnViewLimit);
@@ -711,7 +715,7 @@ router.post(
     const uploadToken = clip(req.query.t ?? req.query.uploadToken ?? req.get("X-Barn-Upload-Token") ?? bodyOf(req).uploadToken ?? bodyOf(req).t, 128);
     if (bridge) {
       if (bridge.stable_id !== loaded.camera.stable_id) return res.status(403).json({ error: "That Barn Bridge cannot upload to this camera." });
-    } else if (uploadToken && loaded.camera.upload_token_hash && tokensEqual(hashUploadToken(uploadToken), String(loaded.camera.upload_token_hash))) {
+    } else if (uploadToken && verifyUploadToken(uploadToken, typeof loaded.camera.upload_token_hash === "string" ? loaded.camera.upload_token_hash : null)) {
       /* Spare phone or Reolink snapshot upload with the per-camera token. */
     } else if (user) {
       const access = await accessForCamera(user.id, loaded.camera);
@@ -903,7 +907,7 @@ router.post(
     const publishBase = mediamtxPublishBase();
     res.json({
       bridge: bridgeOut({ ...bridge, status: "online", last_seen_at: new Date().toISOString() }),
-      bridgeToken: issuedToken,
+      bridgeToken: issuedToken ? `${bridge.id}.${issuedToken}` : null,
       cameras: (cameras.data ?? []).map((camera) => ({
         id: camera.id,
         name: camera.name,
@@ -942,9 +946,12 @@ router.post(
     if (action === "publish" || action === "publish_done" || (!action && (mediaSecret || mediaUser))) {
       const token = mediaSecret || params.get("bridge_token") || String(body.bridgeToken ?? "");
       if (!token || !camera.bridge_id) return res.status(401).json({ error: "MediaMTX publish refused." });
+      const parsed = splitBridgeCredential(token);
+      const secret = parsed?.secret ?? token;
+      if (parsed && parsed.bridgeId !== camera.bridge_id) return res.status(401).json({ error: "MediaMTX publish refused." });
       const bridge = await supabase.from("barn_bridges").select("bridge_token_hash,status").eq("id", camera.bridge_id).maybeSingle();
       if (!bridge.data?.bridge_token_hash || bridge.data.status === "revoked") return res.status(401).json({ error: "MediaMTX publish refused." });
-      if (!tokensEqual(hashBridgeToken(token), bridge.data.bridge_token_hash)) return res.status(401).json({ error: "MediaMTX publish refused." });
+      if (!verifyBridgeToken(secret, bridge.data.bridge_token_hash)) return res.status(401).json({ error: "MediaMTX publish refused." });
       return res.status(200).json({ ok: true });
     }
 

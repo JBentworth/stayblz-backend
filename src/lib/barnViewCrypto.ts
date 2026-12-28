@@ -1,8 +1,8 @@
 /**
- * Barn View secrets: HMAC bridge/upload tokens, encrypted RTSP paths, and
- * 15-minute HMAC playback tokens bound to user_id + camera_id.
+ * Barn View secrets: salted scrypt bridge/upload tokens, encrypted RTSP paths,
+ * and 15-minute HMAC playback tokens bound to user_id + camera_id.
  */
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 
 export const PLAYBACK_TTL_SEC = 900;
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -23,12 +23,49 @@ function keyBytes() {
   return createHash("sha256").update(secretMaterial()).digest();
 }
 
+function hashSecret(token: string) {
+  const salt = randomBytes(16);
+  const digest = scryptSync(token, salt, 32);
+  return `scrypt$${salt.toString("hex")}$${digest.toString("hex")}`;
+}
+
+function verifySecret(token: string, stored: string) {
+  const parts = stored.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  try {
+    const salt = Buffer.from(parts[1]!, "hex");
+    const expected = Buffer.from(parts[2]!, "hex");
+    if (!salt.length || !expected.length) return false;
+    const actual = scryptSync(token, salt, expected.length);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
 export function hashBridgeToken(token: string) {
-  return createHmac("sha256", keyBytes()).update(`barn-bridge:${token}`).digest("hex");
+  return hashSecret(token);
+}
+
+export function verifyBridgeToken(token: string, stored: string | null | undefined) {
+  return typeof stored === "string" && verifySecret(token, stored);
 }
 
 export function hashUploadToken(token: string) {
-  return createHmac("sha256", keyBytes()).update(`barn-upload:${token}`).digest("hex");
+  return hashSecret(token);
+}
+
+export function verifyUploadToken(token: string, stored: string | null | undefined) {
+  return typeof stored === "string" && verifySecret(token, stored);
+}
+
+export function splitBridgeCredential(value: string) {
+  const dot = value.indexOf(".");
+  if (dot <= 0) return null;
+  const bridgeId = value.slice(0, dot);
+  const secret = value.slice(dot + 1);
+  if (!bridgeId || !secret) return null;
+  return { bridgeId, secret };
 }
 
 export function newBridgeToken() {
