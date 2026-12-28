@@ -9,8 +9,8 @@ const NEW_TRACKS = ["gillespie-county-fair", "grants-pass", "nd-horse-park", "po
 
 test("the stakes seed has one row per track, race name, and year", () => {
   const counts = stakesSeedCounts();
-  assert.equal(counts.races, 374);
-  assert.equal(counts.deadlines, 1835);
+  assert.equal(counts.races, 378);
+  assert.equal(counts.deadlines, 1861);
   assert.equal(counts.payees, 113);
   assert.deepEqual(counts.duplicates, []);
   const keys = new Set();
@@ -51,8 +51,8 @@ test("the seed is added to a catalog only when the test switch is on", () => {
   try {
     const on = empty();
     applyNominationSeed(on);
-    assert.equal(on.races.length, 374);
-    assert.equal(on.deadlines.length, 1835);
+    assert.equal(on.races.length, 378);
+    assert.equal(on.deadlines.length, 1861);
     const sample = on.races.find((row) => row.name === "Canterbury Park QH Derby");
     assert.ok(sample);
     assert.equal(sample.seed, true);
@@ -93,4 +93,55 @@ test("the 2026-12-21 official stakes updates are in the seed and the unconfirmed
   assert.equal(deadline3.label, "");
   assert.equal(deadline3.amount_cents, null);
   assert.equal(deadline3.due_on, "2027-12-15");
+});
+
+test("the 2026-12-28 official stakes updates are in the seed", () => {
+  const derby = seed.races.find((race) => race.track_slug === "sweetwater-downs" && race.name === "Wyoming Bred Derby (SWD)" && race.year === 2027);
+  assert.ok(derby);
+  assert.equal(derby.status, "published");
+  assert.equal(derby.payee_key, "payee-95");
+  assert.equal(derby.purse_added_cents, 7500000);
+  assert.equal(derby.trials_text, "Trials: Friday, September 10, 2027");
+  assert.equal(derby.finals_text, "Finals: Saturday, September 25, 2027");
+  assert.equal(derby.deadlines.length, 8);
+  assert.equal(derby.deadlines[0].due_on, "2027-01-15");
+  assert.equal(derby.deadlines[0].amount_cents, 15000);
+
+  const futurity = seed.races.find((race) => race.track_slug === "sweetwater-downs" && race.name === "Wyoming Bred Futurity (SWD)" && race.year === 2027);
+  assert.ok(futurity);
+  assert.equal(futurity.purse_added_cents, 10000000);
+  assert.equal(futurity.distance, "350 yards");
+  assert.equal(futurity.finals_text, "Finals: Saturday, October 2, 2027");
+
+  const maturity = seed.races.find((race) => race.track_slug === "sweetwater-downs" && race.name === "Wyoming Bred Maturity (SWD)" && race.year === 2027);
+  assert.ok(maturity);
+  assert.equal(maturity.finals_text, "Finals: Sunday, September 26, 2027");
+  assert.equal(maturity.age_min, 4);
+  assert.equal(maturity.purse_added_cents, 5000000);
+
+  const stallion = seed.races.find((race) => race.track_slug === "thunder-plains" && race.name === "2027 Wyoming Stallion Breeder's Stallion Nomination" && race.year === 2027);
+  assert.ok(stallion);
+  assert.equal(stallion.payee_key, "payee-95");
+  assert.deepEqual(stallion.deadlines.map((row) => [row.due_on, row.amount_cents, row.condition]), [
+    ["2027-01-15", 50000, "always"],
+    ["2027-02-15", 100000, "late_only"],
+  ]);
+
+  const mardiGrasDerby = seed.races.find((race) => race.id === "9ef5ba01-28f0-2247-4550-e9a5bf650e58");
+  assert.equal(mardiGrasDerby.trials_text, "Trials: March 4, 2027");
+  assert.equal(mardiGrasDerby.finals_text, "Finals: March 26, 2027");
+  const mardiGrasFuturity = seed.races.find((race) => race.id === "e9f5b9e2-e2ad-37e4-500c-c274802fe2f8");
+  assert.equal(mardiGrasFuturity.trials_text, "Trials: March 6-7, 2027");
+  assert.equal(mardiGrasFuturity.finals_text, "Finals: March 27, 2027");
+  const mardiGrasOaks = seed.races.find((race) => race.id === "63874514-9626-ece2-c7cb-d9255b36c594");
+  assert.equal(mardiGrasOaks.trials_text, "Trials: March 4, 2027");
+  assert.equal(mardiGrasOaks.finals_text, "Finals: March 26, 2027");
+  const openFuturity = seed.races.find((race) => race.id === "b751b5e9-6e1d-ac8a-b4f6-a6f03783eb97");
+  assert.equal(openFuturity.trials_text, "Trials: March 5, 2027");
+  assert.equal(openFuturity.finals_text, "Finals: March 27, 2027");
+
+  const swdFuturity = seed.races.find((race) => race.id === "fec9bedf-d2b6-aefc-4dda-a647cb082a92");
+  assert.equal(swdFuturity.form_url, "https://8dc97ed7-8da5-420e-90d7-ec27dd842b99.filesusr.com/ugd/845f2a_9c15f0c9ca9c43cd8529ee9e730a4935.pdf");
+  const swdDerby = seed.races.find((race) => race.id === "4c6af68a-db6f-db50-b1f4-aba49c4ed4b1");
+  assert.equal(swdDerby.form_url, "https://8dc97ed7-8da5-420e-90d7-ec27dd842b99.filesusr.com/ugd/845f2a_e3835099981f48e4996a812967f92b68.pdf");
 });
