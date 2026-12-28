@@ -71,7 +71,8 @@ router.get("/", asyncRoute(async (req, res) => {
 
 router.post("/", sendLimit, asyncRoute(async (req, res) => {
   try {
-    res.status(201).json({ handoff: await createHandoff(me(req).id, (req.body ?? {}) as Record<string, unknown>) });
+    const created = await createHandoff(me(req).id, (req.body ?? {}) as Record<string, unknown>, req.get("idempotency-key"));
+    res.status(created.deduplicated ? 200 : 201).json(created);
   } catch (error) {
     fail(res, error, "create");
   }

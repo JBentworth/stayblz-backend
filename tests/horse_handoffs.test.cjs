@@ -150,6 +150,106 @@ test("reminder cadence is 24h, 72h, 7d and stops after 3 or when not pending", (
   assert.equal(handoffs.reminderDue(row(0, "canceled"), sent + 48 * h), false);
 });
 
+
+test("a repeated send of the same horses to the same recipient returns the first handoff instead of a duplicate", async () => {
+  const a = await horse(owner, "Dup A");
+  const b = await horse(owner, "Dup B");
+  const body = { horseIds: [b, a], recipientRole: "trainer", recipientName: "Jesus Canales", phone: "(435) 406-4408" };
+  const first = await call("/api/horse-handoffs", { as: owner, json: body });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  assert.equal(first.data.deduplicated, false);
+  // Same send again (retry after a lost answer), horse order and name case differ.
+  const again = await call("/api/horse-handoffs", { as: owner, json: { ...body, horseIds: [a, b], recipientName: "jesus canales" } });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.equal(again.data.deduplicated, true);
+  assert.equal(again.data.handoff.id, first.data.handoff.id);
+  // Two taps at the same moment: one row only.
+  const [x, y] = await Promise.all([
+    call("/api/horse-handoffs", { as: owner, json: { ...body, note: "tap" } }),
+    call("/api/horse-handoffs", { as: owner, json: { ...body, note: "tap" } }),
+  ]);
+  assert.deepEqual([x.status, y.status].sort(), [200, 200]);
+  const rows = await db.query("select id from public.horse_handoffs where sender_id = $1 and recipient_name ilike 'jesus canales'", [owner]);
+  assert.equal(rows.rows.length, 1);
+  // A different horse set is a new handoff.
+  const other = await call("/api/horse-handoffs", { as: owner, json: { ...body, horseIds: [a] } });
+  assert.equal(other.status, 201, JSON.stringify(other.data));
+  // After cancel, the same send is allowed again.
+  await call("/api/horse-handoffs/" + first.data.handoff.id + "/cancel", { as: owner, json: {} });
+  const fresh = await call("/api/horse-handoffs", { as: owner, json: body });
+  assert.equal(fresh.status, 201, JSON.stringify(fresh.data));
+  assert.notEqual(fresh.data.handoff.id, first.data.handoff.id);
+});
+
+test("Idempotency-Key returns the same handoff even when the recipient details differ", async () => {
+  const a = await horse(owner, "Idem A");
+  const headers = { Authorization: "Bearer " + tokens[owner], "Content-Type": "application/json", "Idempotency-Key": "sheet-session-0001" };
+  const post = async (json) => {
+    const res = await fetch(origin + "/api/horse-handoffs", { method: "POST", headers, body: JSON.stringify(json) });
+    return { status: res.status, data: await res.json() };
+  };
+  const first = await post({ horseIds: [a], recipientRole: "trainer", recipientName: "Key One", phone: "602-555-0101" });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  const replay = await post({ horseIds: [a], recipientRole: "trainer", recipientName: "Key Two", phone: "602-555-0102" });
+  assert.equal(replay.status, 200, JSON.stringify(replay.data));
+  assert.equal(replay.data.deduplicated, true);
+  assert.equal(replay.data.handoff.id, first.data.handoff.id);
+});
+
+test("a hanging text provider does not hold the send open or fail it after the row is created", async () => {
+  const alertSms = require("../dist/lib/alertSms");
+  const saved = { SMS_PROVIDER: process.env.SMS_PROVIDER, TELNYX_API_KEY: process.env.TELNYX_API_KEY, TELNYX_MESSAGING_PROFILE_ID: process.env.TELNYX_MESSAGING_PROFILE_ID, TELNYX_FROM_NUMBER: process.env.TELNYX_FROM_NUMBER, ALERT_SMS_LIVE: process.env.ALERT_SMS_LIVE };
+  process.env.SMS_PROVIDER = "telnyx";
+  process.env.TELNYX_API_KEY = "test-only";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "test-profile";
+  process.env.TELNYX_FROM_NUMBER = "+16025550100";
+  process.env.ALERT_SMS_LIVE = "on";
+  alertSms.useAlertSmsFetch(() => new Promise(() => undefined));
+  try {
+    const a = await horse(owner, "Slow SMS");
+    const started = Date.now();
+    const created = await call("/api/horse-handoffs", { as: owner, json: { horseIds: [a], recipientRole: "trainer", recipientName: "Slow Trainer", phone: "602-555-0177" } });
+    const took = Date.now() - started;
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.ok(took < handoffs.DELIVERY_RESPONSE_WAIT_MS + 3000, "answered in " + took + "ms");
+    assert.ok(created.data.handoff.shareUrl);
+    const resent = Date.now();
+    const again = await call("/api/horse-handoffs/" + created.data.handoff.id + "/resend", { as: owner, json: {} });
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.ok(Date.now() - resent < handoffs.DELIVERY_RESPONSE_WAIT_MS + 3000);
+  } finally {
+    alertSms.useAlertSmsFetch(null);
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("a refusing text provider (for example 10DLC pending) still returns the created handoff with delivery failed", async () => {
+  const alertSms = require("../dist/lib/alertSms");
+  const saved = { SMS_PROVIDER: process.env.SMS_PROVIDER, TELNYX_API_KEY: process.env.TELNYX_API_KEY, TELNYX_MESSAGING_PROFILE_ID: process.env.TELNYX_MESSAGING_PROFILE_ID, TELNYX_FROM_NUMBER: process.env.TELNYX_FROM_NUMBER, ALERT_SMS_LIVE: process.env.ALERT_SMS_LIVE };
+  process.env.SMS_PROVIDER = "telnyx";
+  process.env.TELNYX_API_KEY = "test-only";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "test-profile";
+  process.env.TELNYX_FROM_NUMBER = "+16025550100";
+  process.env.ALERT_SMS_LIVE = "on";
+  alertSms.useAlertSmsFetch(async () => new Response(JSON.stringify({ errors: [{ code: "40010", title: "MNO_PENDING" }] }), { status: 409, headers: { "Content-Type": "application/json" } }));
+  try {
+    const a = await horse(owner, "Refused SMS");
+    const created = await call("/api/horse-handoffs", { as: owner, json: { horseIds: [a], recipientRole: "trainer", recipientName: "Refused Trainer", phone: "602-555-0188" } });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.equal(created.data.handoff.delivery.sms, "failed");
+    assert.match(created.data.handoff.shareUrl, /\/handoff\/[0-9a-f]{64}$/);
+  } finally {
+    alertSms.useAlertSmsFetch(null);
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
 test("routes answer schema_pending when the migration is not applied", async () => {
   await db.exec("drop table public.horse_handoff_horses; drop table public.horse_handoffs;");
   const list = await call("/api/horse-handoffs", { as: owner });
