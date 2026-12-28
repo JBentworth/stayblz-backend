@@ -88,6 +88,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     passkeys: false,
     stallRentals: false,
     claimGameTrackTrainers: false,
+    claimGameValuationV2: false,
     entriesAhead: false,
     resultsArchive: false,
     hipAnalysisGemini: false,
