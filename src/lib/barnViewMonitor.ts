@@ -5,7 +5,7 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { communityStorage } from "./communityStorage";
-import { barnViewOn, BARN_VIEW_DISCLAIMER } from "./barnViewFlag";
+import { barnViewOn } from "./barnViewFlag";
 import { analyzeBarnFrame, isActiveWatchMode, shouldRunAi, type ActiveWatchMode, type BarnVision } from "./barnViewAi";
 import { decodeUploadedFrame, type FrameGrab } from "./barnViewFrames";
 import { barnAlertTitle, fanoutBarnAlert, type FanoutResult } from "./barnViewAlerts";
@@ -152,7 +152,7 @@ export async function processBarnFrame(input: { camera: BarnCameraRow; grab: Fra
       await recordEvent({
         camera,
         severity: "warning",
-        summary: `${camera.name} did not return a frame 3 times in a row. Check power, Wi-Fi, and the Barn Bridge. ${BARN_VIEW_DISCLAIMER}`,
+        summary: `${camera.name} did not return a frame 3 times in a row. Check power, Wi-Fi, and the Barn Bridge.`,
         signs: ["camera_offline"],
         snapshotUrl: camera.last_frame_url,
         dispatch,
@@ -197,7 +197,7 @@ export async function processBarnFrame(input: { camera: BarnCameraRow; grab: Fra
       await recordEvent({
         camera,
         severity: "warning",
-        summary: `${camera.name} AI Watch failed 3 times in a row. A person should check this stall now. ${BARN_VIEW_DISCLAIMER}`,
+        summary: `${camera.name} AI Watch failed 3 times in a row. A person should check this stall now.`,
         signs: ["ai_unavailable"],
         snapshotUrl: stored.url,
         dispatch,
@@ -222,7 +222,7 @@ export async function processBarnFrame(input: { camera: BarnCameraRow; grab: Fra
   const recorded = await recordEvent({
     camera,
     severity: seen.severity,
-    summary: `${seen.summary} ${BARN_VIEW_DISCLAIMER}`,
+    summary: seen.summary,
     signs: seen.signs,
     snapshotUrl: stored.url,
     dispatch,
@@ -265,7 +265,7 @@ export async function markStaleCamerasOffline(now = new Date()) {
     await recordEvent({
       camera,
       severity: "warning",
-      summary: `${camera.name} has been offline. Check the camera, spare phone, or Barn Bridge. ${BARN_VIEW_DISCLAIMER}`,
+      summary: `${camera.name} has been offline. Check the camera, spare phone, or Barn Bridge.`,
       signs: ["camera_offline"],
       snapshotUrl: camera.last_frame_url,
       dispatch,
@@ -305,7 +305,7 @@ export async function repeatUnackedCritical(now = new Date()) {
       cameraId: camera.id,
       eventId: event.id,
       title: barnAlertTitle("repeat", camera.name, camera.watch_mode),
-      body: event.summary || `This camera still needs a person. ${BARN_VIEW_DISCLAIMER}`,
+      body: event.summary || "This camera still needs a person.",
       snapshotUrl: event.snapshot_url,
       ref: `barn-view-repeat:${event.id}:${now.getTime()}`,
     });

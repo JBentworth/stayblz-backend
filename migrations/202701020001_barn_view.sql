@@ -1,7 +1,7 @@
 -- Stayblz Barn View V1: multi-purpose AI horse and barn camera monitoring.
 -- Apply after 202612310001_reproduction.sql when foaling-mare links are used.
--- 202612310011 is already used by repro_client_foaling_shares, and 202701010005
--- is the horse-handoff migration, so this file is 202701010006.
+-- 202612310011 is already used by repro_client_foaling_shares, and several open
+-- PRs already use 202701010006, so this file is 202701020001.
 -- Deploy does not apply this file. Safe to re-run. Additive only.
 -- RLS on, no browser grants, service role only (respects 202611090002_rls_guard.sql).
 begin;
@@ -16,6 +16,7 @@ create table if not exists public.barn_bridges (
     check (status in ('pending', 'paired', 'online', 'offline', 'revoked')),
   last_seen_at timestamptz,
   version text check (version is null or char_length(version) <= 40),
+  discovered_cameras_json jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -34,9 +35,12 @@ create table if not exists public.barn_cameras (
   location_type text not null default 'stall'
     check (location_type in ('stall', 'aisle', 'paddock', 'walker', 'arena', 'track', 'other')),
   stall_label text check (stall_label is null or char_length(stall_label) <= 80),
+  brand text check (brand is null or char_length(brand) <= 80),
+  model text check (model is null or char_length(model) <= 80),
   connection_type text not null default 'snapshot_upload'
     check (connection_type in ('barn_bridge_rtsp', 'spare_phone', 'snapshot_upload', 'rtmp_push')),
   stream_key text not null unique check (char_length(stream_key) between 16 and 80),
+  upload_token_hash text unique,
   rtsp_path_encrypted text,
   watch_mode text not null default 'off'
     check (watch_mode in ('foaling', 'sick_colic', 'stall_safety', 'training', 'custom', 'off')),

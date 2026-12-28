@@ -1,4 +1,4 @@
--- Drops Stayblz Barn View tables added by 202701010006.
+-- Drops Stayblz Barn View tables added by 202701020001.
 -- Apply only after this API is no longer deployed, and only with approval.
 
 begin;

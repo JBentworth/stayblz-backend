@@ -37,9 +37,9 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     badges: ["Wi-Fi"],
     kind: "camera",
     setupSteps: [
-      "Create a camera account in the Tapo app and turn on RTSP.",
+      "Create a camera account in the Tapo app and turn on camera sharing.",
       "Mount the camera high in the stall with a clear view of the horse.",
-      "Add it in Stayblz as a Barn Bridge RTSP camera, or upload snapshots from a spare phone until the bridge is paired.",
+      "Add it in Stayblz with the Barn Box, or send stall photos from a spare phone until the Barn Box is paired.",
     ],
   },
   {
@@ -52,8 +52,8 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Run one PoE Ethernet cable to the stall and mount the camera above kicking height.",
-      "Turn on RTSP in the Reolink app and note the camera IP, username, and password.",
-      "Pair a Barn Bridge on the barn LAN so Stayblz never needs the camera opened to the internet.",
+      "Turn on camera sharing in the Reolink app and note the camera username and password.",
+      "Pair a Barn Box on the barn network so Stayblz never needs the camera opened to the internet.",
     ],
   },
   {
@@ -66,7 +66,7 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Connect the E1 Pro to barn Wi-Fi in the Reolink app.",
-      "Enable RTSP and keep the camera on the same LAN as the Barn Bridge.",
+      "Turn on camera sharing and keep the camera on the same barn network as the Barn Box.",
       "Add the stall in Stayblz, link the horse, and turn on the watch mode you need.",
     ],
   },
@@ -80,7 +80,7 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Mount the 4K PoE camera to cover the stall floor and the mare's head and tail.",
-      "Enable RTSP, then add the local RTSP path on the Barn Bridge.",
+      "Turn on camera sharing, then add the camera on the Barn Box.",
       "Use the sub-stream for AI Watch snapshots so overnight checks stay light.",
     ],
   },
@@ -94,8 +94,8 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Place the E1 Zoom where optical zoom can cover the stall without moving the mount.",
-      "Turn on RTSP in the Reolink app.",
-      "Pair it through the Barn Bridge and confirm a snapshot lands in Stayblz.",
+      "Turn on camera sharing in the Reolink app.",
+      "Pair it through the Barn Box and confirm a stall photo lands in Stayblz.",
     ],
   },
   {
@@ -108,7 +108,7 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Mount the outdoor PoE camera under the eave covering a paddock, walker, or barn aisle.",
-      "Enable RTSP and keep power on the PoE switch, not barn Wi-Fi.",
+      "Turn on camera sharing and keep power on the PoE switch, not barn Wi-Fi.",
       "Add it in Stayblz with location paddock, walker, or aisle.",
     ],
   },
@@ -122,8 +122,8 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "camera",
     setupSteps: [
       "Mount the dual-lens floodlight camera to cover a wide aisle, arena, or yard.",
-      "Enable RTSP on the Reolink device.",
-      "Push the stream through the Barn Bridge and use stall-safety or custom watch.",
+      "Turn on camera sharing on the Reolink device.",
+      "Connect it through the Barn Box and use stall-safety or custom watch.",
     ],
   },
   {
@@ -136,7 +136,7 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "network",
     setupSteps: [
       "Put a data SIM in the GL-X2000 and place it where the barn has cell signal.",
-      "Connect PoE cameras or the Barn Bridge to the router LAN.",
+      "Connect PoE cameras or the Barn Box to the router.",
       "Stayblz talks to the bridge over that uplink. Do not use a battery 4G camera instead.",
     ],
   },
@@ -150,17 +150,17 @@ export const COMPATIBLE_CAMERAS: CompatibleCamera[] = [
     kind: "network",
     setupSteps: [
       "Give Starlink Mini a clear view of the sky and power it in the barn office or tack room.",
-      "Connect the Barn Bridge and PoE switch to the Starlink LAN.",
+      "Connect the Barn Box and PoE switch to Starlink.",
       "Pair the bridge in Stayblz. Cameras stay on the local network.",
     ],
   },
 ];
 
 export const INCOMPATIBLE_CAMERAS: IncompatibleCamera[] = [
-  { id: "ring", name: "Ring", reason: "Cloud-only. Ring cameras do not expose a local RTSP or snapshot Stayblz can watch." },
-  { id: "blink", name: "Blink", reason: "Battery cloud cameras. No local RTSP stream for Barn View." },
-  { id: "google-nest", name: "Google Nest", reason: "Nest cameras stay inside Google's cloud and cannot feed Barn Bridge." },
-  { id: "arlo", name: "Arlo", reason: "Arlo cameras are cloud-first and do not provide a barn-local RTSP feed." },
+  { id: "ring", name: "Ring", reason: "Cloud-only. Ring cameras cannot send Stayblz a stall photo or live barn view." },
+  { id: "blink", name: "Blink", reason: "Battery cloud cameras. They cannot stay on for overnight Barn View." },
+  { id: "google-nest", name: "Google Nest", reason: "Nest cameras stay inside Google's cloud and cannot feed the Barn Box." },
+  { id: "arlo", name: "Arlo", reason: "Arlo cameras are cloud-first and do not provide a barn camera feed Stayblz can watch." },
   {
     id: "reolink-battery-4g",
     name: "Reolink battery / 4G LTE cameras",
@@ -171,8 +171,8 @@ export const INCOMPATIBLE_CAMERAS: IncompatibleCamera[] = [
     name: "Reolink Go PT Ultra",
     reason: "4G battery camera. It is not compatible with Barn View. Use a PoE or wired Wi-Fi camera plus Starlink Mini or the GL-X2000 router.",
   },
-  { id: "reolink-e1-basic", name: "Basic Reolink E1", reason: "The basic E1 does not provide the RTSP/snapshot path Barn View needs. Use E1 Pro or E1 Zoom." },
-  { id: "tapo-battery", name: "Battery Tapo cameras", reason: "Battery Tapo models sleep and do not keep an RTSP stream up for overnight watch." },
+  { id: "reolink-e1-basic", name: "Basic Reolink E1", reason: "The basic E1 cannot share a stall photo or live view with Barn View. Use E1 Pro or E1 Zoom." },
+  { id: "tapo-battery", name: "Battery Tapo cameras", reason: "Battery Tapo models sleep and cannot stay on for overnight watch." },
 ];
 
 export const SETUP_PATHS = [
@@ -192,7 +192,7 @@ export const SETUP_PATHS = [
     id: "poe_bridge",
     name: "Reolink PoE plus Barn Bridge",
     cost: "From $62.99 per camera",
-    why: "Most reliable overnight watch. One cable for power and video, local RTSP, no cloud camera subscription.",
+    why: "Most reliable overnight watch. One cable for power and video, no cloud camera subscription.",
   },
   {
     id: "no_wifi",
@@ -205,6 +205,7 @@ export const SETUP_PATHS = [
 export function compatibleCameraCatalog() {
   return {
     compatible: COMPATIBLE_CAMERAS,
+    cameras: COMPATIBLE_CAMERAS,
     incompatible: INCOMPATIBLE_CAMERAS,
     setupPaths: SETUP_PATHS,
     recommendedFirst: ["spare_phone", "tapo-c210", "reolink-rlc-520a"],

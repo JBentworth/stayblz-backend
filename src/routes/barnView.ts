@@ -3,7 +3,7 @@
  * Raw RTSP paths and bridge tokens never leave the server except the one-time
  * pairing response and the paired bridge config download.
  */
-import express, { Router, type NextFunction, type Request, type Response } from "express";
+import express, { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
@@ -16,17 +16,21 @@ import {
   decryptRtspPath,
   encryptRtspPath,
   hashBridgeToken,
+  hashUploadToken,
   hlsPlaybackUrl,
   mediamtxPublishBase,
   newBridgeToken,
   newPairingCode,
   newStreamKey,
+  newUploadToken,
   signPlaybackToken,
+  sparePhonePath,
   tokensEqual,
   verifyPlaybackToken,
+  PLAYBACK_TTL_SEC,
 } from "../lib/barnViewCrypto";
 import { compatibleCameraCatalog } from "../lib/barnViewCatalog";
-import { accessForCamera, camerasVisibleTo, resolveHorseLink, stableRole, userCanManageStable } from "../lib/barnViewAccess";
+import { accessForCamera, camerasVisibleTo, resolveHorseLink, userCanManageStable } from "../lib/barnViewAccess";
 import { processUploadedBarnFrame, type BarnCameraRow } from "../lib/barnViewMonitor";
 import { WATCH_MODES } from "../lib/barnViewAi";
 
@@ -36,7 +40,11 @@ const rawFrame = express.raw({ type: () => true, limit: 6 * 1024 * 1024 });
 // CodeQL only recognizes express-rate-limit as a rate limiter on authorization routes.
 const barnViewLimit = rateLimit({
   windowMs: 10 * 60_000,
-  limit: 120,
+  limit: () => {
+    const raw = Number(process.env.BARN_VIEW_RATE_MAX);
+    if (Number.isFinite(raw) && raw > 0) return raw;
+    return process.env.NODE_ENV === "test" ? 10_000 : 120;
+  },
   standardHeaders: false,
   legacyHeaders: false,
   validate: { trustProxy: false, xForwardedForHeader: false },
@@ -64,7 +72,7 @@ router.use((req, _res, next) => {
 
 const LOCATION_TYPES = ["stall", "aisle", "paddock", "walker", "arena", "track", "other"] as const;
 const CONNECTION_TYPES = ["barn_bridge_rtsp", "spare_phone", "snapshot_upload", "rtmp_push"] as const;
-const GRANT_ROLES = ["owner", "co_owner", "trainer", "vet", "foaling_manager", "staff"] as const;
+const GRANT_ROLES = ["owner", "co_owner", "trainer", "vet", "foaling_manager", "staff", "foaling_staff"] as const;
 
 type Row = Record<string, unknown>;
 
@@ -94,18 +102,25 @@ function cameraOut(row: Row, extra: Row = {}) {
     bridgeId: row.bridge_id ?? null,
     name: row.name,
     locationType: row.location_type,
+    location: row.location_type,
     stallLabel: row.stall_label ?? null,
-    connectionType: row.connection_type,
+    brand: row.brand ?? null,
+    model: row.model ?? null,
+    connectionType: row.connection_type === "barn_bridge_rtsp" ? "barn_bridge" : row.connection_type,
+    path: row.connection_type === "spare_phone" ? "spare_phone" : row.connection_type === "snapshot_upload" ? "reolink_snapshots" : "barn_box",
     streamKey: row.stream_key,
     hasRtspPath: Boolean(row.rtsp_path_encrypted),
     watchMode: row.watch_mode,
     customWatchPrompt: row.custom_watch_prompt ?? null,
+    customPrompt: row.custom_watch_prompt ?? null,
     aiEnabled: row.ai_enabled,
     sampleIntervalSec: row.sample_interval_sec,
+    sampleSeconds: row.sample_interval_sec,
     watchSchedule: row.watch_schedule_json ?? {},
     status: row.status,
     live: row.status === "watching" || row.status === "alerting",
     lastFrameUrl: row.last_frame_url ?? null,
+    lastSnapshotUrl: row.last_frame_url ?? null,
     lastFrameAt: row.last_frame_at ?? null,
     lastError: row.last_error ?? null,
     lastAiState: row.last_ai_state ?? null,
@@ -140,10 +155,13 @@ function bridgeOut(row: Row, extra: Row = {}) {
     id: row.id,
     stableId: row.stable_id,
     name: row.name,
-    pairingCode: row.status === "pending" ? row.pairing_code : null,
+    pairingCode: row.status === "pending" ? row.pairing_code : row.pairing_code ?? null,
     status: row.status,
+    online: row.status === "online",
     lastSeenAt: row.last_seen_at ?? null,
     version: row.version ?? null,
+    foundCameras: Array.isArray(row.discovered_cameras_json) ? row.discovered_cameras_json : [],
+    discoveredCameras: Array.isArray(row.discovered_cameras_json) ? row.discovered_cameras_json : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...extra,
@@ -175,6 +193,7 @@ async function horsesForCameras(cameraIds: string[]) {
   for (const row of data ?? []) {
     const list = map.get(row.camera_id as string) ?? [];
     list.push({
+      id: row.horse_id,
       horseId: row.horse_id,
       reproMareId: row.repro_mare_id ?? null,
       isPrimary: row.is_primary === true,
@@ -203,32 +222,42 @@ function parseCameraWrite(body: Row, partial: boolean) {
     if (!name) return { error: "Name this camera." };
     row.name = name;
   }
-  if (!partial || body.locationType !== undefined || body.location_type !== undefined) {
-    const location = String(body.locationType ?? body.location_type ?? "stall");
+  if (!partial || body.locationType !== undefined || body.location_type !== undefined || body.location !== undefined) {
+    const location = String(body.locationType ?? body.location_type ?? body.location ?? "stall");
     if (!LOCATION_TYPES.includes(location as (typeof LOCATION_TYPES)[number])) return { error: "Choose a camera location." };
     row.location_type = location;
   }
+  if (body.brand !== undefined) row.brand = clip(body.brand, 80) || null;
+  if (body.model !== undefined) row.model = clip(body.model, 80) || null;
   if (body.stallLabel !== undefined || body.stall_label !== undefined) {
     const label = clip(body.stallLabel ?? body.stall_label, 80);
     row.stall_label = label || null;
   }
-  if (!partial || body.connectionType !== undefined || body.connection_type !== undefined) {
-    const connection = String(body.connectionType ?? body.connection_type ?? "snapshot_upload");
+  if (!partial || body.connectionType !== undefined || body.connection_type !== undefined || body.path !== undefined || body.snapshotUpload !== undefined) {
+    const raw = String(body.connectionType ?? body.connection_type ?? body.path ?? (body.snapshotUpload === true ? "snapshot_upload" : "snapshot_upload"));
+    const connection =
+      raw === "barn_bridge" || raw === "barn_box" || raw === "barn_bridge_rtsp"
+        ? "barn_bridge_rtsp"
+        : raw === "spare_phone"
+          ? "spare_phone"
+          : raw === "reolink_snapshots" || raw === "snapshot_upload"
+            ? "snapshot_upload"
+            : raw;
     if (!CONNECTION_TYPES.includes(connection as (typeof CONNECTION_TYPES)[number])) return { error: "Choose a connection type." };
     row.connection_type = connection;
   }
   if (body.watchMode !== undefined || body.watch_mode !== undefined) {
-    const mode = String(body.watchMode ?? body.watch_mode);
+    const mode = String(body.watchMode ?? body.watch_mode) === "training_paddock" ? "training" : String(body.watchMode ?? body.watch_mode);
     if (!WATCH_MODES.includes(mode as (typeof WATCH_MODES)[number])) return { error: "Choose a watch mode." };
     row.watch_mode = mode;
   }
-  if (body.customWatchPrompt !== undefined || body.custom_watch_prompt !== undefined) {
-    const prompt = clip(body.customWatchPrompt ?? body.custom_watch_prompt, 2000);
+  if (body.customWatchPrompt !== undefined || body.custom_watch_prompt !== undefined || body.customPrompt !== undefined) {
+    const prompt = clip(body.customWatchPrompt ?? body.custom_watch_prompt ?? body.customPrompt, 2000);
     row.custom_watch_prompt = prompt || null;
   }
   if (body.aiEnabled !== undefined || body.ai_enabled !== undefined) row.ai_enabled = (body.aiEnabled ?? body.ai_enabled) === true;
-  if (body.sampleIntervalSec !== undefined || body.sample_interval_sec !== undefined) {
-    const n = Number(body.sampleIntervalSec ?? body.sample_interval_sec);
+  if (body.sampleIntervalSec !== undefined || body.sample_interval_sec !== undefined || body.sampleSeconds !== undefined) {
+    const n = Number(body.sampleIntervalSec ?? body.sample_interval_sec ?? body.sampleSeconds);
     if (!Number.isInteger(n) || n < 15 || n > 600) return { error: "Sample interval must be 15–600 seconds." };
     row.sample_interval_sec = n;
   }
@@ -242,15 +271,53 @@ function parseCameraWrite(body: Row, partial: boolean) {
     else if (!isUuid(bridgeId)) return { error: "Choose a Barn Bridge in this barn." };
     else row.bridge_id = bridgeId;
   }
+  const address = typeof body.cameraAddress === "string" ? body.cameraAddress.trim() : "";
+  const username = typeof body.username === "string" ? body.username.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
   const rtsp = typeof body.rtspPath === "string" ? body.rtspPath : typeof body.rtsp_path === "string" ? body.rtsp_path : typeof body.rtspUrl === "string" ? body.rtspUrl : null;
-  if (rtsp !== null) {
-    const trimmed = rtsp.trim();
+  if (rtsp !== null || address || username || password) {
+    let trimmed = (rtsp ?? "").trim();
+    if (!trimmed && address) {
+      const host = address.replace(/^rtsp:\/\//i, "").replace(/^rtsps:\/\//i, "");
+      const auth = username ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}@` : "";
+      trimmed = `rtsp://${auth}${host}`;
+    }
     if (trimmed && !/^rtsp:\/\//i.test(trimmed) && !/^rtsps:\/\//i.test(trimmed) && !trimmed.startsWith("/")) {
-      return { error: "Store a local RTSP path or rtsp:// URL for the Barn Bridge." };
+      return { error: "Store a local camera path for the Barn Box." };
     }
     row.rtsp_path_encrypted = trimmed ? encryptRtspPath(trimmed) : null;
   }
   return { row };
+}
+
+async function linkHorses(stableId: string, cameraId: string, horseIds: unknown) {
+  if (!Array.isArray(horseIds)) return { horses: [] as Row[] };
+  const unique = [...new Set(horseIds.map((id) => clip(id, 36)).filter(Boolean))];
+  for (const [index, horseId] of unique.entries()) {
+    const resolved = await resolveHorseLink(stableId, horseId);
+    if ("schema" in resolved) return { schema: resolved.schema };
+    if ("error" in resolved) return { error: resolved.error };
+    const { error } = await supabase.from("barn_camera_horses").upsert(
+      {
+        camera_id: cameraId,
+        horse_id: resolved.horseId,
+        repro_mare_id: resolved.reproMareId,
+        is_primary: index === 0,
+      },
+      { onConflict: "camera_id,horse_id" },
+    );
+    if (error) return { schema: error };
+  }
+  const horses = await horsesForCameras([cameraId]);
+  return { horses: horses.get(cameraId) ?? [] };
+}
+
+function managerCameraOut(row: Row, extra: Row = {}, uploadToken?: string | null) {
+  return cameraOut(row, {
+    ...extra,
+    uploadToken: uploadToken ?? null,
+    spareUrl: uploadToken ? sparePhonePath(String(row.id), uploadToken) : null,
+  });
 }
 
 async function bridgeFromRequest(req: Request) {
@@ -305,6 +372,7 @@ router.get(
         cameraOut(row, {
           horses: horses.get(String(row.id)) ?? [],
           unackedAlertCount: unacked.get(String(row.id)) ?? 0,
+          unackedCount: unacked.get(String(row.id)) ?? 0,
           access: row.access,
         }),
       ),
@@ -325,11 +393,17 @@ router.post(
     if (parsed.row.bridge_id) {
       const bridge = await supabase.from("barn_bridges").select("id").eq("id", parsed.row.bridge_id).eq("stable_id", stableId).maybeSingle();
       if (!bridge.data) return res.status(400).json({ error: "That Barn Bridge is not in this barn." });
+    } else if (typeof body.pairingCode === "string" || typeof body.pairing_code === "string") {
+      const code = clip(body.pairingCode ?? body.pairing_code, 8).toUpperCase();
+      const bridge = await supabase.from("barn_bridges").select("id").eq("stable_id", stableId).eq("pairing_code", code).maybeSingle();
+      if (bridge.data) parsed.row.bridge_id = bridge.data.id;
     }
+    const uploadToken = newUploadToken();
     const insert = {
       stable_id: stableId,
       created_by: me(req).id,
       stream_key: newStreamKey(),
+      upload_token_hash: hashUploadToken(uploadToken),
       watch_mode: "off",
       ai_enabled: true,
       sample_interval_sec: 45,
@@ -339,7 +413,29 @@ router.post(
     };
     const { data, error } = await supabase.from("barn_cameras").insert(insert).select("*").single();
     if (error) return schemaPending(res, error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
-    res.status(201).json({ camera: cameraOut(data as Row, { horses: [], unackedAlertCount: 0 }) });
+    const linked = await linkHorses(stableId, data.id, body.horseIds ?? body.horse_ids);
+    if ("schema" in linked) return schemaPending(res, linked.schema) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
+    if ("error" in linked) return res.status(400).json({ error: linked.error });
+    res.status(201).json({
+      camera: managerCameraOut(data as Row, { horses: linked.horses, unackedAlertCount: 0 }, uploadToken),
+      uploadToken,
+    });
+  }),
+);
+
+router.get(
+  "/cameras/:id",
+  asyncRoute(async (req, res) => {
+    const loaded = await loadCamera(req.params.id);
+    if ("error" in loaded && loaded.error) return schemaPending(res, loaded.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
+    if ("missing" in loaded) return res.status(404).json({ error: "That camera was not found." });
+    const access = await accessForCamera(me(req).id, loaded.camera);
+    if (!access?.canView) return res.status(access ? 403 : 404).json({ error: "You cannot view that camera." });
+    const horses = await horsesForCameras([loaded.camera.id]);
+    const camera = access.canManage
+      ? managerCameraOut(loaded.camera as Row, { horses: horses.get(loaded.camera.id) ?? [], access })
+      : cameraOut(loaded.camera as Row, { horses: horses.get(loaded.camera.id) ?? [], access });
+    res.json({ camera, disclaimer: BARN_VIEW_DISCLAIMER });
   }),
 );
 
@@ -360,6 +456,13 @@ router.patch(
       .select("*")
       .maybeSingle();
     if (error) return schemaPending(res, error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
+    if (bodyOf(req).horseIds !== undefined || bodyOf(req).horse_ids !== undefined) {
+      await supabase.from("barn_camera_horses").delete().eq("camera_id", loaded.camera.id);
+      const linked = await linkHorses(loaded.camera.stable_id, loaded.camera.id, bodyOf(req).horseIds ?? bodyOf(req).horse_ids);
+      if ("schema" in linked) return schemaPending(res, linked.schema) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
+      if ("error" in linked) return res.status(400).json({ error: linked.error });
+      return res.json({ camera: cameraOut((data ?? loaded.camera) as Row, { horses: linked.horses }) });
+    }
     res.json({ camera: cameraOut((data ?? loaded.camera) as Row) });
   }),
 );
@@ -423,7 +526,7 @@ router.delete(
 );
 
 router.get(
-  "/cameras/:id/access",
+  ["/cameras/:id/access", "/cameras/:id/grants"],
   asyncRoute(async (req, res) => {
     const loaded = await loadCamera(req.params.id);
     if ("error" in loaded && loaded.error) return schemaPending(res, loaded.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
@@ -438,18 +541,25 @@ router.get(
         cameraId: row.camera_id,
         granteeUserId: row.grantee_user_id,
         granteeRole: row.grantee_role,
+        role: row.grantee_role,
+        level: row.can_manage ? "manage" : row.can_receive_alerts ? "alert" : "view",
         canViewLive: row.can_view_live,
         canManage: row.can_manage,
         canReceiveAlerts: row.can_receive_alerts,
         grantedBy: row.granted_by,
         createdAt: row.created_at,
       })),
+      access: (data ?? []).map((row) => ({
+        id: row.id,
+        role: row.grantee_role,
+        level: row.can_manage ? "manage" : row.can_receive_alerts ? "alert" : "view",
+      })),
     });
   }),
 );
 
 router.post(
-  "/cameras/:id/access",
+  ["/cameras/:id/access", "/cameras/:id/grants"],
   asyncRoute(async (req, res) => {
     const loaded = await loadCamera(req.params.id);
     if ("error" in loaded && loaded.error) return schemaPending(res, loaded.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
@@ -457,10 +567,18 @@ router.post(
     const access = await accessForCamera(me(req).id, loaded.camera);
     if (!access?.canManage) return res.status(access ? 403 : 404).json({ error: "You cannot manage that camera." });
     const body = bodyOf(req);
-    const grantee = clip(body.granteeUserId ?? body.grantee_user_id ?? body.userId, 36);
-    const role = String(body.granteeRole ?? body.grantee_role ?? "staff");
-    if (!isUuid(grantee)) return res.status(400).json({ error: "Choose a Stayblz account." });
-    if (!GRANT_ROLES.includes(role as (typeof GRANT_ROLES)[number])) return res.status(400).json({ error: "Choose a camera role." });
+    let grantee = clip(body.granteeUserId ?? body.grantee_user_id ?? body.userId, 36);
+    const email = clip(body.email, 254).toLowerCase();
+    if (!isUuid(grantee) && email) {
+      const account = await supabase.from("accounts").select("id,status").eq("email", email).maybeSingle();
+      if (!account.data || (account.data.status && account.data.status !== "active")) return res.status(400).json({ error: "No Stayblz account uses that email." });
+      grantee = account.data.id;
+    }
+    const roleRaw = String(body.granteeRole ?? body.grantee_role ?? body.role ?? "staff");
+    const role = roleRaw === "foaling_staff" ? "foaling_manager" : roleRaw;
+    const level = String(body.level ?? "");
+    if (!isUuid(grantee)) return res.status(400).json({ error: "Choose a Stayblz account or email." });
+    if (!GRANT_ROLES.includes(role as (typeof GRANT_ROLES)[number]) && role !== "foaling_manager") return res.status(400).json({ error: "Choose a camera role." });
     const { data, error } = await supabase
       .from("camera_access_grants")
       .upsert(
@@ -470,8 +588,8 @@ router.post(
           grantee_user_id: grantee,
           grantee_role: role,
           can_view_live: body.canViewLive !== false && body.can_view_live !== false,
-          can_manage: body.canManage === true || body.can_manage === true,
-          can_receive_alerts: body.canReceiveAlerts !== false && body.can_receive_alerts !== false,
+          can_manage: body.canManage === true || body.can_manage === true || level === "manage",
+          can_receive_alerts: body.canReceiveAlerts !== false && body.can_receive_alerts !== false && level !== "view",
           granted_by: me(req).id,
         },
         { onConflict: "camera_id,grantee_user_id" },
@@ -479,7 +597,15 @@ router.post(
       .select("*")
       .single();
     if (error) return schemaPending(res, error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
-    res.status(201).json({ grant: data });
+    res.status(201).json({
+      grant: {
+        ...data,
+        granteeRole: data.grantee_role,
+        role: data.grantee_role,
+        level: data.can_manage ? "manage" : data.can_receive_alerts ? "alert" : "view",
+        email: email || null,
+      },
+    });
   }),
 );
 
@@ -532,7 +658,7 @@ router.post(
     res.json({
       token: signed.token,
       expiresAt: signed.expiresAt,
-      expiresInSec: 60,
+      expiresInSec: PLAYBACK_TTL_SEC,
       hlsUrl,
       live: Boolean(hlsUrl) && (loaded.camera.status === "watching" || loaded.camera.status === "alerting"),
       offline: !hlsUrl,
@@ -582,11 +708,14 @@ router.post(
     if ("missing" in loaded) return res.status(404).json({ error: "That camera was not found." });
     const user = (req as Partial<AuthenticatedRequest>).user;
     const bridge = await bridgeFromRequest(req);
+    const uploadToken = clip(req.query.t ?? req.query.uploadToken ?? req.get("X-Barn-Upload-Token") ?? bodyOf(req).uploadToken ?? bodyOf(req).t, 128);
     if (bridge) {
       if (bridge.stable_id !== loaded.camera.stable_id) return res.status(403).json({ error: "That Barn Bridge cannot upload to this camera." });
+    } else if (uploadToken && loaded.camera.upload_token_hash && tokensEqual(hashUploadToken(uploadToken), String(loaded.camera.upload_token_hash))) {
+      /* Spare phone or Reolink snapshot upload with the per-camera token. */
     } else if (user) {
       const access = await accessForCamera(user.id, loaded.camera);
-      if (!access?.canManage && !access?.canView) return res.status(403).json({ error: "You cannot upload to that camera." });
+      if (!access?.canManage) return res.status(403).json({ error: "Only barn owners and managers can replace this stall photo." });
     } else {
       return res.status(401).json({ error: "Sign in to continue." });
     }
@@ -660,10 +789,36 @@ router.get(
   }),
 );
 
+async function pairBridgeForUser(req: Request, res: Response) {
+  const body = bodyOf(req);
+  const stableId = clip(body.stableId ?? body.stable_id ?? req.get("X-Stayblz-Stable"), 36);
+  const pairing = clip(body.pairingCode ?? body.pairing_code, 8).toUpperCase();
+  if (!isUuid(stableId)) return res.status(400).json({ error: "Choose a barn." });
+  if (!(await userCanManageStable(me(req).id, stableId))) return res.status(403).json({ error: "Only barn owners and managers can pair a Barn Box." });
+  if (!pairing) return res.status(400).json({ error: "Enter the Barn Box pairing code." });
+  const existing = await supabase.from("barn_bridges").select("*").eq("pairing_code", pairing).maybeSingle();
+  if (existing.error) return schemaPending(res, existing.error) ? undefined : res.status(503).json({ error: "Barn View is busy. Try again." });
+  if (!existing.data) return res.status(404).json({ error: "That pairing code is not valid." });
+  if (existing.data.stable_id !== stableId) return res.status(403).json({ error: "That Barn Box belongs to another barn." });
+  const discovered = Array.isArray(existing.data.discovered_cameras_json) ? existing.data.discovered_cameras_json : [];
+  res.json({
+    bridge: bridgeOut(existing.data as Row, { brand: body.brand ?? null, model: body.model ?? null }),
+    discoveredCameras: discovered,
+    foundCameras: discovered,
+  });
+}
+
+router.post(
+  "/bridges/pair",
+  barnViewLimit,
+  asyncRoute(async (req, res) => pairBridgeForUser(req, res)),
+);
+
 router.post(
   "/bridges",
   asyncRoute(async (req, res) => {
     const body = bodyOf(req);
+    if (body.pairingCode || body.pairing_code) return pairBridgeForUser(req, res);
     const stableId = clip(body.stableId ?? body.stable_id ?? req.get("X-Stayblz-Stable"), 36);
     const name = clip(body.name, 120) || "Barn Bridge";
     if (!isUuid(stableId)) return res.status(400).json({ error: "Choose a barn." });
@@ -704,6 +859,13 @@ router.post(
     const body = bodyOf(req);
     const pairing = clip(body.pairingCode ?? body.pairing_code, 8).toUpperCase();
     const version = clip(body.version, 40) || null;
+    const discovered = Array.isArray(body.discoveredCameras)
+      ? body.discoveredCameras
+      : Array.isArray(body.cameras)
+        ? body.cameras
+        : Array.isArray(body.foundCameras)
+          ? body.foundCameras
+          : null;
     let bridge = await bridgeFromRequest(req);
     let issuedToken: string | null = null;
     if (!bridge && pairing) {
@@ -729,7 +891,13 @@ router.post(
     if (!bridge) return res.status(401).json({ error: "Pair this Barn Bridge or send its bridge token." });
     await supabase
       .from("barn_bridges")
-      .update({ status: "online", last_seen_at: new Date().toISOString(), version: version ?? bridge.version, updated_at: new Date().toISOString() })
+      .update({
+        status: "online",
+        last_seen_at: new Date().toISOString(),
+        version: version ?? bridge.version,
+        updated_at: new Date().toISOString(),
+        ...(discovered ? { discovered_cameras_json: discovered } : {}),
+      })
       .eq("id", bridge.id);
     const cameras = await supabase.from("barn_cameras").select("*").eq("bridge_id", bridge.id);
     const publishBase = mediamtxPublishBase();

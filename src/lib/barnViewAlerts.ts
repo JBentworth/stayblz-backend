@@ -162,10 +162,11 @@ export async function loadBarnAlertRecipients(stableId: string, cameraId: string
     }
   };
 
-  const [{ data: members }, { data: stable }, grants] = await Promise.all([
+  const [{ data: members }, { data: stable }, grants, links] = await Promise.all([
     supabase.from("stable_memberships").select("user_id,display_name,role").eq("stable_id", stableId),
     supabase.from("member_stables").select("owner_id,name").eq("id", stableId).maybeSingle(),
     supabase.from("camera_access_grants").select("grantee_user_id,can_receive_alerts").eq("camera_id", cameraId),
+    supabase.from("barn_camera_horses").select("horse_id").eq("camera_id", cameraId),
   ]);
   const memberRows = (members ?? []) as { user_id: string; display_name?: string; role?: string }[];
   const wantedIds = new Set<string>();
@@ -175,6 +176,35 @@ export async function loadBarnAlertRecipients(stableId: string, cameraId: string
   if (stable?.owner_id && isUuid(stable.owner_id)) wantedIds.add(stable.owner_id);
   for (const grant of grants.data ?? []) {
     if (grant.can_receive_alerts !== false && isUuid(grant.grantee_user_id)) wantedIds.add(grant.grantee_user_id);
+  }
+  const horseIds = [...new Set((links.data ?? []).map((row) => row.horse_id).filter((id): id is string => isUuid(id)))];
+  if (horseIds.length) {
+    const [owners, coowners, care, membersByOwner, membersById] = await Promise.all([
+      supabase.from("owner_horses").select("id,owner_id").in("id", horseIds),
+      supabase.from("owner_horse_members").select("horse_id,account_id,status").in("horse_id", horseIds).eq("status", "accepted"),
+      supabase.from("care_providers").select("horse_id,member_horse_id,account_id,provider_type,status").eq("status", "active").in("provider_type", ["trainer", "vet"]),
+      supabase.from("member_horses").select("id,owner_horse_id").eq("stable_id", stableId).in("owner_horse_id", horseIds),
+      supabase.from("member_horses").select("id,owner_horse_id").eq("stable_id", stableId).in("id", horseIds),
+    ]);
+    for (const row of owners.data ?? []) if (isUuid(row.owner_id)) wantedIds.add(row.owner_id);
+    for (const row of coowners.data ?? []) if (isUuid(row.account_id)) wantedIds.add(row.account_id);
+    const linked = new Set(horseIds);
+    for (const row of membersByOwner.data ?? []) {
+      if (isUuid(row.id)) linked.add(row.id);
+      if (isUuid(row.owner_horse_id)) linked.add(row.owner_horse_id);
+    }
+    for (const row of membersById.data ?? []) {
+      if (isUuid(row.owner_horse_id)) linked.add(row.owner_horse_id);
+    }
+    for (const row of care.data ?? []) {
+      if (!isUuid(row.account_id)) continue;
+      if (linked.has(String(row.horse_id)) || linked.has(String(row.member_horse_id ?? ""))) wantedIds.add(row.account_id);
+    }
+    const ownerHorseIds = [...linked];
+    if (ownerHorseIds.length) {
+      const extraOwners = await supabase.from("owner_horses").select("owner_id").in("id", ownerHorseIds);
+      for (const row of extraOwners.data ?? []) if (isUuid(row.owner_id)) wantedIds.add(row.owner_id);
+    }
   }
   const userIds = [...wantedIds];
   if (userIds.length) {

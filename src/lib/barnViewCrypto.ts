@@ -1,18 +1,22 @@
 /**
- * Barn View secrets: hashed bridge tokens, encrypted RTSP paths, and 60-second
- * HMAC playback tokens bound to user_id + camera_id. Raw tokens never persist.
+ * Barn View secrets: HMAC bridge/upload tokens, encrypted RTSP paths, and
+ * 15-minute HMAC playback tokens bound to user_id + camera_id.
  */
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
-export const PLAYBACK_TTL_SEC = 60;
+export const PLAYBACK_TTL_SEC = 900;
+const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 function secretMaterial() {
-  return (
+  const configured =
     (process.env.BARN_VIEW_PLAYBACK_SECRET ?? "").trim() ||
     (process.env.BARN_VIEW_RTSP_KEY ?? "").trim() ||
-    (process.env.SUPABASE_SECRET_KEY ?? "").trim() ||
-    "stayblz-barn-view-dev-only"
-  );
+    (process.env.SUPABASE_SECRET_KEY ?? "").trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production" || process.env.RENDER === "true") {
+    throw new Error("Barn View signing secret is not configured.");
+  }
+  return "stayblz-barn-view-dev-only";
 }
 
 function keyBytes() {
@@ -20,18 +24,24 @@ function keyBytes() {
 }
 
 export function hashBridgeToken(token: string) {
-  return scryptSync(token, keyBytes(), 32).toString("hex");
+  return createHmac("sha256", keyBytes()).update(`barn-bridge:${token}`).digest("hex");
+}
+
+export function hashUploadToken(token: string) {
+  return createHmac("sha256", keyBytes()).update(`barn-upload:${token}`).digest("hex");
 }
 
 export function newBridgeToken() {
   return randomBytes(32).toString("hex");
 }
 
+export function newUploadToken() {
+  return randomBytes(24).toString("hex");
+}
+
 export function newPairingCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = randomBytes(8);
   let out = "";
-  for (let i = 0; i < 8; i++) out += alphabet[bytes[i]! & 31];
+  for (let i = 0; i < 8; i++) out += PAIRING_ALPHABET[randomInt(0, PAIRING_ALPHABET.length)];
   return out;
 }
 
@@ -101,4 +111,8 @@ export function hlsPlaybackUrl(streamKey: string, token: string) {
 
 export function mediamtxPublishBase() {
   return (process.env.MEDIAMTX_RTSP_PUBLISH_BASE ?? "").trim().replace(/\/+$/, "") || null;
+}
+
+export function sparePhonePath(cameraId: string, uploadToken: string) {
+  return `/barn-view/spare/${cameraId}?t=${encodeURIComponent(uploadToken)}`;
 }

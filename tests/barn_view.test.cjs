@@ -144,6 +144,7 @@ test("owners can add a camera, link a My Horses horse, and hide RTSP secrets", a
   assert.equal(created.status, 201, JSON.stringify(created.data));
   cameraId = created.data.camera.id;
   assert.equal(created.data.camera.hasRtspPath, true);
+  assert.ok(created.data.uploadToken);
   assert.equal(JSON.stringify(created.data).includes("secret-pass"), false);
   assert.equal(JSON.stringify(created.data).includes("rtsp://"), false);
   const linked = await call(`/api/barn-view/cameras/${cameraId}/horses`, {
@@ -152,6 +153,12 @@ test("owners can add a camera, link a My Horses horse, and hide RTSP secrets", a
   });
   assert.equal(linked.status, 201, JSON.stringify(linked.data));
   assert.equal(linked.data.horses[0].horseId, horseId);
+  const withHorses = await call("/api/barn-view/cameras", {
+    as: owner,
+    json: { stableId: stable, name: "Linked stall", connectionType: "barn_bridge", horseIds: [horseId], watchMode: "stall_safety", sampleIntervalSec: 45 },
+  });
+  assert.equal(withHorses.status, 201, JSON.stringify(withHorses.data));
+  assert.equal(withHorses.data.camera.horses[0].horseId, horseId);
   const listed = await call(`/api/barn-view/cameras?horseId=${horseId}`, { as: owner });
   assert.equal(listed.status, 200);
   assert.equal(listed.data.cameras[0].horses[0].name, "Daisy");
@@ -176,15 +183,15 @@ test("trainers see a camera only after an access grant", async () => {
   assert.equal(manage.status, 403);
 });
 
-test("playback tokens last 60 seconds and MediaMTX read/publish auth is enforced", async () => {
+test("playback tokens last 15 minutes and MediaMTX read/publish auth is enforced", async () => {
   const playback = await call(`/api/barn-view/cameras/${cameraId}/playback-token`, { as: trainer, json: {} });
   assert.equal(playback.status, 200, JSON.stringify(playback.data));
-  assert.equal(playback.data.expiresInSec, 60);
+  assert.equal(playback.data.expiresInSec, 900);
   assert.match(playback.data.hlsUrl, /^https:\/\/hls\.example\.test\//);
   const verified = cryptoLib.verifyPlaybackToken(playback.data.token);
   assert.equal(verified.userId, trainer);
   assert.equal(verified.cameraId, cameraId);
-  const expired = cryptoLib.signPlaybackToken(trainer, cameraId, Date.now() - 120_000);
+  const expired = cryptoLib.signPlaybackToken(trainer, cameraId, Date.now() - 1_000_000);
   assert.equal(cryptoLib.verifyPlaybackToken(expired.token), null);
 
   const camera = (await db.query("select stream_key, bridge_id from barn_cameras where id=$1", [cameraId])).rows[0];
@@ -248,7 +255,9 @@ test("frame upload runs the matching watch-mode prompt and skips training", asyn
   assert.equal(foaling.status, 200, JSON.stringify(foaling.data));
   assert.equal(foaling.data.aiRan, true);
   assert.match(prompts[0], /foaling stall camera/i);
-  assert.match(foaling.data.event.summary, /does not replace physical checks/);
+  assert.equal(foaling.data.event.summary.includes("does not replace physical checks"), false);
+  assert.match(foaling.data.disclaimer, /does not replace physical checks/);
+  assert.match(foaling.data.event.disclaimer, /does not replace physical checks/);
 
   const spare = await call("/api/barn-view/cameras", {
     as: owner,
@@ -301,6 +310,45 @@ test("feature flag off hides Barn View from signed-in users", async () => {
   assert.equal(hidden.status, 404);
   assert.equal(hidden.data.code, "feature_disabled");
   process.env.ENABLE_BARN_VIEW = "on";
+});
+
+test("email grants, upload tokens, and heartbeat rate limits work", async () => {
+  await db.query("update accounts set email=$2 where id=$1", [trainer, "terry@barnview.test"]);
+  const grant = await call(`/api/barn-view/cameras/${cameraId}/grants`, {
+    as: owner,
+    json: { email: "terry@barnview.test", granteeRole: "trainer", level: "view" },
+  });
+  assert.equal(grant.status, 201, JSON.stringify(grant.data));
+  assert.equal(grant.data.grant.granteeRole, "trainer");
+  const listed = await call(`/api/barn-view/cameras/${cameraId}/grants`, { as: owner });
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.grants.some((row) => row.granteeRole === "trainer"));
+
+  const detail = await call(`/api/barn-view/cameras/${cameraId}`, { as: owner });
+  assert.equal(detail.status, 200, JSON.stringify(detail.data));
+  const viewerUpload = await call(`/api/barn-view/cameras/${cameraId}/frame`, {
+    as: trainer,
+    type: "image/jpeg",
+    body: JPEG,
+  });
+  assert.equal(viewerUpload.status, 403);
+
+  const created = await call("/api/barn-view/cameras", {
+    as: owner,
+    json: { stableId: stable, name: "Spare token cam", connectionType: "spare_phone", horseIds: [horseId] },
+  });
+  const tokenUpload = await call(`/api/barn-view/cameras/${created.data.camera.id}/frame?t=${created.data.uploadToken}`, {
+    type: "image/jpeg",
+    body: JPEG,
+  });
+  assert.equal(tokenUpload.status, 200, JSON.stringify(tokenUpload.data));
+
+  process.env.BARN_VIEW_RATE_MAX = "1";
+  const first = await call("/api/barn-view/bridges/heartbeat", { json: { pairingCode: "ZZZZZZZZ" } });
+  const second = await call("/api/barn-view/bridges/heartbeat", { json: { pairingCode: "ZZZZZZZZ" } });
+  delete process.env.BARN_VIEW_RATE_MAX;
+  assert.ok(first.status === 401 || first.status === 429);
+  assert.equal(second.status, 429);
 });
 
 test("reproduction alias lists the same cameras", async () => {
