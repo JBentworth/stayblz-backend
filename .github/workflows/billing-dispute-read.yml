@@ -1,0 +1,70 @@
+# Read-only check: is billing dispute migration 202612120004 on production?
+# Does not apply SQL, reload the API, or print secrets or key values.
+name: Read billing dispute migration
+
+on:
+  push:
+    branches: [cursor/billing-golive-aa03]
+    paths:
+      - .github/workflows/billing-dispute-read.yml
+  workflow_dispatch:
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read dispute tables and Stripe setting modes
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            node <<'NODE'
+            const fs = require("fs");
+            const env = {};
+            for (const line of fs.readFileSync(".env", "utf8").split(/\n/)) {
+              const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+              if (match) env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+            }
+            const url = env.SUPABASE_URL || "";
+            const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "";
+            const project = url.includes("sxeienenawvnysnrtgyd") ? "sxeienenawvnysnrtgyd" : "other";
+            console.log("BILLING_READ project", project);
+            const mode = (value, kind) => {
+              const text = String(value || "").trim();
+              if (!text) return "missing";
+              const match = kind === "secret" ? /^(?:sk|rk)_(test|live)_/.exec(text) : /^pk_(test|live)_/.exec(text);
+              return match ? match[1] : "unrecognized";
+            };
+            console.log("BILLING_READ STRIPE_SECRET_KEY", mode(env.STRIPE_SECRET_KEY, "secret"));
+            console.log("BILLING_READ STRIPE_PUBLISHABLE_KEY", mode(env.STRIPE_PUBLISHABLE_KEY, "publishable"));
+            console.log("BILLING_READ STRIPE_WEBHOOK_SECRET", String(env.STRIPE_WEBHOOK_SECRET || "").trim() ? "present" : "missing");
+            console.log("BILLING_READ STRIPE_CONNECT_WEBHOOK_SECRET", String(env.STRIPE_CONNECT_WEBHOOK_SECRET || "").trim() ? "present" : "missing");
+            if (project !== "sxeienenawvnysnrtgyd" || !key) {
+              console.log("BILLING_READ migration unread");
+              process.exit(1);
+            }
+            const headers = { apikey: key, Authorization: "Bearer " + key };
+            (async () => {
+              const table = await fetch(url.replace(/\/$/, "") + "/rest/v1/billing_dispute_transfers?select=id&limit=1", { headers });
+              const tableText = await table.text();
+              const tableMissing = table.status === 404 || /billing_dispute_transfers/.test(tableText) && /does not exist|Could not find/.test(tableText);
+              console.log("BILLING_READ table_status", table.status, tableMissing ? "missing" : table.ok ? "present" : "unread");
+              const fn = await fetch(url.replace(/\/$/, "") + "/rest/v1/rpc/billing_dispute_transfer_gap", {
+                method: "POST",
+                headers: { ...headers, "Content-Type": "application/json" },
+                body: JSON.stringify({ p_dispute: "00000000-0000-4000-8000-000000000000" }),
+              });
+              const fnText = await fn.text();
+              const fnMissing = /Could not find the function|does not exist/.test(fnText);
+              console.log("BILLING_READ gap_status", fn.status, fnMissing ? "missing" : "present");
+            })().catch((error) => {
+              console.log("BILLING_READ failed", error && error.name ? error.name : "error");
+              process.exit(1);
+            });
+            NODE

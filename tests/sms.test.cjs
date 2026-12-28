@@ -7,6 +7,10 @@ test("phone numbers become E.164 and segments are counted", () => {
   assert.equal(sms.normalizePhoneE164("(505) 555-0100"), "+15055550100");
   assert.equal(sms.normalizePhoneE164("+44 20 7946 0958"), "+442079460958");
   assert.equal(sms.normalizePhoneE164("123"), null);
+  assert.equal(sms.normalizeUsPhoneE164("(505) 555-0100"), "+15055550100");
+  assert.equal(sms.normalizeUsPhoneE164("+44 20 7946 0958"), null);
+  assert.equal(sms.helpKeyword("HELP"), true);
+  assert.equal(sms.optKeyword("END"), "stop");
   assert.equal(sms.segmentCount("a".repeat(160)), 1);
   assert.equal(sms.segmentCount("a".repeat(161)), 2);
   assert.equal(sms.optKeyword("stop please"), "stop");

@@ -116,3 +116,61 @@ test("a barn without its own number cannot text, and STOP stays on that barn", a
   const unsigned = await call("/api/sms/webhook", { method: "POST", raw: "{}" });
   assert.equal(unsigned.status, 401);
 });
+
+test("HELP replies, a bad phone is refused, and a delivery failure is recorded", async () => {
+  const help = signed({ data: { event_type: "message.received", payload: { id: "in_help", from: { phone_number: "+15055550100" }, to: [{ phone_number: "+15055550199" }], text: "HELP" } } });
+  const hook = await call("/api/sms/webhook", { method: "POST", raw: help.raw, headers: help.headers });
+  assert.equal(hook.status, 200, JSON.stringify(hook.data));
+  const bad = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: owner, stable: stableA, method: "POST", json: { body: "Hi" } });
+  assert.equal(bad.status, 409, "opted out from the earlier STOP");
+  const start = signed({ data: { event_type: "message.received", payload: { id: "in_start", from: { phone_number: "+15055550100" }, to: [{ phone_number: "+15055550199" }], text: "START" } } });
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: start.raw, headers: start.headers })).status, 200);
+  const failedHook = signed({
+    data: {
+      event_type: "message.finalized",
+      payload: { id: "msg_1", errors: [], to: [{ phone_number: "+15055550100", status: "delivery_failed" }] },
+    },
+  });
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: failedHook.raw, headers: failedHook.headers })).status, 200);
+});
+
+test("Send with sms true texts the invoice; Send without sms does not", async () => {
+  const setup = await call("/api/workspace/billing/setup", {
+    as: owner,
+    stable: stableA,
+    method: "PUT",
+    json: {
+      legalName: "Barn A LLC",
+      businessType: "company",
+      email: "office@barna.test",
+      statementName: "BARN A",
+      invoicePrefix: "BA",
+      termsDays: 15,
+      acceptTerms: true,
+      payoutToken: "btok_ok",
+      payoutHolder: "Barn A LLC",
+    },
+  });
+  assert.equal(setup.status, 200, JSON.stringify(setup.data));
+  const client = await call("/api/workspace/billing/clients", { as: owner, stable: stableA, method: "POST", json: { name: "Text Client", phone: "5055550111" } });
+  assert.equal(client.status, 201, JSON.stringify(client.data));
+  const draft = await call("/api/workspace/billing/invoices", {
+    as: owner,
+    stable: stableA,
+    method: "POST",
+    json: { clientId: client.data.client.id, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 4000 }] },
+  });
+  assert.equal(draft.status, 201, JSON.stringify(draft.data));
+  const silent = await call(`/api/workspace/billing/invoices/${draft.data.invoice.id}/send`, { as: owner, stable: stableA, method: "POST", json: {} });
+  assert.equal(silent.status, 200, JSON.stringify(silent.data));
+  assert.equal(silent.data.sms, undefined);
+  const draft2 = await call("/api/workspace/billing/invoices", {
+    as: owner,
+    stable: stableA,
+    method: "POST",
+    json: { clientId: client.data.client.id, lines: [{ category: "board", description: "Board 2", quantity: 1, unitCents: 4000 }] },
+  });
+  const texted = await call(`/api/workspace/billing/invoices/${draft2.data.invoice.id}/send`, { as: owner, stable: stableA, method: "POST", json: { sms: true } });
+  assert.equal(texted.status, 200, JSON.stringify(texted.data));
+  assert.equal(texted.data.sms.delivered, true, JSON.stringify(texted.data));
+});

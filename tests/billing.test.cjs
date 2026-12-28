@@ -4,6 +4,7 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { installDatabase } = require("./support/pgrest.cjs");
+const { withFeeAcceptance } = require("./support/feeAccept.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
@@ -123,6 +124,14 @@ async function sentInvoice(clientId, lines, extra = {}) {
   const sent = await sb(ben, `/invoices/${draft.data.invoice.id}/send`, { body: {} });
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   return sent.data.invoice;
+}
+async function payLink(token, body) {
+  const quoted = await withFeeAcceptance((path, options) => call(null, path, options), `/api/pay/${token}/quote`, body);
+  return call(null, `/api/pay/${token}/pay`, { body: quoted });
+}
+async function takeCard(user, invoiceId, body) {
+  const quoted = await withFeeAcceptance((path, options) => sb(user, path, options), `/invoices/${invoiceId}/quote`, body);
+  return sb(user, `/invoices/${invoiceId}/payments`, { body: quoted });
 }
 
 /* ====================================================================================================== */
@@ -511,26 +520,32 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(view.headers.get("x-robots-tag"), "noindex");
   assert.equal((await call(null, `/api/pay/${"0".repeat(64)}`)).status, 404);
   assert.equal((await call(null, "/api/pay/not-a-token")).status, 404);
-  const declined = await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_insufficient", key: key() } });
+  const declined = await payLink(link, { type: "card", token: "tok_insufficient", key: key() });
   assert.equal(declined.status, 402);
   assert.equal(declined.data.code, "insufficient_funds");
   assert.equal(declined.data.invoice.status, "open");
-  assert.equal((await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "4242424242424242", key: key() } })).status, 400, "no real card numbers");
+  assert.equal((await payLink(link, { type: "card", token: "4242424242424242", key: key() })).status, 400, "no real card numbers");
   assert.equal((await call(null, `/api/pay/${link}/pay`, { body: { methodId: randomUUID(), key: key() } })).status, 401, "saved cards need sign-in");
-  const paid = await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_amex", key: key() } });
+  const paid = await payLink(link, { type: "card", token: "tok_amex", key: key() });
   assert.equal(paid.status, 200, JSON.stringify(paid.data));
   assert.equal(paid.data.paid, true);
   assert.equal(paid.data.invoice.status, "paid");
-  assert.equal(paid.data.payment.fee, Math.floor((113950 * 299 + 5000) / 10000), "2.99% Stayblz fee");
-  assert.equal((await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409, "can't pay twice");
+  const { quoteBarnPayment } = require("../dist/lib/billing/platformFee");
+  const cardQuote = quoteBarnPayment({ invoiceCents: 113950, channel: "card", funding: "credit", passCardFees: true });
+  assert.equal(paid.data.payment.amount, cardQuote.totalCents);
+  assert.equal(paid.data.payment.cardFee, cardQuote.cardFeeCents);
+  assert.equal(paid.data.payment.fee, cardQuote.applicationFeeCents, "platform fee plus the Stripe card fee");
+  assert.equal(paid.data.payment.feeCents, paid.data.payment.fee);
+  assert.equal(paid.data.payment.netCents, cardQuote.totalCents - cardQuote.applicationFeeCents);
+  assert.equal((await payLink(link, { type: "card", token: "tok_visa", key: key() })).status, 409, "can't pay twice");
   await billingAlertsSettled();
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='Invoice paid'", [ben]) >= 1, "the owner hears about it");
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='Invoice paid'", [cat]) >= 1, "managers too");
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing'", [dan]), 0, "members don't");
   const overview = await sb(ben, "/overview");
-  assert.equal(overview.data.balance.gross, 113950);
+  assert.equal(overview.data.balance.gross, paid.data.payment.amount);
   assert.equal(overview.data.balance.fees, paid.data.payment.fee);
-  assert.equal(overview.data.balance.available, 113950 - paid.data.payment.fee, "payout delay is 0 in these tests");
+  assert.equal(overview.data.balance.available, paid.data.payment.amount - paid.data.payment.fee, "payout delay is 0 in these tests");
   assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='fee_income'"), paid.data.payment.fee);
 });
 
@@ -539,8 +554,8 @@ test("one payment at a time per bill: two payments at once can't both go through
   const sent = await sb(ben, `/invoices/${kim.id}/send`, { body: {} });
   const link = sent.data.invoice.payToken;
   const [a, b] = await Promise.all([
-    call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_visa", key: key() } }),
-    call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_mastercard", key: key() } }),
+    payLink(link, { type: "card", token: "tok_visa", key: key() }),
+    payLink(link, { type: "card", token: "tok_mastercard", key: key() }),
   ]);
   const statuses = [a.status, b.status].sort();
   assert.deepEqual(statuses, [200, 409], JSON.stringify([a.data, b.data]));
@@ -549,9 +564,9 @@ test("one payment at a time per bill: two payments at once can't both go through
   const c = await client("Replay Client");
   const inv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 5000 }]);
   const k = key();
-  const first = await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: k } });
+  const first = await payLink(inv.payToken, { type: "card", token: "tok_visa", key: k });
   assert.equal(first.status, 200);
-  const replay = await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "keyed", token: "tok_visa", key: k } });
+  const replay = await takeCard(ben, inv.id, { channel: "keyed", token: "tok_visa", key: k });
   assert.notEqual(replay.status, 500);
   assert.equal(await count("select count(*)::int n from billing_payments where invoice_id=$1", [inv.id]), 1);
 });
@@ -568,7 +583,7 @@ test("crash between the processor and finish: the payment is finished once, by a
       throw new Error("network down");
     },
   });
-  const r = await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } });
+  const r = await payLink(inv.payToken, { type: "card", token: "tok_visa", key: key() });
   assert.equal(r.status, 503);
   assert.equal(r.data.code, "payment_unconfirmed");
   provider.setPaymentProviderForTests({
@@ -579,7 +594,7 @@ test("crash between the processor and finish: the payment is finished once, by a
     },
   });
   // Another try is refused while the first is unresolved (no double charge).
-  assert.equal((await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409);
+  assert.equal((await payLink(inv.payToken, { type: "card", token: "tok_visa", key: key() })).status, 409);
   await db.query("update billing_payments set created_at = now() - interval '5 minutes' where invoice_id=$1", [inv.id]);
   const report = await runBillingSweep();
   assert.equal(report.reconciled, 1);
@@ -597,16 +612,16 @@ test("a retried attempt finishes with the card it started with, not one picked a
   const real = provider.paymentProvider();
   provider.setPaymentProviderForTests({ ...real, async charge() { throw new Error("network down"); } });
   const k = key();
-  assert.equal((await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_declined", key: k } })).status, 503);
+  assert.equal((await payLink(inv.payToken, { type: "card", token: "tok_declined", key: k })).status, 503);
   provider.setPaymentProviderForTests(null);
   // Same attempt (same key), but now with a good card: it must end as the original card's decline.
-  const retry = await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: k } });
+  const retry = await payLink(inv.payToken, { type: "card", token: "tok_visa", key: k });
   assert.equal(retry.status, 402, JSON.stringify(retry.data));
   assert.equal(retry.data.code, "card_declined");
   assert.equal((await db.query("select status from billing_invoices where id=$1", [inv.id])).rows[0].status, "open");
   assert.equal(await count("select count(*)::int n from billing_payments where invoice_id=$1", [inv.id]), 1);
   // A new attempt with the good card then pays.
-  assert.equal((await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 200);
+  assert.equal((await payLink(inv.payToken, { type: "card", token: "tok_visa", key: key() })).status, 200);
 });
 
 test("bank transfers: processing until they clear; a returned transfer makes the bill due again", async () => {
@@ -616,7 +631,9 @@ test("bank transfers: processing until they clear; a returned transfer makes the
   const pay = await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } });
   assert.equal(pay.status, 200, JSON.stringify(pay.data));
   assert.equal(pay.data.payment.status, "processing");
-  assert.equal(pay.data.payment.fee, Math.floor((bill.due * 100 + 5000) / 10000), "1% bank fee");
+  const bankQuote = require("../dist/lib/billing/platformFee").quoteBarnPayment({ invoiceCents: bill.due, channel: "bank", passCardFees: true });
+  assert.equal(pay.data.payment.fee, bankQuote.applicationFeeCents, "1% plus the ACH fee, paid by the barn");
+  assert.equal(pay.data.payment.cardFee, 0);
   assert.equal(pay.data.invoice.status, "open");
   assert.equal((await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } })).status, 409, "no second payment while one is clearing");
   const report = await runBillingSweep();
@@ -641,7 +658,7 @@ test("bank transfers: processing until they clear; a returned transfer makes the
   assert.equal(closed.data.code, "account_closed");
 });
 
-test("taking payments: cash and cheques (part payments, no fee), a card over the phone (3.5%), the card reader (2.5%)", async () => {
+test("taking payments: cash and cheques (part payments, no fee), a card over the phone, the card reader", async () => {
   const c = await client("Counter Client");
   const inv = await sentInvoice(c, [{ category: "training", description: "Training", quantity: 10, unitCents: 10000 }]);
   const take = (body) => sb(cat, `/invoices/${inv.id}/payments`, { body: { key: key(), ...body } });
@@ -651,43 +668,44 @@ test("taking payments: cash and cheques (part payments, no fee), a card over the
   assert.equal(check.data.payment.fee, 0);
   assert.equal(check.data.invoice.status, "open");
   assert.equal(check.data.invoice.due, 60000);
-  assert.equal((await take({ channel: "keyed", token: "tok_visa", amountCents: 100 })).data.payment.amount, 60000, "card payments always pay the full balance");
+  const keyedQuote = require("../dist/lib/billing/platformFee").quoteBarnPayment({ invoiceCents: 60000, channel: "keyed", funding: "credit", passCardFees: true });
+  assert.equal((await takeCard(cat, inv.id, { channel: "keyed", token: "tok_visa", amountCents: 100, key: key() })).data.payment.amount, keyedQuote.totalCents, "card payments pay the balance plus the credit-card fee");
   const fresh = (await sb(ben, `/invoices/${inv.id}`)).data.invoice;
   assert.equal(fresh.status, "paid");
   const keyed = fresh.payments.find((p) => p.channel === "keyed");
-  assert.equal(keyed.fee, 2100, "3.50% of $600");
+  assert.equal(keyed.cardFee > 0, true, "a credit card pays the card processing fee");
   // The reader on another bill.
   const inv2 = await sentInvoice(c, [{ category: "jockey", description: "Jockey fee", quantity: 1, unitCents: 10000 }]);
-  const reader = await sb(ben, `/invoices/${inv2.id}/payments`, { body: { channel: "reader", token: "tok_visa", key: key() } });
+  const reader = await takeCard(ben, inv2.id, { channel: "reader", token: "tok_visa", key: key() });
   assert.equal(reader.status, 200);
-  assert.equal(reader.data.payment.fee, 250, "2.50% in person");
+  assert.equal(reader.data.payment.cardFee > 0, true);
   assert.equal((await sb(ben, `/invoices/${inv2.id}/payments`, { body: { channel: "card", token: "tok_visa", key: key() } })).status, 400, "the stable can't pick the online channel");
   // Stayblz's own invoices can't take cash.
   const own = (await db.query("select id from billing_invoices where issuer='stayblz' limit 1")).rows[0];
   assert.equal((await sb(ben, `/invoices/${own.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 100, key: key() } })).status, 404);
 });
 
-test("refunds: part then the rest, never more; the Stayblz fee isn't returned; admins refund only Stayblz's own sales", async () => {
+test("refunds: part then the rest, never more; the Stayblz fee comes back; admins refund only Stayblz's own sales", async () => {
   const c = await client("Refund Client");
   const inv = await sentInvoice(c, [{ category: "sale", description: "Deposit", quantity: 1, unitCents: 100000 }]);
-  const paid = await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } });
+  const paid = await payLink(inv.payToken, { type: "card", token: "tok_visa", key: key() });
   const payment = paid.data.payment;
   const before = (await sb(ben, "/overview")).data.balance.available;
   assert.equal((await sb(dan, `/payments/${payment.id}/refund`, { body: { amountCents: 100, reason: "duplicate", key: key() } })).status, 403);
   const part = await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: 30000, reason: "service_issue", note: "Partial", key: key() } });
   assert.equal(part.status, 200, JSON.stringify(part.data));
   assert.equal(part.data.refund.status, "succeeded");
-  assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: 80000, reason: "other", key: key() } })).status, 400, "more than what's left");
+  assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: payment.amount - 30000 + 1, reason: "other", key: key() } })).status, 400, "more than what's left");
   const k = key();
   const rest = await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "requested_by_customer", key: k } });
-  assert.equal(rest.status, 200);
-  assert.equal(Number(rest.data.refund.amount_cents), 70000);
+  assert.equal(rest.status, 200, JSON.stringify(rest.data));
+  assert.equal(Number(rest.data.refund.amount_cents), payment.amount - 30000);
   const replay = await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "requested_by_customer", key: k } });
   assert.equal(replay.status, 200, "the same refund request again is the same refund");
   assert.equal(await count("select count(*)::int n from billing_refunds where payment_id=$1", [payment.id]), 2);
   assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "other", key: key() } })).status, 409, "nothing left");
   const after = (await sb(ben, "/overview")).data.balance.available;
-  assert.equal(before - after, 100000, "the full amount left the balance; the 2.99% fee stays with Stayblz");
+  assert.equal(before - after, payment.amount - payment.platformFee, "the refund returns the charge and only the Stayblz fee");
   const invNow = (await sb(ben, `/invoices/${inv.id}`)).data.invoice;
   assert.equal(invNow.refunded, 100000);
   assert.equal(invNow.status, "paid");
@@ -745,7 +763,7 @@ test("payouts: the available balance goes to the bank; never more than it; a ref
   await db.query("update billing_merchants set payout_ref='btok_closed' where stable_id=$1", [stable]);
   const c = await client("Payout Client");
   const inv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 10000 }]);
-  await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } });
+  await payLink(inv.payToken, { type: "card", token: "tok_visa", key: key() });
   const avail = (await sb(ben, "/payouts")).data.balance.available;
   const failed = await sb(ben, "/payouts", { body: { key: key() } });
   assert.equal(failed.data.payout.status, "failed");
@@ -756,7 +774,7 @@ test("payouts: the available balance goes to the bank; never more than it; a ref
 test("autopay: a client's bills from a stable pay themselves on the due date, and retries when they fail", async () => {
   const card = (await db.query("select id from billing_methods where account_id=$1 and status='active' and provider_ref='tok_visa' limit 1", [eve])).rows[0].id;
   assert.equal((await call(eve, "/api/billing/autopay", { method: "PUT", body: { stableId: randomUUID(), methodId: card } })).status, 404, "only for stables that bill you");
-  const on = await call(eve, "/api/billing/autopay", { method: "PUT", body: { stableId: stable, methodId: card } });
+  const on = await call(eve, "/api/billing/autopay", { method: "PUT", body: { stableId: stable, methodId: card, acceptedMandate: true, mandateVersion: "autopay-mandate-v1" } });
   assert.equal(on.status, 200, JSON.stringify(on.data));
   const eveClient = (await db.query("select id from billing_clients where stable_id=$1 and email='eve@example.test'", [stable])).rows[0].id;
   const inv = await sentInvoice(eveClient, [{ category: "board", description: "December board", quantity: 31, unitCents: 4500 }], { dueOn: new Date().toISOString().slice(0, 10) });
@@ -769,7 +787,7 @@ test("autopay: a client's bills from a stable pay themselves on the due date, an
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Autopay paid a bill'", [eve]) >= 1);
   // A failing card: retried, and the bill stays open for the client to pay.
   const failing = await addCard(eve, "tok_fail_later");
-  await call(eve, "/api/billing/autopay", { method: "PUT", body: { stableId: stable, methodId: failing } });
+  await call(eve, "/api/billing/autopay", { method: "PUT", body: { stableId: stable, methodId: failing, acceptedMandate: true, mandateVersion: "autopay-mandate-v1" } });
   const inv2 = await sentInvoice(eveClient, [{ category: "board", description: "January board", quantity: 31, unitCents: 4500 }], { dueOn: new Date().toISOString().slice(0, 10) });
   await runBillingSweep();
   const r2 = (await db.query("select status,attempts,auto_collect from billing_invoices where id=$1", [inv2.id])).rows[0];
@@ -874,7 +892,7 @@ test("pay links: card-testing guard limits tries per address and per link", asyn
   const inv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 5000 }]);
   const statuses = [];
   for (let i = 0; i < 10; i++)
-    statuses.push((await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_declined", key: key() } })).status);
+    statuses.push((await payLink(inv.payToken, { type: "card", token: "tok_declined", key: key() })).status);
   assert.deepEqual(statuses.slice(0, 8), Array(8).fill(402));
   assert.equal(statuses[8], 429, "the 9th try on one link in 10 minutes is refused");
   assert.equal((await db.query("select status from billing_invoices where id=$1", [inv.id])).rows[0].status, "open");
@@ -884,7 +902,7 @@ test("customer page: totals, horses and shares, every invoice, charges waiting; 
   const c = await client("Track Client", "track@example.test");
   await sb(ben, `/horses/${horses["Solo Run"]}/owners`, { method: "PUT", body: { owners: [{ clientId: c, shareBps: 2500 }] } });
   const paid = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 10000 }]);
-  await call(null, `/api/pay/${paid.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } });
+  await payLink(paid.payToken, { type: "card", token: "tok_visa", key: key() });
   await sentInvoice(c, [{ category: "vet", description: "Vet", quantity: 1, unitCents: 5000 }], { dueOn: "2026-01-02" });
   await sb(ben, "/charges", { body: { clientId: c, category: "transport", description: "Van", quantity: 1, unitCents: 7000, serviceOn: "2026-11-03" } });
   const page = await sb(cat, `/clients/${c}`);

@@ -5,7 +5,9 @@
 import express, { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
-import { normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { helpKeyword, normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { replyHelp } from "../lib/smsDelivery";
+import { applyAlertSmsEvent } from "../lib/alertSms";
 import { applyStayblzOptKeyword, recordStayblzInbound, stayblzSender } from "../lib/smsAlerts";
 
 const router = Router();
@@ -16,8 +18,7 @@ function phoneOf(value: unknown): string | null {
   return null;
 }
 
-router.post(
-  "/webhook",
+export const telnyxWebhook = [
   express.raw({ type: () => true, limit: "64kb" }),
   asyncRoute(async (req, res) => {
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from("");
@@ -26,10 +27,6 @@ router.post(
     const key = process.env.TELNYX_PUBLIC_KEY ?? "";
     if (!verifyTelnyxSignature(raw, signature, timestamp, key)) {
       res.status(401).json({ error: "That text update could not be verified.", code: "bad_signature" });
-      return;
-    }
-    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
-      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
       return;
     }
     let event: { data?: { event_type?: string; payload?: Record<string, unknown> } };
@@ -41,17 +38,28 @@ router.post(
     }
     const type = event.data?.event_type ?? "";
     const payload = event.data?.payload ?? {};
+    const alert = await applyAlertSmsEvent(type, payload).catch(() => ({ keyword: null as "stop" | "help" | "start" | null }));
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      if (alert.keyword === "help") {
+        res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });
+        return;
+      }
+      res.json({ ok: true });
+      return;
+    }
     const providerId = typeof payload.id === "string" ? payload.id : "";
     if (type === "message.sent" || type === "message.finalized") {
       const errors = Array.isArray(payload.errors) ? payload.errors : [];
       const first = errors[0] as { detail?: string; title?: string } | undefined;
-      const failed = errors.length > 0;
+      const toList = Array.isArray(payload.to) ? payload.to : [];
+      const toStatus = String((toList[0] as { status?: string } | undefined)?.status ?? "").toLowerCase();
+      const failed = errors.length > 0 || toStatus === "sending_failed" || toStatus === "delivery_failed";
       if (providerId) {
         await supabase
           .from("sms_messages")
           .update({
-            status: type === "message.sent" && !failed ? "sent" : failed ? "failed" : "delivered",
-            error_message: first?.detail || first?.title || null,
+            status: failed ? "failed" : type === "message.sent" && toStatus !== "delivered" ? "sent" : "delivered",
+            error_message: first?.detail || first?.title || (failed ? "The text was not delivered." : null),
             updated_at: new Date().toISOString(),
           })
           .eq("provider_message_id", providerId);
@@ -68,14 +76,16 @@ router.post(
         ? await supabase.from("stable_sms_numbers").select("stable_id,from_e164").eq("from_e164", to).eq("status", "active").maybeSingle()
         : { data: null };
       if (!owner || !from) {
-        const sender = to ? await stayblzSender() : null;
-        if (!sender || !from || sender.from_e164 !== to) {
-          res.json({ ok: true });
+        if (alert.keyword === "help") {
+          res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });
           return;
         }
-        const word = optKeyword(body);
-        if (word) await applyStayblzOptKeyword(from, word);
-        await recordStayblzInbound({ from, to: sender.from_e164, body, providerId: providerId || null });
+        const sender = to ? await stayblzSender() : null;
+        if (sender && from && sender.from_e164 === to) {
+          const word = optKeyword(body);
+          if (word) await applyStayblzOptKeyword(from, word);
+          await recordStayblzInbound({ from, to: sender.from_e164, body, providerId: providerId || null });
+        }
         res.json({ ok: true });
         return;
       }
@@ -85,6 +95,8 @@ router.post(
           { stable_id: owner.stable_id, phone_e164: from, opted_out: word === "stop", source: "inbound", updated_at: new Date().toISOString() },
           { onConflict: "stable_id,phone_e164" },
         );
+      } else if (helpKeyword(body)) {
+        await replyHelp(owner.stable_id, from).catch(() => undefined);
       }
       await supabase.from("sms_messages").insert({
         stable_id: owner.stable_id,
@@ -103,6 +115,8 @@ router.post(
     }
     res.json({ ok: true });
   }),
-);
+];
+
+router.post("/webhook", ...telnyxWebhook);
 
 export default router;

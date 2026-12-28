@@ -214,7 +214,7 @@ test("scratches, official results and workouts alert followers; history and swit
   // Switched off in My racing → Alert settings: no more workout alerts.
   const prefs = await call(fan, "/api/my-racing/preferences");
   assert.equal(prefs.data.deliveryAvailable, true);
-  assert.deepEqual(prefs.data.preferences, { entry_alerts: true, workout_alerts: true, result_alerts: true, email_enabled: false }, "no saved choice = alerts on, email off");
+  assert.deepEqual(prefs.data.preferences, { entry_alerts: true, workout_alerts: true, result_alerts: true, email_enabled: true }, "no saved choice = alerts and email on");
   assert.equal((await call(fan, "/api/my-racing/preferences", { method: "PATCH", body: { ...prefs.data.preferences, workout_alerts: false } })).status, 200);
   const older = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
   assert.equal((await call(admin, "/api/admin/racing/workouts", { body: { ...workout, date: older } })).status, 201);

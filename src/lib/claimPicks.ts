@@ -1,5 +1,20 @@
-import { addDays, claimingLabelFor, loadBoardPool, type BoardEntry } from "./claimGame";
-import { cachedValueRow } from "./claimGameValue";
+import {
+  addDays,
+  claimTargetIsPast,
+  claimingLabelFor,
+  dedupeClaimEntries,
+  listWatchlist,
+  loadPicksBoard,
+  onClaimPicksForget,
+  overlayClaimEntries,
+  type BoardEntry,
+} from "./claimGame";
+import { horseNameKey } from "./entriesEnrich";
+import { sanitizeClaimText } from "./claimGamePolish";
+import { pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
+import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
+import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
+import { utahToday } from "./appTime";
 import {
   DEFAULT_SCOUT_RULES,
   TARGET_PICKS,
@@ -10,6 +25,24 @@ import {
   type RulesSummary,
   type ScoutRules,
 } from "./claimGameScoutRules";
+import { enrichPicksTrainerMeta } from "./claimGameTrainerCard";
+import {
+  datesInRange,
+  nextActiveRacingDate,
+  parsePicksWindow,
+  relativeValueForScore,
+  windowBounds,
+  type PicksWindow,
+  type RelativeValue,
+  type WindowSlice,
+} from "./claimPicksWindow";
+import { peekUser } from "./userCache";
+import { cardFromEntry, cardIsCurrent, scoreInputFor } from "./claimPickEnrich";
+import { buildClaimPickCard, type ClaimPickCard, type CommercialValueEstimate, type ScoreBreakdown } from "./claimPickScore";
+import type { StakesCount, StakesGrade } from "./claimPickStakes";
+import { attachStoredHorsePhotos, storedPhotoAccepted, type ClaimPickPhoto } from "./horseVerifiedPhoto";
+import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
+import { yieldEvery, yieldLoop } from "./yieldLoop";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -20,7 +53,7 @@ type Row = Record<string, any>;
 
 const CLAIM_BOX_NOTE = "Drop claim ~15 min before post";
 const EMPTY_COMPILING = "This week's value picks are still being compiled.";
-const EMPTY_NO_SIGNAL = "No upcoming claiming horse in this window has a stored value signal.";
+const EMPTY_NO_PICKS = "No upcoming claiming horses are in this window.";
 const CLASS_DROP = /\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i;
 
 export type ClaimPick = {
@@ -29,6 +62,9 @@ export type ClaimPick = {
   id: string;
   horseKey: string;
   horseName: string;
+  sire: string | null;
+  dam: string | null;
+  damSire: string | null;
   pedigree: string | null;
   sex: string | null;
   age: number | null;
@@ -60,30 +96,130 @@ export type ClaimPick = {
   reviewStatus: string | null;
   scoutBrief: string | null;
   record: string | null;
+  ownBlackType: boolean | null;
   ownBlackTypeText: string | null;
+  ownStakesWinner: boolean | null;
+  ownStakesPlaced: boolean | null;
+  damStakesWinner: boolean | null;
+  damStakesPlaced: boolean | null;
+  damBlackTypeText: string | null;
   firstDamText: string | null;
   salesHistoryText: string | null;
+  salesHistory: { salesPq: string | null; catalogSales: string | null; maxSalePriceUsd: number | null } | null;
+  earningsUsd: number | null;
+  salePriceUsd: number | null;
+  comps: ClaimSaleComp[];
+  saleComps: ClaimSaleComp[];
+  compCount: number;
+  highestStakesGrade: StakesGrade | null;
+  stakesWins: StakesCount;
+  stakesPlaced: StakesCount;
+  stakesGradeRespectLabel: string | null;
+  sireStudFeeCents: number | null;
+  sireStudFeeYear: number | null;
+  sireStudFeeLabel: string | null;
+  sireFarm: string | null;
+  siblingsAvailable: false;
+  siblingsNote: "Not on file";
+  stayblzScore: number;
+  overallScore: number;
+  overallGrade: ClaimPickCard["overallGrade"];
+  scoreTrack: ClaimPickCard["scoreTrack"];
+  dataConfidence: ClaimPickCard["dataConfidence"];
+  dataCoveragePct: number;
+  scoreBreakdown: ScoreBreakdown;
+  factorsAvailableCount: number;
+  factorsTotalCount: 7;
+  whatsGood: string[];
+  whatsNotGood: string[];
+  commercialValueEstimate: CommercialValueEstimate | null;
+  valueTier: ClaimPickCard["valueTier"];
+  valueTierLabel: ClaimPickCard["valueTierLabel"];
+  valueTierPhrase: string;
   equibaseUrl: string | null;
   reEntered: boolean;
   reEnteredNote: string | null;
   notChecked: string[];
   risks: string[];
+  photo: ClaimPickPhoto | null;
   matchType?: "exact" | "closest";
   missedRules?: string[];
+  trainerTrackStats?: {
+    starts: number;
+    wins: number;
+    places: number;
+    winPct: number | null;
+    itmPct: number | null;
+    claimingStarts: number;
+    claimingWins: number;
+    classDropStarts: number;
+  } | null;
+  trainerStayblzMatched?: boolean;
+  trainerStayblz?: {
+    matched: boolean;
+    userId: string | null;
+    profileId: string | null;
+    displayName: string | null;
+    handle: null;
+    profilePath: string | null;
+    messagePath: string | null;
+    chatStartPath: string | null;
+    canMessage: boolean;
+  } | null;
 };
 
-export type AnnotatedPick = ClaimPick & {
+export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "valueTierLabel" | "valueTierPhrase"> & {
   matchType: "exact" | "closest";
   missedRules: string[];
 };
 
-export type { RulesSummary, ScoutRules };
+function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
+  const salePriceUsd = facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null;
+  const cached = cardIsCurrent(entry.pickCard) ? entry.pickCard ?? null : null;
+  if (cached?.commercialValueEstimate) return cached;
+  if (cached?.commercialResolved && !(salePriceUsd || facts.earningsUsd)) return cached;
+  const card = buildClaimPickCard({
+    ...scoreInputFor(entry),
+    record: facts.record,
+    earningsUsd: facts.earningsUsd,
+    salePriceUsd,
+    sireSalePriceUsd: salePriceUsd ? null : (scoreInputFor(entry).sireSalePriceUsd ?? null),
+    ownBlackType: facts.ownConfirmed || entry.ownBlackType === true
+      ? true
+      : entry.ownBlackType === false
+        ? false
+        : null,
+    ownBlackTypeText: facts.ownBlackTypeText,
+    ownStakesWinner: entry.ownStakesWinner ?? null,
+    ownStakesPlaced: entry.ownStakesPlaced ?? null,
+    damStakesWinner: entry.damStakesWinner ?? null,
+    damStakesPlaced: entry.damStakesPlaced ?? null,
+    damBlackTypeText: facts.firstDamText,
+    studFee: cached ?? scoreInputFor(entry).studFee,
+  });
+  const resolved = { ...card, commercialResolved: true };
+  if (cached && !resolved.commercialValueEstimate) {
+    entry.pickCard = { ...cached, commercialResolved: true };
+    return entry.pickCard;
+  }
+  if (cached && resolved.commercialValueEstimate) {
+    entry.pickCard = { ...cached, commercialValueEstimate: resolved.commercialValueEstimate, commercialResolved: true };
+    return entry.pickCard;
+  }
+  entry.pickCard = resolved;
+  return resolved;
+}
+
+export type { PicksWindow, RelativeValue, RulesSummary, ScoutRules, WindowSlice };
+export { parsePicksWindow };
 
 function text(value: unknown) {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+  return sanitizeClaimText(value);
 }
 
 function money(value: unknown) {
+  const parsed = parseClaimMoney(value);
+  if (parsed != null) return parsed;
   const number = typeof value === "number" ? value : Number(value);
   return Number.isFinite(number) ? number : null;
 }
@@ -98,8 +234,22 @@ function httpsUrl(value: unknown) {
   return line && /^https:\/\//i.test(line) ? line : null;
 }
 
-function briefFor(entry: BoardEntry, briefs: Row[]) {
-  return briefs.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || String(row.id) === entry.scoutBriefId)) ?? null;
+function briefIndex(briefs: Row[]) {
+  const byKey = new Map<string, Row>();
+  const byId = new Map<string, Row>();
+  for (const row of briefs) {
+    if (row.published === false || row.review_status === "dismissed") continue;
+    const horseKey = String(row.horse_key ?? "");
+    if (horseKey && !byKey.has(horseKey)) byKey.set(horseKey, row);
+    const id = String(row.id ?? "");
+    if (id && !byId.has(id)) byId.set(id, row);
+  }
+  return { byKey, byId };
+}
+
+function briefFor(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<typeof briefIndex>) {
+  const index = indexes ?? briefIndex(briefs);
+  return index.byKey.get(entry.horseKey) ?? (entry.scoutBriefId ? index.byId.get(entry.scoutBriefId) ?? null : null);
 }
 
 const FILLY_MARE_STAKES = /\b(fillies|filly|mares?|f\s*&\s*m|f\/m|oaks|lassie|distaff)\b/i;
@@ -173,12 +323,13 @@ export function sanitizeOwnBlackType(value: string | null, entry: BoardEntry) {
 }
 
 export function labelDamBlackType(value: string | null, damName?: string | null) {
+  void damName;
   const raw = text(value);
   if (!raw) return null;
   const cleaned = raw.split(/\n+/).map((line) => stripStaleNotes(line)).filter(Boolean).join("\n");
   if (!cleaned) return null;
-  if (/^dam'?s record\b/i.test(cleaned) || /^first dam\b/i.test(cleaned)) return cleaned;
-  return damName ? `Dam's record (${damName}): ${cleaned}` : `Dam's record: ${cleaned}`;
+  const stripped = cleaned.replace(/^(?:dam'?s record|first dam)(?:\s*\([^)]*\))?\s*:\s*/i, "").trim();
+  return stripped || cleaned;
 }
 
 function claimingAmount(entry: BoardEntry) {
@@ -202,25 +353,34 @@ function claimingLabelForPick(entry: BoardEntry, price: number | null) {
   return text(entry.claimingLabel);
 }
 
-function storedFacts(entry: BoardEntry, briefs: Row[]) {
+function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<typeof briefIndex>) {
   const row = entry.valueEntryId ? cachedValueRow(entry.valueEntryId) : null;
-  const brief = briefFor(entry, briefs);
+  const brief = briefFor(entry, briefs, indexes);
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
+  const carriedSales = entry.value?.salesHistory ?? entry.salesHistory ?? null;
+  const saleInput = {
+    maxSalePriceUsd: sales?.max_sale_price_usd ?? sales?.maxSalePriceUsd ?? carriedSales?.maxSalePriceUsd,
+    salesPq: sales?.sales_pq ?? sales?.salesPq ?? carriedSales?.salesPq,
+    catalogSales: sales?.catalog_sales ?? sales?.catalogSales ?? carriedSales?.catalogSales,
+    whyValue: row?.why_value ?? entry.value?.whyValue,
+  };
   const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
-  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text);
-  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText);
+  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text) ?? text(entry.ownBlackTypeText);
+  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText) ?? text(entry.damBlackTypeText);
   const ownBlackTypeText = sanitizeOwnBlackType(rawOwn, entry);
   const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
   const firstDamText = labelDamBlackType(rawDam ?? damFromOwn, damName);
-  const salesHistoryText = [text(sales?.sales_pq), text(sales?.catalog_sales), text(entry.value?.salesHistory?.salesPq), text(entry.value?.salesHistory?.catalogSales)]
+  const salesHistoryText = [text(saleInput.salesPq), text(saleInput.catalogSales)]
     .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
     .join(" · ") || null;
-  const record = text(row?.record_text) ?? text(entry.value?.record);
-  const whyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
+  const currentPrice = claimingAmount(entry);
+  const record = pickBestCareerRecord(text(row?.record_text), text(entry.value?.record), text(entry.profileCareer?.record));
+  const rawWhyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
+  const whyValue = reconcileTagMultiples(rawWhyValue, currentPrice);
   const riskFlags = Array.isArray(row?.risk_flags) ? row.risk_flags.map((item: unknown) => text(item)).filter((item: string | null): item is string => !!item) : (entry.value?.riskFlags ?? []);
   const briefNotes = [
-    text(brief?.summary_notes),
+    reconcileTagMultiples(text(brief?.summary_notes), currentPrice),
     sanitizeOwnBlackType(text(brief?.black_type_notes), entry),
     text(brief?.cross_notes),
     text(brief?.re_entered_note),
@@ -230,6 +390,17 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     ? briefNotes
     : [whyValue, ownBlackTypeText, firstDamText, salesHistoryText, text(row?.risk_flags)].filter((line): line is string => !!line);
   const equibaseUrl = httpsUrl(brief?.equibase_url) ?? httpsUrl(entry.equibaseUrl) ?? httpsUrl(row?.equibase_status);
+  const salePrice = maxClaimSaleUsd(saleInput) ?? (entry.profileCareer?.salePriceUsd != null && entry.profileCareer.salePriceUsd > 0 ? entry.profileCareer.salePriceUsd : null);
+  const earningsUsd = money(row?.earnings_usd) ?? money(entry.value?.earningsUsd) ?? money(entry.earningsUsd) ?? money(entry.profileCareer?.earningsUsd);
+  const storedTag = money(row?.claiming_price) ?? money(entry.value?.race?.claimingPrice);
+  const tagChanged = currentPrice != null && currentPrice > 0 && storedTag != null && storedTag > 0
+    && Math.round(storedTag) !== Math.round(currentPrice);
+  const computedEarningsToTag = currentPrice != null && currentPrice > 0 && earningsUsd != null && earningsUsd > 0
+    ? Math.round((earningsUsd / currentPrice) * 100) / 100
+    : null;
+  const computedSaleToTag = currentPrice != null && currentPrice > 0 && salePrice != null && salePrice > 0
+    ? Math.round((salePrice / currentPrice) * 100) / 100
+    : null;
   return {
     ownBlackTypeText,
     firstDamText,
@@ -239,12 +410,30 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     riskFlags,
     scoutBrief: scoutParts.length ? scoutParts.join("\n\n") : null,
     equibaseUrl,
-    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || !!rawOwn),
-    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!rawDam),
-    earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
-    saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
-    salePrice: money(sales?.max_sale_price_usd) ?? money(entry.value?.salesHistory?.maxSalePriceUsd),
-    earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd),
+    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || entry.ownBlackType === true || !!rawOwn),
+    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
+    earningsToTag: tagChanged
+      ? (computedEarningsToTag ?? ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag))
+      : (ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag) ?? computedEarningsToTag),
+    saleToTag: tagChanged
+      ? (computedSaleToTag ?? ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag))
+      : (ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag) ?? computedSaleToTag),
+    salePrice,
+    saleComps: (() => {
+      const own = collectClaimSaleComps(saleInput);
+      if (own.length) return own;
+      return entry.sireSaleComps?.length ? entry.sireSaleComps : [];
+    })(),
+    salesHistory: carriedSales || saleInput.salesPq || saleInput.catalogSales || saleInput.maxSalePriceUsd != null
+      ? {
+        salesPq: text(saleInput.salesPq),
+        catalogSales: text(saleInput.catalogSales),
+        maxSalePriceUsd: maxClaimSaleUsd(saleInput),
+      }
+      : entry.profileCareer?.salePriceUsd
+        ? { salesPq: null, catalogSales: null, maxSalePriceUsd: entry.profileCareer.salePriceUsd }
+        : null,
+    earningsUsd,
     damName,
   };
 }
@@ -258,7 +447,7 @@ function breedingUpside(entry: BoardEntry) {
 function classDrop(entry: BoardEntry) {
   const purse = entry.purse ?? entry.value?.race.purseAmount ?? null;
   const price = claimingAmount(entry) ?? entry.claimingPrice;
-  if (purse != null && price > 0 && purse >= price * 2) return true;
+  if (purse != null && price != null && price > 0 && purse >= price * 2) return true;
   const conditions = `${entry.raceConditions ?? ""} ${entry.value?.race.conditions ?? ""} ${entry.value?.race.restrictions ?? ""}`;
   return CLASS_DROP.test(conditions);
 }
@@ -267,8 +456,8 @@ function longLayoff(entry: BoardEntry) {
   return entry.value?.layoff?.isLongLayoff === true || entry.value?.layoff?.isLongLayoffForEntry === true;
 }
 
-export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = []) {
-  const facts = storedFacts(entry, briefs);
+export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = [], indexes?: ReturnType<typeof briefIndex>) {
+  const facts = storedFacts(entry, briefs, indexes);
   const earningsPoints = facts.earningsToTag == null ? 0 : Math.min(facts.earningsToTag, 6) / 6 * 30;
   const salePoints = facts.saleToTag == null ? 0 : Math.min(facts.saleToTag, 5) / 5 * 15;
   const drop = classDrop(entry);
@@ -308,10 +497,8 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
   if (scored.facts.earningsToTag != null && scored.facts.earningsToTag > 1) pills.push(`Earned ${scored.facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
   if (scored.facts.ownConfirmed) pills.push(/won|winner|stakes/i.test(scored.facts.ownBlackTypeText ?? "") ? "Black-type winner" : "Black-type placed");
   if (scored.facts.damConfirmed) pills.push("Black-type dam");
-  if (scored.facts.saleToTag != null && scored.facts.saleToTag > 1 && scored.facts.salePrice != null) {
+  if (scored.facts.salePrice != null && scored.facts.salePrice > 0 && scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
     pills.push(`Sold ${moneyLabel(scored.facts.salePrice)} (${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag)`);
-  } else if (scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
-    pills.push(`Sold for ${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
   }
   if (scored.drop) pills.push("Class drop");
   if (breedingUpside(entry)) pills.push("Breeding upside");
@@ -320,6 +507,12 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
 
 function moneyWords(amount: number) {
   return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function sentenceCase(part: string) {
+  const line = part.trim();
+  if (!line) return "";
+  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>, price: number | null) {
@@ -338,14 +531,14 @@ function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>
     parts.push(facts.damName ? `the dam ${facts.damName} has a black-type record` : "the dam has a black-type record");
   }
   if (facts.ownConfirmed && facts.ownBlackTypeText) parts.push("the horse's own record includes black type that matches this runner's age and sex");
-  if (facts.salePrice != null && price != null) {
+  if (facts.salePrice != null && facts.salePrice > 0 && price != null) {
     const saleMultiple = facts.saleToTag != null ? ` (${facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}${saleMultiple}`);
-  } else if (facts.salePrice != null) {
+  } else if (facts.salePrice != null && facts.salePrice > 0) {
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}`);
   }
   if (entry.trackName) parts.push(`the start is at ${entry.trackName}`);
-  return `${parts.join(". ")}.`;
+  return `${parts.map(sentenceCase).filter(Boolean).join(". ")}.`;
 }
 
 function cautionsFor(entry: BoardEntry) {
@@ -370,6 +563,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
   const scored = scoreClaimPick(entry, briefs);
   const pills = pillsFor(entry, scored);
   const price = claimingAmount(entry);
+  const card = pickCardFor(entry, scored.facts);
   const risks = [
     ...scored.facts.riskFlags,
     ...(entry.riskNotes ? [entry.riskNotes] : []),
@@ -380,20 +574,23 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     id: entry.valueEntryId || entry.id || entry.horseKey,
     horseKey: entry.horseKey,
     horseName: entry.horseName,
+    sire: entry.sire || entry.value?.pedigree.sire || null,
+    dam: entry.dam || entry.value?.pedigree.dam || null,
+    damSire: entry.damSire || entry.value?.pedigree.damSire || null,
     pedigree: pedigreeLine(entry),
     sex: entry.sex || entry.value?.sex || null,
     age: entry.age ?? entry.value?.age ?? null,
     breeding: entry.value?.sexLine || entry.value?.breedingFutureCategory || entry.sex,
-    claimingPrice: price ?? entry.claimingPrice,
+    claimingPrice: price ?? (entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0),
     claimingLabel: claimingLabelForPick(entry, price) || entry.claimingLabel || "",
     trackName: entry.trackName,
     raceNumber: entry.raceNumber,
-    programNumber: entry.value?.race.program ?? null,
+    programNumber: entry.programNumber || entry.value?.race.program || null,
     raceDate: entry.raceDate,
     postTime: entry.postTime || entry.value?.race.postTime || null,
     postTimeLocal: entry.postTimeLocal || entry.value?.race.postTimeLocal || null,
     claimBoxCutoffNote: CLAIM_BOX_NOTE,
-    distanceSurface: entry.value?.race.distanceSurface ?? null,
+    distanceSurface: entry.value?.race.distanceSurface ?? ([entry.distance, entry.surface].filter((part): part is string => !!part).join(" ") || null),
     conditions: entry.raceConditions || entry.value?.race.conditions || null,
     purse: entry.purse ?? entry.value?.race.purseAmount ?? null,
     trainer: entry.trainer || entry.value?.race.trainer || null,
@@ -411,61 +608,269 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     reviewStatus: entry.reviewStatus ?? entry.status ?? null,
     scoutBrief: scored.facts.scoutBrief,
     record: scored.facts.record,
+    ownBlackType: entry.ownBlackType === true || card.ownStakesWinner === true || card.ownStakesPlaced === true || !!scored.facts.ownBlackTypeText
+      ? true
+      : entry.ownBlackType === false || (entry.ownStakesWinner === false && entry.ownStakesPlaced === false)
+        ? false
+        : null,
     ownBlackTypeText: scored.facts.ownBlackTypeText,
+    ownStakesWinner: card.ownStakesWinner ?? entry.ownStakesWinner ?? null,
+    ownStakesPlaced: card.ownStakesPlaced ?? entry.ownStakesPlaced ?? null,
+    damStakesWinner: entry.damStakesWinner ?? null,
+    damStakesPlaced: entry.damStakesPlaced ?? null,
+    damBlackTypeText: scored.facts.firstDamText,
     firstDamText: scored.facts.firstDamText,
     salesHistoryText: scored.facts.salesHistoryText,
+    salesHistory: scored.facts.salesHistory,
+    earningsUsd: scored.facts.earningsUsd,
+    salePriceUsd: scored.facts.salePrice,
+    comps: scored.facts.saleComps,
+    saleComps: scored.facts.saleComps,
+    compCount: scored.facts.saleComps.length,
+    highestStakesGrade: card.highestStakesGrade,
+    stakesWins: card.stakesWins,
+    stakesPlaced: card.stakesPlaced,
+    stakesGradeRespectLabel: card.stakesGradeRespectLabel,
+    sireStudFeeCents: card.sireStudFeeCents,
+    sireStudFeeYear: card.sireStudFeeYear,
+    sireStudFeeLabel: card.sireStudFeeLabel,
+    sireFarm: card.sireFarm,
+    siblingsAvailable: false,
+    siblingsNote: "Not on file",
+    stayblzScore: card.stayblzScore,
+    overallScore: card.overallScore,
+    overallGrade: card.overallGrade,
+    scoreTrack: card.scoreTrack,
+    dataConfidence: card.dataConfidence,
+    dataCoveragePct: card.dataCoveragePct,
+    scoreBreakdown: card.scoreBreakdown,
+    factorsAvailableCount: card.scoreBreakdown.factorsAvailableCount,
+    factorsTotalCount: 7,
+    whatsGood: card.whatsGood,
+    whatsNotGood: card.whatsNotGood,
+    commercialValueEstimate: card.commercialValueEstimate,
+    valueTier: card.valueTier,
+    valueTierLabel: card.valueTierLabel,
+    valueTierPhrase: card.valueTierPhrase,
     equibaseUrl: scored.facts.equibaseUrl,
     reEntered: entry.reEntered === true,
     reEnteredNote: entry.reEnteredNote,
     notChecked: entry.notChecked ?? entry.value?.notChecked ?? [],
     risks,
+    photo: storedPhotoAccepted(entry.verifiedPhoto ?? null) ? entry.verifiedPhoto! : null,
   };
 }
 
-function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number) {
+type ScoredRow = { entry: BoardEntry; scored: ReturnType<typeof scoreClaimPick> };
+
+function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number, scoredRows?: ScoredRow[]) {
   const weekEnd = addDays(today, 6);
   const fallbackEnd = addDays(today, 13);
-  const scored = entries
+  const indexes = briefIndex(briefs);
+  const scored = scoredRows ?? entries
     .filter((entry) => eligible(entry, today, fallbackEnd))
-    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs) }))
-    .filter((row) => row.scored.signal && row.scored.score > 0);
+    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs, indexes) }));
   const week = scored.filter((row) => row.entry.raceDate <= weekEnd);
   const pool = week.length >= Math.min(limit, TARGET_PICKS) ? week : scored;
   const through = week.length >= Math.min(limit, TARGET_PICKS) ? weekEnd : fallbackEnd;
-  return { pool, through, weekEnd, fallbackEnd };
+  return { pool, scored, through, weekEnd, fallbackEnd };
 }
 
-export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: string, limit: number, rules: ScoutRules = DEFAULT_SCOUT_RULES) {
-  const { pool, through } = scoredPoolForWeek(entries, briefs, today, limit);
-  const matchPool = pool.map((row) =>
-    evaluateScoutMatch(
-      row.entry,
-      {
-        ownConfirmed: row.scored.facts.ownConfirmed,
-        damConfirmed: row.scored.facts.damConfirmed,
-        record: row.scored.facts.record,
-        earningsToTag: row.scored.facts.earningsToTag,
-        score: row.scored.score,
-      },
-      rules,
-    ),
-  );
+async function scoreEligiblePool(entries: BoardEntry[], briefs: Row[], today: string) {
+  const fallbackEnd = addDays(today, 13);
+  const indexes = briefIndex(briefs);
+  const scored: ScoredRow[] = [];
+  let count = 0;
+  for (const entry of entries) {
+    await yieldEvery(++count);
+    if (!eligible(entry, today, fallbackEnd)) continue;
+    scored.push({ entry, scored: scoreClaimPick(entry, briefs, indexes) });
+  }
+  return scored;
+}
+
+function slicePool(pool: ScoredRow[], start: string, end: string) {
+  return pool.filter((row) => row.entry.raceDate >= start && row.entry.raceDate <= end);
+}
+
+function matchFacts(row: ScoredRow) {
+  return {
+    ownConfirmed: row.scored.facts.ownConfirmed,
+    damConfirmed: row.scored.facts.damConfirmed,
+    record: row.scored.facts.record,
+    earningsToTag: row.scored.facts.earningsToTag,
+    score: row.scored.score,
+    signal: row.scored.signal,
+  };
+}
+
+async function matchPoolAsync(pool: ScoredRow[], rules: ScoutRules) {
+  const matchPool = [];
+  let matched = 0;
+  for (const row of pool) {
+    await yieldEvery(++matched);
+    matchPool.push(evaluateScoutMatch(row.entry, matchFacts(row), rules));
+  }
+  return matchPool;
+}
+
+function selectFromPool(pool: ScoredRow[], briefs: Row[], rules: ScoutRules, limit: number, rankingScores: number[], windowDays: number, matchPool = pool.map((row) => evaluateScoutMatch(row.entry, matchFacts(row), rules))) {
   const filtered = filterPoolByRules(matchPool, rules, limit);
-  const ordered = [...filtered.exact, ...filtered.closest];
-  const picks: AnnotatedPick[] = ordered.map((row, index) => {
+  const annotate = (row: (typeof filtered.exact)[number], index: number): AnnotatedPick => {
     const pick = buildClaimPick(row.entry, briefs, index + 1);
+    const relative = relativeValueForScore(pick.pickScore, rankingScores, windowDays);
     return {
       ...pick,
+      ...relative,
+      valueTier: pick.valueTier,
+      valueTierLabel: pick.valueTierLabel,
+      valueTierPhrase: pick.valueTierPhrase,
       matchType: row.missedRules.length ? "closest" : "exact",
       missedRules: [...row.missedRules],
     };
-  });
+  };
   return {
+    picks: filtered.exact.map(annotate) as AnnotatedPick[],
+    nearMisses: filtered.nearMisses.map(annotate) as AnnotatedPick[],
+    exactMatchCount: filtered.exactMatchCount,
+    rulesSummary: filtered.rulesSummary,
+  };
+}
+
+function windowSlice(
+  scored: ScoredRow[],
+  briefs: Row[],
+  rules: ScoutRules,
+  limit: number,
+  start: string,
+  end: string,
+  rankingScores: number[],
+  windowDays: number,
+  matchPool?: ReturnType<typeof evaluateScoutMatch>[],
+): WindowSlice {
+  const pool = slicePool(scored, start, end);
+  const selected = selectFromPool(pool, briefs, rules, limit, rankingScores, windowDays, matchPool);
+  return {
+    start,
+    end,
+    pickCount: selected.picks.length,
+    poolSize: pool.length,
+    dates: datesInRange(pool.map((row) => row.entry.raceDate), start, end),
+  };
+}
+
+function finishClaimPicks(
+  unique: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules,
+  window: PicksWindow,
+  scoredRows?: ScoredRow[],
+) {
+  const { pool, scored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit, scoredRows);
+  const rankingScores = pool.map((row) => row.scored.score);
+  const windowDays = through === fallbackEnd ? 14 : 7;
+  const bounds = windowBounds(today, window, through);
+  const selectedPool = window === "week" ? pool : slicePool(scored, bounds.start, bounds.end);
+  const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays);
+  const todayBounds = windowBounds(today, "today", through);
+  const tomorrowBounds = windowBounds(today, "tomorrow", through);
+  const weekBounds = windowBounds(today, "week", through);
+  const windows = {
+    today: windowSlice(scored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays),
+    tomorrow: windowSlice(scored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays),
+    week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays),
+  };
+  const evaluatedDates = datesInRange(selectedPool.map((row) => row.entry.raceDate), bounds.start, bounds.end);
+  const racingDates = scored.map((row) => row.entry.raceDate);
+  const nextDate = nextActiveRacingDate(racingDates, today);
+  return {
+    window,
+    windowStart: bounds.start,
+    windowEnd: bounds.end,
     weekStart: today,
     weekEnd: through,
-    totalEvaluated: entries.filter((entry) => eligible(entry, today, through)).length,
-    picks,
-    rulesSummary: filtered.rulesSummary,
+    windowDays,
+    poolSize: pool.length,
+    windowPoolSize: selectedPool.length,
+    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
+    evaluatedDates,
+    nextActiveRacingDate: windows.today.pickCount === 0 ? nextDate : null,
+    windows,
+    todayPickCount: windows.today.pickCount,
+    tomorrowPickCount: windows.tomorrow.pickCount,
+    weekPickCount: windows.week.pickCount,
+    picks: selected.picks,
+    nearMisses: selected.nearMisses,
+    exactMatchCount: selected.exactMatchCount,
+    rulesSummary: selected.rulesSummary,
+  };
+}
+
+export function selectClaimPicks(
+  entries: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules = DEFAULT_SCOUT_RULES,
+  window: PicksWindow = "week",
+) {
+  return finishClaimPicks(dedupeClaimEntries(entries), briefs, today, limit, rules, window);
+}
+
+/** Same picks as `selectClaimPicks`, yielding so a 4,000-horse pool cannot freeze `/api/health`. */
+export async function selectClaimPicksAsync(
+  entries: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules = DEFAULT_SCOUT_RULES,
+  window: PicksWindow = "week",
+) {
+  await yieldLoop();
+  const unique = dedupeClaimEntries(entries);
+  await yieldLoop();
+  const scored = await scoreEligiblePool(unique, briefs, today);
+  await yieldLoop();
+  const { pool, scored: allScored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit, scored);
+  const rankingScores = pool.map((row) => row.scored.score);
+  const windowDays = through === fallbackEnd ? 14 : 7;
+  const bounds = windowBounds(today, window, through);
+  const selectedPool = window === "week" ? pool : slicePool(allScored, bounds.start, bounds.end);
+  const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays, await matchPoolAsync(selectedPool, rules));
+  await yieldLoop();
+  const todayBounds = windowBounds(today, "today", through);
+  const tomorrowBounds = windowBounds(today, "tomorrow", through);
+  const weekBounds = windowBounds(today, "week", through);
+  const windows = {
+    today: windowSlice(allScored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, todayBounds.start, todayBounds.end), rules)),
+    tomorrow: windowSlice(allScored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, tomorrowBounds.start, tomorrowBounds.end), rules)),
+    week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(pool, weekBounds.start, weekBounds.end), rules)),
+  };
+  const evaluatedDates = datesInRange(selectedPool.map((row) => row.entry.raceDate), bounds.start, bounds.end);
+  const racingDates = allScored.map((row) => row.entry.raceDate);
+  const nextDate = nextActiveRacingDate(racingDates, today);
+  return {
+    window,
+    windowStart: bounds.start,
+    windowEnd: bounds.end,
+    weekStart: today,
+    weekEnd: through,
+    windowDays,
+    poolSize: pool.length,
+    windowPoolSize: selectedPool.length,
+    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
+    evaluatedDates,
+    nextActiveRacingDate: windows.today.pickCount === 0 ? nextDate : null,
+    windows,
+    todayPickCount: windows.today.pickCount,
+    tomorrowPickCount: windows.tomorrow.pickCount,
+    weekPickCount: windows.week.pickCount,
+    picks: selected.picks,
+    nearMisses: selected.nearMisses,
+    exactMatchCount: selected.exactMatchCount,
+    rulesSummary: selected.rulesSummary,
   };
 }
 
@@ -476,20 +881,381 @@ export function picksLimit(raw: unknown) {
   return Math.min(value, 20);
 }
 
-export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
-  const [pool, rules] = await Promise.all([
-    loadBoardPool(userId),
-    rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
-  ]);
-  const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit, rules);
+type PicksBody = {
+  window: PicksWindow;
+  windowStart: string;
+  windowEnd: string;
+  weekStart: string;
+  weekEnd: string;
+  windowDays: number;
+  poolSize: number;
+  windowPoolSize: number;
+  generatedAt: string;
+  updatedAt: string;
+  count: number;
+  exactMatchCount: number;
+  totalEvaluated: number;
+  evaluatedDates: string[];
+  nextActiveRacingDate: string | null;
+  windows: { today: WindowSlice; tomorrow: WindowSlice; week: WindowSlice };
+  todayPickCount: number;
+  tomorrowPickCount: number;
+  weekPickCount: number;
+  emptyReason: string | null;
+  picks: AnnotatedPick[];
+  nearMisses: AnnotatedPick[];
+  rulesSummary: RulesSummary;
+};
+
+const picksMemo = new Map<string, { at: number; body: PicksBody }>();
+const PICKS_MEMO_MS = 60_000;
+const picksFast = new Map<string, { at: number; body: PicksBody }>();
+const PICKS_FAST_MS = 20_000;
+const PICKS_STALE_MS = 60_000;
+const PICKS_FAST_MAX = 200;
+const picksRefresh = new Map<string, Promise<PicksBody>>();
+const picksEpoch = new Map<string, number>();
+
+function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number, window: PicksWindow) {
+  return `${userId}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
+}
+
+function picksFastKey(userId: string, limit: number, rules: ScoutRules, window: PicksWindow) {
+  return `${userId}|${limit}|${window}|${JSON.stringify(rules)}`;
+}
+
+function rememberFastPicks(key: string, body: PicksBody) {
+  picksFast.set(key, { at: Date.now(), body });
+  while (picksFast.size > PICKS_FAST_MAX) picksFast.delete(picksFast.keys().next().value as string);
+}
+
+function picksFastOn() {
+  return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
+}
+
+function readFastPicks(key: string, maxAge: number) {
+  const hit = picksFast.get(key);
+  if (!hit || Date.now() - hit.at > maxAge) return null;
+  return hit;
+}
+
+function claimPicksEpoch(userId: string) {
+  return picksEpoch.get(userId) ?? 0;
+}
+
+/** Tests: age the short picks answers so expiry and stale-while-revalidate can be checked without waiting. */
+export function ageClaimPicksForTest(ms: number) {
+  if (!(ms > 0)) return;
+  for (const slot of picksFast.values()) slot.at -= ms;
+  for (const slot of picksMemo.values()) slot.at -= ms;
+}
+
+/** Drop this member's short picks answers after a watchlist, review, or scout-rule write. */
+export function forgetClaimPicks(userId: string) {
+  if (!userId) return;
+  picksEpoch.set(userId, claimPicksEpoch(userId) + 1);
+  const prefix = `${userId}|`;
+  for (const key of [...picksFast.keys()]) if (key.startsWith(prefix)) picksFast.delete(key);
+  for (const key of [...picksMemo.keys()]) if (key.startsWith(prefix)) picksMemo.delete(key);
+  for (const key of [...picksRefresh.keys()]) if (key.startsWith(prefix)) picksRefresh.delete(key);
+}
+
+onClaimPicksForget(forgetClaimPicks);
+
+function presentSelectedPicks(
+  selected: ReturnType<typeof selectClaimPicks>,
+  entries: BoardEntry[],
+  briefs: Row[],
+  overlay: Awaited<ReturnType<typeof loadPicksBoard>>["overlay"],
+) {
+  const byStart = new Map<string, BoardEntry>();
+  for (const entry of entries) {
+    byStart.set(`${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`, entry);
+    if (!byStart.has(entry.horseKey)) byStart.set(entry.horseKey, entry);
+  }
+  const wanted = [...selected.picks, ...selected.nearMisses]
+    .map((pick) => byStart.get(`${pick.horseKey}|${pick.raceDate}|${pick.raceNumber ?? ""}`) ?? byStart.get(pick.horseKey))
+    .filter((entry): entry is BoardEntry => !!entry);
+  const overlaid = overlayClaimEntries(wanted, overlay);
+  const presented = new Map<string, BoardEntry>();
+  for (const entry of overlaid) {
+    presented.set(`${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`, entry);
+    if (!presented.has(entry.horseKey)) presented.set(entry.horseKey, entry);
+  }
+  const rebuild = (pick: AnnotatedPick): AnnotatedPick => {
+    const entry = presented.get(`${pick.horseKey}|${pick.raceDate}|${pick.raceNumber ?? ""}`) ?? presented.get(pick.horseKey);
+    if (!entry) return pick;
+    const rebuilt = buildClaimPick(entry, briefs, pick.rank);
+    return {
+      ...rebuilt,
+      relativeValueScore: pick.relativeValueScore,
+      percentile: pick.percentile,
+      topPercent: pick.topPercent,
+      matchType: pick.matchType,
+      missedRules: [...pick.missedRules],
+    };
+  };
   return {
+    picks: selected.picks.map(rebuild),
+    nearMisses: selected.nearMisses.map(rebuild),
+  };
+}
+
+function refreshClaimPicks(userId: string, limit: number, rulesOverride: ScoutRules | null | undefined, window: PicksWindow, fastKey: string) {
+  const running = picksRefresh.get(fastKey);
+  if (running) return running;
+  const job = computeClaimPicks(userId, limit, rulesOverride, window, Date.now()).finally(() => {
+    if (picksRefresh.get(fastKey) === job) picksRefresh.delete(fastKey);
+  });
+  picksRefresh.set(fastKey, job);
+  void job.catch(() => undefined);
+  return job;
+}
+
+async function computeClaimPicks(userId: string, limit: number, rulesOverride: ScoutRules | null | undefined, window: PicksWindow, started: number) {
+  const epoch = claimPicksEpoch(userId);
+  const [rules, board] = await Promise.all([
+    rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
+    loadPicksBoard(userId),
+  ]);
+  const fastKey = picksFastKey(userId, limit, rules, window);
+  if (picksFastOn()) {
+    const fast = readFastPicks(fastKey, PICKS_FAST_MS);
+    if (fast) {
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${fast.body.count}`);
+      return fast.body;
+    }
+  }
+  const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration, window);
+  const cached = picksMemo.get(memoKey);
+  if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
+    if (picksFastOn() && claimPicksEpoch(userId) === epoch) rememberFastPicks(fastKey, cached.body);
+    console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
+    return cached.body;
+  }
+  await yieldLoop();
+  const selected = await selectClaimPicksAsync(board.entries, board.briefs, board.today, limit, rules, window);
+  const wantedKeys = new Set([...selected.picks, ...selected.nearMisses].map((pick) => pick.horseKey));
+  const photoEntries = board.entries.filter((entry) => wantedKeys.has(entry.horseKey));
+  if (photoEntries.some((entry) => entry.verifiedPhoto === undefined)) {
+    await attachStoredHorsePhotos(photoEntries);
+  }
+  const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
+  queueClaimPickPhotoEnrichment(
+    [...presented.picks, ...presented.nearMisses].map((pick) => {
+      const entry = photoEntries.find((row) => row.horseKey === pick.horseKey);
+      return {
+        horseName: pick.horseName,
+        sire: entry?.sire ?? null,
+        dam: entry?.dam ?? null,
+        formfavCode: pick.formfavCode,
+        verifiedPhoto: pick.photo,
+        ownStakesWinner: pick.ownStakesWinner,
+        ownStakesPlaced: pick.ownStakesPlaced,
+        highestStakesGrade: pick.highestStakesGrade,
+        ownBlackType: pick.ownBlackType,
+        rank: pick.rank,
+      };
+    }),
+  );
+  const enriched = await enrichPicksTrainerMeta(presented);
+  const generatedAt = new Date().toISOString();
+  const body: PicksBody = {
+    window: selected.window,
+    windowStart: selected.windowStart,
+    windowEnd: selected.windowEnd,
     weekStart: selected.weekStart,
     weekEnd: selected.weekEnd,
-    generatedAt: new Date().toISOString(),
-    count: selected.picks.length,
+    windowDays: selected.windowDays,
+    poolSize: selected.poolSize,
+    windowPoolSize: selected.windowPoolSize,
+    generatedAt,
+    updatedAt: generatedAt,
+    count: enriched.picks.length,
+    exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
-    emptyReason: selected.picks.length ? null : pool.entries.length ? EMPTY_NO_SIGNAL : EMPTY_COMPILING,
-    picks: selected.picks,
+    evaluatedDates: selected.evaluatedDates,
+    nextActiveRacingDate: selected.nextActiveRacingDate,
+    windows: selected.windows,
+    todayPickCount: selected.todayPickCount,
+    tomorrowPickCount: selected.tomorrowPickCount,
+    weekPickCount: selected.weekPickCount,
+    emptyReason: enriched.picks.length || enriched.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
+    picks: enriched.picks,
+    nearMisses: enriched.nearMisses,
     rulesSummary: selected.rulesSummary,
+  };
+  if (claimPicksEpoch(userId) === epoch) {
+    picksMemo.set(memoKey, { at: Date.now(), body });
+    if (picksMemo.size > 200) {
+      const oldest = picksMemo.keys().next().value;
+      if (oldest) picksMemo.delete(oldest);
+    }
+    if (picksFastOn()) rememberFastPicks(fastKey, body);
+  }
+  console.log(`[claim-game] picks cache=miss ${Date.now() - started}ms count=${body.count} pool=${board.entries.length}`);
+  return body;
+}
+
+export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
+  const started = Date.now();
+  const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
+  if (peekedRules && picksFastOn()) {
+    const fastKey = picksFastKey(userId, limit, peekedRules, window);
+    const peekedFast = readFastPicks(fastKey, PICKS_FAST_MS);
+    if (peekedFast) {
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${peekedFast.body.count}`);
+      return peekedFast.body;
+    }
+    const stale = readFastPicks(fastKey, PICKS_STALE_MS);
+    if (stale) {
+      refreshClaimPicks(userId, limit, rulesOverride, window, fastKey);
+      console.log(`[claim-game] picks cache=stale ${Date.now() - started}ms count=${stale.body.count}`);
+      return stale.body;
+    }
+  }
+  return computeClaimPicks(userId, limit, rulesOverride, window, started);
+}
+
+function matchTargetEntry(item: Record<string, unknown>, entries: BoardEntry[]) {
+  const key = String(item.horseKey ?? "");
+  const name = horseNameKey(String(item.horseName ?? ""));
+  const date = String(item.raceDate ?? "");
+  const race = item.raceNumber == null || item.raceNumber === "" ? null : Number(item.raceNumber);
+  return (
+    entries.find((entry) => key && entry.horseKey === key)
+    ?? entries.find((entry) => horseNameKey(entry.horseName) === name && entry.raceDate === date && (race == null || !Number.isInteger(race) || entry.raceNumber === race))
+    ?? entries.find((entry) => horseNameKey(entry.horseName) === name && entry.raceDate === date)
+    ?? null
+  );
+}
+
+function careerMatchForTarget(item: Record<string, unknown>, careerRows: Row[]): BoardEntry | null {
+  if (!careerRows.length) return null;
+  const index = indexCareerFacts(careerRows);
+  const horseName = String(item.horseName ?? "");
+  const row = careerFactFor(index, horseName) ?? careerFactFor(index, horseNameKey(horseName));
+  if (!row) return null;
+  const value = boardValueFromRow(row);
+  const raceDate = String(item.raceDate ?? "");
+  const claimingPrice = typeof item.claimingPrice === "number" ? item.claimingPrice : Number(item.claimingPrice);
+  const entry = {
+    horseKey: String(item.horseKey ?? horseNameKey(horseName)),
+    horseName,
+    sire: (typeof item.sire === "string" ? item.sire : null) ?? value.pedigree.sire,
+    dam: (typeof item.dam === "string" ? item.dam : null) ?? value.pedigree.dam,
+    damSire: (typeof item.damSire === "string" ? item.damSire : null) ?? value.pedigree.damSire,
+    sex: value.sex,
+    age: value.age,
+    trackName: typeof item.trackName === "string" ? item.trackName : null,
+    raceNumber: item.raceNumber == null || item.raceNumber === "" ? null : Number(item.raceNumber),
+    raceDate,
+    claimingPrice: Number.isFinite(claimingPrice) ? claimingPrice : value.race.claimingPrice,
+    isClaiming: true,
+    value,
+    valueEntryId: null,
+    salesHistory: value.salesHistory,
+    earningsUsd: value.earningsUsd,
+    sireSaleComps: collectSireSaleComps(value.pedigree.sire, horseName, careerRows),
+    ownBlackType: !!(value.ownBlackType.confirmed || value.ownBlackType.text),
+    ownBlackTypeText: value.ownBlackType.text,
+    damBlackType: !!(value.firstDam.damBlackTypeConfirmed || value.firstDam.damBlackTypeText),
+    damBlackTypeText: value.firstDam.damBlackTypeText,
+  } as BoardEntry;
+  return entry;
+}
+
+function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], briefs: Row[], careerRows: Row[] = []) {
+  const match = matchTargetEntry(item, entries) ?? careerMatchForTarget(item, careerRows);
+  if (!match) return item;
+  if (careerRows.length && (!(match.salesHistory?.salesPq || match.value?.salesHistory?.salesPq) || (match.earningsUsd ?? match.value?.earningsUsd) == null)) {
+    const filled = careerMatchForTarget(item, careerRows);
+    if (filled) {
+      if (!match.value) match.value = filled.value;
+      else {
+        if (!match.value.salesHistory?.salesPq && filled.value?.salesHistory) match.value.salesHistory = filled.value.salesHistory;
+        if (match.value.earningsUsd == null && filled.value?.earningsUsd != null) match.value.earningsUsd = filled.value.earningsUsd;
+      }
+      if (!match.salesHistory && filled.salesHistory) match.salesHistory = filled.salesHistory;
+      if (match.earningsUsd == null && filled.earningsUsd != null) match.earningsUsd = filled.earningsUsd;
+      if (!match.sireSaleComps?.length && filled.sireSaleComps?.length) match.sireSaleComps = filled.sireSaleComps;
+      if (!match.sire) match.sire = filled.sire;
+      if (match.age == null) match.age = filled.age;
+      if (!match.sex) match.sex = filled.sex;
+    }
+  }
+  const pick = buildClaimPick(match, briefs, 0);
+  const live = {
+    ownBlackType: pick.ownBlackType,
+    ownBlackTypeText: pick.ownBlackTypeText,
+    ownStakesWinner: pick.ownStakesWinner,
+    ownStakesPlaced: pick.ownStakesPlaced,
+    damBlackType: !!(pick.damBlackTypeText || match.damBlackType),
+    damBlackTypeText: pick.damBlackTypeText,
+    damStakesWinner: pick.damStakesWinner,
+    damStakesPlaced: pick.damStakesPlaced,
+    firstDamText: pick.firstDamText,
+    stakesWins: pick.stakesWins,
+    stakesPlaced: pick.stakesPlaced,
+    stakesWinsCount: pick.stakesWins.total,
+    stakesPlacedCount: pick.stakesPlaced.total,
+    highestStakesGrade: pick.highestStakesGrade,
+    scoreBreakdown: pick.scoreBreakdown,
+    commercialValueEstimate: pick.commercialValueEstimate,
+    salePriceUsd: pick.salePriceUsd,
+    comps: pick.comps,
+    saleComps: pick.saleComps,
+    compCount: pick.compCount,
+    salesHistoryText: pick.salesHistoryText,
+    salesHistory: pick.salesHistory,
+    earningsUsd: pick.earningsUsd,
+    stayblzScore: pick.stayblzScore,
+    overallScore: pick.overallScore,
+    valueTier: pick.valueTier,
+    valueTierLabel: pick.valueTierLabel,
+    sire: pick.sire ?? item.sire ?? null,
+    dam: pick.dam ?? item.dam ?? null,
+    damSire: pick.damSire ?? item.damSire ?? null,
+    sex: pick.sex,
+    age: pick.age,
+    postTime: pick.postTime,
+    postTimeLocal: pick.postTimeLocal,
+    trainer: pick.trainer,
+    jockey: pick.jockey,
+    record: pick.record,
+  };
+  return {
+    ...item,
+    ...live,
+    entry: { ...live, horseName: pick.horseName, horseKey: pick.horseKey, raceDate: pick.raceDate, trackName: pick.trackName, raceNumber: pick.raceNumber, claimingPrice: pick.claimingPrice },
+  };
+}
+
+/** My Targets uses the same live black-type, stakes, and comps fields as Top 20 Picks. */
+export async function listMyTargets(userId: string, includePast = false) {
+  const rows = (await listWatchlist(userId)) as Array<Record<string, unknown>>;
+  let entries: BoardEntry[] = [];
+  let briefs: Row[] = [];
+  try {
+    const board = await loadPicksBoard(userId);
+    entries = overlayClaimEntries(board.entries, board.overlay);
+    briefs = board.briefs;
+  } catch {
+    entries = [];
+    briefs = [];
+  }
+  let careerRows: Row[] = [];
+  try {
+    careerRows = await loadRecentCareerRows(utahToday());
+  } catch {
+    careerRows = [];
+  }
+  const enriched = rows.map((item) => enrichTarget(item, entries, briefs, careerRows));
+  const pastTargets = enriched.filter((item) => claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
+  const active = enriched.filter((item) => !claimTargetIsPast(String(item.raceDate ?? ""), typeof item.trackName === "string" ? item.trackName : null));
+  return {
+    items: includePast ? [...active, ...pastTargets] : active,
+    pastTargets,
+    archivedTargets: pastTargets,
   };
 }

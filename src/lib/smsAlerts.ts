@@ -89,8 +89,10 @@ export async function stayblzSender(): Promise<SenderRow | null> {
     if (missing(error)) return null;
     return null;
   }
-  if (!data?.from_e164) return null;
-  return data as SenderRow;
+  if (data?.from_e164) return data as SenderRow;
+  const fromEnv = normalizePhoneE164(process.env.TELNYX_FROM_NUMBER ?? "");
+  if (!fromEnv) return null;
+  return { from_e164: fromEnv, messaging_profile_id: null, status: "active" };
 }
 
 export async function assignStayblzSender(from: string, telnyxPhoneNumberId: string | null, messagingProfileId: string | null) {

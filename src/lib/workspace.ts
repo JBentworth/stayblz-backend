@@ -1,5 +1,7 @@
 import type { Request } from "express";
 import { presentTrainer } from "./inventoryTrainer";
+import { inventoryPedigree } from "./horsePedigree";
+import { barnTrainingStatus } from "./barnStatus";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
 import { utahToday } from "./appTime";
@@ -59,6 +61,9 @@ export function horseInput(value: Record<string, unknown>) {
   const rawUser = value.clientUserId;
   if (rawUser !== undefined && rawUser !== null && !isUuid(rawUser)) throw new Error("invalid_input");
   const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
+  const rawBilling = value.billingClientId;
+  if (rawBilling !== undefined && rawBilling !== null && rawBilling !== "" && !isUuid(rawBilling)) throw new Error("invalid_input");
+  const billingClientId = typeof rawBilling === "string" && isUuid(rawBilling) ? rawBilling.toLowerCase() : rawBilling === undefined ? undefined : null;
   return {
     horseName: text(value.horseName, 120),
     breed: text(value.breed, 80),
@@ -68,6 +73,7 @@ export function horseInput(value: Record<string, unknown>) {
     ownership,
     clientName,
     clientUserId,
+    billingClientId,
     stable: text(value.stable, 100, "Stable"),
     valueUsd: number(value.valueUsd, 0, 1e12, 0),
     acquiredAt: date,
@@ -113,16 +119,25 @@ export function trackingInput(value: Record<string, unknown>) {
 function shownInventory(inventory: any) {
   const { photo, trainer, ...rest } = inventory ?? {};
   const details = presentTrainer(trainer);
+  const pedigree = inventoryPedigree(inventory);
   return {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
+    billingClientId: isUuid(rest.billingClientId) ? rest.billingClientId : null,
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
+    sire: pedigree.sire,
+    dam: pedigree.dam,
+    damSire: pedigree.damSire,
     ...(Object.keys(details).length ? { trainer: details } : {}),
   };
 }
-export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
+export const inventoryRecord = (row: any) => {
+  const shown = shownInventory(row.inventory);
+  const status = barnTrainingStatus(row.inventory, row.tracking);
+  return { id: row.id, ...shown, status, trainingStatus: status };
+};
 
 type ClientShown = { clientUserId: string | null; clientName: string };
 /**
@@ -155,12 +170,17 @@ export async function teamMember(stableId: string, userId: string) {
   if (error) throw error;
   return data ? { id: data.user_id as string, displayName: data.display_name as string } : null;
 }
-export const trackerRecord = (row: any) => ({
-  id: row.id,
-  ...shownInventory(row.inventory),
-  ...row.tracking,
-  name: row.inventory.horseName,
-});
+export const trackerRecord = (row: any) => {
+  const status = barnTrainingStatus(row.inventory, row.tracking);
+  return {
+    id: row.id,
+    ...shownInventory(row.inventory),
+    ...row.tracking,
+    status,
+    trainingStatus: status,
+    name: row.inventory.horseName,
+  };
+};
 export const postRecord = (row: any) => ({
   id: row.id,
   author: row.author,

@@ -1,0 +1,136 @@
+# Applies the Claim Game black-type table and backfills it on the API server. Run by hand:
+# Actions → "Apply Claim Game black type database" → Run workflow.
+#
+# It reads DATABASE_URL, SUPABASE_URL, and SUPABASE_SECRET_KEY from the server .env
+# and does not print those values.
+# Node and the pg driver, copied into a temporary directory for this run, apply
+# only migrations/202612280014_claim_game_horse_black_type.sql.
+# Then it runs scripts/backfill-claim-game-black-type.cjs in the deployed checkout.
+# The server checkout, .env, and flags are left as they are. The API is not reloaded.
+# The SQL file and the backfill are safe to re-run. This workflow does not call Gemini
+# or any other paid service. After the backfill it prints counts only for
+# claim_game_horse_black_type: total, and each of the four flags as true, false, and unknown.
+name: Apply Claim Game black type database
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: claim-game-black-type-db
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/claim-game-black-type-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-claim-game-black-type-sql.cjs "$stage/apply-claim-game-black-type-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202612280014_claim_game_horse_black_type.sql "$stage/202612280014_claim_game_horse_black_type.sql"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          if node "$stage/apply-claim-game-black-type-sql.cjs" "$stage/202612280014_claim_game_horse_black_type.sql"; then
+            echo "The runner should refuse to start without DATABASE_URL."
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/claim-game-black-type-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/claim-game-black-type-sql.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-claim-game-black-type-sql-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Apply the black-type migration and backfill
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            archive=/tmp/stayblz-claim-game-black-type-sql-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-claim-game-black-type-sql.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            if [ ! -f scripts/backfill-claim-game-black-type.cjs ]; then
+              echo "The deployed checkout is missing scripts/backfill-claim-game-black-type.cjs."
+              exit 1
+            fi
+            if [ ! -f dist/lib/claimGameBlackType.js ]; then
+              echo "The deployed API build is missing. Deploy main before backfilling black type."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            node "$work/apply-claim-game-black-type-sql.cjs" \
+              "$work/202612280014_claim_game_horse_black_type.sql"
+            supabase_url=$(read_env SUPABASE_URL)
+            supabase_key=$(read_env SUPABASE_SECRET_KEY)
+            if [ -z "$supabase_url" ] || [ -z "$supabase_key" ]; then
+              echo "SUPABASE_URL and SUPABASE_SECRET_KEY must be set in the server .env."
+              unset DATABASE_URL supabase_url supabase_key
+              exit 1
+            fi
+            export SUPABASE_URL="$supabase_url"
+            export SUPABASE_SECRET_KEY="$supabase_key"
+            unset supabase_url supabase_key raw value
+            node scripts/backfill-claim-game-black-type.cjs
+            unset SUPABASE_URL SUPABASE_SECRET_KEY
+            node "$work/apply-claim-game-black-type-sql.cjs" --counts
+            unset DATABASE_URL

@@ -208,6 +208,9 @@ test("a horse profile shows the saved claiming value and does not recompute it",
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
   const first = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(typeof first.data.stayblzScore, "number");
+  assert.equal(first.data.stayblzScore >= 0 && first.data.stayblzScore <= 100, true);
+  assert.equal(first.data.scoreBreakdown.factorsTotalCount, 7);
   assert.equal(first.data.stored, true);
   assert.equal(first.data.horseName, "Value Filly");
   assert.equal(first.data.pedigree, "Army Mule × Party Like Grandma (Desert Party)");
@@ -259,16 +262,20 @@ test("a horse profile shows the saved claiming value and does not recompute it",
   const shared = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
   assert.equal(shared.status, 200);
   assert.equal(shared.data.claimValue.pedigree, again.data.pedigree);
-  assert.equal(shared.data.sire == null || shared.data.sire === "", true);
+  assert.equal(shared.data.sire, "Army Mule");
+  assert.equal(typeof shared.data.stayblzScore, "number");
+  assert.equal(shared.data.scoreBreakdown.factorsTotalCount, 7);
 });
 
 test("claiming-value Stayblz AI uses the saved facts and stays a draft", async () => {
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
   const profile = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   calls.length = 0;
+  await db.query("update billing_settings set enforce_paywalls = true");
   const unpaid = await call("/api/ai/claim-value", { method: "POST", who: blocked, body: { horseName: "Value Filly" } });
   assert.equal(unpaid.status, 402);
   assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
+  await db.query("update billing_settings set enforce_paywalls = false");
   assert.equal(calls.length, 0);
   const missing = await call("/api/ai/claim-value", { method: "POST", who: admin, body: { horseName: "Not In The Report", earningsUsd: 999999 } });
   assert.equal(missing.status, 404);

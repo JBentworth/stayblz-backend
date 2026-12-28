@@ -3,10 +3,12 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { remember } from "../lib/freshCache";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { clearStallionDirectoryTables } from "../lib/stallionDirectoryLoad";
+import { loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
-import { horseName, mareInput, pedigreeInput, searchInput, StallionInputError } from "../lib/stallionInput";
+import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
 import { matingReport, quickMatch, type MareForMating, type StallionForMating } from "../lib/stallionMating";
 import { MARE_DEPTH, STALLION_DEPTH, nameKey, type Pedigree } from "../lib/stallionPedigree";
 import { cleanGenetics } from "../lib/stallionGenetics";
@@ -57,20 +59,33 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
   return rpc<any>("stallion_profile", { p_id: id, p_viewer: viewerId, p_staff: isStaff });
 }
 
+export function dropStallionDirectoryCache() {
+  dropFreshPrefix("stallions:");
+  clearStallionDirectoryTables();
+}
+
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
-  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
-    const [found, facets] = await Promise.all([
-      rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
-      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-    ]);
-    if (found.error) throw found.error;
-    const page = found.data ?? { stallions: [], total: 0, more: false };
-    return {
-      ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-      facets: facets.data ?? undefined,
-    };
+  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true }, async () => {
+    try {
+      const page = await loadStallionDirectoryFast(who, q);
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      };
+    } catch {
+      const [found, facets] = await Promise.all([
+        rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+        q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (found.error) throw found.error;
+      const page = found.data ?? { stallions: [], total: 0, more: false };
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+        facets: facets.data ?? undefined,
+      };
+    }
   });
 }
 
@@ -130,6 +145,62 @@ router.get(
     const failed = results.find((r) => r.error);
     if (failed) return stallionsDown(res, failed.error);
     res.json({ stallions: results.map((r) => r.data).filter(Boolean) });
+  }),
+);
+
+/** Escape `%`, `_`, and `\` so a typed stallion name is matched as text. */
+function likeText(value: string) {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/**
+ * GET /by-name?name=&breed= — published stallions whose name matches after case, spacing, and a country suffix.
+ * Used by horse pages. A miss is `{ listed: false, stallion: null, matches: [] }`, not 404, so a missing listing
+ * is distinct from an unknown route. `/:id` stays unchanged.
+ */
+router.get(
+  "/by-name",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const name = typeof req.query.name === "string" ? req.query.name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+    const breed = typeof req.query.breed === "string" ? req.query.breed.trim().toLowerCase().slice(0, 40) : "";
+    if (!name) return res.status(400).json({ error: "Type a stallion name." });
+    const key = stallionKey(name);
+    if (!key) return res.json({ name, listed: false, stallion: null, matches: [] });
+    const stripped = name.replace(/\s*\([A-Za-z]{2,3}\)\s*$/, "").replace(/\s+/g, " ").trim();
+    const prefix = likeText(stripped);
+    try {
+      const [exact, suffixed] = await Promise.all([
+        supabase.from("stallions").select("id, name, breed, status").eq("status", "published").ilike("name", prefix),
+        supabase.from("stallions").select("id, name, breed, status").eq("status", "published").ilike("name", `${prefix} (%)`),
+      ]);
+      if (exact.error || suffixed.error) return stallionsDown(res, exact.error ?? suffixed.error);
+      const seen = new Set<string>();
+      const rows = [...(exact.data ?? []), ...(suffixed.data ?? [])].filter((row) => {
+        if (!row?.id || seen.has(row.id) || stallionKey(row.name) !== key) return false;
+        seen.add(row.id);
+        return true;
+      });
+      const preferred = breed ? rows.filter((row) => row.breed === breed) : [];
+      const chosen = preferred.length ? preferred : rows;
+      const profiles = [];
+      for (const row of chosen.slice(0, 5)) {
+        const loaded = await loadProfile(row.id, viewer(req)?.id ?? null, staff(req));
+        if (loaded.error) return stallionsDown(res, loaded.error);
+        if (loaded.data && loaded.data.status === "published") {
+          profiles.push({ ...loaded.data, photoUrl: photoUrl(loaded.data.cover, loaded.data.photo) });
+        }
+      }
+      res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.json({
+        name,
+        listed: profiles.length > 0,
+        stallion: profiles.length === 1 ? profiles[0] : null,
+        matches: profiles,
+      });
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
@@ -316,8 +387,21 @@ router.get(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Stallion not found." });
     const me = viewer(req)?.id ?? null;
-    const { data, error } = await loadProfile(req.params.id, me, staff(req));
-    if (error) return stallionsDown(res, error);
+    const isStaff = staff(req);
+    let data: any;
+    try {
+      data = await remember(
+        `stallions:profile:${req.params.id}:${me ?? ""}:${isStaff ? "1" : "0"}`,
+        { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true },
+        async () => {
+          const loaded = await loadProfile(req.params.id, me, isStaff);
+          if (loaded.error) throw loaded.error;
+          return loaded.data;
+        },
+      );
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
     if (!data) return res.status(404).json({ error: "This stallion isn't listed any more." });
     // A page visit (the page asks once per visit with ?view=1); counting never slows the page down.
     if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${visitorAddress(req)}`))

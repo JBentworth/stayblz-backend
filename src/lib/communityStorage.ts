@@ -44,6 +44,20 @@ export const VIDEO_TYPES: Record<string, { extension: string; looksRight: (b: Bu
 
 const r2On = () => r2Storage.isConfigured("private");
 const r2Path = (path: string) => `community/${path}`;
+const signedVideoUrls = new Map<string, { url: string; until: number }>();
+
+async function signedVideoUrl(path: string) {
+  const hit = signedVideoUrls.get(path);
+  if (hit && hit.until > Date.now()) return hit.url;
+  const { data, error } = await supabase.storage.from(COMMUNITY_BUCKET).createSignedUrl(path, 60);
+  if (error || !data?.signedUrl) return null;
+  signedVideoUrls.set(path, { url: data.signedUrl, until: Date.now() + 45_000 });
+  if (signedVideoUrls.size > 200) {
+    const oldest = signedVideoUrls.keys().next().value;
+    if (oldest) signedVideoUrls.delete(oldest);
+  }
+  return data.signedUrl;
+}
 
 async function readAll(stream: Readable, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -82,7 +96,9 @@ export const communityVideos = {
         if (!(e instanceof StorageError) || e.code !== "not_found") throw e;
       }
     }
-    const { data, error } = await supabase.storage.from(COMMUNITY_BUCKET).createSignedUrl(path, 60);
+    const signed = await signedVideoUrl(path);
+    const data = signed ? { signedUrl: signed } : null;
+    const error = signed ? null : { message: "not_found" };
     if (error || !data?.signedUrl) throw new StorageError("not_found");
     const wanted = range && /^bytes=\d*-\d*$/.test(range) && range !== "bytes=-" ? range : undefined;
     const res = await fetch(data.signedUrl, { headers: wanted ? { Range: wanted } : {} }).catch(() => null);

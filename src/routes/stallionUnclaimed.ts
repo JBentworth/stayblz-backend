@@ -265,6 +265,20 @@ export function mountUnclaimedRoutes(router: Router) {
           });
         }
         const batchResults = (data?.results as { row: number; status: string; stallionId?: string; message?: string; photo?: string; photoReason?: string }[]) ?? [];
+        const disciplineRows = batch
+          .map((row) => {
+            const result = batchResults.find((item) => item.row === row.row);
+            if (!result?.stallionId || !row.discipline) return null;
+            return { row: row.row, stallionId: result.stallionId, discipline: row.discipline };
+          })
+          .filter((row): row is { row: number; stallionId: string; discipline: string } => !!row);
+        if (disciplineRows.length) {
+          const { error: disciplineError } = await supabase.rpc("stallion_apply_import_discipline", { p_rows: disciplineRows });
+          if (disciplineError) {
+            console.error(`[stallions] import discipline: ${disciplineError.code ?? "?"} ${disciplineError.message ?? ""}`);
+            return stallionsDown(res, disciplineError);
+          }
+        }
         const photos = photosFromImport(batch, batchResults);
         if (photos.length) {
           let outcomes;
@@ -304,6 +318,27 @@ export function mountUnclaimedRoutes(router: Router) {
         ...photoTotals(results),
         results,
       });
+    }),
+  );
+
+  // Discipline only. Claimed and unclaimed Quarter Horses can be classified without changing any other field.
+  router.post(
+    "/discipline",
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (!rows.length || rows.length > 800) return res.status(400).json({ error: "Send up to 800 stallion ids and a discipline." });
+      const ready = [];
+      for (const [index, row] of rows.entries()) {
+        const stallionId = typeof row?.stallionId === "string" ? row.stallionId : "";
+        const discipline = typeof row?.discipline === "string" ? row.discipline.trim().toLowerCase() : "";
+        if (!isUuid(stallionId) || !["racing", "barrel", "performance", "other"].includes(discipline))
+          return res.status(400).json({ error: `Row ${index + 1} needs a stallion id and racing, barrel, performance, or other.` });
+        ready.push({ row: index + 1, stallionId, discipline });
+      }
+      const { data, error } = await supabase.rpc("stallion_apply_import_discipline", { p_rows: ready });
+      if (error) return stallionsDown(res, error);
+      res.json({ results: data ?? [] });
     }),
   );
 

@@ -196,6 +196,52 @@ test("team direct chats only reach teammates in the selected stable", async () =
   assert.equal((await call(bob, "/api/messages/unread")).data.team, 0);
 });
 
+test("team chats of one stable never show under another while the list is remembered", async () => {
+  const { clearUserCache } = require("../dist/lib/userCache");
+  process.env.USER_CACHE = "on";
+  clearUserCache();
+  try {
+    const first = (await call(carol, "/api/workspaces", { body: { name: "First barn" } })).data.stable.id;
+    const second = (await call(carol, "/api/workspaces", { body: { name: "Second barn" } })).data.stable.id;
+    await db.query("insert into stable_memberships(stable_id,user_id,display_name,role) values($1,$2,'Bob B.','member')", [first, bob]);
+    const made = await call(carol, "/api/team-messages/direct", { stable: first, body: { memberId: bob } });
+    assert.equal(made.status, 201);
+    assert.equal((await call(carol, `/api/team-messages/${made.data.conversation.id}/messages`, { stable: first, body: { body: "First barn only", clientId: crypto.randomUUID() } })).status, 201);
+    const inFirst = await call(carol, "/api/team-messages", { stable: first });
+    const inSecond = await call(carol, "/api/team-messages", { stable: second });
+    assert.equal(JSON.stringify(inFirst.data).includes("First barn only"), true);
+    assert.equal(inSecond.status, 200);
+    assert.equal(JSON.stringify(inSecond.data).includes("First barn only"), false);
+  } finally {
+    delete process.env.USER_CACHE;
+    clearUserCache();
+  }
+});
+
+test("what you send or edit shows in your own and the other person's list at once", async () => {
+  const { clearUserCache } = require("../dist/lib/userCache");
+  process.env.USER_CACHE = "on";
+  clearUserCache();
+  try {
+    const list = async (user) => JSON.stringify((await call(user, "/api/messages")).data);
+    const made = await call(carol, "/api/messages/direct", { body: { email: "bob@example.test" } });
+    const id = made.data.conversation.id;
+    await call(bob, `/api/messages/${id}/accept`, { body: {} });
+    await Promise.all([call(bob, `/api/messages/${id}`), list(bob), list(carol)]);
+    const sent = await send(carol, id, "First words");
+    assert.equal(sent.status, 201);
+    assert.ok((await list(carol)).includes("First words"));
+    assert.ok((await list(bob)).includes("First words"));
+    const edited = await call(carol, `/api/messages/${id}/messages/${sent.data.message.id}/edit`, { body: { body: "Better words" } });
+    assert.equal(edited.status, 200);
+    assert.ok((await list(carol)).includes("Better words"));
+    assert.ok((await list(bob)).includes("Better words"));
+  } finally {
+    delete process.env.USER_CACHE;
+    clearUserCache();
+  }
+});
+
 test("browser roles cannot call the chat functions", async () => {
   for (const role of ["anon", "authenticated"]) {
     await db.exec("set role " + role);

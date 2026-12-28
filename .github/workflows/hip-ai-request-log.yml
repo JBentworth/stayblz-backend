@@ -1,0 +1,38 @@
+# Read-only look at recent hip-analysis API logs. Does not reload pm2 or print secrets.
+name: Read hip analysis request logs
+
+on:
+  push:
+    branches: [cursor/hip-ai-v2-aa03]
+    paths:
+      - .github/workflows/hip-ai-request-log.yml
+  workflow_dispatch:
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read recent hip analysis logs
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            echo "HIP_AI_LOG health $(curl -fsS localhost:4000/api/health || true)"
+            echo "HIP_AI_LOG pm2"
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){console.log("HIP_AI_LOG pm2",p.name,p.pm2_env&&p.pm2_env.status,"restarts",p.pm2_env&&p.pm2_env.restart_time,"uptime",p.pm2_env&&p.pm2_env.pm_uptime)}}catch(e){console.log("HIP_AI_LOG pm2 unread")}})'
+            echo "HIP_AI_LOG app"
+            pm2 logs stayblz-api --lines 250 --nostream 2>/dev/null | grep -E 'hip-ai|hip-analysis|sale_hip|Gemini search|timed out|Error|error' | tail -n 80 || true
+            echo "HIP_AI_LOG nginx"
+            if [ -r /var/log/nginx/access.log ]; then
+              grep -E 'hip-analysis|sale-hip' /var/log/nginx/access.log | tail -n 40 || true
+            else
+              echo "HIP_AI_LOG nginx access log not readable"
+            fi
+            if [ -r /var/log/nginx/error.log ]; then
+              grep -E 'upstream timed out|hip-analysis|502|504' /var/log/nginx/error.log | tail -n 30 || true
+            fi

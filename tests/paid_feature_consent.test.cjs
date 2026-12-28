@@ -173,7 +173,8 @@ test("a paid feature asks for a card first, then a stored approval, and a missin
     assert.equal(unstored.status, 503);
     assert.equal(unstored.data.code, "consent_unavailable");
     const stillOpens = await call("/api/workspace/billing/bank/link-token", { method: "POST", body: { consentAccepted: true } });
-    assert.notEqual(stillOpens.status, 500, JSON.stringify(stillOpens.data));
+    assert.equal(stillOpens.status, 503, JSON.stringify(stillOpens.data));
+    assert.equal(stillOpens.data.code, "consent_unavailable");
   } finally {
     await db.query("alter table if exists paid_feature_consents_away rename to paid_feature_consents");
     await db.query("update billing_settings set enforce_paywalls = false");

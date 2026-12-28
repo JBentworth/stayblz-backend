@@ -392,8 +392,122 @@ const MIGRATIONS = [
   "202612280009_claim_game_scout_rules.sql",
   // Not applied to production. Monthly Claim Game trainer snapshots. The route still answers without it.
   "202612280010_claim_game_track_trainer_snapshots.sql",
+  // Not applied to production. Entries ahead of FormFav. Reads no-op without it.
+  "202612280011_entries_ahead.sql",
+  // Not applied to production. Stayblz Data Results archive. Reads no-op without it.
+  "202612280012_results_archive.sql",
+  // Not applied to production. Live web horse lookup consent and per-lookup charges.
+  "202612280013_horse_web_lookup.sql",
+  // Not applied to production. Per-horse Claim Game black-type booleans. The board still answers without it.
+  "202612280014_claim_game_horse_black_type.sql",
+  // Not applied to production. Engagement alerts, last activity, and channel fallback.
+  "202612290001_alert_engagement.sql",
+  // Not applied to production. Alert types, bell, and email default on. SMS stays opt-in.
+  "202612290002_alerts_default_on.sql",
+  // Not applied to production. Gemini hip analysis cache. Reads no-op without it.
+  "202612290003_hip_ai_analysis.sql",
+  // Not applied to production. Claim Game pedigree cache so black-type fills persist.
+  "202612290004_claim_game_pedigree_cache.sql",
+  // Not applied to production. Permanent Gemini dam-lookup fields on the pedigree cache.
+  "202612290005_claim_game_dam_lookup.sql",
+  // Not applied to production. Claim Game board read indexes. The board still answers without them.
+  "202612290006_claim_game_read_indexes.sql",
+  // Not applied to production. Analyze Hip paywall wallets, entitlements, and free looks.
+  "202612290007_hip_ai_paywall.sql",
+  // Not applied to production. Saved cards, monthly pass, checkout, and value signals.
+  "202612290008_hip_ai_checkout.sql",
+  // Not applied to production. Admins can search, suspend, and delete member accounts.
+  "202612290009_admin_account_management.sql",
+  // Not applied to production. Cached Sporting Life career starts for public horse history.
+  "202612290010_horse_career_starts.sql",
+  // Not applied to production. Gemini career-history fallback cache and lookup log.
+  "202612290011_horse_career_gemini.sql",
+  // Not applied to production. Catalog match rows may use a racing horse or a community horse id.
+  "202612290012_catalog_hip_suggestion_horse.sql",
+  // Not applied to production. Marketplace catalog pedigree, race record, videos, and papers flags.
+  "202612290013_marketplace_catalog.sql",
+  // Not applied to production. Cached in-app race charts for the public horse page.
+  "202612290014_horse_page_charts.sql",
+  // Not applied to production. Horse-name indexes for upcoming-entry search.
+  "202612290015_search_upcoming_entries.sql",
+  // Not applied to production. Stayblz horse records saved from real searches.
+  "202612290016_stayblz_horses.sql",
+  // Not applied to production. Trigram indexes for horse-name search.
+  "202612290017_search_name_trgm.sql",
+  // Not applied to production. Quarter Horse discipline for the stallion directory.
+  "202612290018_stallion_discipline.sql",
+  // Not applied to production. Refunds return Stayblz's platform fee in proportion.
+  "202612290019_refund_platform_fee.sql",
+  // Not applied to production. Credit-card surcharge columns and payment amount rules.
+  "202612290020_card_surcharge.sql",
+  // Not applied to production. Barn Office assistant tables and paid-feature key.
+  "202612290021_barn_assistant.sql",
+  // Not applied to production. Anna monthly billing schedules.
+  "202612290022_barn_assistant_schedules.sql",
+  // Not applied to production. Anna barn-setup drafts and apply/invite actions.
+  "202612290023_barn_assistant_setup.sql",
+  // Not applied to production. QuickBooks connection and import batches.
+  "202612290024_quickbooks_import.sql",
+  // Not applied to production. Status-driven day-rate billing.
+  "202612290025_barn_day_rates.sql",
+  // Not applied to production. Pass-through receipts and markup.
+  "202612290026_barn_passthrough.sql",
+  // Not applied to production. Late-fee rules and applied fees.
+  "202612290027_barn_late_fees.sql",
+  // Not applied to production. Billing authorization ledger, fee acceptance, and autopay mandates.
+  "202612290028_billing_authorizations.sql",
+  // Not applied to production. Supreme Q Racing Challenge Stage 1 tables.
+  "202612300001_supreme_q_challenge.sql",
+  // Not applied to production. Supreme Q Stages 3 and 4 payments, waitlist, sync, and disbursement.
+  "202612300002_supreme_q_challenge_payments.sql",
+  // Not applied to production. Supreme Q ownership verification and nationwide compliance.
+  "202612300003_challenge_ownership_compliance.sql",
+  // Not applied to production. 50-stallion cap, native e-sign, and W-9 payout gate.
+  "202612300004_challenge_esign_w9.sql",
+  // Not applied to production. Global self-learning Stayblz AI assistant.
+  "202612300005_global_assistant.sql",
+  // Not applied to production. Quarter Horse and Thoroughbred breed columns.
+  "202612300005_challenge_breeds.sql",
+  // Not applied to production. Uncapped waves, stallion swap, slot transfer, and activity ticker.
+  "202612300006_challenge_waves_swaps_activity.sql",
+  // Not applied to production. My Targets status for a watched horse with no value-report row.
+  "202612300007_claim_game_watch_status.sql",
+  // Not applied to production. 10-minute pre-race personal and community alerts.
+  "202612300008_pre_race_alerts.sql",
+  // Already applied in Supabase. Verified exact-horse photos for Claim Game picks and public profiles.
+  "202612300009_horse_verified_photos.sql",
+  // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
+  "202612310001_reproduction.sql",
+  // Not applied to production. Hybrid in-house/outsourced fields and ICSI session tracking.
+  "202612310006_reproduction_hybrid.sql",
+  // Not applied to production. Foaling alert recipients and daily Stayblz Chat DM summaries.
+  "202612310010_repro_alert_recipients.sql",
+  // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
+  "202612310002_chunk4_read_speed.sql",
+  // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
+  "202612310003_barn_office_read_indexes.sql",
+  // Not applied to production. Challenge, Virtual Stayblz, and Team tasks read speed.
+  "202612310004_challenge_racing_tasks_speed.sql",
+  // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
+  "202612310005_remaining_routes_speed.sql",
+  // Not applied to production. Challenge drawn signatures up to a 1 MB Retina PNG.
+  "202612310007_challenge_drawn_signature_size.sql",
+  // Not applied to production. Saved registry signature and filing email/papers columns.
+  "202612310008_registry_account_signature.sql",
+  // Not applied to production. Corrects or nulls unverified unclaimed stallion stud fees.
+  "202612310009_stallion_stud_fee_accuracy.sql",
+  // Not applied to production. Catalog recent hip-index and catalog-search hip indexes.
+  "202701010001_session_avatar_catalog_reads.sql",
+  // Not applied to production. Foaling day-rate boarding stays and billing_charges link.
+  "202701010002_repro_boarding_stays.sql",
+  // Not applied to production. SB-079 Barn Office Clients list and client detail read indexes.
+  "202701010004_sb079_billing_clients_indexes.sql",
+  // Not applied to production. Client Foaling Tracker shares, scoped to one client's mares.
+  "202612310011_repro_client_foaling_shares.sql",
+  // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
+  "202701010005_horse_handoffs.sql",
   // Not applied to production. Member mobile numbers, Stayblz alert texts, and the Stayblz sending number.
-  "202612280011_member_sms_alerts.sql",
+  "202701010006_member_sms_alerts.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
@@ -413,7 +527,7 @@ async function installDatabase(supabase) {
   supabase.from = (table) => new Query(table);
   supabase.rpc = async (name, args) => {
     try {
-      const values = Object.values(args).map(param);
+      const values = Object.values(args ?? {}).map(param);
       const { rows } = await db.query(
         `select * from public.${identifier(name)}(${values.map((_, i) => "$" + (i + 1))})`,
         values,
