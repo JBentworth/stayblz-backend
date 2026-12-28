@@ -12,6 +12,7 @@ import { licences, sourceLicensed } from "../lib/racingFeed/licence";
 import { pullState, racingApiStatus, racingToday, scheduleState, shiftISO, startPull } from "../lib/racingFeed/pull";
 import { queueChallengeRefresh } from "../lib/challenge/sync";
 import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
+import { isUsTrack } from "../lib/usTracks";
 import {
   dateRange,
   dayInput,
@@ -95,7 +96,7 @@ router.get(
       const tracks = await rememberAdminRead("racing:tracks", async () => {
         const { data, error } = await supabase.from("racing_tracks").select("*").order("name", { ascending: true }).limit(500);
         if (error) throw error;
-        return data ?? [];
+        return (data ?? []).filter((track) => isUsTrack(track as { country?: string; code?: string; name?: string }));
       });
       res.set("Server-Timing", `admin-racing-tracks;dur=${Date.now() - started}`);
       res.json({ tracks });
@@ -110,6 +111,7 @@ for (const method of ["post", "put"] as const)
     asyncRoute(async (req, res) => {
       const parsed = trackInput(req.body ?? {});
       if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+      if (!isUsTrack(parsed.value)) return res.status(400).json({ error: "Stayblz only keeps United States tracks." });
       let query;
       if (method === "post") query = supabase.from("racing_tracks").insert(parsed.value).select().single();
       else {

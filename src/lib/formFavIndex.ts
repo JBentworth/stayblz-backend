@@ -19,6 +19,7 @@ import { sexRestrictionOf, type SexRestriction } from "./sexRestriction";
 import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 import { runAsBackground } from "./dbGate";
+import { isUsFormFavMeeting } from "./usTracks";
 
 const TZ = "America/New_York";
 const BACK_DAYS = 29;
@@ -30,7 +31,6 @@ export const RACE_DAY_POLL_MS = 3 * 60_000;
 const FIRST_RUN_MS = 0;
 export const INDEX_CODES = ["gallops", "harness"] as const;
 export type IndexCode = (typeof INDEX_CODES)[number];
-const COUNTRIES = new Set(["us", "ca"]);
 
 // ── stored shape ─────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface Runner {
@@ -296,14 +296,14 @@ function toMeeting(listing: any, results: any): Meeting {
 
 /** A settled day from kept FormFav answers (scripts/formfav-history-repair.cjs). */
 export function dayFromAnswers(date: string, code: IndexCode, answers: { listing: unknown; results: unknown }[]): Day {
-  const meetings = answers.map((a) => toMeeting(a.listing, a.results)).filter((m) => m.slug && COUNTRIES.has(m.country));
+  const meetings = answers.map((a) => toMeeting(a.listing, a.results)).filter((m) => m.slug && isUsFormFavMeeting({ country: m.country, slug: m.slug, track: m.track }));
   return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting) };
 }
 
 async function readDay(date: string, code: IndexCode, count: () => void): Promise<Day> {
   count();
   const listing = await fetchJson("/form/meetings", { date, race_code: code, timezone: TZ });
-  const wanted = list(listing?.meetings, 300).filter((m) => COUNTRIES.has(str(m?.country) ?? "") && str(m?.slug));
+  const wanted = list(listing?.meetings, 300).filter((m) => str(m?.slug) && isUsFormFavMeeting({ country: str(m?.country), slug: str(m?.slug), track: str(m?.track) }));
   const meetings: Meeting[] = [];
   let complete = true;
   for (const m of wanted) {
@@ -918,7 +918,7 @@ export function knownPerson(kind: "jockey" | "trainer", name: string) {
 export function personWindow(kind: "jockey" | "trainer", name: string) {
   if (placeholderPerson(name)) return null;
   const needle = personGroup(name);
-  const row = personRows(kind, { codes: INDEX_CODES, countries: ["us", "ca"] }).find((p) => personGroup(p.name) === needle);
+  const row = personRows(kind, { codes: INDEX_CODES, countries: ["us"] }).find((p) => personGroup(p.name) === needle);
   return row ? { name: row.name, rides: row.rides, wins: row.wins, places: row.places, upcoming: row.upcoming } : null;
 }
 /** Is this a US/Canada track in the window (by FormFav slug)? */

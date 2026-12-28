@@ -1,3 +1,9 @@
+# US-only racing
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Stayblz now ingests, stores, and returns United States tracks and races only. Blank-country US tracks stay. Blank-country Canadian tracks such as Woodbine and Fort Erie are excluded. Migration `migrations/202701010006_us_only_racing.sql` is not applied by deploy. Pair: `migrations/202701010006_us_only_racing.down.sql`, which restores deleted rows from `us_only_bak_*` backup tables. The cleanup does not delete `owner_horses` or `owner_horse_records`. Review `us_only_cleanup_flags` before applying: Gambling Cat and Sense You Left have Woodbine records that stay on those horses. No feature-flag change.
+
+To roll this back, revert the squash-merge, or deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. If the migration was applied, restore the deleted rows with `migrations/202701010006_us_only_racing.down.sql` (with approval). Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
 # Older /messages redaction target fix
 
 Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.

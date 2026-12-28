@@ -34,9 +34,10 @@ import { sexRestrictionOf, type SexRestriction } from "./sexRestriction";
 import { supabase } from "./supabase";
 import { trackTimezone } from "./trackTimezone";
 import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
-import { fetchMeadowlandsCard, fetchMohawkCard, type HarnessRace } from "./harnessEntries";
+import { fetchMeadowlandsCard, type HarnessRace } from "./harnessEntries";
 import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
 import { htmlRows } from "./htmlScan";
+import { isCanadianTrack, isForeignTrack } from "./usTracks";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -227,13 +228,14 @@ function utcToday() {
   return clock().toISOString().slice(0, 10);
 }
 
-/** United States or Canada, or null when the name or slug is a foreign meeting. */
+/** United States, or null when the name or slug is Canadian or foreign. */
 export function aheadCountry(name: string, slug: string): "us" | "ca" | null {
   const label = name.trim();
   const key = slug.trim().toLowerCase();
   if (!SLUG.test(key)) return null;
   if (FOREIGN_SLUG.test(key) || (label && FOREIGN_NAME.test(label))) return null;
-  return CANADA.has(key) ? "ca" : "us";
+  if (CANADA.has(key) || isCanadianTrack({ slug: key, name: label }) || isForeignTrack({ slug: key, name: label })) return null;
+  return "us";
 }
 
 function decodeHtml(value: string) {
@@ -609,7 +611,7 @@ export function acceptStoredCards(rows: Array<Record<string, unknown>>) {
     const date = String(row.race_date ?? "").slice(0, 10);
     const slug = String(row.track_slug ?? "");
     const code = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
-    const country = row.country === "ca" ? "ca" : row.country === "us" ? "us" : null;
+    const country = row.country === "us" ? "us" : null;
     const at = Date.parse(String(row.fetched_at ?? ""));
     if (!code || !DAY.test(date) || !country || !Number.isFinite(at)) continue;
     const races = asRaces(row.races, slug, country);
@@ -938,28 +940,7 @@ async function refreshExtraCards() {
   } catch {
     // Meadowlands is optional.
   }
-  try {
-    for (let date = today; date <= through; date = shift(date, 1)) {
-      try {
-        const races = await fetchMohawkCard(date);
-        if (!races?.length) continue;
-        await saveExtra({
-          at: clock().getTime(),
-          slug: "woodbine-mohawk",
-          date,
-          country: "ca",
-          track: "Woodbine Mohawk Park",
-          races: harnessToRaces(races, "America/Toronto"),
-          code: "harness",
-          source: "mohawk",
-        });
-      } catch {
-        // One Mohawk day does not stop the next.
-      }
-    }
-  } catch {
-    // Mohawk is optional.
-  }
+  // Woodbine Mohawk is in Canada and is not ingested.
 }
 
 async function enrichCards() {

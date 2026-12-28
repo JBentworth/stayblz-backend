@@ -63,7 +63,7 @@ function someOf<T extends string>(v: string | undefined, allowed: readonly T[]):
   return picked as T[];
 }
 const raceCode = (v: string | undefined) => oneOf(v, ff.RACE_CODES);
-/** Stayblz Data → FormFav covers the United States and Canada, by New York or Los Angeles days. */
+/** Stayblz Data → FormFav covers the United States, by New York or Los Angeles days. */
 const country = (v: string | undefined) => oneOf(v, ff.COUNTRIES);
 /** A race may be opened with the track's own zone. Meetings are still asked by New York or Los Angeles days. */
 const trackTimezone = (v: string | undefined) => oneOf(v, TRACK_TIMEZONES);

@@ -118,17 +118,17 @@ function formFavFetch(extraRace) {
           { raceNumber: 4, raceName: "Maiden Special Weight", distance: "8.5f", raceClass: "MSW", startTime: `${date}T18:55:00Z`, numberOfRunners: 6 },
         ],
       };
-      const mohawk = {
-        track: "Mohawk",
-        slug: "mohawk",
-        country: "ca",
+      const meadowlands = {
+        track: "Meadowlands",
+        slug: "meadowlands",
+        country: "us",
         abandoned: false,
         races: [{ raceNumber: 1, raceName: "Pace", distance: "1m", raceClass: "NW1", startTime: `${date}T23:00:00Z`, numberOfRunners: 8 }],
       };
       return reply(200, {
         date,
         raceType: code,
-        meetings: code === "harness" ? [mohawk] : code === "gallops" ? [gulfstream] : [],
+        meetings: code === "harness" ? [meadowlands] : code === "gallops" ? [gulfstream] : [],
       });
     }
     if (path === "/v1/form") {
@@ -158,10 +158,10 @@ test("meetings and race take the HRN purse only where FormFav left it empty, and
     to: "2026-12-17",
     raceCodes: ["gallops", "harness"],
     timezones: ["America/New_York"],
-    countries: ["us", "ca"],
+    countries: ["us"],
   });
   const gulfstream = day.meetings.find((meeting) => meeting.slug === "gulfstream");
-  const mohawk = day.meetings.find((meeting) => meeting.slug === "mohawk");
+  const mohawk = day.meetings.find((meeting) => meeting.slug === "meadowlands");
   assert.equal(gulfstream.races[0].purse, 25000);
   assert.equal(gulfstream.races[0].purseFormatted, "$25,000");
   assert.equal(gulfstream.races[0].claimingPrice, 12500);
@@ -174,7 +174,7 @@ test("meetings and race take the HRN purse only where FormFav left it empty, and
     to: "2026-12-17",
     raceCodes: ["gallops", "harness"],
     timezones: ["America/New_York"],
-    countries: ["us", "ca"],
+    countries: ["us"],
   });
   assert.equal(hits, 1, "the same card is served from memory");
 

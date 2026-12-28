@@ -806,7 +806,7 @@ function indexWindowRows(today: string, through: string) {
     const meetings = indexedMeetings(date);
     if (!meetings?.length) continue;
     for (const meeting of meetings) {
-      if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "ca")) continue;
+      if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "usa")) continue;
       for (const race of meeting.races) {
         if (!Number.isInteger(race.number) || race.abandoned || closedStatus(race.status, race.abandoned)) continue;
         const price = wholePrice(race.claimingPrice);

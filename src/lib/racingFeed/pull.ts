@@ -32,10 +32,9 @@ export function shiftISO(iso: string, days: number) {
   return date.toISOString().slice(0, 10);
 }
 
-/** RACING_API_REGIONS (e.g. "gb,ire,fr") narrows what is imported; empty = every region the plan includes. */
+/** Stayblz imports United States cards only. RACING_API_REGIONS cannot widen that. */
 function wantRegion(region: string) {
-  const list = (process.env.RACING_API_REGIONS ?? "").split(",").map((r) => r.trim().toUpperCase()).filter(Boolean);
-  return !list.length || list.includes(region.toUpperCase());
+  return region.toUpperCase() === "USA" || region.toUpperCase() === "US";
 }
 
 const failureText = (error: unknown) => {

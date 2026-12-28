@@ -35,15 +35,17 @@ function fakeFormFav(url) {
   const past = p.date < TODAY;
   if (u.pathname === '/v1/form/meetings') {
     const meetings = p.race_code === 'harness'
-      ? [{ track: 'Mohawk', slug: 'mohawk', country: 'ca', abandoned: false }, { track: 'Vincennes', slug: 'vincennes', country: 'fr' }]
-      : [{ track: 'Del Mar', slug: 'del-mar', country: 'us', abandoned: false }, { track: 'Woodbine', slug: 'woodbine', country: 'ca' }, { track: 'Ballina', slug: 'ballina', country: 'au' }];
+      ? [{ track: 'Meadowlands', slug: 'meadowlands', country: 'us', abandoned: false }, { track: 'Mohawk', slug: 'mohawk', country: 'ca', abandoned: false }, { track: 'Vincennes', slug: 'vincennes', country: 'fr' }]
+      : [{ track: 'Del Mar', slug: 'del-mar', country: 'us', abandoned: false }, { track: 'Parx Racing', slug: 'parx-racing', country: 'us' }, { track: 'Woodbine', slug: 'woodbine', country: 'ca' }, { track: 'Ballina', slug: 'ballina', country: 'au' }];
     return reply(200, { date: p.date, raceType: p.race_code, meetings });
   }
   if (u.pathname === '/v1/results/meeting') {
-    assert.notEqual(p.track, 'ballina', 'non-North-American meetings are never read');
+    assert.notEqual(p.track, 'ballina', 'non-US meetings are never read');
+    assert.notEqual(p.track, 'woodbine', 'Canadian meetings are never read');
+    assert.notEqual(p.track, 'mohawk', 'Canadian meetings are never read');
     assert.equal(p.timezone, 'America/New_York');
     // A race that never shows final: long ago (settled anyway) and two days ago (still re-read).
-    const status = !past ? 'pending' : (p.track === 'woodbine' && (p.date === '2026-11-01' || p.date === '2026-11-22')) ? 'interim' : 'final';
+    const status = !past ? 'pending' : (p.track === 'parx-racing' && (p.date === '2026-11-01' || p.date === '2026-11-22')) ? 'interim' : 'final';
     const runner = (name, j, t, pos, extra = {}) => ({ name, jockey: j, trainer: t, number: pos, position: past ? pos : null, scratched: false, ...extra });
     let placings;
     if (p.track === 'del-mar')
@@ -58,8 +60,8 @@ function fakeFormFav(url) {
           runner('Comma Two', 'Oscar Andrade, Jr.', 'Todd Pletcher', 11),
           runner('Open Ride', 'To Announced', 'Todd Pletcher', 12),
         ] : []);
-    else if (p.track === 'woodbine') placings = [runner(p.date === TODAY ? 'Entered Today' : 'Northern Dancer Two', 'Patrick Husbands', 'Andres Adame (Jnr)', 1)];
-    else if (p.track === 'mohawk') placings = [runner('Pacer Uno', 'Doug McNair', 'Richard Moreau', 1)];
+    else if (p.track === 'parx-racing') placings = [runner(p.date === TODAY ? 'Entered Today' : 'Northern Dancer Two', 'Patrick Husbands', 'Andres Adame (Jnr)', 1)];
+    else if (p.track === 'meadowlands') placings = [runner('Pacer Uno', 'Doug McNair', 'Richard Moreau', 1)];
     return reply(200, { date: p.date, track: p.track, races: [{ raceNumber: 1, raceName: 'R1 ' + p.track, startTime: p.date + 'T20:00:00Z', resultStatus: status, abandoned: false, placings }] });
   }
   // Stats for people and tracks (FormFav's are worldwide; Stayblz shows only those in the US/Canada window).
@@ -110,11 +112,11 @@ test('the lists need sign-in', async () => {
     assert.equal((await fetch(origin + '/api/stayblz-data/formfav' + p)).status, 401);
 });
 
-test('a build reads every window day × code once, only US/Canada meetings', async () => {
+test('a build reads every window day × code once, only United States meetings', async () => {
   await index.refreshIndex();
   const lists = calls.filter(c => c.startsWith('/v1/form/meetings'));
   assert.equal(lists.length, WINDOW.length * 2);
-  // gallops: Del Mar + Woodbine; harness: Mohawk (Ballina, Vincennes never read)
+  // gallops: Del Mar + Parx; harness: Meadowlands (Woodbine, Mohawk, Ballina, Vincennes never read)
   assert.equal(calls.filter(c => c.startsWith('/v1/results/meeting')).length, WINDOW.length * 3);
   assert.equal(calls.length, WINDOW.length * 5);
   const status = index.indexStatus();
@@ -165,10 +167,10 @@ test('horse counts skip scratchings and races not run yet; filters by name, code
   // Pacer Uno raced every day before today: 29 runs, all won.
   assert.equal(pacer[0].starts, 29);
   assert.equal(pacer[0].wins, 29);
-  assert.deepEqual(pacer[0].nextEntry && [pacer[0].nextEntry.date, pacer[0].nextEntry.track, pacer[0].nextEntry.timezone], [TODAY, 'Mohawk', 'America/New_York']);
-  const canada = await json('/horses?countries=ca&codes=gallops');
-  assert.deepEqual(canada.records.map(h => h.name), ['Entered Today', 'Northern Dancer Two']);
-  const entered = canada.records[0];
+  assert.deepEqual(pacer[0].nextEntry && [pacer[0].nextEntry.date, pacer[0].nextEntry.track, pacer[0].nextEntry.timezone], [TODAY, 'Meadowlands', 'America/New_York']);
+  const parx = await json('/horses?countries=us&codes=gallops');
+  assert.ok(parx.records.some(h => h.name === 'Entered Today'));
+  const entered = (await json('/horses?q=Entered%20Today')).records[0];
   assert.equal(entered.starts, 0);
   assert.equal(entered.nextEntry.date, TODAY);
   assert.equal((await json('/horses?q=HORSE 1')).records[0].name, 'Horse 1');
@@ -217,7 +219,7 @@ test('jockeys and trainers: A–Z by surname, with ride counts', async () => {
   assert.equal(rosario.upcoming, 3);
   assert.equal(rosario.lastRide, '2026-11-23');
   const trainers = await json('/people?kind=trainer&countries=us');
-  assert.deepEqual(trainers.records.map(p => p.name), ['Bob Baffert', 'D. Wayne Lukas', 'Todd Pletcher']);
+  assert.deepEqual(trainers.records.map(p => p.name), ['Andres Adame (Jnr)', 'Bob Baffert', 'D. Wayne Lukas', 'Richard Moreau', 'Todd Pletcher']);
   assert.deepEqual((await json('/people?kind=trainer')).records.map(p => p.name), ['Andres Adame (Jnr)', 'Bob Baffert', 'D. Wayne Lukas', 'Richard Moreau', 'Todd Pletcher']);
   const harness = await json('/people?kind=jockey&codes=harness');
   assert.deepEqual(harness.records.map(p => p.name), ['Doug McNair']);
@@ -260,11 +262,11 @@ test('finished days are saved once and read back instead of asking FormFav', asy
 
 test('a day FormFav fails on keeps what we had', async () => {
   await index.refreshIndex();
-  const before = (await json('/horses?codes=gallops&countries=ca')).records.map(h => h.name);
-  fail = (u) => (u.searchParams.get('track') === 'woodbine' ? 500 : null);
+  const before = (await json('/horses?codes=gallops&countries=us')).records.map(h => h.name);
+  fail = (u) => (u.searchParams.get('track') === 'parx-racing' ? 500 : null);
   await index.refreshIndex();
   assert.ok(index.indexStatus().lastRun.failed > 0);
-  assert.deepEqual((await json('/horses?codes=gallops&countries=ca')).records.map(h => h.name), before);
+  assert.deepEqual((await json('/horses?codes=gallops&countries=us')).records.map(h => h.name), before);
 });
 
 test('a first load that cannot read any day finishes instead of staying on building', async () => {

@@ -162,8 +162,7 @@ test("Los Alamitos and Mohawk PDFs become entries-ahead cards", async () => {
   assert.equal(alamitos.form.runners[0].dam, "Artfully");
   assert.equal(alamitos.form.timezone, "America/Los_Angeles");
   const mohawk = await ahead.aheadRace({ date: "2026-12-21", track: "woodbine-mohawk", race: 1, raceCode: "harness", country: "ca" });
-  assert.equal(mohawk.form.runners[0].name, "SNAKE OIL");
-  assert.equal(mohawk.form.timezone, "America/Toronto");
+  assert.equal(mohawk, null);
   la.setLosAlamitosFetch(null);
   harness.setHarnessEntriesFetch(null);
   ahead.setEntriesAheadFetch(null);

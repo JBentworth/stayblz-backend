@@ -16,8 +16,8 @@ const index = require("../dist/lib/formFavIndex");
 
 const NOW = () => new Date("2026-12-25T18:00:00Z");
 const TODAY = "2026-12-25";
-const GALLOPS = Array.from({ length: 10 }, (_, i) => ({ track: "Gallops " + i, slug: "gallops-" + i, country: i % 4 === 0 ? "ca" : "us" }));
-const HARNESS = Array.from({ length: 6 }, (_, i) => ({ track: "Harness " + i, slug: "harness-" + i, country: i % 3 === 0 ? "ca" : "us" }));
+const GALLOPS = Array.from({ length: 10 }, (_, i) => ({ track: "Gallops " + i, slug: "gallops-" + i, country: "us" }));
+const HARNESS = Array.from({ length: 6 }, (_, i) => ({ track: "Harness " + i, slug: "harness-" + i, country: "us" }));
 
 const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 function fakeFormFav(url) {

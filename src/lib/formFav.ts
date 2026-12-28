@@ -22,6 +22,7 @@ import { liveHttpCount, runAsBackground } from "./dbGate";
 import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
+import { isUsCountry, isUsFormFavMeeting } from "./usTracks";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -699,13 +700,14 @@ function savedMeetingsJob(job: Where, stale = formFavOutage()) {
   };
 }
 
-/** Stayblz Data shows North American racing only, by New York or Los Angeles days. */
-export const COUNTRIES = ["us", "ca"] as const;
+/** Stayblz Data shows United States racing only, by New York or Los Angeles days. */
+export const COUNTRIES = ["us"] as const;
 /**
- * Stayblz only shows United States and Canada racing. FormFav writes countries as "us"/"ca" on meetings and as
- * "USA"/"CAN" on runners; both count, any case.
+ * Stayblz only shows United States racing. FormFav writes countries as "us" on meetings and as
+ * "USA" on runners; both count, any case. Canada and every other country are left out.
  */
-export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
+export const isNorthAmerica = (country: unknown) => isUsCountry(country);
+export const isUnitedStates = isNorthAmerica;
 /** FormFav writes us/ca or USA/CAN. Other country codes stay lowercase so a caller that asked for them can still match. */
 export function meetingCountry(country: unknown): string | null {
   if (typeof country !== "string") return null;
@@ -1122,6 +1124,7 @@ async function finishMeetings(
   ) => {
     const country = meetingCountry(meeting.country);
     if (!meeting.slug || !country || !q.countries.includes(country)) return;
+    if (!isUsFormFavMeeting({ country, slug: meeting.slug, track: meeting.track })) return;
     const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
     const key = `${raceCode}|${country}|${meeting.slug}|${first.slice(0, 13)}`;
     if (seen.has(key)) return;
@@ -1200,7 +1203,7 @@ async function finishMeetings(
   const merged = await withBudget(mergeEntriesAhead(withMoney, aheadWait), aheadWait + 500, withMoney);
   const meetings = merged.meetings.filter((meeting) => {
     const country = meetingCountry(meeting.country);
-    return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
+    return !!country && q.countries.includes(country) && isUsFormFavMeeting({ country, slug: meeting.slug, track: meeting.track }) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
   }).map((meeting) => ({ ...meeting, country: meetingCountry(meeting.country) }));
   const stamped = stampMeetingSexRestrictions(meetings);
   if (!stamped.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
@@ -1605,7 +1608,7 @@ function person(kind: "jockey" | "trainer", name: string, raceCode?: RaceCode, w
 export const jockey = (name: string, raceCode?: RaceCode, window?: number) => person("jockey", name, raceCode, window);
 export const trainer = (name: string, raceCode?: RaceCode, window?: number) => person("trainer", name, raceCode, window);
 
-/** One runner's career stats; a runner from outside the US and Canada is "not found" here. */
+/** One runner's career stats; a runner from outside the United States is "not found" here. */
 export async function runner(id: number, window?: number) {
   const stats = await runnerStats(id, window);
   if (!isNorthAmerica((stats.runner as any)?.country)) throw new FormFavError(404);
@@ -1613,7 +1616,7 @@ export async function runner(id: number, window?: number) {
 }
 
 /**
- * Profile fill already knows the horse is a North American runner.
+ * Profile fill already knows the horse is a United States runner.
  * FormFav sometimes omits country on the stats row; keep that row when the name matches.
  */
 export async function runnerForKnownHorse(id: number, expectedName: string, window?: number) {

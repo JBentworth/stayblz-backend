@@ -275,7 +275,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     const past = '2026-01-01T00:00:00Z';
 
     // Alpha Park (published, from the feed): an official race, a scheduled race with results typed but not official, a cancelled race.
-    const alpha = await day((await track('ALP', 'Alpha Park', 'GB')).id, DAY, 'published', past, 'theracingapi');
+    const alpha = await day((await track('ALP', 'Alpha Park', 'US')).id, DAY, 'published', past, 'theracingapi');
     const r1 = (await race(alpha.id, 1, { status: 'official', winningTime: '1:26.40', footnotes: 'Fixture footnote',
       payouts: [{ pool: 'Win', combination: '2', amount: 4.5 }] })).id;
     await runner(r1, '1', 1, h['Alpha One'], { jockey, trainer, owner, finish: 2, lengths: 1.5, odds: 5, earnings: 1000, comment: 'kept on' });
@@ -287,15 +287,17 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     await race(alpha.id, 3, { postTime: '14:45', status: 'cancelled' });
 
     // Beta Downs (published, entered by hand): one scheduled race.
-    const beta = await day((await track('BET', 'Beta Downs', 'IE')).id, DAY, 'published', past);
+    const beta = await day((await track('BET', 'Beta Downs', 'US')).id, DAY, 'published', past);
     await runner((await race(beta.id, 1, { postTime: '12:30' })).id, '1', 1, h['Beta One'], { trainer });
 
     // Never shown: a draft, a day published for later, and another date.
-    const draft = await day((await track('CED', 'Cedar Vale', 'GB')).id, DAY, 'draft', null);
+    const draft = await day((await track('CED', 'Cedar Vale', 'US')).id, DAY, 'draft', null);
     await runner((await race(draft.id, 1)).id, '1', 1, h['Hidden Draft']);
-    const later = await day((await track('DEL', 'Delta Heath', 'GB')).id, DAY, 'published', '2099-01-01T00:00:00Z');
+    const later = await day((await track('DEL', 'Delta Heath', 'US')).id, DAY, 'published', '2099-01-01T00:00:00Z');
     await runner((await race(later.id, 1)).id, '1', 1, h['Hidden Future']);
-    const other = await day((await track('EPS', 'Echo Sands', 'FR')).id, '2099-06-02', 'published', past);
+    const other = await day((await track('EPS', 'Echo Sands', 'US')).id, '2099-06-02', 'published', past);
+    const foreign = await day((await track('ASC', 'Ascot Fixture', 'GB')).id, DAY, 'published', past);
+    await race(foreign.id, 1, { postTime: '13:40' });
     await runner((await race(other.id, 1)).id, '1', 1, h['Other Day']);
 
     // postTimeUtc on a winter date: a GB track (one race without a post time), a Hong Kong track, and two tracks whose
@@ -321,11 +323,11 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     const [alpha, beta] = data.meetings;
     assert.deepEqual(Object.keys(alpha).sort(), ['date', 'id', 'notes', 'races', 'source', 'track']);
     assert.equal(alpha.date, DAY);
-    assert.deepEqual(alpha.track, { id: alpha.track.id, code: 'ALP', name: 'Alpha Park', country: 'GB', region: '', breed: 'thoroughbred' });
+    assert.deepEqual(alpha.track, { id: alpha.track.id, code: 'ALP', name: 'Alpha Park', country: 'US', region: '', breed: 'thoroughbred' });
     assert.equal(alpha.source, 'theracingapi');
     assert.equal(beta.source, '');
     const text = JSON.stringify(data);
-    for (const hidden of ['Cedar Vale', 'Hidden Draft', 'Delta Heath', 'Hidden Future', 'Echo Sands', 'Other Day'])
+    for (const hidden of ['Cedar Vale', 'Hidden Draft', 'Delta Heath', 'Hidden Future', 'Echo Sands', 'Other Day', 'Ascot Fixture'])
       assert.ok(!text.includes(hidden), `${hidden} must not be listed`);
     assert.ok(!text.includes('publishedAt'), 'publishing details stay internal');
   });
@@ -385,15 +387,15 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     for (const leak of ['1:30.00', '"finish"', '"odds"', '"amount"']) assert.ok(!text.includes(leak), `scheduled race must not show ${leak}`);
   });
 
-  test('postTime is unchanged and postTimeUtc is the same moment in UTC (GB and IE in summer)', async () => {
+  test('postTime is unchanged and postTimeUtc stays null for United States tracks', async () => {
     const { data } = await meetings('?date=' + DAY);
     const [alpha, beta] = data.meetings;
     // The track's own clock, exactly as before.
     assert.deepEqual(alpha.races.map((r) => r.postTime), ['13:40', '14:10', '14:45']);
     assert.deepEqual(beta.races.map((r) => r.postTime), ['12:30']);
-    // British and Irish Summer Time are UTC+1. A cancelled race keeps its post time too.
-    assert.deepEqual(alpha.races.map((r) => r.postTimeUtc), ['2099-06-01T12:40:00.000Z', '2099-06-01T13:10:00.000Z', '2099-06-01T13:45:00.000Z']);
-    assert.deepEqual(beta.races.map((r) => r.postTimeUtc), ['2099-06-01T11:30:00.000Z']);
+    // US tracks have more than one time zone, so the UTC moment is never guessed.
+    assert.deepEqual(alpha.races.map((r) => r.postTimeUtc), [null, null, null]);
+    assert.deepEqual(beta.races.map((r) => r.postTimeUtc), [null]);
     // The new field sits right after postTime; nothing else in a race changed.
     const keys = Object.keys(alpha.races[0]);
     assert.equal(keys[keys.indexOf('postTime') + 1], 'postTimeUtc');
@@ -404,19 +406,16 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     assert.deepEqual(Object.keys(alpha.track).sort(), ['breed', 'code', 'country', 'id', 'name', 'region']);
   });
 
-  test('postTimeUtc in winter, in Hong Kong, and null when the time zone or post time is unknown', async () => {
+  test('postTimeUtc stays null for United States and blank-country tracks, and foreign tracks stay hidden', async () => {
     const { status, data } = await meetings('?date=' + WINTER);
     assert.equal(status, 200);
     const byTrack = Object.fromEntries(data.meetings.map((m) => [m.track.name, m.races.map((r) => [r.postTime, r.postTimeUtc])]));
     assert.deepEqual(byTrack, {
-      // Winter in London is UTC; a race without a post time has no moment either.
-      'Frost Common': [['13:40', '2099-01-15T13:40:00.000Z'], ['', null]],
-      // Hong Kong is UTC+8.
-      'Harbour Vale': [['19:15', '2099-01-15T11:15:00.000Z']],
       // The US has several time zones and the track's isn't recorded; a blank country tells nothing. Never guessed.
       'Kestrel Downs': [['13:40', null]],
       'Nowhere Lane': [['13:40', null]],
     });
+    assert.equal(data.meetings.some((m) => m.track.name === 'Frost Common' || m.track.name === 'Harbour Vale'), false);
   });
 
   test('a bad time zone for a country gives null post times, never a failed answer', async () => {
@@ -428,7 +427,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
       assert.equal(status, 200);
       const [alpha, beta] = data.meetings;
       assert.deepEqual(alpha.races.map((r) => [r.postTime, r.postTimeUtc]), [['13:40', null], ['14:10', null], ['14:45', null]]);
-      assert.equal(beta.races[0].postTimeUtc, '2099-06-01T11:30:00.000Z', 'other tracks are unaffected');
+      assert.equal(beta.races[0].postTimeUtc, null, 'other tracks are unaffected');
     } finally {
       zones.GB = original;
     }
@@ -583,7 +582,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
       // The racing part is the same answer the earlier tests checked, postTime and all.
       assert.deepEqual(data.meetings.map((m) => m.track.name), ['Alpha Park', 'Beta Downs']);
       assert.deepEqual(data.meetings[0].races.map((r) => [r.postTime, r.postTimeUtc]),
-        [['13:40', '2099-06-01T12:40:00.000Z'], ['14:10', '2099-06-01T13:10:00.000Z'], ['14:45', '2099-06-01T13:45:00.000Z']]);
+        [['13:40', null], ['14:10', null], ['14:45', null]]);
       // Only "on" switches it on, even with a key and an index ready.
       freshIndex();
       set({ FORMFAV_API_KEY: on.FORMFAV_API_KEY });
@@ -643,14 +642,6 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
               // Not a timestamp at all, and an abandoned race.
               { number: 4, name: 'Starter', raceClass: null, distance: '1408m', startTime: 'not a time',
                 postTimeUtc: null, status: 'abandoned', abandoned: true, runnerCount: 1, ...blank, entries: [e(1, 'Bad Time')], results: null },
-            ],
-          },
-          {
-            source: 'formfav', track: 'Maple Raceway', slug: 'maple-raceway', country: 'ca', code: 'harness', date: DAY,
-            races: [
-              // Interim positions aren't results yet; no start time at all gives no moment.
-              { number: 1, name: 'Pace', raceClass: null, distance: '1609m', startTime: null, postTimeUtc: null,
-                status: 'interim', abandoned: false, runnerCount: 2, ...blank, entries: [e(1, 'Pacer Interim'), e(2, 'Pacer Two')], results: null },
             ],
           },
         ],

@@ -47,7 +47,7 @@ beforeEach(() => {
         races: [{ raceNumber: 1, raceName: track + ' Opener', distance: '1200m', raceClass: 'MDN', abandoned: false, startTime: date + 'T' + hour + ':00:00Z', timezone: 'America/New_York', numberOfRunners: 8 }] });
       const byCode = {
         gallops: [meeting('Ballina', 'ballina', 'au', '02'), meeting('Woodbine', 'woodbine', 'ca', '18'), meeting('Del Mar', 'del-mar', 'us', '20')],
-        harness: [meeting('Mohawk', 'mohawk', 'ca', '23'), meeting('Vincennes', 'vincennes', 'fr', '12')],
+        harness: [meeting('Meadowlands', 'meadowlands', 'us', '23'), meeting('Mohawk', 'mohawk', 'ca', '23'), meeting('Vincennes', 'vincennes', 'fr', '12')],
         greyhounds: [meeting('Romford', 'romford', 'gb', '11')],
       };
       return reply(200, { date, raceType: code, meetings: byCode[code] });
@@ -127,7 +127,7 @@ test('a key FormFav refuses: the section is off, the public status says failing,
   assert.deepEqual(await json('/status'), { enabled: true });
 });
 
-test('meetings: one day, every code and both zones by default, US and Canada only, merged once', async () => {
+test('meetings: one day, every code and both zones by default, United States only, merged once', async () => {
   assert.deepEqual(await json('/status'), { enabled: true });
   const body = await json('/meetings?from=' + TODAY);
   // 1 day × 3 codes × 2 zones
@@ -139,15 +139,15 @@ test('meetings: one day, every code and both zones by default, US and Canada onl
   );
   assert.equal(body.partial, false);
   // The same meeting under both zones is listed once; foreign meetings are left out; sorted by first race.
-  assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine', 'del-mar', 'mohawk']);
+  assert.deepEqual(body.meetings.map(m => m.slug), ['del-mar', 'meadowlands']);
   assert.deepEqual(
     body.meetings.map(m => [m.date, m.raceCode, m.timezone, m.country]),
-    [[TODAY, 'gallops', 'America/New_York', 'ca'], [TODAY, 'gallops', 'America/New_York', 'us'], [TODAY, 'harness', 'America/New_York', 'ca']],
+    [[TODAY, 'gallops', 'America/New_York', 'us'], [TODAY, 'harness', 'America/New_York', 'us']],
   );
   assert.equal(body.meetings[0].extra, undefined);
   assert.deepEqual(body.meetings[0].races[0], {
-    number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', conditions: null, abandoned: false,
-    startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8,
+    number: 1, name: 'Del Mar Opener', distance: '1200m', raceClass: 'MDN', conditions: null, abandoned: false,
+    startTime: TODAY + 'T20:00:00Z', timezone: 'America/New_York', runners: 8,
     purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null,
     sexRestriction: null,
   });
@@ -190,17 +190,17 @@ test('meetings: FormFav conditions and sex codes stay on the race list', async (
 
 test('meetings: a range, chosen codes, one zone and one country', async () => {
   const to = iso(2);
-  const body = await json('/meetings?from=' + TODAY + '&to=' + to + '&race_codes=gallops,harness&timezones=America/Los_Angeles&countries=ca');
+  const body = await json('/meetings?from=' + TODAY + '&to=' + to + '&race_codes=gallops,harness&timezones=America/Los_Angeles&countries=us');
   // 3 days × 2 codes × 1 zone
   assert.equal(calls.length, 6);
   assert.ok(calls.every(c => c.params.timezone === 'America/Los_Angeles' && c.params.race_code !== 'greyhounds'));
   assert.deepEqual([...new Set(calls.map(c => c.params.date))].sort(), [TODAY, iso(1), to]);
-  assert.ok(body.meetings.every(m => m.country === 'ca'));
-  assert.equal(body.meetings.length, 6, 'Woodbine and Mohawk on each of 3 days');
+  assert.ok(body.meetings.every(m => m.country === 'us'));
+  assert.equal(body.meetings.length, 6, 'Del Mar and Meadowlands on each of 3 days, one zone');
   assert.deepEqual([...new Set(body.meetings.map(m => m.date))].sort(), [TODAY, iso(1), to]);
 });
 
-test('meetings: countries=ca keeps Canada and drops US cards, including USA spellings', async () => {
+test('meetings: countries=ca is refused, and USA spellings stay United States', async () => {
   const previous = answers['/v1/form/meetings'];
   answers['/v1/form/meetings'] = (u) => {
     const date = u.searchParams.get('date'), code = u.searchParams.get('race_code');
@@ -212,9 +212,10 @@ test('meetings: countries=ca keeps Canada and drops US cards, including USA spel
     return reply(200, { date, raceType: code, meetings });
   };
   try {
-    const body = await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=ca');
-    assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine']);
-    assert.equal(body.meetings[0].country, 'ca');
+    assert.equal((await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=ca', 400)).error, "That racing lookup isn't valid.");
+    const body = await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=us');
+    assert.deepEqual(body.meetings.map(m => m.slug), ['tampa-bay-downs', 'parx', 'gulfstream-park']);
+    assert.ok(body.meetings.every(m => m.country === 'us'));
   } finally {
     answers['/v1/form/meetings'] = previous;
   }
@@ -257,23 +258,23 @@ test('meetings: some FormFav lookups failing still lists the rest', async () => 
   answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'harness' ? reply(500, { detail: 'boom' }) : meetings(u));
   const body = await json('/meetings?from=' + iso(-3));
   assert.equal(body.partial, true);
-  assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine', 'del-mar']);
+  assert.deepEqual(body.meetings.map(m => m.slug), ['del-mar']);
 });
 
 test('meetings: a 404 or empty greyhound day is not a partial list', async () => {
   const meetings = answers['/v1/form/meetings'];
   answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(404, { detail: 'Not Found' }) : meetings(u));
-  const missing = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  const missing = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us');
   assert.equal(missing.partial, false);
-  assert.deepEqual(missing.meetings.map((m) => m.slug), ['woodbine', 'del-mar', 'mohawk']);
+  assert.deepEqual(missing.meetings.map((m) => m.slug), ['del-mar', 'meadowlands']);
   answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(400, { detail: 'unsupported' }) : meetings(u));
-  const unsupported = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  const unsupported = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us');
   assert.equal(unsupported.partial, false);
   answers['/v1/form/meetings'] = (u) => {
     if (u.searchParams.get('race_code') === 'greyhounds') return reply(200, { date: u.searchParams.get('date'), raceType: 'greyhounds', meetings: [] });
     return meetings(u);
   };
-  const empty = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  const empty = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us');
   assert.equal(empty.partial, false);
   answers['/v1/form/meetings'] = () => reply(404, { detail: 'Not Found' });
   const none = await json('/meetings?from=' + iso(-6) + '&race_codes=gallops&timezones=America/New_York');
@@ -283,14 +284,14 @@ test('meetings: a 404 or empty greyhound day is not a partial list', async () =>
   answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'gallops' ? reply(400, { detail: 'no card' }) : meetings(u));
   const gallopsEmpty = await json('/meetings?from=' + iso(1) + '&race_codes=gallops,harness&timezones=America/New_York');
   assert.equal(gallopsEmpty.partial, false);
-  assert.ok(gallopsEmpty.meetings.some((meeting) => meeting.slug === 'mohawk'));
+  assert.ok(gallopsEmpty.meetings.some((meeting) => meeting.slug === 'meadowlands'));
   assert.equal(gallopsEmpty.meetings.some((meeting) => meeting.raceCode === 'gallops'), false);
 });
 
 test('a race combines form, predictions and results (missing results → null)', async () => {
-  const body = await json('/race?date=' + TODAY + '&track=woodbine&race=1&country=ca&timezone=America/Los_Angeles');
+  const body = await json('/race?date=' + TODAY + '&track=del-mar&race=1&country=us&timezone=America/Los_Angeles');
   assert.deepEqual(calls.map(c => c.path).sort(), ['/v1/form', '/v1/predictions', '/v1/results']);
-  for (const c of calls) assert.deepEqual(c.params, { date: TODAY, track: 'woodbine', race: '1', race_code: 'gallops', country: 'ca', timezone: 'America/Los_Angeles' });
+  for (const c of calls) assert.deepEqual(c.params, { date: TODAY, track: 'del-mar', race: '1', race_code: 'gallops', country: 'us', timezone: 'America/Los_Angeles' });
   assert.equal(body.form.runners.length, 2);
   assert.equal(body.form.runners[0].stats.overall.wins, 5);
   assert.deepEqual(body.form.runners[0].badges, [{ label: 'First-Up Specialist', sentiment: '+', detail: '40% first-up win rate' }]);
@@ -350,7 +351,7 @@ test('meetings: a multi-day range is not partial when later days have no FormFav
   };
   const body = await json('/meetings?from=' + TODAY + '&to=' + iso(3));
   assert.equal(body.partial, false);
-  assert.ok(body.meetings.some((meeting) => meeting.date === TODAY && meeting.slug === 'woodbine'));
+  assert.ok(body.meetings.some((meeting) => meeting.date === TODAY && meeting.slug === 'del-mar'));
   assert.ok(body.meetings.every((meeting) => meeting.date === TODAY));
 });
 
@@ -428,9 +429,9 @@ test('a quota response is not tried again until Retry-After passes', async () =>
 });
 
 // Jockeys, trainers and track bias (US/Canada index only) are covered in formfav_index.test.cjs.
-test('runners: US and Canada only, in search and career stats', async () => {
+test('runners: United States only, in search and career stats', async () => {
   const runners = await json('/search?kind=runner&q=bel');
-  assert.deepEqual(runners.results.map((r) => [r.id, r.country]), [[400001, 'USA'], [400002, 'CAN']], 'AUS and HKG dropped');
+  assert.deepEqual(runners.results.map((r) => [r.id, r.country]), [[400001, 'USA']], 'AUS, CAN and HKG dropped');
   assert.equal((await json('/runner/400001?window=30')).career.wins, 3);
   assert.equal(calls.at(-1).params.window, '30');
   assert.equal((await json('/runner/340236', 404)).error, 'Not found.', 'an Australian runner');

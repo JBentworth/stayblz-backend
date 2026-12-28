@@ -311,7 +311,7 @@ test("chart route returns the full FormFav field for race 0 and otherwise chart 
   await db.query(
     `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, finish_position, field_size, jockey)
      values
-     ('gallops|bacchilide', 'Bacchilide', 'sporting_life', '2026-11-25', 'Deauville', 'deauville', 4, 'Flat', 14, 16, 'Xavier Bergeron'),
+     ('gallops|bacchilide', 'Bacchilide', 'sporting_life', '2026-11-25', 'Parx Racing', 'parx-racing', 4, 'Flat', 14, 16, 'Xavier Bergeron'),
      ('gallops|an lachin beag', 'An Lachin Beag', 'sporting_life', '2026-10-05', 'Fairyhouse', 'fairyhouse', 1, 'Hurdle', 7, 10, 'Conor Smithers')`,
   );
 
@@ -322,17 +322,17 @@ test("chart route returns the full FormFav field for race 0 and otherwise chart 
       return new Response(JSON.stringify({
         date: "2026-11-25",
         raceType: "gallops",
-        meetings: [{ track: "Deauville", slug: "deauville", country: "fr", races: [{ raceNumber: 4, raceName: "Prix", numberOfRunners: 3 }] }],
+        meetings: [{ track: "Parx Racing", slug: "parx-racing", country: "us", races: [{ raceNumber: 4, raceName: "Prix", numberOfRunners: 3 }] }],
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (address.includes("/form/meetings")) {
       return new Response(JSON.stringify({ date: "2026-10-05", raceType: "gallops", meetings: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    if ((address.includes("/results") || address.includes("/form")) && address.includes("deauville") && address.includes("race=4")) {
+    if ((address.includes("/results") || address.includes("/form")) && address.includes("parx-racing") && address.includes("race=4")) {
       if (address.includes("/results")) {
         return new Response(JSON.stringify({
           date: "2026-11-25",
-          track: "Deauville",
+          track: "Parx Racing",
           raceNumber: 4,
           numberOfRunners: 3,
           placings: [
@@ -344,7 +344,7 @@ test("chart route returns the full FormFav field for race 0 and otherwise chart 
       }
       return new Response(JSON.stringify({
         date: "2026-11-25",
-        track: "Deauville",
+        track: "Parx Racing",
         raceNumber: 4,
         numberOfRunners: 3,
         runners: [
@@ -357,7 +357,7 @@ test("chart route returns the full FormFav field for race 0 and otherwise chart 
     return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
   });
 
-  const full = await call("/api/public/racing-horses/history/chart?code=gallops&name=Bacchilide&date=2026-11-25&track=Deauville&race=0");
+  const full = await call("/api/public/racing-horses/history/chart?code=gallops&name=Bacchilide&date=2026-11-25&track=Parx%20Racing&race=0");
   assert.equal(full.status, 200, JSON.stringify(full.data));
   assert.equal(full.data.horseName, "Bacchilide");
   assert.equal(full.data.raceNumber, 4);

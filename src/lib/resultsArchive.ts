@@ -278,7 +278,7 @@ function rowToRace(row: Record<string, unknown>): ResultRace | null {
     trackSlug: slug,
     trackCode: typeof row.track_code === "string" ? row.track_code : null,
     trackName: typeof row.track_name === "string" ? row.track_name : slug,
-    country: row.country === "ca" ? "ca" : "us",
+    country: row.country === "us" ? "us" : "us",
     code: row.code === "harness" || row.code === "greyhounds" ? row.code : "gallops",
     breed: typeof row.breed === "string" ? row.breed : null,
     raceNumber: number,
@@ -342,7 +342,7 @@ function formFavHarness(date: string): ResultRace[] {
   for (const meeting of meetings) {
     if (meeting.code !== "harness") continue;
     if (meeting.slug === "meadowlands") continue;
-    const country = meeting.country === "ca" || meeting.country === "can" ? "ca" : meeting.country === "us" || meeting.country === "usa" ? "us" : null;
+    const country = meeting.country === "us" || meeting.country === "usa" ? "us" : null;
     if (!country || !SLUG.test(meeting.slug)) continue;
     for (const race of meeting.races) {
       if (!race.number || race.abandoned) continue;

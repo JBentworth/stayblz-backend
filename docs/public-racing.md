@@ -3,7 +3,7 @@
 ## Entries & results: `GET /api/public/racing/meetings?date=YYYY-MM-DD`
 
 Every published meeting (one track's race day) on a date, each with its races, the entries for each race and, once a
-race is official, its results; beside them, under `formfav`, FormFav's US/Canada racing for that New York day (off
+race is official, its results; beside them, under `formfav`, FormFav's United States racing for that New York day (off
 unless `FORMFAV_PUBLIC_MEETINGS=on`, see "FormFav" below). No sign-in. Code: `src/routes/publicRacing.ts`; tests: `tests/publicRacing.test.cjs`
 (real SQL on an in-memory database) and `tests/security.test.cjs` (public route list, store CORS).
 
@@ -35,10 +35,7 @@ reads), on top of the API-wide limit. Answers are `Cache-Control: no-store`, lik
 `STORE_PATHS` matches `/api/public/racing/meetings` exactly (a trailing `/` is allowed); every other
 `/api/public/racing/*` route stays closed to the store. The store origins are not in `FRONTEND_URL`.
 
-**Coverage.** The racing tables hold what The Racing API sends (Great Britain, Ireland, France and Hong Kong) plus
-cards entered by hand. The feed has no US or Canadian racing (the plan has no North America add-on). US and Canadian
-racing comes from FormFav: it is returned beside the meetings under `formfav` (below), never mixed into them, and only
-when `FORMFAV_PUBLIC_MEETINGS=on`. Feed cards usually have no morning line and no runner comment (the importer drops
+**Coverage.** Public meetings list United States tracks only, including US tracks stored with a blank country. Canadian tracks stored with a blank country, such as Woodbine and Fort Erie, stay hidden. FormFav United States racing is returned beside the meetings under `formfav` (below), never mixed into them, and only when `FORMFAV_PUBLIC_MEETINGS=on`. Feed cards usually have no morning line and no runner comment (the importer drops
 bookmaker odds and comments); `postTime` is the track's local clock, with no time zone, and `postTimeUtc` is the same
 moment in UTC when the track's time zone is known (below).
 
@@ -164,8 +161,7 @@ part answers exactly as without FormFav.
 (`"dateBasis": "America/New_York"`), not each track's own calendar date. A late race at a western track (after
 midnight in New York) is under the next day.
 
-**Meetings and races.** Each meeting: `source` (`"formfav"`), `track`, `slug` (FormFav's track id), `country` (`us` or
-`ca`), `code` (`gallops` or `harness`), `date`; sorted by track then code. Each race (by number): `number`, `name`,
+**Meetings and races.** Each meeting: `source` (`"formfav"`), `track`, `slug` (FormFav's track id), `country` (`us`), `code` (`gallops` or `harness`), `date`; sorted by track then code. Each race (by number): `number`, `name`,
 `raceClass`, `distance` (as FormFav writes it, e.g. `"1207m"`), `startTime` (FormFav's text, unchanged), `postTimeUtc`,
 `status` (FormFav's result status: `pending`, `interim`, `final`, …), `abandoned`, `runnerCount` (not scratched),
 `entries` (by program number: `number`, `horse`, `jockey`, `trainer`, `scratched`; scratched runners stay) and
@@ -180,11 +176,11 @@ FormFav `postTime` (the track's local clock isn't known).
 
 **Limits of the index.** It holds only what FormFav's results-by-meeting call gives: no weight, barrier, age, sex, sire
 or dam, form, odds, predictions, prices or margins (those need one FormFav call per race, which this endpoint never
-makes). Only the US and Canada, thoroughbreds (`gallops`) and harness; no greyhounds. Only its ~30-day window. A day
+makes). Only the United States, thoroughbreds (`gallops`) and harness; no greyhounds. Only its ~30-day window. A day
 it could read keeps the last good copy if a later refresh fails. After a restart it is `building` until the first
 refresh ends.
 
-**Both sources.** A US or Canadian card entered by hand in the racing tables and the same track in FormFav both come
+**Both sources.** A United States card entered by hand in the racing tables and the same track in FormFav both come
 back, each in its own list; they are never matched or merged (names alone aren't a safe match). Inside FormFav, the
 index keeps one copy per New York day and code, as it always has.
 

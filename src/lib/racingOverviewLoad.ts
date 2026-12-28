@@ -6,6 +6,7 @@
 import { publicNote } from "./publicNotes";
 import { fetchAll, fetchInChunksAll, supabase } from "./pageQuery";
 import { yieldLoop } from "./yieldLoop";
+import { isUsTrack } from "./usTracks";
 
 type Row = Record<string, unknown>;
 
@@ -72,10 +73,11 @@ export async function loadRacingOverviewFast() {
     fetchAll<Row>(() =>
       supabase.from("racing_days").select("id,track_id,race_date,status,published_at").eq("status", "published").lte("published_at", now),
     ),
-    fetchAll<Row>(() => supabase.from("racing_tracks").select("id,name")),
+    fetchAll<Row>(() => supabase.from("racing_tracks").select("id,name,code,country")),
     loadNotes(),
   ]);
-  const publicDays = days.filter((day) => dayPublic(day, now));
+  const usTrackIds = new Set(tracks.filter((track) => isUsTrack({ country: text(track.country), code: text(track.code), name: text(track.name) })).map((track) => text(track.id)));
+  const publicDays = days.filter((day) => dayPublic(day, now) && usTrackIds.has(text(day.track_id)));
   const dayById = new Map(publicDays.map((day) => [text(day.id), day]));
   const trackById = new Map(tracks.map((track) => [text(track.id), text(track.name)]));
   const dayIds = publicDays.map((day) => text(day.id));

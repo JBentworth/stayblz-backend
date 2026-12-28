@@ -4,6 +4,7 @@ import { cardInput } from "./card";
 import { applyCardMoney } from "../raceMoneySync";
 import { cardsFromApifyEquibase, isApifyEquibase } from "./apifyEquibase";
 import { queueChallengeRefresh } from "../challenge/sync";
+import { isUsTrack } from "../usTracks";
 
 /**
  * Racing data feed (docs/racing-data-feed.md). Every source becomes Stayblz cards (lib/racingFeed/card.ts), each
@@ -54,6 +55,10 @@ export async function importCards(actor: string | null, cards: unknown[], publis
     const parsed = cardInput(raw);
     if ("error" in parsed) {
       results.push({ ok: false, ...label, error: parsed.error });
+      continue;
+    }
+    if (!isUsTrack({ country: parsed.value.track.country, code: parsed.value.track.code, name: parsed.value.track.name })) {
+      results.push({ ok: false, ...label, error: "Stayblz only imports United States tracks." });
       continue;
     }
     const { data, error } = await supabase.rpc("racing_feed_import", { p_actor: actor, p_card: parsed.value, p_publish: publish });

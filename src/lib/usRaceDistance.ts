@@ -45,7 +45,7 @@ export function isQuarterHorseBreed(breed: string | null | undefined) {
 
 export function isNorthAmericanRace(context: UsDistanceContext = {}) {
   const country = fold(context.country).toUpperCase();
-  if (country && !["US", "CA", "USA", "CAN"].includes(country)) return false;
+  if (country && !["US", "USA"].includes(country)) return false;
   const timezone = context.timezone ?? "";
   if (/^(Australia|Pacific\/Auckland|Asia\/|Europe\/|Africa\/)/.test(timezone)) return false;
   return true;

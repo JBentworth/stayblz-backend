@@ -174,7 +174,7 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
     .filter((r) => r.id !== null && typeof r.name === "string" && fold(r.name) === fold(name) && isNorthAmerica(r.country))
     .sort((a, b) => String(b.lastRaceDate ?? "").localeCompare(String(a.lastRaceDate ?? "")));
   const pick = wanted !== null ? exact.find((r) => r.id === wanted) : exact[0];
-  if (!pick) throw new LinkError(404, "Stayblz Racing Data has no US or Canada horse by that name.");
+  if (!pick) throw new LinkError(404, "Stayblz Racing Data has no United States horse by that name.");
   return { name: pick.name, code: c, key: idx.horseKey(pick.name, c), horse: null, trainer: null, runnerId: pick.id };
 }
 

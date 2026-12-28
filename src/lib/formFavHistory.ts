@@ -51,7 +51,7 @@ export function historySince() {
 /** One finished day as formfav_history_save_day takes it: final races only (the index settles old interim ones), scratchings left out. */
 export function dayPayload(day: idx.Day) {
   return day.meetings
-    .filter((m) => m.country === "us" || m.country === "ca")
+    .filter((m) => m.country === "us" || m.country === "usa")
     .flatMap((m) =>
       m.races
         .filter((r) => r.status === "final" && !r.abandoned)

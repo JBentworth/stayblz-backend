@@ -97,7 +97,7 @@ async function run(): Promise<CaptureResult> {
     const meetings = idx.indexedMeetings(date);
     if (!meetings) continue;
     for (const meeting of meetings) {
-      if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "ca")) continue;
+      if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "usa")) continue;
       const params = { date, track: meeting.slug, country: meeting.country, race_code: meeting.code, timezone: "America/New_York" };
       const stored = held ? meetingStored(held, meeting.code, date, meeting.slug) : false;
       if (!stored && !seen.has(`results|${meeting.code}|${date}|${meeting.slug}`)) {

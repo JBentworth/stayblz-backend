@@ -16,6 +16,7 @@ import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 import { sexRestrictionOf, withSexRestriction } from '../lib/sexRestriction';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
+import { isUsFormFavMeeting, isUsTrack } from '../lib/usTracks';
 
 const router = Router();
 export const kinds = [
@@ -248,7 +249,12 @@ router.get('/racing/calendar', async (req, res) => {
 });
 export async function racingDaysBody(date: string) {
   const data = await rpcData('racing_days_on', { p_date: date });
-  return { date, days: (Array.isArray(data) ? data : []).map(decorateDay) };
+  return {
+    date,
+    days: (Array.isArray(data) ? data : [])
+      .filter((day: Json) => isUsTrack({ country: day?.track?.country, code: day?.track?.code, name: day?.track?.name }))
+      .map(decorateDay),
+  };
 }
 router.get('/racing/days', async (req, res) => {
   const date = req.query.date ?? new Date().toISOString().slice(0, 10);
@@ -431,6 +437,7 @@ function formFavBlock(date: string) {
     const inWindow = date >= status.coverage.from && date <= status.coverage.to;
     if (!held && inWindow && (status.lastRun?.failed ?? 0) > 0) return answer('unavailable', extra);
     const meetings = (held ?? [])
+      .filter((m) => isUsFormFavMeeting({ country: m.country, slug: m.slug, track: m.track }))
       .sort((a, b) => trackOrder.compare(a.track ?? a.slug, b.track ?? b.slug) || a.code.localeCompare(b.code))
       .map((m: Meeting & { code: string }) => ({
         source: 'formfav',
@@ -543,7 +550,10 @@ router.get(
             .map((d: Json) => rpcData('racing_day', { p_id: d.id, p_admin: false })),
         );
         // A day unpublished between the two reads comes back null and is left out.
-        const meetings = cards.filter((c): c is Json => !!c && typeof c === 'object').map(publicMeeting);
+        const meetings = cards
+          .filter((c): c is Json => !!c && typeof c === 'object')
+          .filter((c) => isUsTrack({ country: c.track?.country, code: c.track?.code, name: c.track?.name }))
+          .map(publicMeeting);
         return { meetings, fetchedAt: new Date().toISOString() };
       });
     } catch {
@@ -572,6 +582,9 @@ for (const [path, fn, what] of [
       return unavailable(res);
     }
     if (what && !data) return notFound(res, what);
+    if (fn === 'racing_day' && data && typeof data === 'object' && !isUsTrack({ country: (data as Json).track?.country, code: (data as Json).track?.code, name: (data as Json).track?.name })) {
+      return notFound(res, what);
+    }
     if (data !== undefined) {
       if (fn === 'racing_day') res.json({ day: decorateDay(data as Json) });
       else if (fn === 'racing_race') res.json({ ...(data as Json), race: decorateRace((data as Json).race) });

@@ -545,7 +545,7 @@ export async function applyHrnMeetings<T extends { meetings: MeetingRow[] }>(bod
   const wanted = body.meetings.filter(
     (meeting) =>
       meeting.raceCode === "gallops" &&
-      (meeting.country === "us" || meeting.country === "ca") &&
+      (meeting.country === "us" || meeting.country === "usa") &&
       meeting.races.some((race) => {
         const row = asRace(race);
         return !!row && needsMoney(row);
@@ -611,7 +611,7 @@ export async function applyHrnRace<T extends { form: RaceBody; results: RaceBody
   budgetMs = BUDGET_MS,
 ): Promise<T> {
   if (!enabled()) return body;
-  if (where.raceCode !== "gallops" || (where.country !== "us" && where.country !== "ca")) return body;
+  if (where.raceCode !== "gallops" || (where.country !== "us" && where.country !== "usa")) return body;
   const formNeeds = needsMoney(body.form);
   const resultNeeds = body.results ? needsMoney(body.results) : false;
   if (!formNeeds && !resultNeeds) return body;

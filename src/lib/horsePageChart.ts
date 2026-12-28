@@ -425,7 +425,7 @@ async function liveFormFav(
   if (!slug) return null;
   const timezone = trackTimezone(slug);
   let race = usableRaceNumber(raceNumber);
-  const countries = [...new Set([countryHint, "us", "ca", "gb", "ire", "fr"].filter((value): value is string => !!value))];
+  const countries = [...new Set([countryHint, "us"].filter((value): value is string => !!value))];
   if (!race) {
     for (const zone of [timezone, "Europe/Paris", "Europe/Dublin", "America/New_York"]) {
       try {

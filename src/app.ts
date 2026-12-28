@@ -308,7 +308,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
     // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
     callRelay: relayState(),
-    // US/Canada race data (FORMFAV_API_KEY): "off" = no key, "failing" = FormFav refuses the key, "checking" = not used yet.
+    // United States race data (FORMFAV_API_KEY): "off" = no key, "failing" = FormFav refuses the key, "checking" = not used yet.
     raceData: raceDataState(),
     // Separates a missing key, a refused key, a timeout, a quota response, and an upstream error. Null when FormFav has answered.
     raceDataDetail: formFavFailure(),

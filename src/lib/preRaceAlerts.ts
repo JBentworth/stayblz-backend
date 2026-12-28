@@ -158,6 +158,11 @@ function countryOf(value: string | null | undefined): "us" | "ca" {
   return raw === "ca" || raw === "can" || raw === "canada" ? "ca" : "us";
 }
 
+function isUsAlertCountry(value: string | null | undefined) {
+  const raw = String(value ?? "").trim().toLowerCase();
+  return raw === "" || raw === "us" || raw === "usa";
+}
+
 function asCode(value: unknown): IndexCode {
   return value === "harness" ? "harness" : "gallops";
 }
@@ -193,8 +198,8 @@ function cardsFromIndex(dates: string[]): PreRaceCard[] {
     const meetings = indexedMeetings(date);
     if (!meetings) continue;
     for (const meeting of meetings) {
+      if (!isUsAlertCountry(meeting.country)) continue;
       const country = countryOf(meeting.country);
-      if (country !== "us" && country !== "ca") continue;
       for (const race of meeting.races) {
         if (race.number == null) continue;
         out.push({

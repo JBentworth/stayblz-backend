@@ -47,7 +47,7 @@ const runner = (number, horse, id, extra = {}) => ({
 });
 const racecard = (id, off, name, runners, extra = {}) => ({
   race_id: id, course: "Fixture Park", course_id: "crs_1", date: D, off_time: "1:00", off_dt: `${D}T${off}:00+00:00`,
-  race_name: name, distance: "6f", distance_f: "6.0", region: "GB", pattern: "", race_class: "Class 4", type: "Flat",
+  race_name: name, distance: "6f", distance_f: "6.0", region: "USA", pattern: "", race_class: "Class 4", type: "Flat",
   age_band: "2yo", rating_band: "", prize: "£5,000", prize_currency: "GBP", going: "Good To Soft", surface: "Turf",
   is_abandoned: false, tip: "a tip", verdict: "a verdict", runners, ...extra,
 });
@@ -65,7 +65,7 @@ const cardsV2 = () => {
   return cards;
 };
 const result = () => ({
-  race_id: "rac_1", date: D, region: "GB", course: "Fixture Park", course_id: "crs_1", off: "1:00", off_dt: `${D}T13:00:00+00:00`,
+  race_id: "rac_1", date: D, region: "USA", course: "Fixture Park", course_id: "crs_1", off: "1:00", off_dt: `${D}T13:00:00+00:00`,
   race_name: "Fixture Maiden Stakes", type: "Flat", class: "Class 4", pattern: "", dist: "6f", dist_f: "6f", going: "Good To Soft",
   surface: "Turf", winning_time_detail: "1m 12.50s", comments: "", non_runners: "Gone Fixture, Spare Fixture (reserve)",
   tote_win: "£3.20", tote_pl: "£1.50 £1.20", tote_ex: "£6.40", tote_csf: "£5.10", tote_tricast: "", tote_trifecta: "",
@@ -171,7 +171,7 @@ test("the adapter reads the provider's names, tracks, times and going, and keeps
   assert.ok("value" in parsed, JSON.stringify(parsed));
   const card = parsed.value;
   assert.equal(card.source, "theracingapi");
-  assert.deepEqual(card.track, { code: "FIPA", name: "Fixture Park", country: "GB", breed: "thoroughbred", ref: "crs_1" });
+  assert.deepEqual(card.track, { code: "FIPA", name: "Fixture Park", country: "US", breed: "thoroughbred", ref: "crs_1" });
   const [first, second] = card.races;
   assert.equal(first.ref, "rac_1");
   assert.equal(first.number, 1);
@@ -238,13 +238,13 @@ test("an admin pull publishes the day; results, non-runners and alerts follow on
   assert.equal(job.days[0].published, true);
 
   const { rows: [track] } = await db.query("select id, code, country, source, source_ref from racing_tracks where source_ref = 'crs_1'");
-  assert.deepEqual({ ...track, id: undefined }, { id: undefined, code: "FIPA", country: "GB", source: "theracingapi", source_ref: "crs_1" });
+  assert.deepEqual({ ...track, id: undefined }, { id: undefined, code: "FIPA", country: "US", source: "theracingapi", source_ref: "crs_1" });
   const { rows: [day] } = await db.query("select id, status, source from racing_days where track_id = $1", [track.id]);
   assert.equal(day.status, "published");
   const card = (await call(null, `/api/public/racing/days/${day.id}`)).data.day;
   assert.equal(card.source, "theracingapi");
   assert.equal(card.races.length, 2);
-  assert.equal(card.races[0].postTime, api.localTime(`${D}T13:00:00+00:00`, "GB"));
+  assert.equal(card.races[0].postTime, api.localTime(`${D}T13:00:00+00:00`, "USA"));
   assert.equal(card.races[0].purse, 5000);
   assert.equal(card.races[0].runners.length, 3);
   assert.ok(!JSON.stringify(card).includes("secret comment"));
@@ -291,7 +291,7 @@ test("an admin pull publishes the day; results, non-runners and alerts follow on
 test("a provider track never takes over another track's code, and automatic imports need no admin", async () => {
   await db.query("insert into racing_tracks (code, name, country) values ('COLL', 'Other Place', 'US')");
   const card = {
-    source: "theracingapi", date: D, track: { code: "COLL", name: "Coll Park", country: "GB", breed: "thoroughbred", ref: "crs_77" },
+    source: "theracingapi", date: D, track: { code: "COLL", name: "Coll Park", country: "US", breed: "thoroughbred", ref: "crs_77" },
     races: [{ number: 1, ref: "rac_77", name: "Fixture Race", runners: [{ program: "1", horse: { ref: "hrs_77", name: "Coll Fixture" } }] }],
     horses: [],
   };

@@ -9,6 +9,7 @@ import { savedReadsEnabled } from "./formFavSaved";
 import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
 import { personGroup } from "./personName";
 import { supabase } from "./supabase";
+import { isUsHorseProfileCountry } from "./usTracks";
 
 const DAY_MS = 86_400_000;
 
@@ -605,7 +606,7 @@ export async function ownRunner(id: number, window?: number) {
   const profile = profiles?.length === 1 ? profiles[0] : null;
   if (!profile) return null;
   const country = text(profile.country, 8);
-  if (country && !["us", "ca", "usa", "can"].includes(country.toLowerCase())) return null;
+  if (!isUsHorseProfileCountry(country)) return null;
   const name = text(profile.horse_name, 120);
   const horseKey = text(profile.horse_key, 160);
   if (!name || !horseKey) return null;
@@ -685,7 +686,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
     for (const profile of profiles ?? []) {
       const name = text(profile.horse_name, 120);
       const country = text(profile.country, 8);
-      if (!name || (country && !["us", "ca", "usa", "can"].includes(country.toLowerCase()))) continue;
+      if (!name || !isUsHorseProfileCountry(country)) continue;
       hits.set(fold(name), {
         id: Number.isInteger(Number(profile.runner_id)) ? Number(profile.runner_id) : null,
         name,

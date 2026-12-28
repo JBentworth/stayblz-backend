@@ -2,6 +2,9 @@
 
 # Stayblz project notebook
 
+## Current racing coverage
+- 2026-12-28: Stayblz racing is United States only. FormFav, entries-ahead, results archive, The Racing API pulls, public meetings, TV track channels, and admin track writes keep US tracks. Blank-country US tracks such as Belmont Park and Parx Racing stay. Blank-country Canadian tracks Woodbine and Fort Erie are excluded. Cleanup SQL `migrations/202701010006_us_only_racing.sql` is prepared and not applied. Owner horses are not deleted. Gambling Cat and Sense You Left have Woodbine `owner_horse_records` that stay and are flagged for review.
+
 ## Starting point
 Fresh planning baseline: 2026-10-31.
 We will build step by step. Previous plans and design decisions are not carried forward.

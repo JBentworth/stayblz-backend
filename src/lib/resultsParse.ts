@@ -4,6 +4,7 @@
  * Equibase is never requested.
  */
 import { htmlRows, htmlTable, htmlTables } from "./htmlScan";
+import { isCanadianTrack, isForeignTrack } from "./usTracks";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SLUG = /^[a-z0-9-]{2,80}$/;
@@ -16,7 +17,8 @@ function aheadCountry(name: string, slug: string): "us" | "ca" | null {
   const key = slug.trim().toLowerCase();
   if (!SLUG.test(key)) return null;
   if (FOREIGN_SLUG.test(key) || (label && FOREIGN_NAME.test(label))) return null;
-  return CANADA.has(key) ? "ca" : "us";
+  if (CANADA.has(key) || isCanadianTrack({ slug: key, name: label }) || isForeignTrack({ slug: key, name: label })) return null;
+  return "us";
 }
 
 export interface PointOfCall {

@@ -34,10 +34,7 @@ export const TV_CHANNELS: readonly TvChannel[] = [
   { id: "UCG0_hb2Wn162aTByGP2dDlw", handle: "@kydownsracing", name: "Kentucky Downs", track: "Kentucky Downs", breed: "Thoroughbred", streamsCards: true },
   { id: "UCbmRDQAke5nnEihWtAgZ8pg", handle: "@canterburypark", name: "Canterbury Park", track: "Canterbury Park", breed: "Thoroughbred", streamsCards: true },
   { id: "UC5OHLkjF6EHBqEwgwG7ip2Q", handle: "@keenelandofficial", name: "Keeneland", track: "Keeneland", breed: "Thoroughbred", streamsCards: true },
-  { id: "UC0RagnaQvFUM5BJUCIxWKow", handle: null, name: "Woodbine", track: "Woodbine · Mohawk", breed: "Thoroughbred", streamsCards: true },
   { id: "UCnsKaOapfK9PHDaSxGnynhA", handle: "@MeadowlandsRacetrack", name: "Meadowlands", track: "Meadowlands", breed: "Harness", streamsCards: true },
-  { id: "UCkhBqbxs8CbO-vYxKROF73g", handle: "@RedShoresRacetrack", name: "Red Shores", track: "Red Shores (Charlottetown)", breed: "Harness", streamsCards: true },
-  { id: "UCYXo5h4lHOg3PaiZPUmjr1g", handle: "@TruroRaceway", name: "Truro Raceway", track: "Truro Raceway", breed: "Harness", streamsCards: true },
   // Replays and highlights only (live racing goes to FanDuel TV / TVG / the track's own site)
   { id: "UCe3xqxd95jp8W6m_O93L-hg", handle: "@GulfstreamParkRacing", name: "Gulfstream Park", track: "Gulfstream Park", breed: "Thoroughbred", streamsCards: false },
   { id: "UCjtpY_CgDJ2GNdRzlXdmiGA", handle: "@KentuckyDerby", name: "Churchill Downs", track: "Churchill Downs (Kentucky Derby)", breed: "Thoroughbred", streamsCards: false },
@@ -46,7 +43,6 @@ export const TV_CHANNELS: readonly TvChannel[] = [
   { id: "UCyw6y9RUXwdU6vQx9bILvHg", handle: "@OfficialParxRacing", name: "Parx Racing", track: "Parx", breed: "Thoroughbred", streamsCards: false },
   { id: "UCRM026djgG4bvetWOWsR1Og", handle: "@MonmouthPark", name: "Monmouth Park", track: "Monmouth Park", breed: "Thoroughbred", streamsCards: false },
   { id: "UCTgvWN_n-Qk0v5Qtebvq7Mw", handle: null, name: "Delaware Park", track: "Delaware Park", breed: "Thoroughbred", streamsCards: false },
-  { id: "UCXV1TTnYiXpUeAQi68YnQ9g", handle: "@CenturyMile", name: "Century Mile", track: "Century Mile", breed: "Thoroughbred", streamsCards: false },
   // Horse sales (boss, 2026-11-29: "add the Keeneland sales … and Fasig-Tipton"). Keeneland's channel above already
   // carries its sale livestreams. Fasig-Tipton posts every notable sale (checked 2026-11-30: active, sale clips from
   // the November Sale 2026-11-12); its live sale broadcasts are on its own website.

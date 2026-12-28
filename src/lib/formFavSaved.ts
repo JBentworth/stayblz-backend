@@ -623,7 +623,7 @@ function foldTrack(value: string) {
 
 /** One published racing card. Two tracks that fold to the same name are not used. */
 export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
-  if (!savedReadsEnabled() || !DAY.test(w.date) || (w.country !== "us" && w.country !== "ca")) return null;
+  if (!savedReadsEnabled() || !DAY.test(w.date) || (w.country !== "us" && w.country !== "usa")) return null;
   if (w.raceCode === "greyhounds") return null;
   const key = raceSourceKey(w);
   const cached = cachedSource(racingRaceCache, key, RACE_SOURCE_MS);
@@ -912,7 +912,7 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
 
 /** A day for the A–Z index, built only from catalog rows. Null when that day was not stored. */
 export async function catalogIndexDay(date: string, code: "gallops" | "harness") {
-  const found = await catalogMeetings({ from: date, to: date, raceCodes: [code], timezones: ["America/New_York", "America/Los_Angeles"], countries: ["us", "ca"] });
+  const found = await catalogMeetings({ from: date, to: date, raceCodes: [code], timezones: ["America/New_York", "America/Los_Angeles"], countries: ["us"] });
   if (!found) return null;
   const entries = await quiet<Record<string, unknown>[]>("catalog-index-entries", async () =>
     supabase.from("formfav_entries").select("*").eq("code", code).eq("race_date", date).limit(4000),

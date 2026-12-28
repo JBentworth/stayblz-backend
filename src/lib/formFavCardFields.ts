@@ -94,7 +94,7 @@ export async function attachStoredCardFields<T extends CardBody>(
   const runners = body.form?.runners;
   if (!Array.isArray(runners)) return body;
   if (!("surface" in body.form)) body.form.surface = null;
-  if (where.country !== "us" && where.country !== "ca") return body;
+  if (where.country !== "us" && where.country !== "usa") return body;
   try {
     const index = await publishedRacingIndex(where.date);
     if (!index?.days.length) return body;

@@ -51,9 +51,9 @@ const world = {
       { raceNumber: 1, raceName: "Allowance", startTime: `${YESTERDAY}T18:00:00Z`, resultStatus: "final", placings: [r("Slow Joe", "K. Lee", "B. Cox", 1), r("Fast Fox", "J. Ortiz", "T. Pletcher", 2), r("Scratch Cat", "K. Lee", "B. Cox", null, { scratched: true })] },
     ],
   },
-  [`gallops|${TODAY}|woodbine`]: {
-    track: "Woodbine",
-    country: "ca",
+  [`gallops|${TODAY}|gulfstream-park`]: {
+    track: "Gulfstream Park",
+    country: "us",
     classes: { 5: "Stakes" },
     races: [
       { raceNumber: 5, raceName: "Autumn Mile", startTime: IN_TWO_HOURS, resultStatus: "pending", placings: [r("Fast Fox", "J. Ortiz", "T. Pletcher"), r("Northern Star", "P. Husbands", "M. Casse")] },
@@ -65,9 +65,9 @@ const world = {
     country: "us",
     races: [{ raceNumber: 1, raceName: "Starter Allowance", startTime: `${TOMORROW}T18:00:00Z`, resultStatus: "pending", placings: [r("Back Marker", "K. Lee", "B. Cox")] }],
   },
-  [`harness|${YESTERDAY}|mohawk`]: {
-    track: "Mohawk",
-    country: "ca",
+  [`harness|${YESTERDAY}|meadowlands`]: {
+    track: "Meadowlands",
+    country: "us",
     races: [{ raceNumber: 1, raceName: "Pace", startTime: `${YESTERDAY}T23:00:00Z`, resultStatus: "final", placings: [r("Pacer Uno", "D. McNair", "R. Moreau", 1), r("Pacer Dos", "D. McNair", "R. Moreau", 2)] }],
   },
 };
@@ -150,17 +150,17 @@ test("overview: next races soonest first, latest results with the top three, sta
   const o = res.data;
   assert.equal(o.building, false);
   assert.equal(o.today, TODAY);
-  assert.deepEqual(o.tracks.map((t) => [t.slug, t.country]), [["woodbine", "ca"]]);
+  assert.deepEqual(o.tracks.map((t) => [t.slug, t.country]), [["gulfstream-park", "us"]]);
   assert.deepEqual(o.counts, { meetingsToday: 1, racesToday: 2, resultsToday: 0, stakesAhead: 1 });
 
-  assert.deepEqual(o.upcoming.map((x) => [x.slug, x.raceNumber, x.date]), [["woodbine", 2, TODAY], ["woodbine", 5, TODAY], ["aqueduct", 1, TOMORROW]]);
+  assert.deepEqual(o.upcoming.map((x) => [x.slug, x.raceNumber, x.date]), [["gulfstream-park", 2, TODAY], ["gulfstream-park", 5, TODAY], ["aqueduct", 1, TOMORROW]]);
   const mile = o.upcoming[1];
   assert.equal(mile.raceClass, "Stakes", "class from the meetings listing is kept");
   assert.equal(mile.stakes, true);
   assert.equal(mile.runners, 2);
   assert.equal(mile.timezone, "America/New_York");
 
-  assert.deepEqual(o.results.map((x) => [x.slug, x.date, x.raceNumber]), [["mohawk", YESTERDAY, 1], ["aqueduct", YESTERDAY, 1], ["aqueduct", EARLIER, 8], ["aqueduct", EARLIER, 3]]);
+  assert.deepEqual(o.results.map((x) => [x.slug, x.date, x.raceNumber]), [["meadowlands", YESTERDAY, 1], ["aqueduct", YESTERDAY, 1], ["aqueduct", EARLIER, 8], ["aqueduct", EARLIER, 3]]);
   assert.deepEqual(o.results[1].placings.map((p) => [p.position, p.name]), [[1, "Slow Joe"], [2, "Fast Fox"]], "scratched runners left out");
   assert.equal(o.results[3].placings.length, 3, "top three only");
 
@@ -178,7 +178,7 @@ test("overview: leaders by wins and horses in form with their last runs", async 
     [fox.lastStart.slug, fox.lastStart.raceNumber, fox.lastStart.position, fox.lastStart.fieldSize, fox.lastStart.code, fox.lastStart.country],
     ["aqueduct", 1, 2, 2, "gallops", "us"],
   );
-  assert.equal(fox.nextEntry.slug, "woodbine");
+  assert.equal(fox.nextEntry.slug, "gulfstream-park");
   assert.deepEqual(o.leaders.jockeys.slice(0, 2).map((p) => [p.name, p.wins]), [["J. Ortiz", 2], ["D. McNair", 1]]);
   assert.equal(o.leaders.trainers[0].name, "T. Pletcher");
   // In form: two or more runs with a top-three finish; Pacer Uno (one run) isn't in it.
@@ -187,12 +187,12 @@ test("overview: leaders by wins and horses in form with their last runs", async 
 
 test("overview: filters by code, country and track; bad values are refused", async () => {
   const harness = (await call(ann, `${OV}?codes=harness`)).data;
-  assert.deepEqual(harness.results.map((x) => x.slug), ["mohawk"]);
+  assert.deepEqual(harness.results.map((x) => x.slug), ["meadowlands"]);
   assert.deepEqual(harness.upcoming, []);
   const us = (await call(ann, `${OV}?countries=us`)).data;
   assert.ok(us.upcoming.every((x) => x.country === "us"));
-  assert.deepEqual(us.tracks, []);
-  const wb = (await call(ann, `${OV}?track=woodbine`)).data;
+  assert.deepEqual(us.tracks.map((t) => t.slug), ["gulfstream-park"]);
+  const wb = (await call(ann, `${OV}?track=gulfstream-park`)).data;
   assert.deepEqual(wb.upcoming.map((x) => x.raceNumber), [2, 5]);
   assert.deepEqual(wb.results, []);
   assert.ok(wb.leaders.horses.length > 1, "leaders stay window-wide");
@@ -251,7 +251,7 @@ test("race-watch: personal, every stable the member is in, owned and co-owned; o
   const fox = rows.find((h) => h.name === "Fast Fox");
   assert.deepEqual(fox.lists.map((l) => [l.kind, l.source, l.stableName ?? null]), [["personal", "formfav", null], ["stable", "formfav", "Bishop Racing"]]);
   assert.equal(fox.linked, true);
-  assert.equal(fox.race.nextEntry.slug, "woodbine");
+  assert.equal(fox.race.nextEntry.slug, "gulfstream-park");
   assert.equal(fox.race.lastStart.position, 2);
   assert.deepEqual(fox.race.recent.map((x) => x.position), [2, 1, 1]);
   const mine = rows.find((h) => h.name === "Back Marker (mine)");

@@ -65,9 +65,9 @@ const world = {
       { raceNumber: 2, raceName: "Starter Allowance", distance: "1408m", startTime: `${TOMORROW}T18:30:00Z`, resultStatus: "pending", abandoned: false, placings: [runner("Other One", "A. Rider", "T. Two")] },
     ],
   },
-  [`harness|${YESTERDAY}|mohawk`]: {
-    track: "Mohawk",
-    country: "ca",
+  [`harness|${YESTERDAY}|meadowlands`]: {
+    track: "Meadowlands",
+    country: "us",
     races: [
       { raceNumber: 1, raceName: "Pace", distance: "1609m", startTime: `${YESTERDAY}T23:00:00Z`, resultStatus: "final", abandoned: false, placings: [runner("Pacer Uno", "D. McNair", "R. Moreau", { position: 1 }), runner("Pacer Dos", "D. McNair", "R. Moreau", { position: 2 })] },
     ],
@@ -288,7 +288,7 @@ test("owned horses: one owner per racing horse, locked details, records from rac
   assert.equal(h.raceData.runnerId, null, "the only runner of that name is Australian: no career link");
   assert.deepEqual([h.breed, h.sex, h.sire, h.trainer, h.raceData.name, h.raceData.alertsOn], ["Standardbred", "gelding", "Somebeachsomewhere", "R. Moreau", "Pacer Uno", true]);
   assert.equal(h.records.length, 1);
-  assert.deepEqual([String(h.records[0].raceDate).slice(0, 10), h.records[0].track, h.records[0].finish, h.records[0].fieldSize, h.records[0].fromRaceData], [YESTERDAY, "Mohawk", 1, 2, true]);
+  assert.deepEqual([String(h.records[0].raceDate).slice(0, 10), h.records[0].track, h.records[0].finish, h.records[0].fieldSize, h.records[0].fromRaceData], [YESTERDAY, "Meadowlands", 1, 2, true]);
 
   const bens = await call(ben, "/api/community/horses", { body: { name: "Also Uno", breed: "Standardbred", status: "racing" } });
   const claimed = await call(ben, `/api/community/horses/${bens.data.horse.id}/formfav`, { body: { name: "Pacer Uno", code: "harness" } });
@@ -302,7 +302,7 @@ test("owned horses: one owner per racing horse, locked details, records from rac
   const rec = h.records[0].id;
   const recEdit = await call(ann, `/api/community/records/${rec}`, { method: "PATCH", body: { raceDate: "2020-01-01", track: "Elsewhere", finish: 2, notes: "Easy", earnings: "1200" } });
   assert.equal(recEdit.status, 200, JSON.stringify(recEdit.data));
-  assert.deepEqual([recEdit.data.record.track, recEdit.data.record.finish, recEdit.data.record.notes, recEdit.data.record.earningsCents], ["Mohawk", 1, "Easy", 120000]);
+  assert.deepEqual([recEdit.data.record.track, recEdit.data.record.finish, recEdit.data.record.notes, recEdit.data.record.earningsCents], ["Meadowlands", 1, "Easy", 120000]);
   assert.equal((await call(ann, `/api/community/records/${rec}/remove`, { body: {} })).status, 409);
 
   // Yesterday's win happened before the link: logged, but nobody is alerted about it.

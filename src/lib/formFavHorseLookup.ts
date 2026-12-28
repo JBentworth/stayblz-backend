@@ -208,7 +208,8 @@ async function entriesAheadStarts(name: string, code: idx.IndexCode, today: stri
     const date = day(card.race_date);
     if (!date || date < today) continue;
     const races = Array.isArray(card.races) ? card.races : [];
-    const country = card.country === "ca" ? "ca" : "us";
+    if (card.country === "ca" || card.country === "can") continue;
+    const country = "us";
     const slug = text(card.track_slug, 80) ?? "";
     const track = text(card.track_name) ?? slug;
     for (const race of races) {

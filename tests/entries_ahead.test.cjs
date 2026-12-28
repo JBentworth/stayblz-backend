@@ -73,7 +73,7 @@ test("the flag is on only for the exact value on", () => {
   assert.equal(features.featureFlags().entriesAhead, true);
 });
 
-test("a day index keeps North American tracks and drops a foreign meeting", () => {
+test("a day index keeps United States tracks and drops Canadian and foreign meetings", () => {
   const html = dayPage("2026-12-23", [
     { slug: "hong-kong-happy-valley", name: "Hong Kong - Happy Valley" },
     { slug: "parx-racing", name: "Parx Racing" },
@@ -81,7 +81,6 @@ test("a day index keeps North American tracks and drops a foreign meeting", () =
   ]);
   assert.deepEqual(ahead.parseEntriesDay(html, "2026-12-23").map((track) => [track.slug, track.country]), [
     ["parx-racing", "us"],
-    ["woodbine", "ca"],
   ]);
 });
 
