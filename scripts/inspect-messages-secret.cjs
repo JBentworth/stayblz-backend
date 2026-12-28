@@ -6,6 +6,12 @@
 
 const { connectionConfig, formatError } = require("./apply-claim-game-sql.cjs");
 
+// Write straight to fd 1 so each line reaches the Actions log as it happens. Node buffers
+// stdout when it is piped into sed, so a slow run that hits the SSH timeout would otherwise
+// lose every line it printed.
+const fs = require("fs");
+function say(line) { fs.writeSync(1, line + "\n"); }
+
 const URI_RE = /postgres(?:ql)?:\/\/[^\s"'<>\x60]+/gi;
 
 function describeUri(text) {
@@ -53,21 +59,24 @@ async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set.");
   const { Client } = require("pg");
   const client = new Client(connectionConfig(process.env.DATABASE_URL));
+  say("CONNECTING");
   await client.connect();
   try {
     await client.query("begin transaction read only");
+    await client.query("set local statement_timeout = '20s'");
+    say("CONNECTED read-only transaction started");
     const srv = serverDb();
-    console.log("SERVER_DB " + JSON.stringify(srv));
+    say("SERVER_DB " + JSON.stringify(srv));
     const legacy = [];
     for (const t of ["chat_messages", "conversations"]) legacy.push(t + "=" + (await tableExists(client, t)));
-    console.log("LEGACY_TABLES " + legacy.join(" "));
+    say("LEGACY_TABLES " + legacy.join(" "));
 
     const pairs = [
       ["personal", "personal_messages", "personal_conversations"],
       ["member", "member_messages", "member_conversations"],
     ];
     for (const [kind, msgs, convs] of pairs) {
-      if (!(await tableExists(client, msgs))) { console.log("MISSING " + msgs); continue; }
+      if (!(await tableExists(client, msgs))) { say("MISSING " + msgs); continue; }
       const mc = await columns(client, msgs);
       const cc = await columns(client, convs);
       const del = mc.has("deleted_at") ? "m.deleted_at" : "null::timestamptz";
@@ -76,7 +85,7 @@ async function main() {
         "select m.id, m.conversation_id, m.sender_id, m.sent_at, " + del + " as deleted_at, length(m.body) as body_len, " + att + " as has_attachment, m.body " +
         "from public." + msgs + " m where m.body ~* 'postgres(ql)?://' order by m.sent_at",
       );
-      console.log("MESSAGES " + msgs + " matches=" + rows.rows.length);
+      say("MESSAGES " + msgs + " matches=" + rows.rows.length);
       for (const r of rows.rows) {
         const c = await client.query(
           "select c.last_message_at, c.last_message ~* 'postgres(ql)?://' as preview_has_uri, length(c.last_message) as preview_len, c.last_message, " +
@@ -87,7 +96,7 @@ async function main() {
           [r.conversation_id, r.sent_at],
         );
         const cv = c.rows[0] || {};
-        console.log("  MSG " + JSON.stringify({
+        say("  MSG " + JSON.stringify({
           table: msgs, message_id: r.id, conversation_id: r.conversation_id, sender_id: r.sender_id,
           sent_at: r.sent_at, deleted_at: r.deleted_at, body_len: r.body_len, has_attachment: r.has_attachment,
           uris: describeUri(r.body),
@@ -102,13 +111,13 @@ async function main() {
         "select c.id, c.last_message_at, length(c.last_message) as preview_len, c.last_message from public." + convs +
         " c where c.last_message ~* 'postgres(ql)?://' order by c.last_message_at",
       );
-      console.log("PREVIEWS " + convs + ".last_message matches=" + prev.rows.length);
+      say("PREVIEWS " + convs + ".last_message matches=" + prev.rows.length);
       for (const r of prev.rows) {
-        console.log("  PREVIEW " + JSON.stringify({ table: convs, conversation_id: r.id, last_message_at: r.last_message_at, preview_len: r.preview_len, uris: describeUri(r.last_message) }));
+        say("  PREVIEW " + JSON.stringify({ table: convs, conversation_id: r.id, last_message_at: r.last_message_at, preview_len: r.preview_len, uris: describeUri(r.last_message) }));
       }
       if (cc.has("last_reaction")) {
         const lr = await client.query("select count(*)::int as n from public." + convs + " where last_reaction::text ~* 'postgres(ql)?://'");
-        console.log("LAST_REACTION " + convs + " matches=" + lr.rows[0].n);
+        say("LAST_REACTION " + convs + " matches=" + lr.rows[0].n);
       }
     }
 
@@ -121,11 +130,11 @@ async function main() {
       ["conversations", "last_message", "*"],
     ];
     for (const [t, col, sel] of others) {
-      if (!(await tableExists(client, t))) { console.log("SKIP " + t + " (absent)"); continue; }
+      if (!(await tableExists(client, t))) { say("SKIP " + t + " (absent)"); continue; }
       const cols = await columns(client, t);
-      if (!cols.has(col)) { console.log("SKIP " + t + "." + col + " (no column)"); continue; }
+      if (!cols.has(col)) { say("SKIP " + t + "." + col + " (no column)"); continue; }
       const r = await client.query("select " + sel + ", " + col + " as v from public." + t + " where " + col + " ~* 'postgres(ql)?://'");
-      console.log("OTHER " + t + "." + col + " matches=" + r.rows.length);
+      say("OTHER " + t + "." + col + " matches=" + r.rows.length);
       for (const row of r.rows) {
         const meta = {};
         for (const [k, v] of Object.entries(row)) {
@@ -134,7 +143,7 @@ async function main() {
           meta[k] = v;
         }
         meta.uris = describeUri(row.v);
-        console.log("  ROW " + JSON.stringify(meta));
+        say("  ROW " + JSON.stringify(meta));
       }
     }
 
@@ -145,6 +154,8 @@ async function main() {
       "where c.table_schema = 'public' and c.data_type in ('text','character varying','jsonb','json') order by 1, 2",
     );
     const hits = [];
+    say("SCAN_START columns=" + all.rows.length);
+    let scanned = 0;
     for (const c of all.rows) {
       await client.query("savepoint scan");
       try {
@@ -153,10 +164,13 @@ async function main() {
         await client.query("release savepoint scan");
       } catch (e) {
         await client.query("rollback to savepoint scan");
-        hits.push(c.table_name + "." + c.column_name + "=scan_error");
+        hits.push(c.table_name + "." + c.column_name + "=scan_error" + (e && e.code ? "(" + e.code + ")" : ""));
       }
+      scanned += 1;
+      if (scanned % 50 === 0) say("SCAN_PROGRESS " + scanned + "/" + all.rows.length);
     }
-    console.log("ALL_COLUMNS_WITH_URI " + (hits.join(" ") || "none"));
+    say("SCAN_DONE columns=" + scanned);
+    say("ALL_COLUMNS_WITH_URI " + (hits.join(" ") || "none"));
     await client.query("rollback");
   } finally {
     await client.end();
@@ -164,6 +178,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(formatError(error, process.env.DATABASE_URL));
+  fs.writeSync(2, formatError(error, process.env.DATABASE_URL) + "\n");
   process.exit(1);
 });
