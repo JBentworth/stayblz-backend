@@ -11,7 +11,7 @@ import { yieldEvery } from "./yieldLoop";
 import { bareHorseName, horseKey as formfavHorseKey } from "./formFavIndex";
 import {
   buildClaimPickCard,
-  CLAIM_PICK_CARD_VERSION,
+  claimPickCardVersion,
   emptyStudFee,
   formatStudFeeLabel,
   pickBestCareerRecord,
@@ -631,7 +631,7 @@ export function cardIsCurrent(card: ClaimPickCard | null | undefined) {
   return !!card
     && typeof card.stayblzScore === "number"
     && card.scoreBreakdown?.factorsTotalCount === 7
-    && card.cardVersion === CLAIM_PICK_CARD_VERSION;
+    && card.cardVersion === claimPickCardVersion();
 }
 
 function cardHasCareerGap(entry: EnrichableEntry, card: ClaimPickCard) {

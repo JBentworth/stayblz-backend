@@ -1,8 +1,20 @@
 # Horse-follow and care notification links
 
-Pre-merge `main` on 2026-12-28 was `a17470de2d90846cf575b80957ed60c3a52af35d`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
 
-To roll this back, deploy `a17470de2d90846cf575b80957ed60c3a52af35d` and reload. No tables change.
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
+
+# Claim Game valuation V2 flag
+
+Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
+
+To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
 
 # Barn Office QuickBooks and Google Sheets invoice import
 

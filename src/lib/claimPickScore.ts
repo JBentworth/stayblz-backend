@@ -28,8 +28,10 @@ export type FactorKey =
   | "sire_appeal"
   | "sales_history";
 
+export type ScoreFactorKey = FactorKey | "age_runway";
+
 export type ScoreFactor = {
-  key: FactorKey;
+  key: ScoreFactorKey;
   label: string;
   weight: number;
   maxWeight: number;
@@ -45,6 +47,14 @@ export type ScoreBreakdown = {
   factors: ScoreFactor[];
   factorsAvailableCount: number;
   factorsTotalCount: 7;
+};
+
+export type AgeAndRunwayAdjustment = {
+  points: number;
+  age: number | null;
+  careerStarts: number | null;
+  label: "Age & runway";
+  summary: string;
 };
 
 export type CommercialValueEstimate = {
@@ -78,8 +88,27 @@ export type WorkoutFact = {
   distance?: string | null;
 };
 
+/** Off unless FEATURE_CLAIM_GAME_VALUATION_V2 is exactly "on". Read at call time so a reload can flip it. */
+export function claimGameValuationV2On() {
+  return (process.env.FEATURE_CLAIM_GAME_VALUATION_V2 ?? "").trim() === "on";
+}
+
+/** Legacy card version. V2 valuation uses 3 so cached cards rebuild when the flag flips. */
+export const CLAIM_PICK_CARD_VERSION_LEGACY = 2;
+export const CLAIM_PICK_CARD_VERSION_V2 = 3;
+
 /** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
 export const CLAIM_PICK_CARD_VERSION = 2;
+
+/** Current card version. Reads the valuation flag at call time so a reload can turn V2 on or off. */
+export function claimPickCardVersion() {
+  return claimGameValuationV2On() ? CLAIM_PICK_CARD_VERSION_V2 : CLAIM_PICK_CARD_VERSION_LEGACY;
+}
+
+/** Cache-key fragment so presented boards and picks rebuild when the valuation flag changes. */
+export function claimGameValuationCacheTag() {
+  return claimGameValuationV2On() ? "val2" : "val1";
+}
 
 export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   cardVersion: number;
@@ -95,6 +124,8 @@ export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   whatsGood: string[];
   whatsNotGood: string[];
   commercialValueEstimate: CommercialValueEstimate | null;
+  /** Present when FEATURE_CLAIM_GAME_VALUATION_V2 is exactly "on". */
+  ageAndRunway?: AgeAndRunwayAdjustment | null;
   /** Set after a request-path score so a still-null estimate is not rebuilt on every board read. */
   commercialResolved?: boolean;
   valueTier: ValueTier;
@@ -162,7 +193,7 @@ export const TRACK_WEIGHTS: Record<ScoreTrack, Record<FactorKey, number>> = {
   },
 };
 
-export const FACTOR_LABELS: Record<FactorKey, string> = {
+export const FACTOR_LABELS: Record<ScoreFactorKey, string> = {
   earnings_per_start: "Earnings / start vs tag",
   consistency_itm: "Consistency (ITM %)",
   own_black_type: "Own black type",
@@ -170,6 +201,7 @@ export const FACTOR_LABELS: Record<FactorKey, string> = {
   female_family: "Female family",
   sire_appeal: "Sire commercial appeal",
   sales_history: "Sales history vs tag",
+  age_runway: "Age & runway",
 };
 
 export const FACTOR_ORDER: FactorKey[] = [
@@ -658,6 +690,7 @@ function sireFactor(input: ClaimPickScoreInput, weight: number): ScoreFactor {
   else if (feeUsd >= 50000) ratio = 0.82;
   else if (feeUsd >= 25000) ratio = 0.65;
   else if (feeUsd >= 10000) ratio = 0.48;
+  // Age is scored only in Age & runway when valuation V2 is on. Sire appeal stays fee-only.
   const yearNote = input.studFee?.sireStudFeeYear ? `${input.studFee.sireStudFeeYear} stud fee` : "stud fee";
   return scoredFactor(
     "sire_appeal",
@@ -666,6 +699,14 @@ function sireFactor(input: ClaimPickScoreInput, weight: number): ScoreFactor {
     input.studFee?.sireStudFeeLabel ?? moneyLabel(fee),
     `${yearNote} ${input.studFee?.sireStudFeeLabel ?? moneyLabel(fee)}.`,
   );
+}
+
+/** Lifetime start count from a stored record line or finished career rows. */
+export function careerStartsCount(record: string | null | undefined, starts?: CareerStartFact[] | null): number | null {
+  const parsed = parseRaceRecord(record ?? null, starts);
+  if (parsed?.starts) return parsed.starts;
+  if (starts?.length) return starts.length;
+  return null;
 }
 
 function salesFactor(input: ClaimPickScoreInput, weight: number): ScoreFactor {
@@ -758,7 +799,7 @@ function gradePremium(grade: StakesGrade | null, female: boolean) {
   return female ? 1.15 : 1.08;
 }
 
-export function estimateCommercialValue(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null): CommercialValueEstimate | null {
+function estimateCommercialValueLegacy(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null): CommercialValueEstimate | null {
   const earnings = input.earningsUsd != null && input.earningsUsd >= 0 ? input.earningsUsd : null;
   const age = input.age;
   const sex = input.sex;
@@ -826,6 +867,216 @@ export function estimateCommercialValue(input: ClaimPickScoreInput, credentials:
     confidence: signals >= 2 && record ? "high" : record || signals >= 2 ? "medium" : "low",
     disclaimer: DISCLAIMER,
   };
+}
+
+function ageRunwayPoints(age: number | null) {
+  if (age == null) return 0;
+  if (age <= 2) return 6;
+  if (age === 3) return 4;
+  if (age === 4) return 2;
+  if (age === 5) return 0;
+  if (age === 6) return -3;
+  if (age === 7) return -6;
+  return -8;
+}
+
+function careerStartsPoints(starts: number | null, age: number | null) {
+  if (starts == null || starts < 0) return 0;
+  if (starts <= 4 && age != null && age <= 4) return 4;
+  if (starts >= 45) return -9;
+  if (starts >= 35) return -7;
+  if (starts >= 25) return -4;
+  return 0;
+}
+
+export function ageAndRunwayAdjustment(age: number | null, careerStarts: number | null): AgeAndRunwayAdjustment {
+  const agePoints = ageRunwayPoints(age);
+  const startsPoints = careerStartsPoints(careerStarts, age);
+  const points = clamp(agePoints + startsPoints, -12, 8);
+  const ageBit = age == null ? "age not on file" : `${age}yo`;
+  const startsBit = careerStarts == null ? "starts not on file" : `${careerStarts} start${careerStarts === 1 ? "" : "s"}`;
+  const signed = points > 0 ? `+${points}` : `${points}`;
+  return {
+    points,
+    age,
+    careerStarts,
+    label: "Age & runway",
+    summary: `${ageBit}, ${startsBit}: ${signed} Stayblz Score points`,
+  };
+}
+
+function ageRunwayFactor(adjustment: AgeAndRunwayAdjustment): ScoreFactor {
+  const span = 20;
+  const ratio = clamp((adjustment.points + 12) / span, 0, 1);
+  return {
+    key: "age_runway",
+    label: "Age & runway",
+    weight: 0,
+    maxWeight: 0,
+    ratio,
+    score: adjustment.points,
+    available: adjustment.age != null || adjustment.careerStarts != null,
+    tier: adjustment.points >= 4 ? "strong" : adjustment.points >= 1 ? "good" : adjustment.points >= -2 ? "neutral" : "weak",
+    displayValue: adjustment.summary,
+    note: adjustment.summary,
+  };
+}
+
+function claimingClassFactor(claim: number, optional: boolean) {
+  let factor = 1;
+  if (claim > 0 && claim <= 12500) factor *= 0.94;
+  else if (claim > 0 && claim <= 20000) factor *= 0.9718;
+  if (optional) factor *= 0.98;
+  return factor;
+}
+
+function ageValueFactor(age: number) {
+  if (age <= 2) return 1.1;
+  if (age === 3) return 1.06;
+  if (age === 4) return 1;
+  if (age === 5) return 0.9;
+  if (age === 6) return 0.82;
+  if (age === 7) return 0.74;
+  return 0.68;
+}
+
+function startsValueFactor(starts: number | null, age: number) {
+  if (starts == null) return 1;
+  if (starts <= 4 && age <= 4) return 1.08;
+  if (starts <= 12) return 1;
+  if (starts <= 24) return 0.95;
+  if (starts <= 34) return 0.8607;
+  if (starts <= 44) return 0.8;
+  return 0.72;
+}
+
+function saleAgeHaircut(age: number) {
+  if (age <= 3) return 0.68;
+  if (age === 4) return 0.5;
+  if (age === 5) return 0.34;
+  if (age === 6) return 0.28;
+  return 0.22;
+}
+
+function racingTagMultiple(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null, claim: number) {
+  const earnings = input.earningsUsd != null && input.earningsUsd >= 0 ? input.earningsUsd : null;
+  const starts = record?.starts ?? null;
+  const eps = starts && starts > 0 && earnings != null ? earnings / starts : null;
+  let multiple = 1;
+  if (eps != null && claim > 0) {
+    const ratio = eps / claim;
+    if (ratio >= 0.45) multiple = 1.12;
+    else if (ratio >= 0.28) multiple = 1.06;
+    else if (ratio >= 0.16) multiple = 1.01;
+    else if (ratio >= 0.08) multiple = 0.96;
+    else multiple = 0.9;
+  } else if (earnings != null && claim > 0) {
+    multiple = earnings / claim >= 2.5 ? 1.05 : 0.97;
+  }
+  const female = isFemale(input.sex);
+  const grade = credentials.highestStakesGrade;
+  if (credentials.stakesWins.total) multiple *= female ? 1.1 : 1.05;
+  else if (grade === "G1" || grade === "G2") multiple *= female ? 1.1 : 1.05;
+  else if (grade === "G3") multiple *= female ? 1.08 : 1.04;
+  else if (credentials.stakesPlaced.total || input.ownBlackType || input.ownStakesPlaced) multiple *= female ? 1.05 : 1.02;
+  return multiple;
+}
+
+function broodmareTagMultiple(input: ClaimPickScoreInput, credentials: StakesCredentials) {
+  if (!isFemale(input.sex)) return 0;
+  let multiple = 1.02;
+  const grade = credentials.highestStakesGrade;
+  if (credentials.stakesWins.total) multiple = 1.26;
+  else if (grade === "G1") multiple = 1.32;
+  else if (grade === "G2") multiple = 1.26;
+  else if (grade === "G3") multiple = 1.1528;
+  else if (grade === "Listed") multiple = 1.14;
+  else if (credentials.stakesPlaced.total || input.ownBlackType || input.ownStakesPlaced) multiple = 1.155;
+  const feeUsd = (input.studFee?.sireStudFeeCents ?? 0) / 100;
+  if (feeUsd >= 50000) multiple *= 1.07;
+  else if (feeUsd >= 25000) multiple *= 1.035;
+  else if (feeUsd >= 10000) multiple *= 1.015;
+  // Same-sire sales are light broodmare support only, never a standalone sale comp.
+  if ((input.sireSalePriceUsd ?? 0) > 0) multiple *= 1.03;
+  return multiple;
+}
+
+function tagCapMultiple(age: number, female: boolean, starts: number | null) {
+  if (age <= 3 && female && (starts == null || starts <= 6)) return 1.393;
+  if (age <= 3) return 1.4;
+  if (age === 4) return 1.28;
+  if (age === 5) return 1.12;
+  return 1.02;
+}
+
+function tagFloorMultiple(age: number, gelding: boolean, starts: number | null) {
+  if (gelding && starts != null && starts >= 25) return 0.74;
+  if (age >= 6) return 0.72;
+  return 0.82;
+}
+
+const DISCLAIMER_V2 = "Rule-based estimate anchored to the claiming tag, using stored earnings, age, career starts, sex, black type, stud fee, and this horse's own sale. Not an appraisal.";
+
+function estimateCommercialValueV2(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null): CommercialValueEstimate | null {
+  const earnings = input.earningsUsd != null && input.earningsUsd >= 0 ? input.earningsUsd : null;
+  const age = input.age;
+  const sex = input.sex;
+  const claim = input.claimingPrice && input.claimingPrice > 0 ? input.claimingPrice : null;
+  if (age == null || !sex || claim == null) return null;
+  const hasBlack = credentials.highestStakesGrade != null || input.ownBlackType || input.ownStakesWinner === true || input.ownStakesPlaced === true;
+  const hasFee = (input.studFee?.sireStudFeeCents ?? 0) > 0;
+  const hasSale = (input.salePriceUsd ?? 0) > 0;
+  if (!hasBlack && !hasFee && !hasSale && earnings == null) return null;
+
+  const starts = record?.starts ?? null;
+  const female = isFemale(sex);
+  const gelding = isGelding(sex);
+  const classFactor = claimingClassFactor(claim, input.optionalClaiming === true);
+  const wear = ageValueFactor(age) * startsValueFactor(starts, age) * classFactor;
+  const basis: string[] = [`Anchored to the $${Math.round(claim).toLocaleString("en-US")} claiming tag`];
+
+  const racing = claim * racingTagMultiple(input, credentials, record, claim) * wear;
+  basis.push(`Racing value ${usdLabel(racing)} after age, starts, and claiming-class discounts`);
+
+  let broodmare = 0;
+  if (female) {
+    broodmare = claim * broodmareTagMultiple(input, credentials) * wear;
+    basis.push(`Broodmare value ${usdLabel(broodmare)} from stored black type and sire fee`);
+    if ((input.sireSalePriceUsd ?? 0) > 0) {
+      basis.push("Same-sire sale used only as light broodmare support");
+    }
+  }
+
+  let midpoint = Math.max(racing, broodmare);
+  if (hasSale && input.salePriceUsd) {
+    const ownSaleNow = input.salePriceUsd * saleAgeHaircut(age) * startsValueFactor(starts, age) * classFactor;
+    const saleWeight = age <= 3 && (starts == null || starts <= 6) ? 0.36 : 0.26;
+    midpoint = midpoint * (1 - saleWeight) + ownSaleNow * saleWeight;
+    basis.push(`Own sale $${Math.round(input.salePriceUsd).toLocaleString("en-US")} discounted by age, starts, and claiming class`);
+  }
+
+  const cap = claim * tagCapMultiple(age, female, starts);
+  const floor = claim * tagFloorMultiple(age, gelding, starts);
+  midpoint = clamp(midpoint, floor, cap);
+  if (!(midpoint > 0)) return null;
+  midpoint = Math.round(midpoint);
+  const lowUsd = Math.max(1, Math.round(midpoint * 0.85));
+  const highUsd = Math.round(midpoint * 1.18);
+  const signals = [hasBlack, hasFee, hasSale, earnings != null].filter(Boolean).length;
+  return {
+    lowUsd,
+    highUsd,
+    midpointUsd: midpoint,
+    vsClaimPct: Math.round(((midpoint - claim) / claim) * 1000) / 10,
+    basis,
+    confidence: signals >= 2 && record ? "high" : record || signals >= 2 ? "medium" : "low",
+    disclaimer: DISCLAIMER_V2,
+  };
+}
+
+export function estimateCommercialValue(input: ClaimPickScoreInput, credentials: StakesCredentials, record: RaceRecordFact | null): CommercialValueEstimate | null {
+  if (claimGameValuationV2On()) return estimateCommercialValueV2(input, credentials, record);
+  return estimateCommercialValueLegacy(input, credentials, record);
 }
 
 function pushUnique(list: string[], line: string | null) {
@@ -910,6 +1161,7 @@ export function stayblzPublicPayload(card: ClaimPickCard) {
     scoreBreakdown: card.scoreBreakdown,
     factorsAvailableCount: card.scoreBreakdown.factorsAvailableCount,
     factorsTotalCount: card.scoreBreakdown.factorsTotalCount,
+    ...(card.ageAndRunway ? { ageAndRunway: card.ageAndRunway } : {}),
   };
 }
 
@@ -941,22 +1193,29 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
     salesFactor(scoredInput, weights.sales_history),
   ];
   const combined = combineFactorScores(factors);
+  const v2 = claimGameValuationV2On();
+  const startsCount = careerStartsCount(input.record, input.careerStarts) ?? record?.starts ?? null;
+  const ageAndRunway = v2 ? ageAndRunwayAdjustment(input.age, startsCount) : null;
+  if (ageAndRunway) factors.push(ageRunwayFactor(ageAndRunway));
+  const stayblzScore = v2 && ageAndRunway
+    ? clamp(combined.stayblzScore + ageAndRunway.points, 0, 100)
+    : combined.stayblzScore;
   const verified = sexVerified(input.sex);
   const dataConfidence = dataConfidenceFor(combined.dataCoveragePct, verified);
   const commercial = estimateCommercialValue(scoredInput, credentials, record);
   const notes = buildProsCons(scoredInput, { credentials, record, factors, commercial });
-  const valueTier = cappedValueTier(combined.stayblzScore, dataConfidence);
-  const overallGrade = dataConfidence === "low" && valueTierForOverallScore(combined.stayblzScore) > 3
+  const valueTier = cappedValueTier(stayblzScore, dataConfidence);
+  const overallGrade = dataConfidence === "low" && valueTierForOverallScore(stayblzScore) > 3
     ? "solid"
-    : overallGradeFor(combined.stayblzScore);
+    : overallGradeFor(stayblzScore);
   return {
     ...studFee,
     ...credentials,
-    cardVersion: CLAIM_PICK_CARD_VERSION,
+    cardVersion: claimPickCardVersion(),
     siblingsAvailable: false,
     siblingsNote: "Not on file",
-    stayblzScore: combined.stayblzScore,
-    overallScore: combined.overallScore,
+    stayblzScore,
+    overallScore: stayblzScore,
     overallGrade,
     scoreTrack: track,
     dataConfidence,
@@ -969,8 +1228,9 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
     whatsGood: notes.whatsGood,
     whatsNotGood: notes.whatsNotGood,
     commercialValueEstimate: commercial,
+    ...(ageAndRunway ? { ageAndRunway } : {}),
     valueTier,
     valueTierLabel: VALUE_TIER_FROM_SCORE[valueTier],
-    valueTierPhrase: `Stayblz Score ${combined.stayblzScore} · ${VALUE_TIER_FROM_SCORE[valueTier]}`,
+    valueTierPhrase: `Stayblz Score ${stayblzScore} · ${VALUE_TIER_FROM_SCORE[valueTier]}`,
   };
 }

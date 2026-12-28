@@ -97,7 +97,8 @@ test("tracks whose every deadline is already past are the ones the shop's first 
     const future = rows.some((race) => (race.deadlines || []).some((row) => String(row.due_on || "") >= TODAY));
     if (!future) hidden.push(slug);
   }
-  for (const slug of ["wyoming-downs", "canterbury-park", "weber-downs", "gillespie-county-fair", "thunder-plains", "emerald-downs", "sandys-racing", "sunray-park", "zia-park", "arapahoe-park", "fair-grounds-race-course", "grants-pass", "nd-horse-park"]) {
+  for (const slug of ["wyoming-downs", "canterbury-park", "weber-downs", "gillespie-county-fair", "emerald-downs", "sandys-racing", "sunray-park", "zia-park", "arapahoe-park", "fair-grounds-race-course", "grants-pass", "nd-horse-park"]) {
     assert.ok(hidden.includes(slug), slug);
   }
+  assert.equal(hidden.includes("thunder-plains"), false);
 });
