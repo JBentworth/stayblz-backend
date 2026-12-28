@@ -1,12 +1,19 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-28 was `a17470de2d90846cf575b80957ed60c3a52af35d`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-28 was `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202612280010_stall_rentals.sql` is not applied by deploy. If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`.
 
-To roll this back, deploy `a17470de2d90846cf575b80957ed60c3a52af35d` and reload. Leave `FEATURE_STALL_RENTALS` unset, or set it to anything other than `on`. Saved rows stay until someone applies `migrations/202612280010_stall_rentals.down.sql` after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger.
+To roll this back, deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967` and reload. Leave `FEATURE_STALL_RENTALS` unset, or set it to anything other than `on`. Saved rows stay until someone applies `migrations/202612280010_stall_rentals.down.sql` after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger.
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
+
 
 # Barn Office QuickBooks and Google Sheets invoice import
 
