@@ -60,7 +60,7 @@ export interface MemberHorses {
 }
 
 /** Horses this member follows or keeps in Virtual Stable, plus horses they own. Ids only, no invented links. */
-export async function memberHorses(userId: string): Promise<MemberHorses> {
+export async function memberHorses(userId: string, options?: { racingNames?: boolean }): Promise<MemberHorses> {
   const names = new Map<string, string>();
   const [follows, personal, owned, memberships, watch] = await Promise.all([
     supabase.from("racing_follows").select("horse_id").eq("user_id", userId).eq("kind", "horse").limit(300),
@@ -91,14 +91,18 @@ export async function memberHorses(userId: string): Promise<MemberHorses> {
     ownerIds.add(row.id);
     names.set(row.id, row.name);
   }
-  if (racingIds.size) {
-    const { data } = await supabase.from("racing_horses").select("id,name").in("id", [...racingIds]).limit(300);
-    for (const row of (data ?? []) as { id: string; name: string }[]) names.set(row.id, row.name);
-  }
-  return { racingIds: [...racingIds], ownerIds: [...ownerIds], virtualIds: [...virtualIds], names };
+  const horses = { racingIds: [...racingIds], ownerIds: [...ownerIds], virtualIds: [...virtualIds], names };
+  if (options?.racingNames !== false) await fillRacingHorseNames(horses);
+  return horses;
 }
 
-async function racingItems(horses: MemberHorses, since: string): Promise<SinceItem[]> {
+async function fillRacingHorseNames(horses: MemberHorses) {
+  if (!horses.racingIds.length) return;
+  const { data } = await supabase.from("racing_horses").select("id,name").in("id", [...horses.racingIds]).limit(300);
+  for (const row of (data ?? []) as { id: string; name: string }[]) horses.names.set(row.id, row.name);
+}
+
+async function racingItems(horses: MemberHorses, since: string, namesReady?: Promise<void>): Promise<SinceItem[]> {
   if (!horses.racingIds.length) return [];
   const { data, error } = await supabase
     .from("racing_runners")
@@ -133,6 +137,7 @@ async function racingItems(horses: MemberHorses, since: string): Promise<SinceIt
     : { data: [] };
   const trackName = new Map(((tracks ?? []) as { id: string; name: string }[]).map((track) => [track.id, track.name]));
   const raceById = new Map(raceRows.map((race) => [race.id, race]));
+  if (namesReady) await namesReady;
   const items: SinceItem[] = [];
   for (const row of fresh) {
     const race = raceById.get(row.race_id);
@@ -167,7 +172,8 @@ async function racingItems(horses: MemberHorses, since: string): Promise<SinceIt
   return items;
 }
 
-async function logItems(horses: MemberHorses, since: string): Promise<SinceItem[]> {
+async function logItems(horses: MemberHorses, since: string, namesReady?: Promise<void>): Promise<SinceItem[]> {
+  if (namesReady) await namesReady;
   const items: SinceItem[] = [];
   if (horses.virtualIds.length) {
     const { data } = await supabase
@@ -237,11 +243,12 @@ export async function sinceLastVisit(userId: string, lastSeenAt: string | null, 
   if (!since) return { ...EMPTY_SINCE, lastSeenAt };
   let horses: MemberHorses;
   try {
-    horses = await memberHorses(userId);
+    horses = await memberHorses(userId, { racingNames: false });
   } catch {
     return { ...EMPTY_SINCE, lastSeenAt };
   }
-  const [racing, logs] = await Promise.all([racingItems(horses, since), logItems(horses, since)]);
+  const namesReady = fillRacingHorseNames(horses);
+  const [racing, logs] = await Promise.all([racingItems(horses, since, namesReady), logItems(horses, since, namesReady), namesReady]);
   const seen = new Set<string>();
   const items = [...racing, ...logs].filter((item) => {
     const key = [item.kind, item.horseName.trim().toLowerCase(), item.raceDate ?? "", (item.trackName ?? "").trim().toLowerCase()].join("|");

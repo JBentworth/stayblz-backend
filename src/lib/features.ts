@@ -23,6 +23,7 @@ export const FEATURE_ENV = {
   catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
+  reproduction: "FEATURE_REPRODUCTION",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -54,6 +55,7 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    reproduction: featureOn("reproduction"),
     nominationsCalendar: nominationsOn(),
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),
@@ -69,12 +71,89 @@ export function featureFlags() {
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
+    entriesAhead: entriesAheadOn(),
+    resultsArchive: resultsArchiveOn(),
+    hipAnalysisGemini: hipAnalysisGeminiOn(),
+    hipAiPaywall: hipAiPaywallOn(),
+    paywallWinback: paywallWinbackOn(),
+    horseAiFill: horseAiFillOn(),
+    horsePageHistory1223: horsePageHistory1223On(),
+    searchUpcomingEntries1223: searchUpcomingEntries1223On(),
+    communityHorseProfile1223: communityHorseProfile1223Flag(),
+    guestAch: guestAchOn(),
+    barnAssistant: barnAssistantOn(),
+    quickbooksImport: quickbooksImportOn(),
   };
+}
+
+/** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
+export function quickbooksImportOn() {
+  return (process.env.FEATURE_QUICKBOOKS_IMPORT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
+export function barnAssistantOn() {
+  return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
+export function guestAchOn() {
+  return (process.env.FEATURE_GUEST_ACH ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Add Horse AI Fill stays hidden otherwise. */
+export function horseAiFillOn() {
+  return (process.env.FEATURE_HORSE_AI_FILL ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Horse-page career, sex, and in-app charts stay on the current answers otherwise. */
+export function horsePageHistory1223On() {
+  return (process.env.FEATURE_HORSE_PAGE_HISTORY_1223 ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Upcoming-entry horse search stays hidden otherwise. */
+export function searchUpcomingEntries1223On() {
+  return (process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Boolean true, ON, unset, and every other value stay off. */
+export function communityHorseProfile1223On() {
+  return (process.env.FEATURE_COMMUNITY_HORSE_PROFILE_1223 ?? "").trim() === "on";
+}
+
+/** The website turns the community horse profile on only for the exact string "on". Off is "off". */
+export function communityHorseProfile1223Flag() {
+  return communityHorseProfile1223On() ? "on" : "off";
+}
+
+/** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */
+export function paywallWinbackOn() {
+  return (process.env.FEATURE_PAYWALL_WINBACK ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Analyze Hip stays open otherwise. */
+export function hipAiPaywallOn() {
+  return (process.env.FEATURE_HIP_AI_PAYWALL ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Gemini hip analysis stays on the stored-fact path otherwise. */
+export function hipAnalysisGeminiOn() {
+  return (process.env.HIP_ANALYSIS_GEMINI ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
 export function claimGameTrackTrainersOn() {
   return (process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Later entries stay on FormFav's own window otherwise. */
+export function entriesAheadOn() {
+  return (process.env.FEATURE_ENTRIES_AHEAD ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Stayblz Data Results stays on FormFav otherwise. */
+export function resultsArchiveOn() {
+  return (process.env.FEATURE_RESULTS_ARCHIVE ?? "").trim() === "on";
 }
 
 /** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */

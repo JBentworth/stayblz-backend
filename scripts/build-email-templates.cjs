@@ -7,7 +7,8 @@
 // the one-time token. That page sends the token with its script, so a mail scanner that only fetches the link can't
 // use it up. Never use {{ .ConfirmationURL }}: it confirms on a plain GET.
 //
-// Look: the Stayblz glass theme (slate page, white card, ink crest, emerald button). No serif, no gold.
+// Look (second edition, 2026-12-22; frontend docs/design.md): flat colour, hairlines, one turf-green button, the
+// condensed headline type, and a band of racing-silk colours along the top of the card. Labels are plain words.
 const fs = require("fs");
 const path = require("path");
 
@@ -15,30 +16,37 @@ const path = require("path");
 const LINK_LIFETIME = "1 hour";
 
 const c = {
-  page: "#eef2f9",
+  page: "#f4f6f5",
   card: "#ffffff",
-  ink: "#0b1324",
-  text: "#1e293b",
-  muted: "#64748b",
-  line: "#e2e8f0",
-  accent: "#0d9f74",
-  accentDeep: "#0a7f5d",
-  blue: "#3b6cf6",
-  soft: "#f1f5f9",
+  ink: "#12181a",
+  text: "#2a3332",
+  muted: "#5b6765",
+  line: "#dde2df",
+  accent: "#0b6b4d",
+  accentDeep: "#08573e",
+  soft: "#eef1ef",
 };
+// The same colours as the silks on the log in page (frontend src/design/silkPatterns.ts).
+const silks = ["#c4342b", "#2650a8", "#efbf32", "#1b8a60", "#1b1e20", "#e2762c", "#46b0ab", "#6a479e"];
 const sans = "'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif";
+// Headlines: Archivo's narrow cut where the reader has it, else the narrow system faces.
+const display = "'Archivo Condensed', 'Archivo Narrow', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif";
 
 const button = (href, label) => `
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 22px;">
-  <tr><td bgcolor="${c.accent}" style="border-radius:12px;background:${c.accent};">
-    <a href="${href}" style="display:inline-block;padding:15px 28px;font:700 16px ${sans};color:#ffffff;text-decoration:none;border-radius:12px;border:1px solid ${c.accentDeep};">${label}</a>
+  <tr><td bgcolor="${c.accent}" style="border-radius:8px;background:${c.accent};">
+    <a href="${href}" style="display:inline-block;padding:14px 26px;font:700 16px ${sans};color:#ffffff;text-decoration:none;border-radius:8px;border:1px solid ${c.accentDeep};">${label}</a>
   </td></tr>
 </table>`;
 
 /** For mail apps that break buttons: the same link as text. */
 const linkText = (href) => `
-<p style="margin:0 0 6px;font:12px/1.6 ${sans};color:${c.muted};">Button not working? Copy this link into your browser:</p>
-<p style="margin:0 0 22px;padding:10px 12px;background:${c.soft};border:1px solid ${c.line};border-radius:10px;font:12px/1.5 'Courier New', monospace;color:${c.text};word-break:break-all;">${href}</p>`;
+<p style="margin:0 0 6px;font:13px/1.6 ${sans};color:${c.muted};">Button not working? Copy this link into your browser:</p>
+<p style="margin:0 0 22px;padding:10px 12px;background:${c.soft};border:1px solid ${c.line};border-radius:8px;font:12px/1.5 ${sans};color:${c.text};word-break:break-all;">${href}</p>`;
+
+const silkBand = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>${silks
+  .map((s) => `<td bgcolor="${s}" height="6" style="height:6px;line-height:6px;font-size:0;background:${s};">&nbsp;</td>`)
+  .join("")}</tr></table>`;
 
 function layout({ preheader, kicker, title, body, footnote, footer }) {
   return `<!doctype html>
@@ -57,21 +65,22 @@ function layout({ preheader, kicker, title, body, footnote, footer }) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${c.page}">
 <tr><td align="center" style="padding:32px 14px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:540px;">
-    <tr><td align="left" style="padding:0 6px 16px;">
+    <tr><td align="left" style="padding:0 2px 16px;">
       <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-        <td style="padding-right:10px;vertical-align:middle;"><img src="{{ .SiteURL }}/icons/icon-192.png" width="36" height="36" alt="" style="display:block;border:0;border-radius:10px;"></td>
-        <td style="vertical-align:middle;font:800 17px ${sans};letter-spacing:.18em;color:${c.ink};">STAYBLZ</td>
+        <td style="padding-right:10px;vertical-align:middle;"><img src="{{ .SiteURL }}/icons/icon-192.png" width="36" height="36" alt="" style="display:block;border:0;border-radius:8px;"></td>
+        <td style="vertical-align:middle;font:800 18px ${sans};letter-spacing:.04em;color:${c.ink};">STAYBLZ</td>
       </tr></table>
     </td></tr>
-    <tr><td bgcolor="${c.card}" style="padding:34px 30px 8px;border:1px solid ${c.line};border-bottom:0;border-radius:18px 18px 0 0;">
-      <p style="margin:0 0 10px;font:700 11px ${sans};letter-spacing:.16em;text-transform:uppercase;color:${c.accent};">${kicker}</p>
-      <h1 style="margin:0 0 14px;font:800 26px/1.25 ${sans};letter-spacing:-.01em;color:${c.ink};">${title}</h1>
+    <tr><td style="padding:0;border-radius:12px 12px 0 0;overflow:hidden;">${silkBand}</td></tr>
+    <tr><td bgcolor="${c.card}" style="padding:30px 30px 8px;border:1px solid ${c.line};border-top:0;border-bottom:0;">
+      <p style="margin:0 0 6px;font:700 14px ${sans};color:${c.accent};">${kicker}</p>
+      <h1 style="margin:0 0 14px;font:700 30px/1.15 ${display};color:${c.ink};">${title}</h1>
       ${body}
     </td></tr>
-    <tr><td bgcolor="${c.card}" style="padding:0 30px 28px;border:1px solid ${c.line};border-top:0;border-radius:0 0 18px 18px;">
+    <tr><td bgcolor="${c.card}" style="padding:0 30px 28px;border:1px solid ${c.line};border-top:0;border-radius:0 0 12px 12px;">
       <p style="margin:0;padding-top:18px;border-top:1px solid ${c.line};font:13px/1.6 ${sans};color:${c.muted};">${footnote}</p>
     </td></tr>
-    <tr><td style="padding:18px 8px;font:12px/1.6 ${sans};color:${c.muted};text-align:center;">
+    <tr><td style="padding:18px 2px;font:12px/1.6 ${sans};color:${c.muted};text-align:left;">
       ${footer}<br>
       <a href="{{ .SiteURL }}" style="color:${c.muted};">stayblz-app.com</a>
     </td></tr>
@@ -194,7 +203,7 @@ for (const [name, { html, text = [] }] of Object.entries(templates)) {
   const all = html + text.join("\n");
   if (!all.includes("/auth/confirm?token_hash={{ .TokenHash }}")) throw new Error(`${name} must link to /auth/confirm`);
   if (/\{\{\s*\.Token\s*\}\}|ConfirmationURL|RedirectTo/.test(all)) throw new Error(`${name} must not show a code or a provider link`);
-  if (/Georgia|#c5a468|#f4f0e6/i.test(html)) throw new Error(`${name} uses the retired theme`);
+  if (/Georgia|#c5a468|#f4f0e6|#0d9f74|#eef2f9|#3b6cf6|uppercase/i.test(html)) throw new Error(`${name} uses a retired look`);
 }
 
 const out = path.join(__dirname, "..", "email-templates");

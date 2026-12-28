@@ -45,7 +45,7 @@ const timings = {
   invited: 30 * 60_000,
   /** Ended alerts stay readable this long, so a browser learns "missed" or "declined". */
   keepEnded: 2 * 60_000,
-  maxWait: Number(process.env.PADDOCK_WAIT_MS ?? 15_000),
+  maxWait: Number(process.env.PADDOCK_WAIT_MS ?? 8_000),
 };
 export const setAlertTimings = (changes: Partial<typeof timings>) => Object.assign(timings, changes);
 

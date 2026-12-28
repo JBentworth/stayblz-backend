@@ -6,7 +6,7 @@
  * One pass at a time. A race already stored is not fetched again, including after a restart.
  * FORMFAV_CAPTURE=off skips the schedule. Failures are counted and skipped.
  */
-import { archiveEnabled } from "./formFavArchive";
+import { archiveEnabled, settleFormFavArchive } from "./formFavArchive";
 import { FormFavError, fetchJson } from "./formFav";
 import * as idx from "./formFavIndex";
 import { supabase } from "./supabase";
@@ -29,23 +29,47 @@ export function resetFormFavCapture() {
   running = null;
 }
 
+async function invalidateClaimBoard() {
+  try {
+    const { refreshClaimBoardCache } = await import("./claimGame.js");
+    refreshClaimBoardCache();
+  } catch {
+    // A capture pass still finishes when the board cache cannot be cleared.
+  }
+}
+
 export function captureCards(): Promise<CaptureResult> {
   if (running) return running;
-  running = run().finally(() => {
-    running = null;
-  });
+  running = run()
+    .then(async (result) => {
+      if (result.races > 0) {
+        try {
+          await settleFormFavArchive();
+        } catch {
+          // The catalog write is best-effort. The board still rereads.
+        }
+        await invalidateClaimBoard();
+      }
+      return result;
+    })
+    .finally(() => {
+      running = null;
+    });
   return running;
 }
 
 async function heldCards(): Promise<Set<string> | null> {
   const { data, error } = await supabase
     .from("formfav_cards")
-    .select("code,race_date,slug,race_number")
+    .select("code,race_date,slug,race_number,condition")
     .gte("race_date", idx.windowStart())
     .limit(20000);
   if (error) return null;
-  return new Set((data ?? []).map((row: { code: string; race_date: string; slug: string; race_number: number }) =>
-    `${row.code}|${String(row.race_date).slice(0, 10)}|${row.slug}|${row.race_number}`));
+  // The A–Z index writes a results card, including purse, before capture asks for form.
+  return new Set((data ?? [])
+    .filter((row: { condition?: string | null }) => !!row.condition)
+    .map((row: { code: string; race_date: string; slug: string; race_number: number }) =>
+      `${row.code}|${String(row.race_date).slice(0, 10)}|${row.slug}|${row.race_number}`));
 }
 
 function meetingStored(held: Set<string>, code: string, date: string, slug: string) {

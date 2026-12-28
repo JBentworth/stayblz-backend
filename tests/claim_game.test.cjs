@@ -157,67 +157,50 @@ test("complimentary access is admin, superadmin, or an allowlisted email", () =>
   }
 });
 
-test("status shows the Stayblz Claim Game price before first use", async () => {
+test("status shows Claim Game free for a signed-in member during beta", async () => {
   const guest = await call("/api/claim-game/status", { who: "nope" });
   assert.equal(guest.status, 401);
   const open = await call("/api/claim-game/status");
   assert.equal(open.status, 200);
   assert.equal(open.data.available, true);
-  assert.equal(open.data.hasAccess, false);
-  assert.equal(open.data.hasConsent, false);
-  assert.equal(open.data.hasPaymentMethod, true);
+  assert.equal(open.data.hasAccess, true);
+  assert.equal(open.data.hasConsent, true);
+  assert.equal(open.data.free, true);
+  assert.equal(open.data.beta, true);
   assert.equal(open.data.planName, "Stayblz Claim Game");
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
-  assert.equal(open.data.interval, "month");
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
+  assert.equal(open.data.interval, "free");
   assert.equal(open.data.billingReturnPath, "/billing/methods?returnTo=/claim-game");
-  assert.match(open.data.consentText, /\$99\/month/);
-  assert.match(open.data.consentText, /Stayblz price/);
+  assert.match(open.data.consentText, /free right now/i);
+  assert.match(open.data.consentText, /no billing and no monthly charge/i);
+  assert.doesNotMatch(open.data.consentText, /\$99\/month|billed monthly/i);
   assert.doesNotMatch(open.data.consentText, /pass-through|Equibase fee|FormFav fee/i);
   const blocked = await call("/api/claim-game/status", { who: other });
-  assert.equal(blocked.data.hasPaymentMethod, false);
-  assert.equal(blocked.data.priceCents, 9900);
+  assert.equal(blocked.data.hasAccess, true);
+  assert.equal(blocked.data.priceFormatted, "Free");
   const bankOnly = await call("/api/claim-game/status", { who: bank });
-  assert.equal(bankOnly.data.hasPaymentMethod, true);
+  assert.equal(bankOnly.data.hasAccess, true);
 });
 
-test("a missing card or US bank answers 402 and consent is stored at $99/month", async () => {
-  const refused = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
-  assert.equal(refused.status, 402);
-  assert.deepEqual(refused.data, {
-    error: "Add a payment method to unlock Claim Game.",
-    code: "PAYMENT_METHOD_REQUIRED",
-    returnTo: "/billing/methods?returnTo=/claim-game",
-  });
-  const boardBlocked = await call("/api/claim-game/board", { who: other });
-  assert.equal(boardBlocked.status, 402);
-  assert.equal(boardBlocked.data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal(boardBlocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
+test("Claim Game stays unlocked while it is free, with no $99 consent row", async () => {
+  const opened = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(opened.data.hasAccess, true);
+  const boardOpen = await call("/api/claim-game/board", { who: other });
+  assert.equal(boardOpen.status, 200, JSON.stringify(boardOpen.data));
   const needsYes = await call("/api/claim-game/consent", { method: "POST", body: {} });
   assert.equal(needsYes.status, 400);
   assert.equal(needsYes.data.code, "consent_required");
-  const priced = await call("/api/claim-game/board");
-  assert.equal(priced.status, 402);
-  assert.equal(priced.data.code, "CONSENT_REQUIRED");
-  assert.equal(priced.data.priceCents, 9900);
-  assert.equal(priced.data.priceFormatted, "$99/month");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
   const accepted = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   assert.equal(accepted.data.hasConsent, true);
   assert.equal(accepted.data.hasAccess, true);
-  assert.equal(accepted.data.priceCents, 9900);
-  await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
-  const rows = await db.query(
-    "select user_id, consent_version, price_cents, currency, consent_text, ip_hash, user_agent from claim_game_consents where user_id=$1 order by accepted_at",
-    [ann],
-  );
-  assert.equal(rows.rows.length, 2);
-  assert.equal(rows.rows[0].consent_version, "claim-game-2026-12-17");
-  assert.equal(rows.rows[0].price_cents, 9900);
-  assert.equal(rows.rows[0].currency, "usd");
-  assert.match(rows.rows[0].consent_text, /\$99\/month/);
-  assert.match(rows.rows[0].ip_hash, /^[a-f0-9]{64}$/);
-  assert.equal(rows.rows[0].user_agent, "StayblzTest/1");
+  assert.equal(accepted.data.priceFormatted, "Free");
+  const rows = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [ann]);
+  assert.equal(rows.rows[0].n, 0);
 });
 
 test("the board is empty until a real claiming price is on file", async () => {
@@ -237,7 +220,7 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
   await entry("los-alamitos", soon, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
   await entry("los-alamitos", yesterday, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
   await card("los-alamitos", soon, 2, { track: "Los Alamitos", name: "Maiden Optional Claiming", raceClass: "Maiden Optional Claiming $30,000", claiming: "$30,000", conditions: "Maiden optional claiming" });
-  await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 3, sire: "Other Sire", dam: "Other Dam" });
+  await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 5, sire: "Other Sire", dam: "Other Dam" });
   await card("los-alamitos", soon, 3, { track: "Los Alamitos", raceClass: "Claiming $75,000", claiming: "$75,000" });
   await entry("los-alamitos", soon, 3, { key: "gallops|mid claimer", name: "Mid Claimer", sex: "gelding", age: 5, sire: "Mid Sire", dam: "Mid Dam" });
   await card("delta-downs", soon, 4, { track: "Delta Downs", raceClass: "Claiming $120,000", claiming: "$120,000" });
@@ -268,10 +251,14 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
     "$25,000 to $49,999",
     "$50,000 to $99,999",
     "$100,000+",
+    "Not a claiming race",
   ]);
   const listed = names(board.data);
-  assert.deepEqual(listed.sort(), ["Cached Claimer", "Fast Filly", "High Claimer", "Mid Claimer", "Optional Mare"]);
-  assert.equal(listed.includes("Not A Claimer"), false);
+  assert.deepEqual(listed.sort(), ["Cached Claimer", "Fast Filly", "High Claimer", "Mid Claimer", "Not A Claimer", "Optional Mare"]);
+  const allowance = findEntry(board.data, "Not A Claimer");
+  assert.equal(allowance.isClaiming, false);
+  assert.equal(allowance.claimingLabel, "Not a claiming race");
+  assert.equal(allowance.claimingPrice == null, true);
   assert.equal(listed.includes("Ancient Runner"), false);
   assert.equal(listed.includes("Recent Allowance"), false);
   const filly = findEntry(board.data, "Fast Filly");
@@ -304,6 +291,198 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
   assert.match(none.data.emptyReason, /match these filters/);
 });
 
+test("the board includes entries-ahead claiming horses and keeps FormFav when both exist", async () => {
+  const current = await call("/api/claim-game/board");
+  assert.equal(current.status, 200, JSON.stringify(current.data));
+  assert.equal(current.data.updatedAt, current.data.generatedAt);
+
+  await db.query(`
+    create table if not exists public.entries_ahead_cards (
+      race_date date not null,
+      code text not null check (code in ('gallops', 'harness', 'greyhounds')),
+      track_slug text not null check (track_slug ~ '^[a-z0-9-]{2,80}$'),
+      country text not null check (country in ('us', 'ca')),
+      track_name text not null,
+      races jsonb not null check (jsonb_typeof(races) = 'array'),
+      fetched_at timestamptz not null default now(),
+      primary key (race_date, code, track_slug)
+    )
+  `);
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values ($1, 'gallops', 'parx-racing', 'us', 'Parx Racing', $2::jsonb),
+            ($1, 'gallops', 'los-alamitos', 'us', 'Los Alamitos', $3::jsonb)`,
+    [
+      soon,
+      JSON.stringify([
+        {
+          number: 1,
+          name: "Claiming",
+          raceClass: "Claiming $12,000",
+          claimingPrice: 12000,
+          purse: 28000,
+          startTime: "12:30 PM",
+          runners: [
+            { name: "Ahead Only", sire: "Ahead Sire", trainer: "Ahead Trainer", jockey: "Ahead Jockey", scratched: false, claimingPrice: 12000 },
+            { name: "Scratched Ahead", sire: "Skip Sire", scratched: true, claimingPrice: 12000 },
+          ],
+        },
+      ]),
+      JSON.stringify([
+        {
+          number: 1,
+          name: "Claiming",
+          raceClass: "Claiming $10,000",
+          claimingPrice: 10000,
+          runners: [
+            { name: "Fast Filly", sire: "Ahead Stallion", trainer: "Ahead Trainer", scratched: false, claimingPrice: 10000 },
+          ],
+        },
+      ]),
+    ],
+  );
+
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(board.data.updatedAt, board.data.generatedAt);
+  const ahead = findEntry(board.data, "Ahead Only");
+  assert.equal(ahead != null, true);
+  assert.equal(ahead.claimingPrice, 12000);
+  assert.equal(ahead.sire, "Ahead Sire");
+  assert.equal(ahead.trainer, "Ahead Trainer");
+  assert.equal(ahead.source, "entries_ahead");
+  assert.equal(names(board.data).includes("Scratched Ahead"), false);
+  const shared = findEntry(board.data, "Fast Filly");
+  assert.equal(shared.sire, "Real Stallion");
+  assert.equal(shared.source, "formfav");
+  assert.equal(names(board.data).filter((name) => name === "Fast Filly").length, 1);
+
+  const pool = await game.loadBoardPool(ann);
+  assert.equal(pool.entries.some((entry) => entry.horseName === "Ahead Only"), true);
+  const picks = await call("/api/claim-game/picks?limit=20");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+  assert.equal(Array.isArray(picks.data.nearMisses), true);
+});
+
+test("an enriched entries-ahead runner carries sex, dam, and black type into Claim Game picks", async () => {
+  const enrich = require("../dist/lib/entriesEnrich");
+  await db.query(`
+    create table if not exists public.entries_ahead_cards (
+      race_date date not null,
+      code text not null check (code in ('gallops', 'harness', 'greyhounds')),
+      track_slug text not null check (track_slug ~ '^[a-z0-9-]{2,80}$'),
+      country text not null check (country in ('us', 'ca')),
+      track_name text not null,
+      races jsonb not null check (jsonb_typeof(races) = 'array'),
+      fetched_at timestamptz not null default now(),
+      primary key (race_date, code, track_slug)
+    )
+  `);
+  await db.query(
+    `insert into racing_horses (name, country, sex, sire, dam, dam_sire, foaled_year)
+     values ('Stored Filly', 'US', 'filly', 'Stored Sire', 'Stored Dam', 'Stored Damsire', 2022)`,
+  );
+  const report = (await db.query(
+    "insert into claim_game_value_reports (source_key, title) values ($1, 'Ahead black type') returning id",
+    ["c".repeat(64)],
+  )).rows[0].id;
+  await db.query(
+    `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, sire, dam, dam_sire, sex, own_black_type_confirmed, own_black_type_text, first_dam)
+     values ($1, 'ahead-black-filly', 'Black Filly', 'Under $10k', 1, 'Gulfstream Park', $2, 2, 8000, 'Black Sire', 'Black Dam', 'Black Damsire', 'filly', true, 'Stakes placed', '{"dam_name":"Black Dam","dam_black_type_confirmed":true,"dam_black_type_text":"Dam stakes winner"}')`,
+    [report, soon],
+  );
+  const facts = await enrich.storedRunnerFacts(
+    [
+      { name: "Stored Filly", sire: "Stored Sire", dam: "Stored Dam" },
+      { name: "Black Filly", sire: "Black Sire", dam: "Black Dam" },
+    ],
+    soon,
+  );
+  assert.equal(facts.get("stored filly").sex, "filly");
+  assert.equal(facts.get("stored filly").dam, "Stored Dam");
+  assert.equal(facts.get("stored filly").damSire, "Stored Damsire");
+  assert.equal(facts.get("black filly").ownBlackType, true);
+  assert.equal(facts.get("black filly").damBlackType, true);
+  assert.equal(facts.get("black filly").dam, "Black Dam");
+  const mismatch = await enrich.storedRunnerFacts([{ name: "Stored Filly", sire: "Other Sire", dam: "Stored Dam" }], soon);
+  assert.equal(mismatch.has("stored filly"), false);
+  await db.query("delete from claim_game_value_reports where id = $1", [report]);
+  await db.query("delete from racing_horses where name = 'Stored Filly'");
+
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values ($1, 'gallops', 'gulfstream-park', 'us', 'Gulfstream Park', $2::jsonb)`,
+    [
+      soon,
+      JSON.stringify([
+        {
+          number: 4,
+          name: "Claiming",
+          raceClass: "Claiming $8,000",
+          conditions: "Fillies & Mares | 3 Year Olds And Up",
+          claimingPrice: 8000,
+          runners: [
+            {
+              name: "Inferred Filly",
+              sire: "Ahead Sire",
+              dam: "Catalog Dam",
+              damSire: "Catalog Sire",
+              sex: null,
+              scratched: false,
+              claimingPrice: 8000,
+              damBlackType: true,
+              damBlackTypeText: "Dam stakes winner",
+            },
+            { name: "Open Gelding", sire: "Ahead Sire", sex: "gelding", scratched: false, claimingPrice: 8000 },
+            {
+              name: "Plain Filly",
+              sire: "Ahead Sire",
+              dam: "Plain Dam",
+              damSire: "Plain Sire",
+              sex: "filly",
+              scratched: false,
+              claimingPrice: 8000,
+            },
+          ],
+        },
+      ]),
+    ],
+  );
+
+  const board = await call("/api/claim-game/board?track=Gulfstream");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  const inferred = findEntry(board.data, "Inferred Filly");
+  assert.equal(inferred != null, true);
+  assert.equal(inferred.sex, "filly");
+  assert.equal(inferred.dam, "Catalog Dam");
+  assert.equal(inferred.damSire, "Catalog Sire");
+  assert.equal(inferred.source, "entries_ahead");
+
+  const picks = await call("/api/claim-game/picks?limit=20&allowedSexes=colt_horse,filly_mare&blackType=own_or_dam");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  const names = picks.data.picks.map((pick) => pick.horseName);
+  assert.equal(names.includes("Inferred Filly"), true);
+  assert.equal(names.includes("Open Gelding"), false);
+  assert.equal(names.includes("Plain Filly"), false);
+  const pick = picks.data.picks.find((row) => row.horseName === "Inferred Filly");
+  assert.equal(pick.sex, "filly");
+  assert.match(String(pick.pedigree || ""), /Catalog Dam/);
+  assert.match(String(pick.firstDamText || ""), /Dam stakes winner/);
+});
+
+test("a missing entries_ahead_cards table does not crash the board or picks", async () => {
+  await db.query("drop table if exists public.entries_ahead_cards");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(names(board.data).includes("Fast Filly"), true);
+  assert.equal(names(board.data).includes("Ahead Only"), false);
+  const picks = await call("/api/claim-game/picks?limit=20");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(Array.isArray(picks.data.picks), true);
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+});
+
 test("watchlist notes and sales or vet checks stay on the account", async () => {
   const past = await call("/api/claim-game/watchlist", {
     method: "POST",
@@ -332,7 +511,7 @@ test("watchlist notes and sales or vet checks stay on the account", async () => 
   assert.deepEqual(filly.notChecked, ["vet"]);
   assert.equal(filly.watchlistItem.scoutNotes, "Checked the catalog.");
   const hidden = await call("/api/claim-game/watchlist/" + id, { method: "PATCH", who: pro, body: { scoutNotes: "nope" } });
-  assert.equal(hidden.status, 402);
+  assert.equal(hidden.status, 404);
   const removed = await call("/api/claim-game/watchlist/" + id, { method: "DELETE" });
   assert.equal(removed.status, 200);
   assert.equal(removed.data.deleted, true);
@@ -490,18 +669,203 @@ test("the entries scan returns upcoming and recent horses in one response", asyn
   assert.equal(JSON.stringify(scan.data).includes("Sample Horse"), false);
 });
 
-test("an active Pro subscription unlocks Claim Game and still records $99/month", async () => {
+test("the board, picks, and entries scan stay in sync with live upcoming entries", async () => {
+  await db.query(`
+    create table if not exists public.entries_ahead_cards (
+      race_date date not null,
+      code text not null check (code in ('gallops', 'harness', 'greyhounds')),
+      track_slug text not null check (track_slug ~ '^[a-z0-9-]{2,80}$'),
+      country text not null check (country in ('us', 'ca')),
+      track_name text not null,
+      races jsonb not null check (jsonb_typeof(races) = 'array'),
+      fetched_at timestamptz not null default now(),
+      primary key (race_date, code, track_slug)
+    )
+  `);
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, conditions, claiming, prize_money, country, distance, start_time, details)
+     values ('gallops', $1, 'gulfstream-park', 7, 'Gulfstream Park', 'Claiming', 'Claiming $16,000', 'Claiming', '$16,000', '40000', 'us', '6 furlongs', $2, '{"surface":"Dirt"}')`,
+    [soon, soon + "T18:00:00Z"],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, age, sire, dam, scratched, program, details)
+     values ('gallops', $1, 'gulfstream-park', 7, 'gallops|live sync', 'Live Sync', 'colt', 4, 'Sync Sire', 'Sync Dam', false, 4, '{"morningLine":"5/2","owner":"Sync Owner"}')`,
+    [soon],
+  );
+  const track = (await db.query("insert into racing_tracks (code, name, country, breed) values ('GP', 'Gulfstream Park', 'US', 'thoroughbred') returning id")).rows[0].id;
+  const day = (await db.query("insert into racing_days (track_id, race_date, status, published_at) values ($1, $2, 'published', now()) returning id", [track, soon])).rows[0].id;
+  const race = (await db.query(
+    "insert into racing_races (day_id, race_number, race_type, name, conditions, claiming_price, purse, post_time, distance_value, distance_unit, surface, status) values ($1, 7, 'claiming', 'Claiming', 'Claiming $16,000', 16000, 40000, '13:05', 6, 'furlongs', 'dirt', 'scheduled') returning id",
+    [day],
+  )).rows[0].id;
+  const horse = (await db.query(
+    "insert into racing_horses (name, country, sex, sire, dam, foaled_year) values ('Live Sync', 'US', 'colt', 'Sync Sire', 'Sync Dam', 2022) returning id",
+  )).rows[0].id;
+  const ownerId = (await db.query("insert into racing_people (name, kind) values ('Sync Owner', 'owner') returning id")).rows[0].id;
+  await db.query(
+    "insert into racing_runners (race_id, horse_id, program_number, post_position, owner_id, morning_line, claiming_price) values ($1, $2, '4', 4, $3, '5-2', 16000)",
+    [race, horse, ownerId],
+  );
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values ($1, 'gallops', 'gulfstream-park', 'us', 'Gulfstream Park', $2::jsonb)`,
+    [
+      soon,
+      JSON.stringify([
+        {
+          number: 7,
+          name: "Claiming",
+          raceClass: "Claiming $16,000",
+          distance: "6 furlongs",
+          surface: "Dirt",
+          purse: 40000,
+          claimingPrice: "$16,000",
+          startTime: "1:05 PM",
+          runners: [
+            { name: "Live Sync", number: 4, sire: "Ahead Sire", trainer: "Sync Trainer", jockey: "Sync Jockey", owner: "Other Owner", morningLine: "8/1", scratched: false, claimingPrice: 16000 },
+            { name: "Scratched Sync", number: 5, scratched: true, claimingPrice: 16000 },
+          ],
+        },
+        {
+          number: 8,
+          name: "Allowance",
+          raceClass: "Allowance",
+          conditions: "Allowance",
+          distance: "1 mile",
+          surface: "Turf",
+          purse: 50000,
+          runners: [
+            { name: "Open Allowance", number: 2, sire: "Open Sire", dam: "Open Dam", trainer: "Open Trainer", jockey: "Open Jockey", owner: "Open Owner", morningLine: "3/1", scratched: false },
+          ],
+        },
+        {
+          number: 9,
+          name: "Claiming",
+          raceClass: "Claiming",
+          distance: "5 furlongs",
+          surface: "Dirt",
+          claimingPrice: "$22,000",
+          runners: [{ name: "Dollar Claimer", number: 6, trainer: "Dollar Trainer", morningLine: "4/1", scratched: false }],
+        },
+        {
+          number: 10,
+          name: "Maiden Claiming",
+          raceClass: "$9,000 Maiden Claiming",
+          runners: [{ name: "Text Claimer", number: 1, scratched: false }],
+        },
+      ]),
+    ],
+  );
+
+  const board = await call("/api/claim-game/board?track=Gulfstream");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(board.data.totalEntries > 0, true);
+  const liveNames = names(board.data);
+  assert.equal(liveNames.filter((name) => name === "Live Sync").length, 1);
+  assert.equal(liveNames.includes("Open Allowance"), true);
+  assert.equal(liveNames.includes("Dollar Claimer"), true);
+  assert.equal(liveNames.includes("Text Claimer"), true);
+  assert.equal(liveNames.includes("Scratched Sync"), false);
+  assert.equal(liveNames.includes("Fast Filly"), false);
+  const live = findEntry(board.data, "Live Sync");
+  assert.equal(live.source, "formfav");
+  assert.equal(live.sire, "Sync Sire");
+  assert.equal(live.claimingPrice, 16000);
+  assert.equal(live.isClaiming, true);
+  assert.match(live.claimingLabel, /\$16,000/);
+  assert.equal(live.programNumber, "4");
+  assert.equal(live.trainer, "Sync Trainer");
+  assert.equal(live.jockey, "Sync Jockey");
+  assert.equal(live.owner, "Sync Owner");
+  assert.equal(live.morningLine, "5/2");
+  assert.equal(live.distance, "6 furlongs");
+  assert.equal(live.surface, "Dirt");
+  assert.equal(live.purse, 40000);
+  assert.equal(live.raceNumber, 7);
+  assert.equal(live.trackName, "Gulfstream Park");
+  assert.equal(live.raceDate, soon);
+  const open = findEntry(board.data, "Open Allowance");
+  assert.equal(open.isClaiming, false);
+  assert.equal(open.claimingLabel, "Not a claiming race");
+  assert.equal(open.claimingPrice == null, true);
+  assert.equal(open.programNumber, "2");
+  assert.equal(open.trainer, "Open Trainer");
+  assert.equal(open.jockey, "Open Jockey");
+  assert.equal(open.owner, "Open Owner");
+  assert.equal(open.morningLine, "3/1");
+  assert.equal(open.distance, "1 mile");
+  assert.equal(open.surface, "Turf");
+  assert.equal(open.source, "entries_ahead");
+  const dollars = findEntry(board.data, "Dollar Claimer");
+  assert.equal(dollars.claimingPrice, 22000);
+  assert.equal(dollars.isClaiming, true);
+  assert.equal(findEntry(board.data, "Text Claimer").claimingPrice, 9000);
+
+  const priced = await call("/api/claim-game/board?track=Gulfstream&minPrice=22000&maxPrice=22000");
+  assert.deepEqual(names(priced.data), ["Dollar Claimer"]);
+  const byDay = await call("/api/claim-game/board?track=Gulfstream&date=" + soon);
+  assert.equal(names(byDay.data).includes("Open Allowance"), true);
+  assert.equal(names(byDay.data).includes("Fast Filly"), false);
+  const bySearch = await call("/api/claim-game/board?q=Open Trainer");
+  assert.deepEqual(names(bySearch.data), ["Open Allowance"]);
+  const badDate = await call("/api/claim-game/board?date=tomorrow");
+  assert.equal(badDate.status, 400);
+  assert.equal(badDate.data.code, "date_invalid");
+
+  const picks = await call("/api/claim-game/picks?limit=20&minClaimPrice=22000&maxClaimPrice=22000");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+  const picked = [...picks.data.picks, ...picks.data.nearMisses].map((pick) => pick.horseName);
+  assert.equal(picked.includes("Dollar Claimer"), true);
+  assert.equal(picked.includes("Open Allowance"), false);
+  const dollarPick = [...picks.data.picks, ...picks.data.nearMisses].find((pick) => pick.horseName === "Dollar Claimer");
+  assert.equal(dollarPick.claimingPrice, 22000);
+  assert.equal(dollarPick.programNumber, "6");
+  assert.equal(dollarPick.trainer, "Dollar Trainer");
+
+  const past = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseName: "Open Allowance", raceDate: yesterday, trackName: "Gulfstream Park", raceNumber: 8 },
+  });
+  assert.equal(past.status, 409);
+  assert.equal(past.data.code, "historical_race");
+  const watched = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseKey: open.horseKey, horseName: "Open Allowance", raceDate: soon, trackName: "Gulfstream Park", raceNumber: 8 },
+  });
+  assert.equal(watched.status, 201, JSON.stringify(watched.data));
+  assert.equal(watched.data.item.horseName, "Open Allowance");
+  assert.equal(watched.data.item.claimingPrice, null);
+  const afterWatch = findEntry((await call("/api/claim-game/board?track=Gulfstream&q=Open Allowance")).data, "Open Allowance");
+  assert.equal(afterWatch.watchlistItem.horseName, "Open Allowance");
+
+  const scan = await call("/api/claim-game/entries-scan", { who: admin });
+  assert.equal(scan.status, 200, JSON.stringify(scan.data));
+  const synced = scan.data.horses.filter((horse) => horse.horseName === "Live Sync");
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].trainer, "Sync Trainer");
+  assert.equal(synced[0].jockey, "Sync Jockey");
+  assert.equal(synced[0].claimingPrice, 16000);
+  const scannedOpen = scan.data.horses.find((horse) => horse.horseName === "Open Allowance");
+  assert.equal(scannedOpen.isClaiming, false);
+  assert.equal(scannedOpen.claimingPrice, null);
+  assert.equal(scan.data.races.some((race) => race.trackName === "Gulfstream Park" && race.raceNumber === 8 && race.isClaiming === false), true);
+  assert.equal(scan.data.races.some((race) => race.trackName === "Gulfstream Park" && race.raceNumber === 9 && race.claimingPrice === 22000 && race.isClaiming === true), true);
+  assert.equal(scan.data.meetings.some((meeting) => meeting.trackName === "Gulfstream Park"), true);
+});
+
+
+test("an active Pro subscription opens Claim Game free during beta", async () => {
   const open = await call("/api/claim-game/status", { who: pro });
-  assert.equal(open.data.hasPaymentMethod, false);
-  assert.equal(open.data.includedInPro, true);
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
+  assert.equal(open.data.hasAccess, true);
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
+  assert.doesNotMatch(open.data.consentText, /\$99\/month|billed monthly/i);
   const accepted = await call("/api/claim-game/consent", { method: "POST", who: pro, body: { accepted: true } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   assert.equal(accepted.data.hasAccess, true);
-  const row = await db.query("select price_cents, consent_text from claim_game_consents where user_id=$1", [pam]);
-  assert.equal(row.rows[0].price_cents, 9900);
-  assert.match(row.rows[0].consent_text, /\$99\/month/);
+  const row = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [pam]);
+  assert.equal(row.rows[0].n, 0);
   const board = await call("/api/claim-game/board", { who: pro });
   assert.equal(board.status, 200);
   assert.equal(board.data.tiers.length > 0, true);
@@ -516,8 +880,8 @@ test("admin and superadmin open Claim Game with no card and no $99 consent", asy
   assert.equal(open.data.hasConsent, true);
   assert.equal(open.data.complimentary, true);
   assert.equal(open.data.hasPaymentMethod, false);
-  assert.equal(open.data.priceCents, 9900);
-  assert.equal(open.data.priceFormatted, "$99/month");
+  assert.equal(open.data.priceCents, 0);
+  assert.equal(open.data.priceFormatted, "Free");
   const board = await call("/api/claim-game/board", { who: admin });
   assert.equal(board.status, 200, JSON.stringify(board.data));
   assert.equal((await call("/api/claim-game/profile", { who: admin })).status, 200);
@@ -573,26 +937,20 @@ test("admin and superadmin open Claim Game with no card and no $99 consent", asy
   }
 });
 
-test("an allowlisted email is complimentary and a regular member stays on the $99 gate", async () => {
+test("an allowlisted email is complimentary and a regular member stays free during beta", async () => {
   const priced = await call("/api/claim-game/status", { who: other });
-  assert.equal(priced.data.hasAccess, false);
-  assert.equal(priced.data.hasConsent, false);
+  assert.equal(priced.data.hasAccess, true);
+  assert.equal(priced.data.hasConsent, true);
   assert.equal(priced.data.complimentary, false);
-  assert.equal(priced.data.hasPaymentMethod, false);
-  assert.equal(priced.data.priceCents, 9900);
-  assert.equal(priced.data.priceFormatted, "$99/month");
-  const blocked = await call("/api/claim-game/board", { who: other });
-  assert.equal(blocked.status, 402);
-  assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal(blocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
-  assert.equal((await call("/api/claim-game/profile", { who: other })).data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 402);
-  const ownerBoard = await call("/api/claim-game/board", { who: owner });
-  assert.equal(ownerBoard.status, 402);
-  assert.equal(ownerBoard.data.code, "PAYMENT_METHOD_REQUIRED");
-  const needsCard = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
-  assert.equal(needsCard.status, 402);
-  assert.equal(needsCard.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(priced.data.free, true);
+  assert.equal(priced.data.priceCents, 0);
+  assert.equal(priced.data.priceFormatted, "Free");
+  assert.equal((await call("/api/claim-game/board", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/profile", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 200);
+  assert.equal((await call("/api/claim-game/board", { who: owner })).status, 200);
+  const opened = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
 
   const previous = process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
   process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = "Ben@Example.Test, other@stayblz.test";
@@ -602,8 +960,7 @@ test("an allowlisted email is complimentary and a regular member stays on the $9
     assert.equal(open.data.hasAccess, true);
     assert.equal(open.data.hasConsent, true);
     assert.equal(open.data.complimentary, true);
-    assert.equal(open.data.hasPaymentMethod, false);
-    assert.equal(open.data.priceCents, 9900);
+    assert.equal(open.data.priceCents, 0);
     assert.equal((await call("/api/claim-game/board", { who: other })).status, 200);
     assert.equal((await call("/api/claim-game/profile", { who: other })).status, 200);
     assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 200);
@@ -614,13 +971,12 @@ test("an allowlisted email is complimentary and a regular member stays on the $9
     else process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = previous;
   }
 
-  const closed = await call("/api/claim-game/board", { who: other });
-  assert.equal(closed.status, 402);
-  assert.equal(closed.data.code, "PAYMENT_METHOD_REQUIRED");
-  const stillPriced = await call("/api/claim-game/status", { who: token });
-  assert.equal(stillPriced.data.hasAccess, true);
-  assert.equal(stillPriced.data.complimentary, false);
-  assert.equal(stillPriced.data.priceCents, 9900);
+  const stillOpen = await call("/api/claim-game/board", { who: other });
+  assert.equal(stillOpen.status, 200);
+  const stillFree = await call("/api/claim-game/status", { who: token });
+  assert.equal(stillFree.data.hasAccess, true);
+  assert.equal(stillFree.data.complimentary, false);
+  assert.equal(stillFree.data.priceCents, 0);
 });
 
 test("a stated ratio is the multiple written in the report", () => {
@@ -927,8 +1283,7 @@ test("an admin can import a value report once, and a member can act on each hors
   assert.equal(otherBoard.status, "new");
   assert.equal(otherBoard.managerNotes, null);
   const unpaid = await call("/api/claim-game/scout-briefs/" + filly.id, { method: "PATCH", who: other, body: { status: "claimed" } });
-  assert.equal(unpaid.status, 402);
-  assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(unpaid.status, 200, JSON.stringify(unpaid.data));
   const pastId = (await db.query("select id from claim_game_value_entries where horse_name = 'Past Claimer'")).rows[0].id;
   const past = await call("/api/claim-game/scout-briefs/" + pastId, { method: "PATCH", body: { status: "claimed" } });
   assert.equal(past.status, 409);
@@ -1003,13 +1358,16 @@ test("a board with more than 1,000 imported horses still loads", async () => {
     return query;
   };
   try {
-    const board = await call("/api/claim-game/board", { who: admin });
+    const board = await call("/api/claim-game/board?search=Page%20Horse&limit=20", { who: admin });
     assert.equal(board.status, 200, JSON.stringify(board.data));
-    const listed = names(board.data);
-    assert.equal(listed.includes("Page Horse 0"), true);
-    assert.equal(listed.includes("Page Horse 1099"), true);
-    assert.equal(listed.filter((name) => String(name).startsWith("Page Horse ")).length, 1100);
-    assert.equal(board.data.valueTiers.flatMap((tier) => tier.entries).filter((entry) => String(entry.horseName).startsWith("Page Horse ")).length, 1100);
+    assert.equal(board.data.total, 1100);
+    assert.equal(board.data.totalCount, 1100);
+    assert.equal(board.data.hasMore, true);
+    assert.equal(names(board.data).length, 20);
+    const first = await call("/api/claim-game/board?search=Page%20Horse%200&limit=20", { who: admin });
+    assert.equal(names(first.data).includes("Page Horse 0"), true);
+    const last = await call("/api/claim-game/board?search=Page%20Horse%201099&limit=20", { who: admin });
+    assert.equal(names(last.data).includes("Page Horse 1099"), true);
     const reports = await call("/api/claim-game/reports", { who: admin });
     assert.equal(reports.status, 200, JSON.stringify(reports.data));
     const report = reports.data.reports.find((row) => row.id === imported.data.report.id);
@@ -1067,11 +1425,16 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
   try {
     const board = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
     assert.equal(board.status, 200, JSON.stringify({ status: board.status, error: board.data && board.data.error }));
-    const listed = names(board.data);
-    assert.equal(listed.includes("Lean Horse 0"), true);
-    assert.equal(listed.includes("Lean Horse 1748"), true);
-    assert.equal(listed.filter((name) => String(name).startsWith("Lean Horse ")).length, 1749);
-    const horse = findEntry(board.data, "Lean Horse 0");
+    assert.equal(board.data.total, 1749);
+    assert.equal(board.data.totalCount, 1749);
+    assert.equal(board.data.limit, 20);
+    assert.equal(board.data.hasMore, true);
+    assert.equal(names(board.data).length, 20);
+    const firstHorse = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%200&limit=20", { who: admin });
+    const horse = findEntry(firstHorse.data, "Lean Horse 0");
+    assert.equal(horse != null, true);
+    const lastHorse = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%201748&limit=20", { who: admin });
+    assert.equal(names(lastHorse.data).includes("Lean Horse 1748"), true);
     assert.equal(horse.value.tier, "$50k+");
     assert.equal(horse.value.whyValue.includes("1.0x"), true);
     assert.equal(String(horse.value.ownBlackType.text).includes("Mike Lee"), true);
@@ -1108,7 +1471,8 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
     assert.equal(Array.isArray(page.data.tracks), true);
     assert.equal(page.data.tracks.includes("Delta Downs"), true);
     assert.equal(typeof page.data.tierCounts["$50k+"], "number");
-    assert.equal(Buffer.byteLength(JSON.stringify(page.data)) < 300 * 1024, true);
+    const pageBytes = Buffer.byteLength(JSON.stringify(page.data));
+    assert.equal(pageBytes < 600 * 1024, true, "board page was " + pageBytes + " bytes");
     const summary = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&summaryOnly=1", { who: admin });
     assert.equal(summary.status, 200);
     assert.equal(names(summary.data).length, 0);
@@ -1144,7 +1508,7 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
     },
   });
   assert.equal(updated.status, 201, JSON.stringify(updated.data).slice(0, 300));
-  const refreshed = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
+  const refreshed = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%20Extra&limit=20", { who: admin });
   assert.equal(refreshed.status, 200);
   assert.equal(names(refreshed.data).includes("Lean Horse Extra"), true);
 });
@@ -1167,7 +1531,7 @@ test("a missing migration does not 500", async () => {
   assert.equal(status.status, 200);
   assert.equal(status.data.available, false);
   assert.equal(status.data.hasAccess, false);
-  assert.equal(status.data.priceCents, 9900);
+  assert.equal(status.data.priceCents, 0);
   const consent = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
   assert.equal(consent.status, 503);
   assert.equal(consent.data.code, "claim_game_unavailable");

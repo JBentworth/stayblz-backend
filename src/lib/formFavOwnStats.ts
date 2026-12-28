@@ -6,6 +6,8 @@
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { savedReadsEnabled } from "./formFavSaved";
+import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
+import { personGroup } from "./personName";
 import { supabase } from "./supabase";
 
 const DAY_MS = 86_400_000;
@@ -114,6 +116,21 @@ function tally(starts: Start[]) {
   };
 }
 
+/** One track, whether the stored row used a slug, a short name, or the published name. */
+export function trackVenue(track: string | null | undefined, slug?: string | null) {
+  const key = hrnSlug(track) ?? hrnSlug(slug) ?? (slug || track || "").trim().toLowerCase();
+  if (!key) return null;
+  const named = canonicalTrackName(key) ?? canonicalTrackName(track) ?? canonicalTrackName(slug);
+  if (named) return { key, venue: named };
+  const source = track && !/^[a-z0-9-]+$/.test(track) ? track : key;
+  const venue = source
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+  return { key, venue: venue || key };
+}
+
 function group(starts: Start[], keyOf: (start: Start) => string | null, label: string) {
   const buckets = new Map<string, Start[]>();
   for (const start of starts) {
@@ -129,6 +146,21 @@ function group(starts: Start[], keyOf: (start: Start) => string | null, label: s
   return rows.sort((a, b) => Number(b.totalStarts) - Number(a.totalStarts) || String(a[label]).localeCompare(String(b[label])));
 }
 
+function groupTracks(starts: Start[]) {
+  const buckets = new Map<string, { venue: string; starts: Start[] }>();
+  for (const start of starts) {
+    const named = trackVenue(start.track, start.slug);
+    if (!named) continue;
+    const held = buckets.get(named.key) ?? { venue: named.venue, starts: [] };
+    held.starts.push(start);
+    if (named.venue.length > held.venue.length) held.venue = named.venue;
+    buckets.set(named.key, held);
+  }
+  return [...buckets.values()]
+    .map((row) => ({ venue: row.venue, ...tally(row.starts) }))
+    .sort((a, b) => b.totalStarts - a.totalStarts || a.venue.localeCompare(b.venue));
+}
+
 async function entryStarts(filter: { code?: string; slug?: string; horseKey?: string; name?: string; role?: "jockey" | "trainer" }): Promise<Start[]> {
   const entries = await rows<Record<string, unknown>[]>("entries", async () => {
     let query = supabase
@@ -138,8 +170,8 @@ async function entryStarts(filter: { code?: string; slug?: string; horseKey?: st
     if (filter.code) query = query.eq("code", filter.code);
     if (filter.slug) query = query.eq("slug", filter.slug);
     if (filter.horseKey) query = query.eq("horse_key", filter.horseKey);
-    if (filter.name && filter.role === "jockey") query = query.ilike("jockey_name", filter.name);
-    if (filter.name && filter.role === "trainer") query = query.ilike("trainer_name", filter.name);
+    if (filter.name && filter.role === "jockey") query = query.ilike("jockey_name", `%${filter.name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? filter.name}%`);
+    if (filter.name && filter.role === "trainer") query = query.ilike("trainer_name", `%${filter.name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? filter.name}%`);
     return query;
   });
   if (!entries?.length) return [];
@@ -182,9 +214,9 @@ async function entryStarts(filter: { code?: string; slug?: string; horseKey?: st
 async function historyStarts(role: "jockey" | "trainer" | "horse", name: string, code?: string): Promise<Start[]> {
   const people = role === "horse"
     ? null
-    : await rows<Record<string, unknown>[]>("history-people", async () =>
-        supabase.from("formfav_people").select("id,kind,name").eq("kind", role).ilike("name", name).limit(5),
-      );
+    : (await rows<Record<string, unknown>[]>("history-people", async () =>
+        supabase.from("formfav_people").select("id,kind,name").eq("kind", role).ilike("name", `%${name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? name}%`).limit(40),
+      ))?.filter((row) => typeof row.name === "string" && personGroup(row.name) === personGroup(name)) ?? null;
   const horses = role === "horse"
     ? await rows<Record<string, unknown>[]>("history-horses", async () => {
         let query = supabase.from("formfav_horses").select("id,horse_name,code").ilike("horse_name", name).limit(5);
@@ -227,8 +259,8 @@ async function historyStarts(role: "jockey" | "trainer" | "horse", name: string,
       country: text(race.country, 8),
       raceNumber: Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null,
       horse,
-      jockey: null,
-      trainer: null,
+      jockey: role === "jockey" ? name : null,
+      trainer: role === "trainer" ? name : null,
       position,
       barrier: null,
       condition: null,
@@ -297,8 +329,8 @@ async function racingStarts(role: "jockey" | "trainer" | "horse" | "track", name
     const jockey = typeof runner.jockey_id === "string" ? personById.get(runner.jockey_id) ?? null : null;
     const trainer = typeof runner.trainer_id === "string" ? personById.get(runner.trainer_id) ?? null : null;
     if (role === "horse" && fold(horseName) !== fold(name)) continue;
-    if (role === "jockey" && (!jockey || fold(jockey) !== fold(name))) continue;
-    if (role === "trainer" && (!trainer || fold(trainer) !== fold(name))) continue;
+    if (role === "jockey" && (!jockey || personGroup(jockey) !== personGroup(name))) continue;
+    if (role === "trainer" && (!trainer || personGroup(trainer) !== personGroup(name))) continue;
     const unit = text(race.distance_unit, 12);
     const value = race.distance_value == null ? null : Number(race.distance_value);
     const distance = value != null && unit ? `${value} ${unit}` : null;
@@ -327,14 +359,111 @@ async function racingStarts(role: "jockey" | "trainer" | "horse" | "track", name
   return out;
 }
 
+/** Same start from two stored sources: date, canonical track, race number, and horse name. */
+function startIdentity(start: Pick<Start, "date" | "track" | "slug" | "raceNumber" | "horse">) {
+  const venue = trackVenue(start.track, start.slug);
+  const track = venue?.key ?? fold(start.slug || start.track || "");
+  return `${start.date}|${track}|${start.raceNumber ?? ""}|${fold(start.horse)}`;
+}
+
 function merge(groups: Start[][]) {
   const seen = new Set<string>();
   const out: Start[] = [];
   for (const group of groups) {
     for (const start of group) {
-      if (seen.has(start.key)) continue;
+      const id = startIdentity(start);
+      if (seen.has(id) || seen.has(start.key)) continue;
+      seen.add(id);
       seen.add(start.key);
       out.push(start);
+    }
+  }
+  return out;
+}
+
+function finishOf(value: unknown) {
+  const position = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isInteger(position) && position >= 1 ? position : null;
+}
+
+function postOf(value: unknown) {
+  const post = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isInteger(post) && post >= 1 ? post : null;
+}
+
+/**
+ * Final starts from Stayblz's own results archive. A missing table is an empty
+ * list. This never calls FormFav and never invents a finish, trial, or style.
+ */
+async function archiveStarts(filter: {
+  code?: string;
+  slug?: string;
+  horse?: string;
+  name?: string;
+  window?: number;
+}): Promise<Start[]> {
+  const races = await rows<Record<string, unknown>[]>("archive-races", async () => {
+    let query = supabase
+      .from("results_archive_races")
+      .select("race_date,track_slug,track_name,country,code,race_number,distance,track_condition,finishing_order,updated_at,search_text")
+      .limit(4000);
+    if (filter.code) query = query.eq("code", filter.code);
+    if (filter.slug) query = query.eq("track_slug", filter.slug);
+    const from = cutoff(filter.window);
+    if (from) query = query.gte("race_date", from);
+    const token = filter.name?.split(/\s+/).filter(Boolean).slice(-1)[0] ?? filter.name;
+    const needle = (filter.horse ?? token)?.replace(/[%_]/g, "").trim();
+    if (needle) query = query.ilike("search_text", `%${needle}%`);
+    return query;
+  });
+  if (!races?.length) return [];
+  const out: Start[] = [];
+  for (const race of races) {
+    const date = day(race.race_date);
+    const slug = text(race.track_slug, 80);
+    const raceNumber = Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null;
+    if (!date || !slug || raceNumber == null) continue;
+    if (filter.slug) {
+      const wanted = trackVenue(filter.slug, filter.slug);
+      const held = trackVenue(text(race.track_name, 120), slug);
+      if (slug !== filter.slug && wanted?.key !== held?.key) continue;
+    }
+    const order = Array.isArray(race.finishing_order) ? race.finishing_order : [];
+    const distance = text(race.distance, 40);
+    for (const item of order) {
+      const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+      if (!row) continue;
+      const position = finishOf(row.finish);
+      const horse = text(row.name, 120);
+      if (position == null || !horse) continue;
+      if (filter.horse && fold(horse) !== fold(filter.horse) && !fold(horse).includes(fold(filter.horse))) continue;
+      const jockey = text(row.jockey, 120);
+      const trainer = text(row.trainer, 120);
+      if (filter.name && filter.horse == null) {
+        const who = `${jockey ?? ""} ${trainer ?? ""} ${horse}`;
+        if (!fold(who).includes(fold(filter.name)) && personGroup(jockey ?? "") !== personGroup(filter.name) && personGroup(trainer ?? "") !== personGroup(filter.name)) {
+          continue;
+        }
+      }
+      out.push({
+        key: `${race.code}|${date}|${slug}|${raceNumber}|${fold(horse)}`,
+        date,
+        code: String(race.code ?? ""),
+        slug,
+        track: text(race.track_name, 120) ?? slug,
+        country: text(race.country, 8),
+        raceNumber,
+        horse,
+        jockey,
+        trainer,
+        position,
+        barrier: postOf(row.post),
+        condition: text(race.track_condition, 80),
+        distance,
+        distanceMeters: metres(distance),
+        sire: text(row.sire, 120),
+        savedAt: iso(race.updated_at),
+      });
     }
   }
   return out;
@@ -345,7 +474,7 @@ function personStarts(starts: Start[], name: string, role: "jockey" | "trainer",
     if (code && start.code !== code) return false;
     if (!inWindow(start.date, window)) return false;
     const who = role === "jockey" ? start.jockey : start.trainer;
-    return !!who && fold(who) === fold(name);
+    return !!who && personGroup(who) === personGroup(name);
   });
 }
 
@@ -357,6 +486,7 @@ export async function ownPerson(kind: "jockey" | "trainer", name: string, code?:
       await entryStarts({ code, name, role: kind }),
       await historyStarts(kind, name, code),
       await racingStarts(kind, name),
+      await archiveStarts({ code, name, window }),
     ]),
     name,
     kind,
@@ -378,7 +508,7 @@ export async function ownPerson(kind: "jockey" | "trainer", name: string, code?:
     ambiguous: false,
     bestCondition: ranked.length ? String(ranked[0].condition) : null,
     worstCondition: ranked.length > 1 ? String(ranked[ranked.length - 1].condition) : ranked.length ? String(ranked[0].condition) : null,
-    tracks: group(starts, (start) => start.track, "venue").slice(0, 40),
+    tracks: groupTracks(starts).slice(0, 40),
     conditions: conditions.length ? conditions.slice(0, 20) : [],
     recent: {
       totalStarts: starts.filter((start) => inWindow(start.date, 30)).length,
@@ -429,6 +559,7 @@ export async function ownTrackBias(track: string, o: { raceCode?: string; countr
   const starts = merge([
     await entryStarts({ code: o.raceCode, slug }),
     await racingStarts("track", slug),
+    await archiveStarts({ code: o.raceCode, slug, window: o.window }),
   ]).filter((start) => {
     if (o.raceCode && start.code !== o.raceCode) return false;
     if (o.country && start.country && start.country.toLowerCase() !== o.country && !(o.country === "us" && start.country.toUpperCase() === "US") && !(o.country === "ca" && start.country.toUpperCase() === "CA")) return false;
@@ -478,10 +609,15 @@ export async function ownRunner(id: number, window?: number) {
   const name = text(profile.horse_name, 120);
   const horseKey = text(profile.horse_key, 160);
   if (!name || !horseKey) return null;
+  const racing = await rows<Record<string, unknown>[]>("runner-racing-pedigree", async () =>
+    supabase.from("racing_horses").select("dam_sire").ilike("name", name).limit(2),
+  );
+  const damSire = racing?.length === 1 ? text(racing[0]?.dam_sire, 40) : null;
   const starts = merge([
     await entryStarts({ horseKey, code: text(profile.code, 20) ?? undefined }),
     await historyStarts("horse", name, text(profile.code, 20) ?? undefined),
     await racingStarts("horse", name),
+    await archiveStarts({ horse: name, code: text(profile.code, 20) ?? undefined, window }),
   ]).filter((start) => inWindow(start.date, window) && fold(start.horse) === fold(name));
   if (!starts.length) return null;
   const totals = tally(starts);
@@ -493,6 +629,7 @@ export async function ownRunner(id: number, window?: number) {
       country: country,
       sire: text(profile.sire, 120),
       dam: text(profile.dam, 120),
+      damSire,
       sex: text(profile.sex, 40),
       lastRaceDate: last?.date ?? day(profile.last_date),
     },
@@ -527,6 +664,7 @@ export interface OwnHit {
   lastRaceDate: string | null;
   sire: string | null;
   dam: string | null;
+  damSire: string | null;
   ambiguous: boolean;
 }
 
@@ -541,7 +679,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
       return query;
     });
     const horses = await rows<Record<string, unknown>[]>("search-racing-horses", async () =>
-      supabase.from("racing_horses").select("name,country,sire,dam").ilike("name", needle).limit(50),
+      supabase.from("racing_horses").select("name,country,sire,dam,dam_sire").ilike("name", needle).limit(50),
     );
     const hits = new Map<string, OwnHit>();
     for (const profile of profiles ?? []) {
@@ -556,12 +694,20 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
         lastRaceDate: day(profile.last_date),
         sire: text(profile.sire, 120),
         dam: text(profile.dam, 120),
+        damSire: null,
         ambiguous: false,
       });
     }
     for (const horse of horses ?? []) {
       const name = text(horse.name, 40);
-      if (!name || hits.has(fold(name))) continue;
+      if (!name) continue;
+      const held = hits.get(fold(name));
+      if (held) {
+        if (!held.sire) held.sire = text(horse.sire, 40);
+        if (!held.dam) held.dam = text(horse.dam, 40);
+        if (!held.damSire) held.damSire = text(horse.dam_sire, 40);
+        continue;
+      }
       hits.set(fold(name), {
         id: null,
         name,
@@ -570,6 +716,30 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
         lastRaceDate: null,
         sire: text(horse.sire, 40),
         dam: text(horse.dam, 40),
+        damSire: text(horse.dam_sire, 40),
+        ambiguous: false,
+      });
+    }
+    const archived = await archiveStarts({ horse: q, code });
+    for (const start of archived) {
+      if (!fold(start.horse).includes(fold(q))) continue;
+      const key = fold(start.horse);
+      const held = hits.get(key);
+      if (held) {
+        if (!held.lastRaceDate || start.date > held.lastRaceDate) held.lastRaceDate = start.date;
+        if (!held.country) held.country = start.country;
+        if (!held.sire) held.sire = start.sire;
+        continue;
+      }
+      hits.set(key, {
+        id: null,
+        name: start.horse,
+        country: start.country,
+        totalStarts: 1,
+        lastRaceDate: start.date,
+        sire: start.sire,
+        dam: null,
+        damSire: null,
         ambiguous: false,
       });
     }
@@ -577,14 +747,36 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
   }
   const column = kind === "jockey" ? "jockey_name" : "trainer_name";
   const entries = await rows<Record<string, unknown>[]>("search-people", async () => {
-    let query = supabase.from("formfav_entries").select("jockey_name,trainer_name,code,position,scratched").ilike(column, needle).limit(200);
+    let query = supabase.from("formfav_entries").select("jockey_name,trainer_name,horse_name,race_date,slug,race_number,code,position,scratched").ilike(column, needle).limit(200);
     if (code) query = query.eq("code", code);
     return query;
   });
   const counts = new Map<string, { name: string; starts: number }>();
+  const seen = new Set<string>();
   for (const entry of entries ?? []) {
     const name = text(kind === "jockey" ? entry.jockey_name : entry.trainer_name, 120);
     if (!name || entry.scratched === true || entry.position == null) continue;
+    const date = day(entry.race_date);
+    const horse = text(entry.horse_name, 120);
+    const slug = text(entry.slug, 80);
+    const raceNumber = Number.isInteger(Number(entry.race_number)) ? Number(entry.race_number) : null;
+    if (date && horse && slug) {
+      const id = startIdentity({ date, slug, track: slug, raceNumber, horse });
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    const key = fold(name);
+    const current = counts.get(key) ?? { name, starts: 0 };
+    current.starts += 1;
+    counts.set(key, current);
+  }
+  const archived = await archiveStarts({ name: q, code });
+  for (const start of archived) {
+    const name = kind === "jockey" ? start.jockey : start.trainer;
+    if (!name || !fold(name).includes(fold(q))) continue;
+    const id = startIdentity(start);
+    if (seen.has(id)) continue;
+    seen.add(id);
     const key = fold(name);
     const current = counts.get(key) ?? { name, starts: 0 };
     current.starts += 1;
@@ -598,6 +790,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
     lastRaceDate: null,
     sire: null,
     dam: null,
+    damSire: null,
     ambiguous: false,
   }));
 }

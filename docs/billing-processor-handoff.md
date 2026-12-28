@@ -3,10 +3,9 @@
 For the developer who connects Stayblz Billing to a real payment processor (Stripe Connect is the expected choice).
 Written 2026-12-03. Read `billing.md` first for the money rules; this guide is about the processor part.
 
-**The short version:** everything around the processor is built and tested with the Stayblz test processor. You
-write **one backend object** (`PaymentProvider`, ~300 lines for Stripe) and **one browser component + one function**
-(the processor's hosted card fields and its bank-check step). You don't touch SQL, routes, the schedule, or the
-dialogs. Then you test with the processor's **test keys** until everything below passes, and only then go live.
+**The short version:** Stripe is connected in production (`src/lib/billing/stripeProvider.ts`). The test processor
+is still the default when `BILLING_PROVIDER` is unset. This guide is the original mapping and the "done when"
+checklist. Saved US bank accounts work. Guest ACH on a pay link is a separate gated path. Card readers are not built.
 
 ---
 
@@ -174,7 +173,7 @@ const PROCESSORS: Record<string, () => PaymentProvider> = {
 | `retrieve` | `paymentIntents.retrieve(ref)` → same mapping (ignore `hint`) |
 | `findCharge` | Only asked about payments at least 12 hours old: the PaymentIntent whose `metadata.paymentId` is our id (a search by metadata is fine at that age; with `customerRef`, a list by customer is exact) → same mapping; none → `null` |
 | `cancel` | `paymentIntents.cancel(ref)` → failed `"authentication_timeout"` (if it had already succeeded, return succeeded) |
-| `refund` | `refunds.create({ payment_intent: paymentRef, amount, refund_application_fee: false, ...(merchantRef && { reverse_transfer: true }) }, { idempotencyKey })` → `succeeded` / `pending` / `failed` |
+| `refund` | `refunds.create({ payment_intent: paymentRef, amount, refund_application_fee: true, ...(merchantRef && { reverse_transfer: true }) }, { idempotencyKey })` → `succeeded` / `pending` / `failed` |
 | `retrieveRefund` | `refunds.retrieve(ref)` |
 | `findRefund` | Asked before a never-answered refund is sent again: `refunds.list({ payment_intent })` (listed exactly, paged), the refund whose `metadata.refundId` is our id → same mapping; none → `null` |
 | `createMerchant` | `accounts.create({ type: "express", country: "US", email, business_type, business_profile: { name: legalName }, capabilities: { card_payments: { requested: true }, transfers: { requested: true }, us_bank_account_ach_payments: { requested: true } }, settings: { payouts: { schedule: { interval: "manual" } }, payments: { statement_descriptor } }, metadata: { stableId } })` → `{ ref: account.id, state }` |

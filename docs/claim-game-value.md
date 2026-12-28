@@ -74,6 +74,8 @@ Sending the same file again returns `inserted: 0` and `updated` equal to the hor
 
 `GET /api/claim-game/board`
 
+A start stays until its printed post time in the track time zone. A harness clock with no AM/PM, such as Meadowlands `6:20`, is that night card's PM post. The stored `postTime` is not rewritten. With no post time, the start drops when its result chart or a later race on the same card is posted; otherwise it stays through that track's racing day. Harness runners stay on the board with the other upcoming entries.
+
 Existing fields on every entry stay: `horseKey`, `horseName`, `sire`, `dam`, `damSire`, `sex`, `age`, `trackName`, `trackSlug`, `raceNumber`, `raceDate`, `postTime`, `claimingPrice`, `purse`, `raceConditions`, `isOptionalClaiming`, `optionalClaimingNote`, `optionalClaimNote`, `reEntered`, `reEnteredNote`, `notChecked`, `watchlistItem`, `claimingLabel`, `summaryNotes`, `crossNotes`, `scoutAgentName`, `scoutBriefId`, `reportId`, `reviewStatus`, `equibaseUrl`, `source`.
 
 `tiers` is still the five bands (`Under $15,000` through `$100,000+`), each with `id`, `label`, `min`, `max`, `minPrice`, `maxPrice`, and `entries`.
@@ -84,7 +86,7 @@ Added on the board:
 - `valueCount`: how many entries on this board have a `value` object.
 - `filters.reportId`: the report id when the query sent one.
 
-Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming horses that are not in the imported report. The board reads the saved columns the page uses and does not send the stored import blob. Shared horse rows are kept in memory for 60 seconds and cleared when a report is imported. A member's review rows are read on each request. Long black-type and why-value lines on the board are shortened; the horse profile still returns the full saved text.
+Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming horses that are not in the imported report. The board reads the saved columns the page uses and does not send the stored import blob. Shared horse rows are kept in memory for 60 seconds and cleared when a report is imported. A member's review rows are read on each request. Long black-type and why-value lines on the board are shortened; the horse profile still returns the full saved text. Own and first-dam black type also come from stored stakes finishes already on file for that horse or dam. An unknown stored black-type row does not clear a result already on the entry. A stakes start with no finish stays unknown. Stored FormFav form copies can add a stakes finish from `recentStarts` already saved. Older careers and first dams are filled from PedigreeQuery when that page can be read, and the result is kept in `claim_game_pedigree_cache`. FormFav is not called for this fill.
 
 `GET /api/claim-game/board?reportId=<value report id>` returns that report's upcoming horses only. A scout-report id does not remove horses. `?sex=filly_mare` is fillies and mares. `?sex=colt_gelding` is colts, geldings, ridglings, and entire horses. `?sex=filly` still means a sex that starts with "filly".
 
@@ -180,7 +182,7 @@ Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming h
 
 ## Acting on a horse
 
-`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key.
+`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key, including a key whose `|` is still `%7C`. A watched horse with no value-report row stores status on that member's watchlist. The route does not invent a value entry.
 
 ```json
 { "status": "shortlisted", "managerNotes": "Claim if the price holds." }
@@ -189,6 +191,59 @@ Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming h
 `status` is `new`, `shortlisted`, `watching`, `claimed`, or `dismissed`. `targeting` is stored as `shortlisted`. `passed` is stored as `dismissed`. The row is this member's. Another member still sees `new` until they choose. The caller must already be unlocked (consent and a card, Pro, or complimentary access).
 
 Watch & Alert is the existing watchlist. The board accepts the website's names as well as the older ones: `track` or `trackName`, `notes` or `scoutNotes`, `stallionCrossNote` or `crossNote`, `postTimeAlert` or `alertBeforePost`. Sending `entryId` as the value row id attaches the watch to that horse. Each watchlist item returns `entryId`, `postTimeAlert`, and `alertBeforePost`. `PATCH` with `alertBeforePost` updates the alert and leaves the horse on My Targets. `PATCH` with `postTimeAlert: false`, `watch: false`, or `DELETE` removes it. `DELETE` accepts the watch id, the value-entry id, or the horse key.
+
+My Targets also answers at `GET`/`POST /api/claim-game/targets` and `PATCH`/`DELETE /api/claim-game/targets/:id`. Those routes use the same saved rows as `/watchlist`. `GET /api/claim-game/targets` returns `{ items, targets }` with the same array. `GET /api/claim-game/watchlist` still returns `{ items }`. Each row keeps the saved watch fields and adds the card snapshot:
+
+```json
+{
+  "id": "watch-uuid",
+  "horseKey": "value-filly|2026-12-27|los-alamitos",
+  "horseName": "Value Filly",
+  "raceDate": "2026-12-27",
+  "trackName": "Los Alamitos",
+  "raceNumber": 4,
+  "claimingPrice": 16000,
+  "claimingLabel": "CLAIM FOR $16,000",
+  "sire": "Real Stallion",
+  "dam": "Real Dam",
+  "damSire": "Real Damsire",
+  "pedigree": "Real Stallion × Real Dam, by Real Damsire",
+  "sex": "filly",
+  "age": 4,
+  "sexLabel": "Filly",
+  "sexAgeLabel": "Filly — 4yo",
+  "record": "11 sts: 3-5-3",
+  "recordLine": "11 sts: 3-5-3",
+  "earningsUsd": 96000,
+  "earningsToTag": 6,
+  "salesHistory": { "salesPq": "KEESEP 24 $90K", "catalogSales": null, "maxSalePriceUsd": 90000 },
+  "salesHistoryText": "KEESEP 24 $90K",
+  "salePriceUsd": 90000,
+  "trainer": "Value Trainer",
+  "jockey": null,
+  "postTime": "1:40 PM MT",
+  "postTimeLocal": null,
+  "pickScore": 72,
+  "valueScore": 88,
+  "whyPills": ["Earned 6× tag", "Black-type placed", "Black-type dam"],
+  "whySummary": "Value Filly has earned $96,000 against a $16,000 tag (6× the tag).",
+  "ownBlackType": true,
+  "damBlackType": true,
+  "ownBlackTypeText": "At 3: 3rd Mike Lee S",
+  "damBlackTypeText": "Dam stakes winner",
+  "firstDamText": "Dam stakes winner",
+  "stayblzProfileUrl": "/h/value-filly",
+  "profilePath": "/h/value-filly",
+  "equibaseUrl": "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=99",
+  "formfavCode": "gallops",
+  "alertBeforePost": true,
+  "postTimeAlert": true,
+  "notes": null,
+  "entry": {}
+}
+```
+
+`stayblzProfileUrl` is a Stayblz path. A stored report URL such as `https://stayblz-app.com/h/value-filly?promptFollow=1` becomes `/h/value-filly`. A stored `/p/:id` path is kept. When no stored Stayblz link exists, the path is the `/h/ff_…` id computed from the horse name, FormFav code, and trainer. Older saved rows hydrate on read from stored value, FormFav, and runner facts. `POST` fills blank sire, dam, dam sire, claiming price, and Equibase from that snapshot. The nested `entry` object repeats the same card fields.
 
 Track in Virtual Stayblz uses `horseName` and `formfavCode` when the report's Stayblz link included them. This route does not create the Virtual Stayblz horse.
 

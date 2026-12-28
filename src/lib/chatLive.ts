@@ -7,14 +7,16 @@
  *   version moves past the one the browser has, then reads the database once.
  * - Each person has a version too, bumped when something reaches them (a new message in any of their chats, an
  *   alert, a friend request). The site-wide `/unread?uv=&wait=` poll waits on it, so badges, the bell and device
- *   notifications follow within a moment instead of half a minute.
+ *   notifications follow within a moment instead of half a minute. A wait is capped at 8 seconds so the site proxy
+ *   still gets a 200 before nginx's read timeout.
  *
  * Versions are only compared for equality with what the browser sent: a restart (versions back at 0) or a
  * different number answers immediately.
  */
 import { clearUserCache, forgetUser, forgetUserPrefix } from "./userCache";
 
-const MAX_WAIT_MS = 15_000;
+/** Stay under nginx's default 60s read timeout even when the unread reads after the wait are slow. */
+const MAX_WAIT_MS = 8_000;
 const MAX_ENTRIES = 20_000;
 const MEMBERS_TTL_MS = 30 * 60_000;
 

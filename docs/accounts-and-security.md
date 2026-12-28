@@ -12,7 +12,7 @@ owner checklist); this file keeps the account model. This is the current model; 
 | Account | `public.accounts`: one row per identity, created automatically (trigger + `ensure_account()` fallback) | Backend through checked functions only |
 | Platform role | `accounts.platform_role`: `customer` / `admin` / `superadmin` | **SQL editor only**: `public.set_platform_role(email, role)` |
 | View as | `accounts.acting_role`: staff may use the site as a lower role | The person, via Profile |
-| Status | `accounts.status`: `active` / `suspended` / `closed` | Superadmin via Administration (not other superadmins, not self) |
+| Status | `accounts.status`: `active` / `suspended` / `closed` | Admin or superadmin via Administration (not self, not a superadmin; an admin cannot change another admin) |
 | Stable role | `stable_memberships.role`: `owner` / `manager` / `member` per stable | Stable owners/managers |
 | Activity | `public.account_events`: append-only log (sign-ins, 2-step, role/status/view changes) | Backend inserts; nobody can edit or delete |
 
@@ -22,8 +22,8 @@ is the real role and `user.role` is the role in use after "View as".
 What each role can do today:
 
 - **Customer**: racing pages, My Racing, personal messages, create/join stables.
-- **Admin**: everything a customer can, plus Administration → stable directory. (Racing data publishing goes here next.)
-- **Superadmin**: everything an admin can, plus Accounts (suspend/restore) and Account activity.
+- **Admin**: everything a customer can, plus Administration → stable directory, Accounts (search, suspend/restore, and delete a member), and the other admin tabs.
+- **Superadmin**: everything an admin can, plus Account activity. A superadmin can also suspend or delete another admin.
 - No platform role opens private stable records or conversations. That needs real membership.
 
 ### Building future features on accounts
@@ -52,9 +52,12 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
   "View as", closing the account) and when an admin suspends the account from the website. A change made straight in
   the SQL editor (`set_platform_role()`, a manual suspension) applies within the cache time, not on the next request.
   Only a hash of the token is kept; suspended or closed accounts are never remembered.
+  On a cache miss, `POST /api/auth/session` starts the indexed account read beside the provider check.
+  A failed account read is not treated as a missing row, so it does not start a second `ensure_account` trip.
 - Logging out ends only this device's session; "Sign out of all devices" (Account → Security) ends every session.
 - "Keep me signed in" off → browser-session cookies that end when the browser closes, also after renewals.
 - Sign-up requires accepting the current Terms version and confirming age 18+; both are stored on the account.
+- Sign-up, Google account creation, onboarding, and profile name changes require a real first and last name. Placeholder, joke, and non-person names are rejected with `INVALID_PERSON_NAME`. Stable, farm, and organisation names are not checked that way. Existing sessions keep working.
 - Email confirmation and password reset are link-only (codes removed 2026-11-19; rate-limited, single use).
 - "This wasn't me" in the sign-up email removes an unconfirmed sign-up (<14 days old, customer only) after
   proving control of the inbox with the email's one-time token. It never signs anyone in.
@@ -77,7 +80,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Per-IP rate limits: whole API 1200/min (`API_RATE_LIMIT_PER_MINUTE`), tighter on login, sign-up, email, 2-step.
 - Wrong passwords are also limited per account (10 per device / 15 min, 50 per account / hour) and 2-step codes
   per account (10 / 15 min), so guesses spread over many addresses don't help (2026-12-02, `security.md`).
-- Origin check on all writes (CSRF), JSON-only auth requests, 32 KB body limit, generic error messages.
+- Origin check on all writes (CSRF), JSON-only auth requests, 32 KB body limit, generic error messages. Challenge e-sign (`POST /api/challenge/signatures`, `POST /api/challenge/w9`) reads up to 2 MB after sign-in.
 - Headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict CSP for JSON, HSTS in production.
 - Mock/demo endpoints (`/api/betting`, `/api/dashboard`, mock `/api/racing/*`) and legacy admin routes were removed.
 
@@ -92,7 +95,7 @@ Do these in the Supabase dashboard. They protect accounts beyond our code:
 
 1. **Owner account**: turn on 2-step login for your own Supabase (and GitHub, Vercel, Render) logins. Whoever
    controls these controls Stayblz.
-2. **Auth → Providers → Email**: keep "Confirm email" on (our sign-up already refuses to run if it's off).
+2. **Auth → Providers → Email**: "Confirm email" may stay on (sign-up then waits for the emailed link) or be turned off (a new confirmed account is signed in at once). Duplicate emails still get the same generic check-your-email answer.
    Set minimum password length to 12.
 3. **Auth → Rate limits**: keep the defaults or lower.
 4. **Auth → Attack protection**: enable CAPTCHA (hCaptcha/Turnstile) once the frontend supports it; enable

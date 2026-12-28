@@ -4,6 +4,7 @@ import {
   VIDEO_ID,
   channelFeeds,
   classify,
+  dedupeReplays,
   youtubeReplays,
   type Feed,
   type YouTubeVideo,
@@ -37,7 +38,7 @@ const DONE_MS = 24 * 60 * 60_000;
 const PER_CHANNEL = 5;
 const LONG_LIVE_SEC = 60 * 60;
 /** On a cold start /status waits at most this long for YouTube before answering without it. */
-const COLD_WAIT_MS = 4000;
+const COLD_WAIT_MS = 800;
 /** An upcoming stream stays "next" for a while after its scheduled start, until the track goes live. */
 const LATE_START_MS = 30 * 60_000;
 
@@ -275,10 +276,10 @@ export async function youtubeStatus(env: NodeJS.ProcessEnv = process.env, now = 
 export async function youtubeBroadcasts(env: NodeJS.ProcessEnv = process.env, now = Date.now()) {
   const replays = await youtubeReplays(env, now);
   const key = youtubeKey(env);
-  if (!key || replays.failed) return replays;
+  if (!key || replays.failed) return { ...replays, videos: dedupeReplays(replays.videos) };
   const info = await videoDetails(replays.videos.map((v) => v.id), key, now);
   return {
     ...replays,
-    videos: replays.videos.map((v) => withDetails(v, info.get(v.id))).filter((v) => v.liveState === null),
+    videos: dedupeReplays(replays.videos.map((v) => withDetails(v, info.get(v.id))).filter((v) => v.liveState === null)),
   };
 }

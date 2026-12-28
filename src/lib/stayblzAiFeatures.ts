@@ -2,8 +2,27 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
 import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMares";
-import { isUuid } from "../middleware/stable";
+import { isUuid, omittedStableId } from "../middleware/stable";
+import { loadCommunityHorse } from "./communityHorses";
 import { loadClaimValueProfile } from "./claimValueProfile";
+import { loadPublicHorseFacts, type PublicFactsResult } from "./stayblzAiPublicFacts";
+import {
+  enteredListingFacts,
+  enteredListingOverride,
+  fallbackListingDraft,
+  latestRaceText,
+  listingDraftOmitsFacts,
+  listingDraftPrompt,
+  listingMissingFields,
+  listingModelTimeoutMs,
+  listingWriterTimeoutMs,
+  parseListingModelDraft,
+  remainingMs,
+  withDeadline,
+  type ListingDraftFacts,
+  type ListingDraftFormat,
+} from "./stayblzAiListingDraft";
+import { draftListingWithGemini, listingGeminiKey } from "./stayblzAiListingGemini";
 import {
   foldHorseName,
   hipSession,
@@ -19,14 +38,31 @@ import {
   loadHipAnalysisGround,
   STUD_FEE_NOT_ON_FILE,
 } from "./stayblzAiHipAnalysis";
+import {
+  hipAnalysisGeminiOn,
+  hipGeminiSpendAvailable,
+  hipGeminiTryLaterMessage,
+  instantHipGeminiAnalysis,
+  readHipGeminiCache,
+  takeHipGeminiUserSlot,
+  type HipGeminiAnalysis,
+  type HipGeminiFacts,
+} from "./hipAnalysisGemini";
+import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
+import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
+import { recordHipAiAnalysis } from "./hipAiValue";
 import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 import {
+  GUARDRAILS,
   StayblzAiUnavailable,
   assertAccess,
   loadStatus,
+  meterStayblzAiRun,
   runStayblzAi,
   stringList,
+  usageSnapshot,
   type RunUsage,
   type StayblzAiFeature,
 } from "./stayblzAiEngine";
@@ -494,6 +530,39 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
     coveringSire: optionalText(body.coveringSire ?? body.inFoalTo, 80) ?? optionalText(stored.hip?.coveringSire, 80),
     notes: optionalText(body.notes, 2000),
   };
+  if (hipAnalysisGeminiOn()) {
+    const early = await cachedHipAnswer(user, stored, fields, optionalText(body.saleId, 80));
+    if (early) return early;
+    const catalogPageText =
+      typeof (body.catalogPageText ?? body.catalog_page_text) === "string"
+        ? String(body.catalogPageText ?? body.catalog_page_text).trim().slice(0, 20_000) || null
+        : stored.catalogText || null;
+    const catalogPageNumber = body.catalogPageNumber == null || body.catalogPageNumber === "" ? null : Number(body.catalogPageNumber);
+    const gemini = await geminiHipAnswer({
+      user,
+      fields,
+      stored,
+      ground: EMPTY_HIP_GROUND,
+      missing: [],
+      saleId: optionalText(body.saleId, 80),
+      catalogPageText,
+      prepare: async () => {
+        const ground = await loadHipAnalysisGround({
+          sire: fields.sire,
+          dam: fields.dam,
+          storedText: stored.catalogText,
+          catalogPageUrl: optionalText(body.catalogPageUrl ?? body.catalog_page_url, 500) ?? stored.catalogUrl ?? stored.hip?.catalogPageUrl ?? null,
+          catalogPageNumber: Number.isInteger(catalogPageNumber) ? catalogPageNumber : null,
+          catalogPageText,
+          hip: fields.hipNumber,
+          hipNum: stored.hipNum,
+          excludeHipId: stored.hip?.id ? String(stored.hip.id) : null,
+        });
+        return hipGeminiFacts(fields, stored, ground, optionalText(body.saleId, 80));
+      },
+    });
+    if (gemini) return gemini;
+  }
   const bundle = fields.horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const onFile = fields.horseName
     ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === fields.horseName!.toLowerCase()) ?? null
@@ -523,6 +592,17 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   if (!ground.catalog.textOnFile) missing.push("catalog page text");
   if (!ground.stallion.studFeeOnFile) missing.push(STUD_FEE_NOT_ON_FILE);
   if (!ground.saleComps.length) missing.push("sale comps");
+  if (hipAnalysisGeminiOn()) {
+    const gemini = await geminiHipAnswer({
+      user,
+      fields,
+      stored,
+      ground,
+      missing,
+      saleId: optionalText(body.saleId, 80),
+    });
+    if (gemini) return gemini;
+  }
   const { json, usage } = await runStayblzAi(user, "sale_hip_analyze", hipAnalysisPrompt(), {
     suppliedByMember: fields,
     storedHip: stored.hip,
@@ -601,6 +681,339 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
     },
     usage,
   );
+}
+
+function geminiMarkdown(analysis: HipGeminiAnalysis) {
+  const sales = analysis.familySalesHistory
+    .map((row) => {
+      const price = row.rna ? "RNA" : row.price || "price not sourced";
+      const year = row.year ? ` ${row.year}` : "";
+      const mark = row.sourced ? "" : " (unsourced)";
+      return `- ${row.horse} (${row.relation}): ${row.sale}${year}, ${price}${mark}`;
+    })
+    .join("\n");
+  const why = analysis.estimatedValue.why.map((line) => `- ${line}`).join("\n");
+  const sources = analysis.sources.map((source) => `- ${source.label}: ${source.url}`).join("\n");
+  return [
+    "## Pedigree rundown",
+    analysis.pedigreeRundown,
+    "",
+    "## Race record",
+    analysis.raceRecord,
+    "",
+    "## Sire and stud fee",
+    analysis.sireAndStudFee,
+    "",
+    "## 1st and 2nd dam",
+    analysis.damsBreakdown,
+    "",
+    "## Family sales history",
+    sales || "No sourced family sales were found.",
+    "",
+    "## Estimated value",
+    analysis.estimatedValue.range,
+    `Confidence: ${analysis.estimatedValue.confidence}`,
+    why,
+    sources ? `\n## Sources\n${sources}` : "",
+  ]
+    .filter((line, index, all) => line !== "" || all[index - 1] !== "")
+    .join("\n")
+    .trim();
+}
+
+async function cachedHipAnswer(
+  user: User,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  fields: Record<string, string | null>,
+  saleId: string | null,
+): Promise<Answer | null> {
+  const hipId = stored.hip?.id ? String(stored.hip.id) : null;
+  if (!hipId) return null;
+  const cached = await readHipGeminiCache({
+    hipId,
+    saleId: stored.sale?.id ? String(stored.sale.id) : saleId,
+    hipNumber: fields.hipNumber,
+    saleName: fields.saleName,
+    horseName: fields.horseName,
+    sire: fields.sire,
+    dam: fields.dam,
+    damSire: fields.damSire,
+    sex: fields.sex,
+    color: fields.color,
+    year: fields.year,
+    consignor: fields.consignor,
+    coveringSire: fields.coveringSire,
+    foalingDate: null,
+    nominations: null,
+    catalogExcerpt: null,
+    studFeeOnFile: null,
+    stallionName: fields.sire,
+    stallionPlace: null,
+    firstDamText: null,
+    secondDamText: null,
+    unracedOrYearling: false,
+  });
+  if (!cached) return null;
+  const usage = await usageSnapshot(user, "sale_hip_analyze");
+  return withUsage(
+    { ...geminiBody(cached, stored, EMPTY_HIP_GROUND, fields, [], true), jobStatus: "done", pendingSections: [] },
+    usage,
+  );
+}
+
+function geminiBody(
+  analysis: HipGeminiAnalysis,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  fields: Record<string, string | null>,
+  missing: string[],
+  cached: boolean,
+) {
+  const markdown = geminiMarkdown(analysis);
+  return {
+    summary: analysis.pedigreeRundown,
+    pedigreeRundown: analysis.pedigreeRundown,
+    pedigreePageRundown: analysis.pedigreeRundown,
+    raceRecord: analysis.raceRecord,
+    sireAndStudFee: analysis.sireAndStudFee,
+    sireAndFee: analysis.sireAndStudFee,
+    damsBreakdown: analysis.damsBreakdown,
+    dams: analysis.damsBreakdown,
+    familySalesHistory: analysis.familySalesHistory,
+    estimatedValue: analysis.estimatedValue,
+    estimatedValueRange: analysis.estimatedValue.range,
+    estimatedValueWhy: analysis.estimatedValue.why,
+    sources: analysis.sources,
+    unsourced: analysis.unsourced,
+    pedigreeSourced: analysis.pedigreeSourced,
+    raceRecordSourced: analysis.raceRecordSourced,
+    sireSourced: analysis.sireSourced,
+    damsSourced: analysis.damsSourced,
+    valueSourced: analysis.valueSourced,
+    markdown,
+    analysis: markdown,
+    sections: [
+      { label: "Pedigree rundown", body: analysis.pedigreeRundown },
+      { label: "Race record", body: analysis.raceRecord },
+      { label: "Sire and stud fee", body: analysis.sireAndStudFee },
+      { label: "1st and 2nd dam", body: analysis.damsBreakdown },
+      { label: "Family sales history", body: analysis.familySalesHistory.map((row) => `${row.horse} ${row.sale}`).join("\n") },
+      { label: "Estimated value", body: analysis.estimatedValue.range },
+    ],
+    source: "gemini",
+    cached,
+    storedHip: stored.hip,
+    saleOnFile: stored.sale,
+    salesHistory: stored.salesHistory,
+    priorSales: stored.priorSales,
+    stallionOnFile: ground.stallion.stallionId
+      ? {
+          stallionId: ground.stallion.stallionId,
+          name: ground.stallion.name,
+          farm: ground.stallion.farm,
+          location: ground.stallion.location,
+          studFee: ground.stallion.studFee,
+          studFeeOnFile: ground.stallion.studFeeOnFile,
+        }
+      : { name: fields.sire, studFee: STUD_FEE_NOT_ON_FILE, studFeeOnFile: false },
+    saleComps: ground.saleComps,
+    catalogPageOnFile: ground.catalog.textOnFile,
+    notChecked: missing,
+  };
+}
+
+function hipGeminiFacts(
+  fields: Record<string, string | null>,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  saleId: string | null,
+  catalogPageText?: string | null,
+): HipGeminiFacts {
+  const excerpt = ground.catalog.excerpt || catalogPageText || stored.catalogText || null;
+  return {
+    hipId: stored.hip?.id ? String(stored.hip.id) : null,
+    saleId: stored.sale?.id ? String(stored.sale.id) : saleId,
+    hipNumber: fields.hipNumber,
+    saleName: fields.saleName,
+    horseName: fields.horseName,
+    sire: fields.sire,
+    dam: fields.dam,
+    damSire: fields.damSire,
+    sex: fields.sex,
+    color: fields.color,
+    year: fields.year,
+    consignor: fields.consignor,
+    coveringSire: fields.coveringSire,
+    foalingDate: ground.catalog.parsed?.foalingDate ?? null,
+    nominations: ground.catalog.parsed?.flags?.length ? ground.catalog.parsed.flags.join(", ") : null,
+    catalogExcerpt: excerpt,
+    studFeeOnFile: ground.stallion.studFeeOnFile ? ground.stallion.studFee : null,
+    stallionName: ground.stallion.name || fields.sire,
+    stallionPlace: [ground.stallion.farm, ground.stallion.location].filter(Boolean).join(", ") || null,
+    firstDamText: ground.catalog.firstDamText || null,
+    secondDamText: ground.catalog.secondDamText || null,
+    unracedOrYearling: ground.catalog.unracedOrYearling,
+    saleCompsOnFile:
+      ground.saleComps
+        .slice(0, 6)
+        .map((row) => `${row.saleName ?? "Sale"} ${row.saleYear ?? ""} $${row.price}`)
+        .join("; ") || null,
+  };
+}
+
+async function geminiHipAnswer(input: {
+  user: User;
+  fields: Record<string, string | null>;
+  stored: Awaited<ReturnType<typeof storedSaleHip>>;
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>;
+  missing: string[];
+  saleId: string | null;
+  catalogPageText?: string | null;
+  prepare?: () => Promise<HipGeminiFacts>;
+}): Promise<Answer | null> {
+  const facts = hipGeminiFacts(input.fields, input.stored, input.ground, input.saleId, input.catalogPageText);
+  try {
+    const hipKey = facts.hipId || `${facts.saleId ?? ""}:${facts.hipNumber ?? ""}`;
+    if (hipAiPaywallOn() && hipKey) {
+      rememberHipAiViewer({ id: input.user.id, emailVerified: input.user.emailVerified === true });
+      const offer = await hipAiOffer(input.user.id, hipKey, facts.saleId ?? "");
+      if (offer.paywall) {
+        await noteHipAiEvent(input.user.id, "hip_ai_paywall_shown", hipKey);
+        const instant = instantHipGeminiAnalysis(facts);
+        const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+        return withUsage(
+          {
+            ...redactHipAiBody(geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false)),
+            jobStatus: "done",
+            pendingSections: [],
+            paywall: offer,
+          },
+          usage,
+        );
+      }
+    }
+    const cached = await readHipGeminiCache(facts);
+    if (cached) {
+      if (hipKey) await recordHipAiAnalysis(input.user.id, hipKey, true);
+      if (hipAiPaywallOn() && hipKey) await settleHipAiSuccess(input.user.id, hipKey, facts.saleId ?? "");
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(
+        { ...geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), jobStatus: "done", pendingSections: [], paywall: hipAiPaywallOn() && hipKey ? await hipAiOffer(input.user.id, hipKey, facts.saleId ?? "") : undefined },
+        usage,
+      );
+    }
+    if (!hipGeminiSpendAvailable()) {
+      const instant = instantHipGeminiAnalysis(facts);
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(
+        {
+          ...geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false),
+          jobStatus: "done",
+          pendingSections: [],
+          source: "catalog",
+          tryLater: hipGeminiTryLaterMessage(),
+        },
+        usage,
+      );
+    }
+    if (!takeHipGeminiUserSlot(input.user.id)) {
+      const instant = instantHipGeminiAnalysis(facts);
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(
+        { ...geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false), jobStatus: "done", pendingSections: [], source: "catalog" },
+        usage,
+      );
+    }
+    const job = startHipAnalysisJob(input.user.id, facts, input.prepare);
+    const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+    return withUsage(hipJobBody(job, input.stored, input.ground, input.fields, input.missing), usage);
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable || error instanceof BillingError) throw error;
+    return null;
+  }
+}
+
+function hipJobBody(
+  job: HipAnalysisJobView,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  fields: Record<string, string | null>,
+  missing: string[],
+) {
+  return {
+    ...geminiBody(job.analysis, stored, ground, fields, missing, job.cached),
+    jobId: job.jobId,
+    jobStatus: job.jobStatus,
+    pendingSections: job.pendingSections,
+  };
+}
+
+const EMPTY_HIP_STORED = {
+  hip: null,
+  sale: null,
+  salesHistory: [] as Row[],
+  priorSales: [] as Row[],
+  catalogText: "",
+  catalogUrl: "",
+  hipNum: null as number | null,
+};
+
+const EMPTY_HIP_GROUND = {
+  catalog: {
+    textOnFile: false,
+    source: null,
+    pageNumber: null,
+    excerpt: "",
+    parsed: null,
+    firstDamText: "",
+    secondDamText: "",
+    subjectRaceText: "",
+    tracksNamed: [] as string[],
+    unracedOrYearling: false,
+  },
+  stallion: {
+    stallionId: "",
+    name: "",
+    farm: null,
+    location: null,
+    region: null,
+    feeCents: null,
+    feeCurrency: null,
+    feeTerms: null,
+    studFee: "",
+    studFeeOnFile: false,
+  },
+  saleComps: [],
+};
+
+export async function hipAnalysisJobStatus(user: User, jobId: string): Promise<Answer> {
+  const job = readHipAnalysisJob(jobId, user.id);
+  if (!job) return { status: 404, body: { error: "That hip analysis is no longer available. Try again.", code: "hip_job_missing" } };
+  const body = {
+    ...geminiBody(job.analysis, EMPTY_HIP_STORED, EMPTY_HIP_GROUND, {}, [], job.cached),
+    jobId: job.jobId,
+    jobStatus: job.jobStatus,
+    pendingSections: job.pendingSections,
+  };
+  const hipKey = job.hipId;
+  if (hipAiPaywallOn() && hipKey) rememberHipAiViewer({ id: user.id, emailVerified: user.emailVerified === true });
+  if (hipKey && job.jobStatus === "done" && job.sectionsFound > 0) await recordHipAiAnalysis(user.id, hipKey, job.cached);
+  if (hipAiPaywallOn() && hipKey && job.jobStatus === "done") {
+    if (job.sectionsFound > 0) await settleHipAiSuccess(user.id, hipKey, job.saleId);
+    else await refundHipAiFailure(user.id, hipKey);
+  }
+  if (job.jobStatus === "done" && job.sectionsFound > 0 && !job.cached) {
+    job.cached = true;
+    const usage = await meterStayblzAiRun(
+      user,
+      "sale_hip_analyze",
+      { inputTokens: job.inputTokens, outputTokens: job.outputTokens },
+      job.analysis.model,
+    );
+    return withUsage({ ...body, cached: false }, usage);
+  }
+  const usage = await usageSnapshot(user, "sale_hip_analyze");
+  return withUsage(body, usage);
 }
 
 function regionMatches(row: Row, region: string) {
@@ -847,6 +1260,7 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     form,
     horseOnFile: horse,
     recordsOnFile: records,
+    factsOnly: body.factsOnly === true || body.facts_only === true,
   });
   const storedRace = built.storedRace;
   const gaps = [
@@ -884,6 +1298,11 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
       paceScenario: built.paceScenario,
       valueAngles: built.valueAngles,
       watchouts,
+      fallback: built.fallback,
+      source: built.source,
+      fallbackNote: built.fallbackNote,
+      factsOnly: built.factsOnly,
+      cached: built.cached,
       storedRace: storedRace
         ? {
             trackName: storedRace.trackName,
@@ -895,6 +1314,9 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
             purse: storedRace.purse,
             claimingPrice: storedRace.claimingPrice,
             postTime: storedRace.postTime,
+            postTimeLocal: built.postTimeLocal,
+            timezone: storedRace.timezone,
+            trackCondition: storedRace.trackCondition,
             conditions: storedRace.conditions,
             runners: storedRace.runners,
           }
@@ -968,50 +1390,302 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
   );
 }
 
-export async function listingWriter(user: User, body: Row): Promise<Answer> {
-  const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase();
-  const format = kind === "sale_listing" || kind === "listing" ? "sale_listing" : kind === "syndicate_update" || kind === "syndicate" ? "syndicate_update" : kind === "share_post" ? "share_post" : null;
-  if (!format) return BAD("Choose sale_listing, syndicate_update, or share_post.", "format_required");
-  if (body.horseId != null && body.horseId !== "" && !isUuid(body.horseId)) return BAD("That horse was not found.", "horse_not_found", 404);
-  const bundle = await loadHorses(user.id);
-  const onFile = body.horseId ? findHorse(bundle, String(body.horseId)) : null;
-  if (body.horseId && !onFile) return BAD("That horse was not found.", "horse_not_found", 404);
-  const entered = {
-    name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
-    sire: optionalText(body.sire, 80),
-    dam: optionalText(body.dam, 80),
-    damSire: optionalText(body.damSire, 80),
-    sex: optionalText(body.sex, 40),
-    breed: optionalText(body.breed, 60),
-    foaledYear: Number.isInteger(body.foaledYear) ? body.foaledYear : null,
-    color: optionalText(body.color, 40),
-    location: optionalText(body.location, 80),
-    description: optionalText(body.description, 1000),
+function horseFromCommunity(horse: Row) {
+  const race = horse.raceData && typeof horse.raceData === "object" ? horse.raceData : null;
+  return {
+    id: String(horse.id),
+    source: "community" as const,
+    name: String(horse.name ?? ""),
+    breed: horse.breed || null,
+    sex: horse.sex || null,
+    foaledYear: horse.foaledYear ?? null,
+    color: horse.color || null,
+    sire: horse.sire || null,
+    dam: horse.dam || null,
+    damSire: horse.damSire || null,
+    status: horse.status || null,
+    trainer: horse.trainer || null,
+    location: horse.location || null,
+    ownershipLabel: horse.registryDocumented ? "Registry papers on file" : papersLabel(horse.ownershipStatus),
+    description: typeof horse.description === "string" && horse.description.trim() ? horse.description.trim().slice(0, 500) : null,
+    formfavName: race?.name || null,
+    formfavCode: race?.code || null,
   };
-  if (!onFile && !entered.name) return BAD("Choose a horse or enter the horse's name.", "horse_required");
-  const records = onFile && onFile.source === "owner" ? await recordsFor(onFile.id) : [];
-  const earningsOnFile = records.reduce((sum, row) => sum + row.earningsCents, 0);
-  const { json, usage } = await runStayblzAi(
-    user,
-    "listing_writer",
-    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, or a result.`,
-    {
-      format,
-      onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
-      enteredByMember: onFile ? null : entered,
-    },
+}
+
+async function raceLinkFor(horseId: string) {
+  const row = await tableRows("owner_horses", () =>
+    supabase.from("owner_horses").select("id,formfav_name,formfav_code").eq("id", horseId).limit(1),
   );
-  const title = typeof json.title === "string" ? json.title.trim() : "";
-  const draft = typeof json.body === "string" ? json.body.trim() : "";
+  const horse = row[0];
+  if (!horse) return { formfavName: null as string | null, formfavCode: null as string | null };
+  return {
+    formfavName: typeof horse.formfav_name === "string" && horse.formfav_name.trim() ? horse.formfav_name.trim() : null,
+    formfavCode: typeof horse.formfav_code === "string" && horse.formfav_code.trim() ? horse.formfav_code.trim() : null,
+  };
+}
+
+async function ownedListingHorse(userId: string, horseId: string) {
+  const rows = await tableRows("owner_horses", () =>
+    supabase
+      .from("owner_horses")
+      .select("id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,status,trainer,location,description,ownership_status,formfav_name,formfav_code")
+      .eq("id", horseId)
+      .eq("owner_id", userId)
+      .limit(1),
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const records = await recordsFor(horseId);
+  return {
+    horse: {
+      ...horseFromOwner(row),
+      formfavName: typeof row.formfav_name === "string" && row.formfav_name.trim() ? row.formfav_name.trim() : null,
+      formfavCode: typeof row.formfav_code === "string" && row.formfav_code.trim() ? row.formfav_code.trim() : null,
+    },
+    records,
+  };
+}
+
+async function visibleListingHorse(userId: string, horseId: string) {
+  const owned = await ownedListingHorse(userId, horseId);
+  if (owned) return owned;
+  const bundle = await loadHorses(userId);
+  const onFile = findHorse(bundle, horseId);
+  if (onFile) {
+    const link = onFile.source === "owner" ? await raceLinkFor(onFile.id) : { formfavName: null, formfavCode: null };
+    const records = onFile.source === "owner" ? await recordsFor(onFile.id) : [];
+    return { horse: { ...onFile, ...link }, records };
+  }
+  const community = await loadCommunityHorse(userId, horseId);
+  if (!community) return null;
+  const horse = horseFromCommunity(community as Row);
+  const records = Array.isArray((community as Row).records)
+    ? ((community as Row).records as Row[]).slice(0, 12).map((row) => ({
+        raceDate: row.raceDate ?? row.race_date ?? null,
+        track: row.track ?? null,
+        raceName: row.raceName ?? row.race_name ?? null,
+        finish: row.finish ?? null,
+        fieldSize: row.fieldSize ?? row.field_size ?? null,
+        earningsCents: Number(row.earningsCents ?? row.earnings_cents ?? 0),
+      }))
+    : await recordsFor(horse.id);
+  return { horse, records };
+}
+
+function listingFormat(kind: string): ListingDraftFormat | null {
+  if (kind === "sale_listing" || kind === "listing" || kind === "sale") return "sale_listing";
+  if (kind === "syndicate_update" || kind === "syndicate" || kind === "update" || kind === "feed" || kind === "horse_update" || kind === "feed_draft") return "syndicate_update";
+  if (kind === "share_post" || kind === "share") return "share_post";
+  return null;
+}
+
+function draftFactsFrom(
+  format: ListingDraftFormat,
+  onFile: Row | null,
+  entered: ReturnType<typeof enteredListingFacts>,
+  records: Array<{ raceDate?: unknown; track?: unknown; raceName?: unknown; finish?: unknown }>,
+  publicFacts: PublicFactsResult,
+): ListingDraftFacts {
+  const foaledYear = entered.foaledYear ?? (typeof onFile?.foaledYear === "number" ? onFile.foaledYear : null);
+  return {
+    format,
+    name: String(entered.name ?? onFile?.name ?? ""),
+    breed: entered.breed ?? onFile?.breed ?? publicFacts.profileFields.breed ?? null,
+    sex: entered.sex ?? onFile?.sex ?? publicFacts.profileFields.sex ?? null,
+    color: entered.color ?? onFile?.color ?? publicFacts.profileFields.color ?? null,
+    age: entered.age ?? (foaledYear != null ? Math.max(0, new Date().getUTCFullYear() - foaledYear) : null),
+    foaledYear,
+    sire: entered.sire ?? onFile?.sire ?? publicFacts.profileFields.sire ?? null,
+    dam: entered.dam ?? onFile?.dam ?? publicFacts.profileFields.dam ?? null,
+    damSire: entered.damSire ?? onFile?.damSire ?? publicFacts.profileFields.damSire ?? null,
+    location: entered.location ?? onFile?.location ?? publicFacts.profileFields.location ?? null,
+    price: entered.price,
+    trainer: entered.trainer ?? onFile?.trainer ?? publicFacts.profileFields.trainer ?? null,
+    status: entered.status ?? onFile?.status ?? null,
+    description: entered.description ?? onFile?.description ?? null,
+    category: entered.category,
+    discipline: entered.discipline,
+    height: entered.height,
+    notes: entered.notes,
+    careerRecord: publicFacts.careerRecord,
+    careerEarnings: publicFacts.careerEarnings,
+    latestRace: latestRaceText(records.length ? records : publicFacts.records),
+  };
+}
+
+async function listingPublicFacts(
+  query: Parameters<typeof loadPublicHorseFacts>[0],
+  deadline: number,
+): Promise<PublicFactsResult> {
+  try {
+    return await withDeadline(loadPublicHorseFacts(query), Math.max(50, remainingMs(deadline)), "listing_facts_timeout");
+  } catch {
+    return loadPublicHorseFacts({ name: "" });
+  }
+}
+
+async function draftListingModel(
+  user: User,
+  instructions: string,
+  facts: unknown,
+  timeoutMs: number,
+): Promise<{ json: Row; usage: RunUsage }> {
+  if (listingGeminiKey()) {
+    const status = await loadStatus(user);
+    assertAccess(status);
+    const gemini = await draftListingWithGemini(`${GUARDRAILS} ${instructions}`, facts, timeoutMs);
+    if (gemini) {
+      const usage = await meterStayblzAiRun(user, "listing_writer", gemini, gemini.model);
+      return { json: gemini.json, usage };
+    }
+  }
+  return runStayblzAi(user, "listing_writer", instructions, facts, { timeoutMs });
+}
+
+export async function listingWriter(user: User, body: Row): Promise<Answer> {
+  const deadline = Date.now() + listingWriterTimeoutMs();
+  try {
+    return await withDeadline(writeListingDraft(user, body, deadline), listingWriterTimeoutMs(), "listing_timeout");
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable) throw error;
+    const entered = enteredListingFacts(body);
+    const name = entered.name;
+    if (!name && !(typeof body.horseId === "string" && isUuid(body.horseId))) {
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+    const format = listingFormat(String(body.format ?? body.kind ?? "listing").trim().toLowerCase().replace(/-/g, "_")) ?? "sale_listing";
+    const facts = draftFactsFrom(format, null, { ...entered, name: entered.name ?? name }, [], await loadPublicHorseFacts({ name: "" }));
+    const draft = fallbackListingDraft(facts);
+    const usage = await withDeadline(usageSnapshot(user, "listing_writer"), 2_000, "listing_usage_timeout");
+    return withUsage(
+      {
+        title: facts.name || "Stayblz draft",
+        body: draft,
+        summary: draft,
+        description: draft,
+        highlights: [],
+        facts: [],
+        sources: [],
+        raceHistory: [],
+        suggestedBio: null,
+        referenceLinks: [],
+        breeder: null,
+        foaledIn: null,
+        foalingDate: null,
+        careerRecord: null,
+        careerEarnings: null,
+        peakSpeedFigure: null,
+        fallback: true,
+        notChecked: listingMissingFields(facts),
+      },
+      usage,
+    );
+  }
+}
+
+async function writeListingDraft(user: User, body: Row, deadline: number): Promise<Answer> {
+  // An owner, admin, or typed horse name does not need a stable. Blank means use that horse's owner.
+  if (omittedStableId(body.stableId)) delete body.stableId;
+  if (omittedStableId(body.stable_id)) delete body.stable_id;
+  if (omittedStableId(body.stable)) delete body.stable;
+  const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase().replace(/-/g, "_");
+  const format = listingFormat(kind);
+  if (!format) return BAD("Choose sale_listing, syndicate_update, update, or share_post.", "format_required");
+  const entered = enteredListingFacts(body);
+  const typedOverride = enteredListingOverride(entered);
+  const horseId = typeof body.horseId === "string" && isUuid(body.horseId) ? body.horseId : null;
+  const visible = horseId ? await withDeadline(visibleListingHorse(user.id, horseId), Math.max(50, remainingMs(deadline)), "listing_horse_timeout") : null;
+  const onFile = visible?.horse ?? null;
+  if (!onFile && !entered.name) {
+    if (body.horseId != null && body.horseId !== "") return BAD("That horse was not found.", "horse_not_found", 404);
+    return BAD("Choose a horse or enter the horse's name.", "horse_required");
+  }
+  const records = visible?.records ?? [];
+  const earningsOnFile = records.reduce((sum, row) => sum + row.earningsCents, 0);
+  const identityName = entered.name ?? onFile?.name ?? "";
+  const identitySire = entered.sire ?? onFile?.sire ?? null;
+  const identityDam = entered.dam ?? onFile?.dam ?? null;
+  const publicFacts = await listingPublicFacts(
+    {
+      name: String(identityName),
+      sire: identitySire,
+      dam: identityDam,
+      year: entered.foaledYear ?? onFile?.foaledYear ?? null,
+      breed: entered.breed ?? onFile?.breed ?? null,
+      formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
+      formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
+    },
+    deadline,
+  );
+  const facts = draftFactsFrom(format, onFile, entered, records, publicFacts);
+  const fallback = fallbackListingDraft(facts);
+  let json: Row = {};
+  let usage: RunUsage;
+  let fallbackUsed = false;
+  try {
+    const modeled = await draftListingModel(
+      user,
+      listingDraftPrompt(format),
+      {
+        format,
+        facts,
+        onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
+        enteredByMember: onFile && !typedOverride ? null : entered,
+        publicFacts: publicFacts.facts,
+        raceHistory: publicFacts.raceHistory,
+        suggestedBio: publicFacts.suggestedBio,
+        referenceLinks: publicFacts.referenceLinks,
+      },
+      listingModelTimeoutMs(remainingMs(deadline)),
+    );
+    json = modeled.json;
+    usage = modeled.usage;
+  } catch (error) {
+    if (!(error instanceof StayblzAiUnavailable) || (error.code !== "ai_unavailable" && error.code !== "ai_not_configured")) throw error;
+    fallbackUsed = true;
+    usage = await usageSnapshot(user, "listing_writer");
+  }
+  const parsed = parseListingModelDraft(json, facts.name);
+  const title = parsed.title || facts.name;
+  let draft = parsed.body;
+  if (!draft || listingDraftOmitsFacts(draft, facts)) {
+    draft = fallback;
+    fallbackUsed = true;
+  }
+  draft = draft.slice(0, 2000);
   if (!title || !draft) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const gaps = [
-    records.length ? "" : "race records on file",
+    ...listingMissingFields(facts),
+    records.length || publicFacts.records.length ? "" : "race records on file",
     "vet",
-    "sales",
+    publicFacts.facts.some((fact) => /sale/i.test(fact.label)) ? "" : "sales",
     onFile?.ownershipLabel ? "" : "registry papers",
+    fallbackUsed ? "Stayblz AI used the facts on file for this draft" : "",
   ].filter(Boolean);
+  const highlights = [...new Set([...stringList(json.highlights), ...publicFacts.highlights])].slice(0, 12);
+  if (/\(wyoming bred\)/i.test(facts.name) && !highlights.some((line) => /wyoming bred/i.test(line))) highlights.unshift("Wyoming Bred");
   return withUsage(
-    { title, body: draft, highlights: stringList(json.highlights), notChecked: mergeNotes(json.notChecked, gaps) },
+    {
+      title,
+      body: draft,
+      summary: draft,
+      description: draft,
+      highlights: highlights.slice(0, 12),
+      facts: publicFacts.facts,
+      sources: publicFacts.sources,
+      raceHistory: publicFacts.raceHistory,
+      suggestedBio: publicFacts.suggestedBio,
+      referenceLinks: publicFacts.referenceLinks,
+      breeder: publicFacts.breeder,
+      foaledIn: publicFacts.foaledIn,
+      foalingDate: publicFacts.foalingDate,
+      careerRecord: publicFacts.careerRecord,
+      careerEarnings: publicFacts.careerEarnings,
+      peakSpeedFigure: publicFacts.peakSpeedFigure,
+      fallback: fallbackUsed,
+      notChecked: mergeNotes([], gaps),
+    },
     usage,
   );
 }

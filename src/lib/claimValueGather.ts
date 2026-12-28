@@ -502,6 +502,26 @@ function emptyPedigree(blocked: boolean): ParsedPedigree {
   return { ...parsePedigreeQuery(""), blocked };
 }
 
+/** HTML for one PedigreeQuery slug. The request stays on the existing allowlisted reader. */
+export async function readPedigreeQuerySlug(slug: string): Promise<string | null> {
+  if (!/^[a-z0-9+]{1,80}$/.test(slug)) return null;
+  const seen = new Map<string, { blocked: boolean; html: string; status: number }>();
+  const page = await readPage(`${PQ}/${slug}`, seen);
+  if (page.blocked || !page.html) return null;
+  return page.html;
+}
+
+/** One PedigreeQuery horse or dam page. The caller decides whether a dam page is still needed. */
+export async function fetchPedigreePage(name: string): Promise<{ blocked: boolean; ambiguous: boolean; pedigree: ParsedPedigree; status: number }> {
+  const cleaned = name.trim();
+  if (!cleaned) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true), status: 0 };
+  const seen = new Map<string, { blocked: boolean; html: string; status: number }>();
+  const page = await readPage(`${PQ}/${pqSlug(cleaned)}`, seen);
+  if (page.blocked) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true), status: page.status };
+  const pedigree = parsePedigreeQuery(page.html);
+  return { blocked: pedigree.blocked, ambiguous: pedigree.ambiguous, pedigree, status: page.status };
+}
+
 function vetList() {
   return { checked: false, on_list: null, status_note: VET_NOTE, sources: [] as string[] };
 }

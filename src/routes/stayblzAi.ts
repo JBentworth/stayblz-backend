@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
-import { FEATURE_HANDLERS, listAiMares } from "../lib/stayblzAiFeatures";
+import { FEATURE_HANDLERS, hipAnalysisJobStatus, listAiMares } from "../lib/stayblzAiFeatures";
 import { WORKFLOW_PATHS, normalizeWorkflowBody, workflowFeature } from "../lib/stayblzAiWorkflows";
 import {
   PAYMENT_REQUIRED_BODY,
@@ -16,6 +16,7 @@ import {
   type StayblzAiFeature,
 } from "../lib/stayblzAiEngine";
 import { warnOnce } from "../lib/schemaGap";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 
 const router = Router();
 router.use(requireAuth);
@@ -34,7 +35,11 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     try {
-      res.json(publicStatus(await loadStatus(me(req as AuthenticatedRequest))));
+      const user = me(req as AuthenticatedRequest);
+      const started = Date.now();
+      const body = publicStatus(await rememberUser(user.id, "ai-status", () => loadStatus(user), 30_000));
+      res.set("Server-Timing", `ai-status;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -53,6 +58,7 @@ router.post(
       const user = me(req as AuthenticatedRequest);
       const agent = req.get("user-agent");
       const status = await recordConsent(user, visitorAddress(req), agent ? agent.slice(0, 300) : null);
+      forgetUserKey(user.id, "ai-status");
       res.json(publicStatus(status));
     } catch (error) {
       if (fail(error, res)) return;
@@ -71,6 +77,25 @@ router.get(
       throw error;
     }
   }),
+);
+
+const HIP_ANALYSIS_RESERVED = new Set(["payment-method", "offer", "checkout", "approve", "setup", "card-prompt", "purchase", "undo", "signal", "webhook"]);
+
+router.get(
+  "/hip-analysis/:jobId",
+  (req, res, next) => {
+    // Named hip-analysis routes belong to the paywall router, not a job id.
+    if (HIP_ANALYSIS_RESERVED.has(String(req.params.jobId ?? ""))) return next();
+    return asyncRoute(async (innerReq, innerRes) => {
+      try {
+        const result = await hipAnalysisJobStatus(me(innerReq as AuthenticatedRequest), String(innerReq.params.jobId ?? ""));
+        innerRes.status(result.status).json(result.body);
+      } catch (error) {
+        if (fail(error, innerRes)) return;
+        throw error;
+      }
+    })(req, res, next);
+  },
 );
 
 router.get(

@@ -10,6 +10,8 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { scorePendingBriefings } = require("../dist/lib/stayblzAiOutcomes");
+const { BRIEFING_MODEL_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 const DISCLOSURE =
@@ -32,6 +34,12 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       if (target.endsWith("/responses")) {
         return new Response(JSON.stringify({ output_text: "Public note from a non-Equibase page." }), {
           status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (scripted.httpStatus) {
+        return new Response(JSON.stringify({ error: "model down" }), {
+          status: scripted.httpStatus,
           headers: { "content-type": "application/json" },
         });
       }
@@ -173,16 +181,44 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(papered.connections.trainerSampleSize, 1);
     assert.equal(papered.connections.trainerWinPct, 100);
     assert.equal(papered.history.facts.some((fact) => fact.value === "4-1-1-0"), true);
-    assert.equal(papered.history.facts.some((fact) => /22000/.test(fact.value)), true);
+    assert.equal(papered.history.facts.some((fact) => /\$22,000/.test(fact.value)), true);
     assert.equal(papered.history.sales.length, 1);
+    assert.equal(typeof papered.history.record, "string");
+    assert.equal(papered.history.record.includes("[object Object]"), false);
+    assert.equal(typeof papered.record, "string");
+    assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
+    assert.equal(race.data.fallback, false);
+    assert.match(papered.brief, /1 start/);
+    assert.match(papered.brief, /has won 100% and finished in the money 100% of 1 start/);
+    assert.match(papered.brief, /Post position 4/);
+    assert.match(papered.brief, /Dirt surface/);
+    assert.equal((papered.brief.match(/Dirt surface/g) || []).length, 1);
+    assert.equal(/surface dirt|post 4|weight \d/i.test(papered.brief), false);
+    assert.match(race.data.raceOverview, /6 furlongs/);
+    assert.match(race.data.raceOverview, /\$25,000/);
+    assert.equal(/Running styles are not on file/.test(race.data.raceOverview), false);
+    assert.equal(/\b1 finishes\b/.test(JSON.stringify(race.data)), false);
+    assert.equal(/\.\./.test(race.data.raceOverview + papered.brief + race.data.markdown), false);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Horse history"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Trainer and jockey"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Breeding and family"), true);
     assert.equal(papered.bloodstock.sireName, "Real Sire");
-    assert.match(papered.bloodstock.sireStudFee, /\$2500/);
+    assert.match(papered.bloodstock.sireStudFee, /\$2,500/);
     assert.match(papered.bloodstock.sireStudFee, /Papered Farm/);
     assert.equal(papered.bloodstock.damName, "Real Dam");
     assert.equal(papered.bloodstock.broodmareSire, "Real Damsire");
-    assert.match(papered.bloodstock.salesData, /18000/);
-    assert.match(papered.bloodstock.blackTypeFamily, /Stakes placed on file/);
-    assert.match(papered.bloodstock.highEarningFamily, /22000/);
+    assert.match(papered.bloodstock.salesData, /\$18,000/);
+    assert.match(papered.bloodstock.blackTypeFamily, /stakes-placed record/);
+    assert.equal(/on file/i.test(papered.bloodstock.blackTypeFamily), false);
+    assert.match(papered.brief, /\$2,500/);
+    assert.match(papered.brief, /\$18,000/);
+    assert.match(papered.brief, /stakes-placed record/);
+    assert.equal(/on file/i.test(papered.brief), false);
+    assert.equal(/\$2500|\$18000|\$22000/.test(papered.brief + papered.bloodstock.sireStudFee + papered.bloodstock.salesData), false);
+    assert.equal(/Trainer Ann Trainer|Real Sire x Real Dam|Winter Mixed Sale/.test(race.data.projectedOrder[0].why), false);
+    assert.match(race.data.projectedOrder[0].why, /Finished first|Morning line/);
+    assert.match(papered.bloodstock.highEarningFamily, /\$22,000/);
     assert.match(papered.bloodstock.firstDamHistory, /8-2-1-1/);
     assert.match(papered.bloodstock.secondDamHistory, /Second Dam/);
     const second = race.data.runners.find((row) => row.horseName === "Second Horse");
@@ -205,6 +241,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     await db.query("update racing_races set status='official' where id=$1", [raceId]);
     await db.query("update racing_runners set finish_position=1 where race_id=$1 and horse_id=$2", [raceId, horseId]);
     await db.query("update racing_runners set finish_position=2 where race_id=$1 and horse_id<>$2", [raceId, horseId]);
+    assert.equal(await scorePendingBriefings() >= 1, true);
     scripted = {
       json: {
         headline: "Result is in.",
@@ -232,6 +269,320 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.deepEqual(search.body.tools[0].filters.excluded_domains, ["equibase.com", "www.equibase.com"]);
     assert.equal(lastFacts().publicNotes, "Public note from a non-Equibase page.");
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
+  });
+
+  test("a seven-runner card loads stored facts in a bounded number of reads and answers before the website timeout", async () => {
+    assert.equal(BRIEFING_MODEL_TIMEOUT_MS <= 25000, true);
+    const extra = [];
+    for (let i = 3; i <= 7; i += 1) {
+      extra.push(
+        (
+          await db.query("insert into racing_horses (name, sire, dam, dam_sire, sex, foaled_year) values ($1, $2, $3, $4, 'gelding', 2019) returning id", [
+            "Runner " + i,
+            "Sire " + i,
+            "Dam " + i,
+            "Damsire " + i,
+          ])
+        ).rows[0].id,
+      );
+    }
+    const jockey = (await db.query("select id from racing_people where name='Ann Rider'")).rows[0].id;
+    const trainer = (await db.query("select id from racing_people where name='Ann Trainer'")).rows[0].id;
+    for (let i = 0; i < extra.length; i += 1) {
+      await db.query(
+        "insert into racing_runners (race_id, horse_id, program_number, post_position, jockey_id, trainer_id, morning_line) values ($1, $2, $3, $4, $5, $6, '8-1')",
+        [raceId, extra[i], String(i + 5), i + 5, jockey, trainer],
+      );
+    }
+    let reads = 0;
+    const originalFrom = supabase.from.bind(supabase);
+    supabase.from = (table) => {
+      reads += 1;
+      return originalFrom(table);
+    };
+    scripted = {
+      json: {
+        headline: "Seven runners on file.",
+        briefing: "The stored card has seven runners.",
+        summary: "The stored card has seven runners.",
+        projectedOrder: [{ horseName: "Papered Mare", role: "Top Pick", why: "Morning line 5-2 is on file." }],
+        notChecked: [],
+      },
+    };
+    const started = Date.now();
+    try {
+      const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race" });
+      const elapsed = Date.now() - started;
+      assert.equal(race.status, 200, JSON.stringify(race.data));
+      assert.equal(race.data.runners.length, 7);
+      assert.equal(race.data.runners.find((row) => row.horseName === "Runner 3").bloodstock.sireStudFee, "Not on file");
+      assert.equal(reads < 60, true, "expected batched stored-fact reads, got " + reads);
+      assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
+    } finally {
+      supabase.from = originalFrom;
+    }
+  });
+
+  test("a thin FormFav entry is filled from the saved race form and the brief cites those facts", async () => {
+    await db.query(
+      "insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'Los Alamitos', 'Allowance', 'ALLOWANCE', '320m', '13500', '2026-12-20T04:05:00Z', 'America/Los_Angeles', 'pending')",
+    );
+    await db.query(
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'Oscar Andrade Jr', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
+    );
+    const form = {
+      date: "2026-12-19",
+      track: "Los Alamitos",
+      raceNumber: 6,
+      raceName: "Allowance",
+      raceClass: "ALLOWANCE",
+      distance: "320m",
+      timezone: "America/Los_Angeles",
+      startTime: "2026-12-20T04:05:00Z",
+      runners: [
+        {
+          name: "Jo Lee",
+          number: 1,
+          barrier: 1,
+          sire: "Valiant Hero",
+          dam: "Cr Sugar N Spice",
+          age: 5,
+          sex: "Mare",
+          weight: 57,
+          form: "7331X",
+          last20Starts: "2639X17245X2X31417331X",
+          jockey: "Oscar Andrade Jr",
+          trainer: "Elena Andrade",
+          speedMap: { runningStyle: "P", earlySpeedIndex: 7.44, settlingPosition: 2.6 },
+          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 } },
+          careerPrizeMoney: "$57512.00",
+          decorators: [
+            { label: "Last Start Winner", detail: "Won last start" },
+            { label: "Course & Distance", detail: "2 C&D wins" },
+            { label: "Freshened", detail: "69 days since last start" },
+          ],
+        },
+        {
+          name: "Notre Dame",
+          number: 2,
+          barrier: 2,
+          sire: "Favorite Cartel",
+          dam: "Indie Anna",
+          age: 3,
+          sex: "Filly",
+          weight: 57,
+          form: "8X4X1",
+          last20Starts: "35X128X4X1",
+          jockey: "Gerardo Vera",
+          trainer: "Elena Andrade",
+          speedMap: { runningStyle: "P", earlySpeedIndex: 5.5, settlingPosition: 4.5 },
+          decorators: [{ label: "Last Start Winner", detail: "Won last start" }],
+        },
+      ],
+    };
+    await db.query(
+      "insert into formfav_archive (endpoint, request_params, response, status_code, entity_key, race_date, track, country, sha256) values ('/form', '{}'::jsonb, $1::jsonb, 200, '2026-12-19|los-alamitos|6|gallops|us', '2026-12-19', 'los-alamitos', 'us', $2)",
+      [JSON.stringify(form), "a".repeat(64)],
+    );
+    scripted = {
+      json: {
+        headline: "Thin model note.",
+        briefing: "Trainer 40% win rate from stored sample.",
+        summary: "Trainer 40% win rate from stored sample.",
+        raceOverview: "320m allowance.",
+        projectedOrder: [{ horseName: "Notre Dame", role: "Top Pick", why: "Trainer 40% win rate from stored sample." }],
+        runners: [{ horseName: "Jo Lee", brief: "Jockey 33.3% win rate from stored sample." }],
+        notChecked: [],
+      },
+    };
+    const started = Date.now();
+    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    const elapsed = Date.now() - started;
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    const jo = race.data.runners.find((row) => row.horseName === "Jo Lee");
+    assert.equal(jo.sire, "Valiant Hero");
+    assert.equal(jo.dam, "Cr Sugar N Spice");
+    assert.equal(jo.form, "7331X");
+    assert.equal(jo.weight, 57);
+    assert.match(jo.brief, /7331X/);
+    assert.match(jo.brief, /Last Start Winner/);
+    assert.match(jo.brief, /Valiant Hero/);
+    assert.equal(/stored sample/i.test(jo.brief), false);
+    assert.equal(jo.considerations.some((item) => item.name === "Recent form" && item.applied), true);
+    assert.equal(jo.considerations.some((item) => item.name === "Pace" && item.applied), true);
+    assert.match(race.data.projectedOrder[0].why, /form|Last Start Winner|Course/);
+    assert.equal(/stored sample/i.test(race.data.projectedOrder[0].why), false);
+    assert.match(race.data.raceOverview, /pace|early speed|on-pace/i);
+    assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal, /PST|PDT|PT/);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Breeding and family"), true);
+    assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
+    const facts = lastFacts();
+    assert.equal(facts.storedRace.runners.find((row) => row.horseName === "Jo Lee").form, "7331X");
+    assert.equal(jo.last20, "2639X17245X2X31417331X");
+    assert.equal(jo.runningStyle, "P");
+    assert.equal(jo.badgeDetails.some((badge) => badge.label === "Last Start Winner"), true);
+    assert.equal(/Allowance\.\s*ALLOWANCE/i.test(race.data.raceOverview), false);
+    assert.equal((race.data.raceOverview.match(/not on file/gi) || []).length <= 1, true);
+  });
+
+  test("a failed model call returns a stored-fact briefing instead of 503", async () => {
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, position, scratched) values ('gallops', '${raceDay}', 'los-alamitos', 3, 'gallops|papered mare', 4, 'Papered Mare', 'Ann Rider', 'Ann Trainer', 4, 0, false)`,
+    );
+    scripted = { httpStatus: 500 };
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race" });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.fallback, true);
+    assert.equal(race.data.source, "stored_facts");
+    assert.match(race.data.fallbackNote, /could not finish writing this briefing, so it shows the stored race facts/);
+    assert.equal(/model write/i.test(JSON.stringify(race.data)), false);
+    assert.match(race.data.headline, /stored-fact briefing/);
+    assert.equal(race.data.runners.length >= 2, true);
+    const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
+    assert.equal(typeof papered.history.record, "string");
+    assert.equal(papered.history.starts.some((start) => start.finish === 0), false);
+    assert.equal(/finish 0/.test(JSON.stringify(race.data)), false);
+    assert.equal(papered.considerations.some((item) => item.name === "Recent form" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Connections" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Pedigree and bloodstock" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Market" && item.applied), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
+    assert.equal(race.data.usage.creditsUsedThisRun, 0);
+  });
+
+  test("a card with stored form skips public search, and a repeat briefing can reuse the recent answer", async () => {
+    process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_BRIEFING_CACHE = "on";
+    const { clearBriefingCache } = require("../dist/lib/stayblzAiRaceBriefing");
+    clearBriefingCache();
+    scripted = { json: { headline: "Form card.", briefing: "Jo Lee is on the stored form.", summary: "Jo Lee is on the stored form.", notChecked: [] } };
+    const before = calls.length;
+    const first = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(calls.slice(before).some((item) => item.url.endsWith("/responses")), false);
+    const modelCalls = calls.slice(before).filter((item) => item.url.includes("/chat/completions")).length;
+    const second = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(second.data.summary, first.data.summary);
+    assert.equal(calls.slice(before).filter((item) => item.url.includes("/chat/completions")).length, modelCalls);
+    clearBriefingCache();
+    delete process.env.STAYBLZ_AI_BRIEFING_CACHE;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+  });
+
+  test("an HRN entries-ahead race briefs from the stored card without FormFav predictions", async () => {
+    const races = [
+      {
+        number: 1,
+        name: null,
+        distance: "6 1/2F",
+        surface: "Dirt",
+        raceClass: "$5,000 Claiming",
+        conditions: "Open | 3 Year Olds And Up",
+        wagers: "Daily Double / Exacta",
+        startTime: `${raceDay}T17:05:00.000Z`,
+        timezone: "America/New_York",
+        purse: 18000,
+        claimingPrice: 5000,
+        runners: [
+          {
+            number: 1,
+            name: "Jackson Road",
+            jockey: "Sebastian Orellana",
+            trainer: "Miguel Penaloza",
+            barrier: 1,
+            sire: "Good Magic",
+            dam: "Dark Before Dawn",
+            damSire: "Ghostzapper",
+            scratched: false,
+            morningLine: "4/1",
+            claimingPrice: 5000,
+            weight: "115 lb",
+            recentFigures: [71, 56, 67],
+          },
+          {
+            number: 2,
+            name: "Action Hero",
+            jockey: "Jatniel Ramos",
+            trainer: "Scott A. Lake",
+            barrier: 2,
+            sire: "Union Rags",
+            dam: "Tapped Twice",
+            damSire: "Curlin",
+            scratched: false,
+            morningLine: "8/1",
+            claimingPrice: 5000,
+          },
+        ],
+      },
+    ];
+    await db.query(
+      `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races, fetched_at)
+       values ($1, 'gallops', 'parx-racing', 'us', 'Parx Racing', $2::jsonb, now())`,
+      [raceDay, JSON.stringify(races)],
+    );
+    const before = calls.length;
+    const race = await call({ trackName: "Parx Racing", raceDate: raceDay, raceNumber: 1, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.factsOnly, true);
+    assert.equal(race.data.runners.some((row) => row.horseName === "Jackson Road"), true);
+    assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").dam, "Dark Before Dawn");
+    assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+  });
+
+  test("a US claiming briefing writes furlongs, formatted money, and local post time", async () => {
+    await db.query(
+      "insert into formfav_cards (code, race_date, slug, race_number, track, country, race_name, race_class, distance, prize_money, claiming, start_time, timezone, status) values ('gallops', '2026-12-21', 'parx-racing', 4, 'Parx Racing', 'us', 'Claiming', 'Claiming', '1308m', '18000', '5000', '2026-12-21T17:05:00Z', 'America/New_York', 'pending')",
+    );
+    await db.query(
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, form, details) values ('gallops', '2026-12-21', 'parx-racing', 4, 'gallops|parx horse', 1, 'Parx Horse', 'Ann Rider', 'Ann Trainer', 1, 57, '1231', '{}'::jsonb)",
+    );
+    scripted = {
+      json: {
+        headline: "Parx Claiming 1308m preview",
+        briefing: "Parx Horse is entered at 1308 meters.",
+        summary: "Parx Horse is entered at 1308 meters.",
+        raceOverview: "1308m claiming at Parx. Purse 18000. Conditions claim 5000. Post time Dec 21, 2026 17:05.",
+        projectedOrder: [{ horseName: "Parx Horse", role: "Top Pick", why: "Recent form is 1231." }],
+        notChecked: [],
+      },
+    };
+    const race = await call({ trackName: "Parx Racing", raceDate: "2026-12-21", raceNumber: 4, mode: "pre_race" });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.match(race.data.headline, /6\.5 furlongs/);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.headline), false);
+    assert.match(race.data.raceOverview, /6\.5 furlongs/);
+    assert.match(race.data.raceOverview, /\$18,000/);
+    assert.match(race.data.raceOverview, /\$5,000/);
+    assert.match(race.data.raceOverview, /12:05 PM/);
+    assert.match(race.data.raceOverview, /EST/);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.raceOverview), false);
+    assert.equal(/\bmeters\b/i.test(race.data.raceOverview), false);
+    assert.equal(/\b17:05\b/.test(race.data.raceOverview), false);
+    assert.equal(/Purse 18000/.test(race.data.raceOverview), false);
+    assert.equal(/1308m claiming at Parx/.test(race.data.raceOverview), false);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.markdown), false);
+    const facts = lastFacts();
+    assert.equal(facts.storedRace.distance, "6.5 furlongs");
+    assert.equal(/\b1308m\b/.test(JSON.stringify(facts.storedRace)), false);
+    const prompt = [...calls].reverse().find((item) => item.url.includes("/chat/completions"));
+    assert.match(prompt.body.messages[0].content, /furlongs or miles/);
+    assert.match(prompt.body.messages[0].content, /Never write meters/);
+  });
+
+  test("factsOnly returns the stored race facts without calling the model", async () => {
+    const before = calls.length;
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.factsOnly, true);
+    assert.equal(race.data.source, "stored_facts");
+    assert.match(race.data.fallbackNote, /stored race facts/);
+    assert.equal(race.data.runners.length >= 2, true);
+    assert.match(race.data.raceOverview, /6 furlongs/);
+    assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+    assert.equal(race.data.usage.creditsUsedThisRun, 0);
   });
 });
 

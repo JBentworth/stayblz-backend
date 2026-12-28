@@ -6,17 +6,32 @@ import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
+import { publicMarketplaceListing, publicMarketplacePhotoVisible } from "../lib/marketplaceShare";
+import { catalogFromRow, markCatalogColumnsReady, missingCatalogColumn } from "../lib/marketplaceCatalog";
 import { withoutMetadata } from "../lib/photoMetadata";
+import {
+  LISTING_CACHE_CONTROL,
+  PHOTO_CACHE_CONTROL,
+  PUBLIC_SHORT_CACHE,
+  etagMatches,
+  photoEtag,
+  readPhotoCache,
+  writePhotoCache,
+} from "../lib/marketplacePublicCache";
 
 /**
  * Marketplace, public side (/api/public/marketplace): the listings as cards with one photo each, for the Shopify store
- * and anyone else. No sign-in, and nothing about the seller: no name, no account id, no description or documents (both
- * often hold phone numbers and names). Messaging a seller stays in routes/marketplace.ts, signed in.
+ * and anyone else. The card list has no sign-in and nothing about the seller: no name, no account id, no description
+ * or documents (both often hold phone numbers and names). GET /listings/:id is the share-page read: public horse
+ * facts, catalog pedigree, race record, videos, papers badges, photos, description, and the seller display name,
+ * still without account id, email, phone, billing, documents, or private repository files. Messaging a seller stays
+ * in routes/marketplace.ts, signed in.
  */
 const router = Router();
 const PAGE = 60;
 // seller_id, seller_name and description are never read here, so they can't end up in an answer.
 const CARD_COLUMNS = "id,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at";
+const CARD_PEDIGREE_COLUMNS = `${CARD_COLUMNS},sire,dam,broodmare_sire`;
 const readLimit = authLimit("marketplace-public", 300, 60_000);
 // Each photo is read from storage and rewritten without its metadata: limited per address like the list.
 const photoLimit = authLimit("marketplace-public-photo", 600, 60_000);
@@ -25,6 +40,7 @@ const unavailable = (res: Response, error: { code?: string; message?: string }) 
   console.error(`[marketplace] public ${res.req?.path}: ${error.code ?? "?"} ${error.message ?? ""}`);
   return res.status(503).json({ error: "The marketplace is temporarily unavailable. Please try again." });
 };
+const listingMissing = (res: Response) => res.status(404).json({ error: "Listing not found." });
 
 /** The picture for each listing: its first photo, else the still frame of its first video. */
 async function covers(listingIds: string[]) {
@@ -56,14 +72,20 @@ router.get(
     try {
       const body = await remember(`marketplace:${asked}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
         // One extra row says whether there's another page.
-        const { data, error } = await supabase
-          .from("marketplace_listings")
-          .select(CARD_COLUMNS)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(from, from + PAGE);
+        const readCards = (columns: string) =>
+          supabase
+            .from("marketplace_listings")
+            .select(columns)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, from + PAGE);
+        let { data, error } = await readCards(CARD_PEDIGREE_COLUMNS);
+        if (error && missingCatalogColumn(error)) {
+          markCatalogColumnsReady(false);
+          ({ data, error } = await readCards(CARD_COLUMNS));
+        }
         if (error) throw error;
-        const rows = (data ?? []).slice(0, PAGE);
+        const rows = ((data ?? []) as Record<string, any>[]).slice(0, PAGE);
         const photos = await covers(rows.map((r) => r.id));
         return {
       listings: rows.map((r) => ({
@@ -80,13 +102,38 @@ router.get(
         location: r.location,
         featured: !!r.featured_until && new Date(r.featured_until).getTime() > Date.now(),
         createdAt: r.created_at,
+        sire: catalogFromRow(r).sire,
+        dam: catalogFromRow(r).dam,
+        damSire: catalogFromRow(r).broodmareSire,
+        broodmareSire: catalogFromRow(r).broodmareSire,
         // A full address, so it works on other websites too.
           photoUrl: photos.has(r.id) ? `${siteOrigin()}/api/public/marketplace/photos/${photos.get(r.id)}` : null,
         })),
         more: (data ?? []).length > PAGE,
       };
     });
+      res.set("Cache-Control", PUBLIC_SHORT_CACHE);
       res.json(body);
+    } catch (error) {
+      return unavailable(res, error as { code?: string; message?: string });
+    }
+  }),
+);
+
+/**
+ * GET /listings/:id — one active listing for a signed-out visitor or a share page.
+ * GET /api/marketplace/listings/:id stays signed-in and still returns the member gallery, including documents.
+ */
+router.get(
+  "/listings/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return listingMissing(res);
+    try {
+      const listing = await publicMarketplaceListing(req.params.id);
+      if (!listing) return listingMissing(res);
+      res.set("Cache-Control", LISTING_CACHE_CONTROL);
+      res.json({ listing });
     } catch (error) {
       return unavailable(res, error as { code?: string; message?: string });
     }
@@ -99,14 +146,40 @@ router.get(
   photoLimit,
   asyncRoute(async (req, res) => {
     const missing = () => res.status(404).json({ error: "Photo not found." });
-    if (!isUuid(req.params.file)) return missing();
+    const fileId = typeof req.params.file === "string" ? req.params.file : "";
+    if (!isUuid(fileId)) return missing();
+    const sendPhoto = (type: string, photo: Buffer, etag: string) => {
+      res.setHeader("Content-Type", type);
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("Cache-Control", PHOTO_CACHE_CONTROL);
+      res.setHeader("ETag", etag);
+      // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
+      // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      if (etagMatches(req.headers["if-none-match"], etag)) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader("Content-Length", String(photo.byteLength));
+      res.end(photo);
+    };
+    const cached = readPhotoCache(fileId);
+    if (cached) {
+      sendPhoto(cached.type, cached.bytes, cached.etag);
+      return;
+    }
     const { data: f, error } = await supabase
       .from("marketplace_files")
       .select("listing_id,kind,storage_key,poster_key,content_type")
-      .eq("id", req.params.file)
+      .eq("id", fileId)
       .maybeSingle();
     if (error) return unavailable(res, error);
-    if (!f?.listing_id) return missing();
+    if (!f?.listing_id || typeof f.listing_id !== "string") return missing();
+    try {
+      if (!(await publicMarketplacePhotoVisible(f.listing_id))) return missing();
+    } catch (listingError) {
+      return unavailable(res, listingError as { code?: string; message?: string });
+    }
     const key = f.kind === "photo" ? f.storage_key : f.kind === "video" ? f.poster_key : null;
     if (!key) return missing();
     const type = f.kind === "photo" ? f.content_type : "image/jpeg";
@@ -118,15 +191,10 @@ router.get(
       return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
     }
     const photo = withoutMetadata(stored.body, type);
-    if (!photo) return missing();
-    res.setHeader("Content-Type", type);
-    res.setHeader("Content-Disposition", "inline");
-    res.setHeader("Cache-Control", "private, max-age=3600");
-    res.setHeader("Content-Length", String(photo.length));
-    // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
-    // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
-    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-    res.end(photo);
+    if (!photo || !Buffer.isBuffer(photo)) return missing();
+    const etag = photoEtag(photo);
+    writePhotoCache(fileId, f.listing_id, type, photo, etag);
+    sendPhoto(type, photo, etag);
   }),
 );
 

@@ -9,6 +9,7 @@ import { notify } from "../lib/notify";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
+import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { canSeeHorse, careVisitOpen, coOwnedIds, horseAccess, horseRole, ownerContext, type HorseAccess } from "../lib/communityHorses";
@@ -580,7 +581,7 @@ providerInvites.get(
     const open = (data ?? []).filter((row) => careVisitOpen(row));
     const ids = [...new Set(open.map((row) => row.horse_id as string))];
     const { data: horses, error: horseError } = ids.length
-      ? await supabase.from("owner_horses").select("id,name,breed").in("id", ids)
+      ? await supabase.from("owner_horses").select("id,name,breed,sire,dam,dam_sire").in("id", ids)
       : { data: [], error: null };
     if (horseError) return unavailable(res, horseError);
     const byId = new Map((horses ?? []).map((horse) => [horse.id as string, horse]));
@@ -592,6 +593,9 @@ providerInvites.get(
           horseId: horse.id,
           name: horse.name,
           breed: horse.breed,
+          sire: horse.sire ?? "",
+          dam: horse.dam ?? "",
+          damSire: horse.dam_sire ?? "",
           providerType: row.provider_type,
           access: row.access,
         }];
@@ -960,6 +964,14 @@ careRecords.get(
 
 export const careAdmin = Router();
 careAdmin.use(requireAuth, requireRole("admin"));
+careAdmin.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.on("finish", () => {
+      if (res.statusCode < 400) dropAdminReadCache("care:");
+    });
+  }
+  next();
+});
 
 careAdmin.get(
   "/claims",
@@ -968,27 +980,33 @@ careAdmin.get(
     const status = typeof req.query.status === "string" ? req.query.status : "claim_pending";
     if (!["claim_pending", "held", "registry_documented", "rejected"].includes(status))
       return res.status(400).json({ error: "Choose a claim status." });
-    const { data, error } = await supabase.from("care_claims").select("id,horse_id,claimant_id,status,evidence,breed,registry,registration_number,document_type,document_name,match_key,file_path,transfer_from,created_at").eq("status", status).order("created_at").limit(100);
-    if (error) return unavailable(res, error);
-    res.json({
-      claims: (data ?? []).map((row) => ({
-        id: row.id,
-        horseId: row.horse_id,
-        claimantId: row.claimant_id,
-        status: row.status,
-        evidence: row.evidence,
-        breed: row.breed,
-        registry: row.registry,
-        registrationNumber: row.registration_number,
-        documentType: row.document_type,
-        documentName: row.document_name,
-        matchKey: row.match_key,
-        hasFile: !!row.file_path,
-        transferFrom: row.transfer_from,
-        createdAt: row.created_at,
-      })),
-      disclaimer: OWNERSHIP_DISCLAIMER,
-    });
+    const started = Date.now();
+    try {
+      const claims = await rememberAdminRead(`care:claims:${status}`, async () => {
+        const { data, error } = await supabase.from("care_claims").select("id,horse_id,claimant_id,status,evidence,breed,registry,registration_number,document_type,document_name,match_key,file_path,transfer_from,created_at").eq("status", status).order("created_at").limit(100);
+        if (error) throw error;
+        return (data ?? []).map((row) => ({
+          id: row.id,
+          horseId: row.horse_id,
+          claimantId: row.claimant_id,
+          status: row.status,
+          evidence: row.evidence,
+          breed: row.breed,
+          registry: row.registry,
+          registrationNumber: row.registration_number,
+          documentType: row.document_type,
+          documentName: row.document_name,
+          matchKey: row.match_key,
+          hasFile: !!row.file_path,
+          transferFrom: row.transfer_from,
+          createdAt: row.created_at,
+        }));
+      });
+      res.set("Server-Timing", `admin-care-claims;dur=${Date.now() - started}`);
+      res.json({ claims, disclaimer: OWNERSHIP_DISCLAIMER });
+    } catch (error) {
+      return unavailable(res, error as { message?: string });
+    }
   }),
 );
 
@@ -1361,9 +1379,18 @@ careAdmin.get(
     const status = typeof req.query.status === "string" ? req.query.status : "both_confirmed";
     if (!["buyer_requested", "owner_started", "both_confirmed", "staff_approved", "disputed", "completed", "rejected", "cancelled"].includes(status))
       return res.status(400).json({ error: "Choose a transfer status." });
-    const { data, error } = await supabase.from("ownership_transfers").select("*").eq("status", status).order("created_at").limit(100);
-    if (error) return unavailable(res, error);
-    res.json({ transfers: (data ?? []).map(transferView), disclaimer: OWNERSHIP_DISCLAIMER });
+    const started = Date.now();
+    try {
+      const transfers = await rememberAdminRead(`care:transfers:${status}`, async () => {
+        const { data, error } = await supabase.from("ownership_transfers").select("*").eq("status", status).order("created_at").limit(100);
+        if (error) throw error;
+        return (data ?? []).map(transferView);
+      });
+      res.set("Server-Timing", `admin-care-transfers;dur=${Date.now() - started}`);
+      res.json({ transfers, disclaimer: OWNERSHIP_DISCLAIMER });
+    } catch (error) {
+      return unavailable(res, error as { message?: string });
+    }
   }),
 );
 
@@ -1371,25 +1398,31 @@ careAdmin.get(
   "/evidence",
   featureGateAny(["ownershipStates", "breedConfirmation"]),
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,needs_review,owner_mismatch,auth_strength,created_at").is("matched_at", null).order("created_at").limit(100);
-    if (error) return unavailable(res, error);
-    res.json({
-      evidence: (data ?? []).map((row) => ({
-        id: row.id,
-        registry: row.registry,
-        registrationNumber: row.registration_number,
-        ownerNameOnRecord: row.owner_name_on_record,
-        event: row.event,
-        source: row.source,
-        matchConfidence: Number(row.match_confidence),
-        ownerHorseId: row.owner_horse_id,
-        needsReview: row.needs_review === true,
-        ownerMismatch: row.owner_mismatch === true,
-        authStrength: row.auth_strength,
-        createdAt: row.created_at,
-      })),
-      disclaimer: OWNERSHIP_DISCLAIMER,
-    });
+    const started = Date.now();
+    try {
+      const evidence = await rememberAdminRead("care:evidence", async () => {
+        const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,needs_review,owner_mismatch,auth_strength,created_at").is("matched_at", null).order("created_at").limit(100);
+        if (error) throw error;
+        return (data ?? []).map((row) => ({
+          id: row.id,
+          registry: row.registry,
+          registrationNumber: row.registration_number,
+          ownerNameOnRecord: row.owner_name_on_record,
+          event: row.event,
+          source: row.source,
+          matchConfidence: Number(row.match_confidence),
+          ownerHorseId: row.owner_horse_id,
+          needsReview: row.needs_review === true,
+          ownerMismatch: row.owner_mismatch === true,
+          authStrength: row.auth_strength,
+          createdAt: row.created_at,
+        }));
+      });
+      res.set("Server-Timing", `admin-care-evidence;dur=${Date.now() - started}`);
+      res.json({ evidence, disclaimer: OWNERSHIP_DISCLAIMER });
+    } catch (error) {
+      return unavailable(res, error as { message?: string });
+    }
   }),
 );
 

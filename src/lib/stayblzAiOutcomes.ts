@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { loadOfficialFinish } from "./stayblzAiRaceGrounding";
+import { yieldLoop } from "./yieldLoop";
 
 /**
  * Records a race briefing projection and scores it after official results.
@@ -123,6 +124,7 @@ export async function scorePendingBriefings(limit = 40) {
       })
       .eq("id", row.id);
     if (!saved.error) scored += 1;
+    await yieldLoop();
   }
   return scored;
 }
@@ -147,7 +149,6 @@ function slice(rows: Row[], key: "track_name" | "surface" | "class_text", label:
 }
 
 export async function loadModelTrackRecord(): Promise<ModelTrackRecord | null> {
-  await scorePendingBriefings();
   const found = await supabase
     .from("stayblz_ai_race_briefing_outcomes")
     .select("track_name,surface,class_text,top_pick_won,top_pick_itm,exacta_hit,scored_at")
@@ -182,7 +183,13 @@ export function startRaceBriefingScoring() {
   if (scoring) return true;
   scoring = true;
   const tick = () => {
-    void scorePendingBriefings().catch(() => warnOnce("stayblz-ai-briefing-score", "[stayblz-ai] race briefing scoring did not finish."));
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) =>
+        enqueueWarmJob("briefing-score", () =>
+          scorePendingBriefings().then(() => undefined).catch(() => warnOnce("stayblz-ai-briefing-score", "[stayblz-ai] race briefing scoring did not finish.")),
+        ),
+      )
+      .catch(() => undefined);
   };
   tick();
   setInterval(tick, 10 * 60_000).unref();

@@ -13,6 +13,7 @@ import { breedCode } from "../lib/careNetwork";
 import { confirmedMares, reportDocument, reportRoute, REPORT_STATUSES, type MareRow } from "../lib/breedingReport";
 import { fillRegistryPdf } from "../lib/registryPdf";
 import { prefillValues } from "../lib/registryPrefill";
+import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const forbidden = (res: Response) => res.status(403).json({ error: "Only a registry-documented owner or an approved agent can prepare this report.", code: "not_verified" });
@@ -314,6 +315,7 @@ export function mountBreedingReports(router: Router) {
         .select("id,status")
         .single();
       if (error || !data) return res.status(503).json({ error: "The request could not be saved." });
+      dropAdminReadCache("breeding-agents:");
       res.status(201).json({ agent: { id: data.id, status: data.status } });
     }),
   );
@@ -336,6 +338,7 @@ export function mountBreedingReports(router: Router) {
         .select("id,status,granted_by")
         .single();
       if (error || !data) return res.status(503).json({ error: "The decision could not be saved." });
+      dropAdminReadCache("breeding-agents:");
       res.json({ agent: { id: data.id, status: data.status } });
     }),
   );
@@ -352,30 +355,39 @@ breedingAgentQueue.get(
   asyncRoute(async (req, res) => {
     const status = typeof req.query.status === "string" ? req.query.status : "pending";
     if (!QUEUE_STATUS.includes(status as (typeof QUEUE_STATUS)[number])) return res.status(400).json({ error: "Choose pending, approved, or revoked." });
-    const { data, error } = await supabase.from("breeding_report_agents").select("id,user_id,stallion_id,farm_id,status,proof_path,created_at").eq("status", status).order("created_at");
-    if (error) return res.status(503).json({ error: "The agent queue is unavailable." });
-    const rows = data ?? [];
-    const userIds = [...new Set(rows.map((row) => row.user_id).filter(Boolean))];
-    const stallionIds = [...new Set(rows.map((row) => row.stallion_id).filter(Boolean))];
-    const farmIds = [...new Set(rows.map((row) => row.farm_id).filter(Boolean))];
-    const [{ data: people }, { data: stallions }, { data: farms }] = await Promise.all([
-      userIds.length ? supabase.from("accounts").select("id,first_name,last_name").in("id", userIds) : Promise.resolve({ data: [] }),
-      stallionIds.length ? supabase.from("stallions").select("id,name").in("id", stallionIds) : Promise.resolve({ data: [] }),
-      farmIds.length ? supabase.from("stallion_farms").select("id,name").in("id", farmIds) : Promise.resolve({ data: [] }),
-    ]);
-    const person = new Map((people ?? []).map((row) => [row.id, `${row.first_name ?? ""} ${row.last_name ?? ""}`.replace(/\s+/g, " ").trim()]));
-    const stallionName = new Map((stallions ?? []).map((row) => [row.id, row.name]));
-    const farmName = new Map((farms ?? []).map((row) => [row.id, row.name]));
-    const agents = await Promise.all(rows.map(async (row) => ({
-      id: row.id,
-      status: row.status,
-      requestedAt: row.created_at,
-      requester: { id: row.user_id, name: person.get(row.user_id) || "Stayblz member" },
-      stallion: row.stallion_id ? { id: row.stallion_id, name: stallionName.get(row.stallion_id) ?? "" } : null,
-      farm: row.farm_id ? { id: row.farm_id, name: farmName.get(row.farm_id) ?? "" } : null,
-      proofUrl: await proofUrl(row.proof_path),
-    })));
-    res.json({ agents });
+    const started = Date.now();
+    try {
+      const agents = await rememberAdminRead(`breeding-agents:${status}`, async () => {
+        const { data, error } = await supabase.from("breeding_report_agents").select("id,user_id,stallion_id,farm_id,status,proof_path,created_at").eq("status", status).order("created_at");
+        if (error) throw error;
+        const rows = data ?? [];
+        const userIds = [...new Set(rows.map((row) => row.user_id).filter(Boolean))];
+        const stallionIds = [...new Set(rows.map((row) => row.stallion_id).filter(Boolean))];
+        const farmIds = [...new Set(rows.map((row) => row.farm_id).filter(Boolean))];
+        const [{ data: people }, { data: stallions }, { data: farms }, proofs] = await Promise.all([
+          userIds.length ? supabase.from("accounts").select("id,first_name,last_name").in("id", userIds) : Promise.resolve({ data: [] }),
+          stallionIds.length ? supabase.from("stallions").select("id,name").in("id", stallionIds) : Promise.resolve({ data: [] }),
+          farmIds.length ? supabase.from("stallion_farms").select("id,name").in("id", farmIds) : Promise.resolve({ data: [] }),
+          Promise.all(rows.map((row) => proofUrl(row.proof_path))),
+        ]);
+        const person = new Map((people ?? []).map((row) => [row.id, `${row.first_name ?? ""} ${row.last_name ?? ""}`.replace(/\s+/g, " ").trim()]));
+        const stallionName = new Map((stallions ?? []).map((row) => [row.id, row.name]));
+        const farmName = new Map((farms ?? []).map((row) => [row.id, row.name]));
+        return rows.map((row, index) => ({
+          id: row.id,
+          status: row.status,
+          requestedAt: row.created_at,
+          requester: { id: row.user_id, name: person.get(row.user_id) || "Stayblz member" },
+          stallion: row.stallion_id ? { id: row.stallion_id, name: stallionName.get(row.stallion_id) ?? "" } : null,
+          farm: row.farm_id ? { id: row.farm_id, name: farmName.get(row.farm_id) ?? "" } : null,
+          proofUrl: proofs[index] ?? null,
+        }));
+      });
+      res.set("Server-Timing", `admin-breeding-agents;dur=${Date.now() - started}`);
+      res.json({ agents });
+    } catch {
+      res.status(503).json({ error: "The agent queue is unavailable." });
+    }
   }),
 );
 

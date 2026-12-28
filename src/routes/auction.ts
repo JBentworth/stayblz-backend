@@ -5,6 +5,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
 import { fillFresh, refreshFresh, remember } from "../lib/freshCache";
+import { dropAuctionSaleReads } from "../lib/auction/saleCache";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
@@ -15,7 +16,7 @@ import { latestCatalogSync, runHouseCatalogs, syncGoldCoastCatalog, syncHeritage
 import { isJanuarySale, januarySession, saleNameKey } from "../lib/auction/keenelandJanuary";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
-import { suggestionsForHorse } from "../lib/auction/catalogLookup";
+import { canManageCatalogHorse, catalogMatchesForHorse, confirmedArchiveHipIds, confirmedCatalogPages, loadCatalogHorse } from "../lib/auction/catalogLookup";
 import { auctionBreed } from "../lib/auction/facts";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 import { CatalogPageError, catalogPagePdfForHip } from "../lib/auction/catalogPagePdf";
@@ -74,6 +75,9 @@ function houseJson(house: House) {
 
 const SALE_COLUMNS = "id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source,location,country,listed_hips,last_synced_at";
 const SALE_COLUMNS_BASE = "id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source";
+const SALE_HIP_PAGE_COLUMNS = "id,sale_code,year,name,start_date,end_date,house_id";
+const HIP_LIST_COLUMNS = "id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,in_foal_to,source_pdf_url";
+const PUBLIC_CATALOG_CACHE = "public, max-age=30, stale-while-revalidate=300";
 
 function saleJson(sale: Sale, house: House | null | undefined) {
   const startDate = day(sale.start_date);
@@ -106,12 +110,33 @@ function saleJson(sale: Sale, house: House | null | undefined) {
   };
 }
 
+const SALES_HOUSES_CACHE = { ttlMs: 90_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
+
 async function housesById(ids: string[]) {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map<string, House>();
-  const { data, error } = await supabase.from("auction_houses").select("id,name,slug,breed,website").in("id", unique);
-  if (error) throw error;
-  return new Map((data ?? []).map((row: House) => [row.id, row]));
+  const houses = await loadHouses();
+  return new Map(houses.filter((row) => unique.includes(row.id)).map((row) => [row.id, row]));
+}
+
+/** Cached sale rows. Hip detail used to re-read the sale table on every cold request. */
+export async function loadSales(): Promise<Sale[]> {
+  return remember("auction-sales-all", SALES_HOUSES_CACHE, async () => {
+    const load = async (columns: string) => supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name").range(0, 499);
+    let { data, error } = await load(SALE_COLUMNS);
+    if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
+    if (error) throw error;
+    return (data ?? []) as unknown as Sale[];
+  });
+}
+
+/** Cached auction houses. Hip detail used to re-read the house row on every cold request. */
+export async function loadHouses(): Promise<House[]> {
+  return remember("auction-houses-all", SALES_HOUSES_CACHE, async () => {
+    const { data, error } = await supabase.from("auction_houses").select("id,name,slug,breed,website");
+    if (error) throw error;
+    return (data ?? []) as House[];
+  });
 }
 
 async function salesById(ids: string[]) {
@@ -262,11 +287,46 @@ export const horseCatalogPages = [
     if (history.error) return down(res, history.error);
     const matches = await supabase.from("hip_matches").select("hip_id").eq(historyColumn, horse.id).eq("confirmed", true).eq("rejected", false).limit(50);
     if (matches.error) return down(res, matches.error);
-    const suggestions = featureOn("catalogLookup")
-      ? await suggestionsForHorse({ id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year, breed: horse.breed })
-      : [];
-    const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
-    if (!hipIds.length) return res.json({ horseId: horse.id, raceRecord: record.record, pages: [], suggestions });
+    const viewer = (req as Partial<AuthenticatedRequest>).user;
+    const includeDismissed = String(req.query.includeDismissed ?? "") === "1";
+    const catalogHorse = await loadCatalogHorse(horse.id);
+    const canSeeDismissed = !!(
+      viewer &&
+      catalogHorse &&
+      !("error" in catalogHorse) &&
+      (await canManageCatalogHorse(viewer.id, viewer.role, catalogHorse))
+    );
+    const matchesForHorse = featureOn("catalogLookup")
+      ? await catalogMatchesForHorse(
+          { id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year, breed: horse.breed },
+          { includeDismissed: includeDismissed && canSeeDismissed },
+        )
+      : { suggestions: [], dismissed: [] };
+    const suggestions = matchesForHorse.suggestions;
+    const dismissed = canSeeDismissed ? matchesForHorse.dismissed : [];
+    const confirmedHipIds = await confirmedArchiveHipIds(horse.id);
+    const hipIds = [...new Set([
+      ...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id),
+      ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id),
+      ...confirmedHipIds,
+    ])];
+    const linkedPages = async (pagesOut: Record<string, unknown>[]) => {
+      const urls = new Set(pagesOut.map((page) => String(page.officialCatalogUrl || page.officialUrl || "")).filter(Boolean));
+      const hips = new Set(pagesOut.map((page) => String(page.hipId || "")).filter(Boolean));
+      const extra = await confirmedCatalogPages(horse.id, { urls, hips });
+      const confirmedIds = new Set((matchesForHorse.suggestions ?? []).filter((row) => row.status === "confirmed").map((row) => row.hipIndexId));
+      const marked = pagesOut.map((page) => {
+        const url = String(page.officialCatalogUrl || page.officialUrl || "");
+        const hipIndexId = (matchesForHorse.suggestions ?? []).find((row) => row.officialUrl === url)?.hipIndexId;
+        if (hipIndexId && confirmedIds.has(hipIndexId)) return { ...page, hipIndexId, status: "confirmed", confirmationStatus: "confirmed" };
+        return page;
+      });
+      return [...marked, ...extra].sort((a, b) => ((Number((b.sale as { year?: number } | null)?.year) || 0) - (Number((a.sale as { year?: number } | null)?.year) || 0)) || String(a.hipId).localeCompare(String(b.hipId)));
+    };
+    if (!hipIds.length) {
+      const pages = await linkedPages([]);
+      return res.json({ horseId: horse.id, raceRecord: record.record, pages, suggestions, dismissed });
+    }
     const pages = await supabase.from("auction_catalog_pages").select("id,hip_id,source,document").in("hip_id", hipIds).limit(50);
     if (pages.error) return down(res, pages.error);
     const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
@@ -323,7 +383,7 @@ export const horseCatalogPages = [
         };
       })
       .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));
-    res.json({ horseId: horse.id, raceRecord: record.record, pages: pagesOut, suggestions });
+    res.json({ horseId: horse.id, raceRecord: record.record, pages: await linkedPages(pagesOut), suggestions, dismissed });
   }),
 ];
 
@@ -402,8 +462,7 @@ export async function auctionSalesPage(breed: string | null, index: number, size
     if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
     if (error) throw error;
     const rows = (data ?? []) as unknown as Sale[];
-    const houses = await housesById(rows.map((row) => row.house_id));
-    const counts = await hipCounts(rows.map((row) => row.id));
+    const [houses, counts] = await Promise.all([housesById(rows.map((row) => row.house_id)), hipCounts(rows.map((row) => row.id))]);
     const today = isoToday();
     const shown = directorySales(rows, houses, counts, today, breed);
     const start = index * size;
@@ -422,6 +481,7 @@ publicRouter.get(
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     try {
       const body = await auctionSalesPage(breed, page.index, page.size);
+      res.set("Cache-Control", PUBLIC_CATALOG_CACHE);
       res.json(body);
     } catch (error) {
       return down(res, error as { code?: string; message?: string });
@@ -462,11 +522,13 @@ publicRouter.get(
         houseName: known.houseName,
         house: houseJson({ id: "", name: known.houseName, slug: known.houseSlug, breed: known.breed, website: known.website }),
       };
+      res.set("Cache-Control", PUBLIC_CATALOG_CACHE);
       return res.json({ sale, listed: saleIsShown(sale) });
     }
     try {
       const body = await remember(`auction-sale:${saleId}`, SALE_DETAIL_CACHE, () => loadSaleDetail(saleId));
       if (!body) return res.status(404).json({ error: "Sale not found." });
+      res.set("Cache-Control", PUBLIC_CATALOG_CACHE);
       return res.json(body);
     } catch (error) {
       return down(res, error as { code?: string; message?: string });
@@ -479,21 +541,23 @@ publicRouter.get(
   readLimit,
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Sale not found." });
-    const sale = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,end_date,house_id").eq("id", req.params.id).maybeSingle();
-    if (sale.error) return down(res, sale.error);
-    if (!sale.data) return res.status(404).json({ error: "Sale not found." });
-    const saleRow = sale.data;
     const page = pageOf(req);
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     const q = typeof req.query.q === "string" ? req.query.q.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "";
     const sex = typeof req.query.sex === "string" ? req.query.sex.replace(/[%_\\,()*]/g, "").trim().slice(0, 20) : "";
-    const body = await remember(
-      hipPageKey(String(req.params.id), page.index, page.size, q, sex),
-      HIP_PAGE_CACHE,
-      () => loadSaleHipPage(saleRow, page.index, page.size, q, sex),
-    );
-    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
-    res.json(body);
+    const saleId = String(req.params.id);
+    try {
+      const body = await remember(
+        hipPageKey(saleId, page.index, page.size, q, sex),
+        HIP_PAGE_CACHE,
+        () => loadSaleHipPageById(saleId, page.index, page.size, q, sex),
+      );
+      if (!body) return res.status(404).json({ error: "Sale not found." });
+      res.set("Cache-Control", PUBLIC_CATALOG_CACHE);
+      res.json(body);
+    } catch (error) {
+      return down(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
@@ -571,20 +635,39 @@ function positiveCount(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+async function hipCountForSale(id: string) {
+  return remember(`auction-hip-count:${id}`, HIP_COUNT_CACHE, async () => {
+    const result = await supabase.from("auction_hips").select("id", { count: "exact", head: true }).eq("sale_id", id);
+    if (result.error || result.count == null) throw result.error ?? new Error("count");
+    return result.count;
+  });
+}
+
 async function hipCounts(ids: string[]) {
   const counts = new Map<string, number>();
   if (!ids.length) return counts;
   const unique = [...new Set(ids)];
-  for (let index = 0; index < unique.length; index += 8) {
-    const group = unique.slice(index, index + 8);
-    const counted = await Promise.all(group.map(async (id) => {
-      const result = await supabase.from("auction_hips").select("id", { count: "exact", head: true }).eq("sale_id", id);
-      return { id, count: result.error ? null : result.count };
-    }));
-    if (counted.some((row) => row.count == null)) return scanHipCounts(unique);
-    for (const row of counted) counts.set(row.id, row.count ?? 0);
+  if (unique.length === 1) {
+    counts.set(unique[0], await hipCountForSale(unique[0]));
+    return counts;
   }
-  return counts;
+  const key = `auction-hip-counts:${unique.slice().sort().join(",")}`;
+  return remember(key, HIP_COUNT_CACHE, async () => {
+    try {
+      const scanned = await scanHipCounts(unique);
+      const next = new Map<string, number>();
+      for (const id of unique) next.set(id, scanned.get(id) ?? 0);
+      return next;
+    } catch {
+      const next = new Map<string, number>();
+      for (let index = 0; index < unique.length; index += 4) {
+        const group = unique.slice(index, index + 4);
+        const counted = await Promise.all(group.map(async (id) => ({ id, count: await hipCountForSale(id) })));
+        for (const row of counted) next.set(row.id, row.count);
+      }
+      return next;
+    }
+  });
 }
 
 async function scanHipCounts(ids: string[]) {
@@ -592,7 +675,7 @@ async function scanHipCounts(ids: string[]) {
   // PostgREST returns at most 1,000 rows. A sale such as the Gold Coast yearlings has more hips than that.
   for (let from = 0; from < 20_000; from += 1000) {
     const { data, error } = await supabase.from("auction_hips").select("sale_id").in("sale_id", ids).order("id").range(from, from + 999);
-    if (error || !data) return counts;
+    if (error || !data) throw error ?? new Error("count");
     for (const row of data as { sale_id: string }[]) counts.set(row.sale_id, (counts.get(row.sale_id) ?? 0) + 1);
     if (data.length < 1000) break;
   }
@@ -602,6 +685,8 @@ async function scanHipCounts(ids: string[]) {
 const HIP_PAGE_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
 const HIP_DETAIL_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
 const SALE_DETAIL_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
+const HIP_COUNT_CACHE = { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
+const SALE_ROW_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
 
 function hipPageKey(saleId: string, index: number, size: number, q: string, sex: string) {
   return `auction-hips:${saleId}:${index}:${size}:${q}:${sex}`;
@@ -612,8 +697,32 @@ function saleStillOpen(sale: { start_date?: string | null; end_date?: string | n
   return when === "upcoming" || when === "live";
 }
 
+type SaleHipPageRow = {
+  id: string;
+  sale_code?: string | null;
+  year?: number | null;
+  name?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  house_id?: string | null;
+};
+
+async function loadSaleRowForHips(saleId: string): Promise<SaleHipPageRow | null> {
+  return remember(`auction-sale-row:${saleId}`, SALE_ROW_CACHE, async () => {
+    const sale = await supabase.from("auction_sales").select(SALE_HIP_PAGE_COLUMNS).eq("id", saleId).maybeSingle();
+    if (sale.error) throw sale.error;
+    return (sale.data as SaleHipPageRow | null) ?? null;
+  });
+}
+
+async function loadSaleHipPageById(saleId: string, index: number, size: number, q: string, sex: string) {
+  const saleRow = await loadSaleRowForHips(saleId);
+  if (!saleRow) return null;
+  return loadSaleHipPage(saleRow, index, size, q, sex);
+}
+
 async function loadSaleHipPage(
-  saleRow: { id: string; sale_code?: string | null; year?: number | null; name?: string | null; start_date?: string | null; end_date?: string | null },
+  saleRow: SaleHipPageRow,
   index: number,
   size: number,
   q: string,
@@ -621,13 +730,15 @@ async function loadSaleHipPage(
 ) {
   let query = supabase
     .from("auction_hips")
-    .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,in_foal_to,source_pdf_url,hip_num")
+    .select(HIP_LIST_COLUMNS)
     .eq("sale_id", saleRow.id)
     .order("hip_num")
     .order("hip");
   if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%,consignor.ilike.%${q}%,hip.ilike.%${q}%`);
   if (sex) query = query.ilike("sex", sex);
-  const { data, error } = await query.range(index * size, index * size + size);
+  const hipsRead = query.range(index * size, index * size + size);
+  const countRead = hipCounts([saleRow.id]);
+  const [{ data, error }, counts] = await Promise.all([hipsRead, countRead]);
   if (error) throw error;
   const rows = data ?? [];
   const more = rows.length > size;
@@ -656,7 +767,6 @@ async function loadSaleHipPage(
       });
     }
   }
-  const counts = await hipCounts([saleRow.id]);
   return {
     saleId: saleRow.id,
     hips: pageRows.map((row: { id: string; hip: string }) => ({
@@ -680,17 +790,14 @@ async function loadHipDetail(hipId: string) {
     .maybeSingle();
   if (hip.error) throw hip.error;
   if (!hip.data) return null;
-  const saleFull = supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", hip.data.sale_id).maybeSingle();
-  const mediaRead = supabase.from("auction_media_links").select("id,type,url,host,credit,public_ok").eq("hip_id", hip.data.id).eq("public_ok", true);
-  const [saleResult, media] = await Promise.all([saleFull, mediaRead]);
-  const sale = saleResult.error && ["42703", "PGRST204"].includes(saleResult.error.code ?? "")
-    ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", hip.data.sale_id).maybeSingle()
-    : saleResult;
-  if (sale.error) throw sale.error;
-  if (media.error) throw media.error;
-  const house = sale.data ? await supabase.from("auction_houses").select("id,name,slug,breed").eq("id", sale.data.house_id).maybeSingle() : { data: null, error: null };
-  if (house.error) throw house.error;
   const row = hip.data;
+  const mediaRead = supabase.from("auction_media_links").select("id,type,url,host,credit,public_ok").eq("hip_id", row.id).eq("public_ok", true);
+  const [sales, houses, media] = await Promise.all([loadSales(), loadHouses(), mediaRead]);
+  if (media.error) throw media.error;
+  const saleRow = sales.find((item) => item.id === row.sale_id) ?? null;
+  const houseRow = saleRow ? houses.find((item) => item.id === saleRow.house_id) ?? null : null;
+  const sale = { data: saleRow, error: null };
+  const house = { data: houseRow, error: null };
   return {
     hip: {
       id: row.id,
@@ -730,11 +837,10 @@ async function loadHipDetail(hipId: string) {
 }
 
 export async function refreshSaleHipCache(saleId: string) {
-  const sale = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,end_date,house_id").eq("id", saleId).maybeSingle();
-  if (sale.error || !sale.data || !saleStillOpen(sale.data)) return;
-  const saleRow = sale.data;
-  const key = hipPageKey(saleId, 0, 200, "", "");
-  refreshFresh(key, HIP_PAGE_CACHE, () => loadSaleHipPage(saleRow, 0, 200, "", ""));
+  dropAuctionSaleReads(saleId);
+  const saleRow = await loadSaleRowForHips(saleId);
+  if (!saleRow || !saleStillOpen(saleRow)) return;
+  await warmSaleHipPages(saleRow);
 }
 
 /** A sale is worth warming only when it is still open and already has hips on file. */
@@ -751,15 +857,24 @@ async function loadSaleDetail(saleId: string) {
     : full;
   if (row.error) throw row.error;
   if (!row.data) return null;
-  const houses = await housesById([row.data.house_id]);
-  const counts = await hipCounts([row.data.id]);
+  const [houses, counts] = await Promise.all([housesById([row.data.house_id]), hipCounts([row.data.id])]);
   const sale = enrichSale(row.data as Sale, houses.get(row.data.house_id), counts.get(row.data.id) ?? 0, isoToday());
   return { sale, listed: saleIsShown(sale) };
 }
 
 let hipWarmRunning = false;
 
-/** Fill page 0 of upcoming and live sales that already have hips. One sale at a time. */
+async function warmSaleHipPages(saleRow: SaleHipPageRow) {
+  const first = await fillFresh(hipPageKey(saleRow.id, 0, 200, "", ""), () => loadSaleHipPage(saleRow, 0, 200, "", "")).catch(() => null);
+  const total = Number(first && typeof first === "object" && "total" in first ? (first as { total?: number }).total : 0);
+  const pages = Math.min(30, Math.max(1, Math.ceil((Number.isFinite(total) ? total : 0) / 200)));
+  for (let index = 1; index < pages; index += 1) {
+    await fillFresh(hipPageKey(saleRow.id, index, 200, "", ""), () => loadSaleHipPage(saleRow, index, 200, "", "")).catch(() => undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+/** Fill every hip page of upcoming and live sales that already have hips. One sale at a time. */
 export async function warmUpcomingHipPages() {
   if (hipWarmRunning) return;
   hipWarmRunning = true;
@@ -767,11 +882,9 @@ export async function warmUpcomingHipPages() {
     const page = await auctionSalesPage(null, 0, 200);
     for (const sale of page.sales as { id?: string; when?: string | null; hipCount?: number | null; listedHips?: number | null }[]) {
       if (!hipSaleWorthWarming(sale) || !sale.id) continue;
-      const row = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,end_date,results_url,house_id").eq("id", sale.id).maybeSingle();
-      if (row.error || !row.data || !saleStillOpen(row.data)) continue;
-      if (sale.when === "past" && row.data.results_url) continue;
-      const saleRow = row.data;
-      await fillFresh(hipPageKey(sale.id, 0, 200, "", ""), () => loadSaleHipPage(saleRow, 0, 200, "", "")).catch(() => undefined);
+      const saleRow = await loadSaleRowForHips(sale.id);
+      if (!saleRow || !saleStillOpen(saleRow)) continue;
+      await warmSaleHipPages(saleRow);
     }
   } finally {
     hipWarmRunning = false;

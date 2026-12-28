@@ -69,6 +69,62 @@ test("in-flight database calls are capped unless the gate is exactly off", async
   }
 });
 
+test("sign-in checks do not take a PostgREST pool slot", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  try {
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "1";
+    resetDatabaseGate();
+    let releaseFirst;
+    const held = databaseFetch((input) => {
+      const url = String(input);
+      if (url.includes("/auth/v1/")) return Promise.resolve(new Response("ok", { status: 200 }));
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(new Response("ok", { status: 200 }));
+      });
+    });
+    const first = held("http://db.example/rest/v1/accounts");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const started = Date.now();
+    const auth = await held("http://db.example/auth/v1/user");
+    assert.equal(auth.status, 200);
+    assert.ok(Date.now() - started < 500, "auth waited behind the database cap");
+    releaseFirst();
+    assert.equal((await first).status, 200);
+  } finally {
+    restoreGate(previousGate, previousLimit);
+  }
+});
+
+test("background database calls keep headroom for live requests", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  const previousEnv = process.env.NODE_ENV;
+  const { runAsBackground } = require("../dist/lib/dbGate");
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "16";
+    resetDatabaseGate();
+    let inflight = 0;
+    let max = 0;
+    const capped = databaseFetch(async () => {
+      inflight += 1;
+      max = Math.max(max, inflight);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      inflight -= 1;
+      return new Response("ok", { status: 200 });
+    });
+    await runAsBackground(() => Promise.all(Array.from({ length: 10 }, () => capped("http://db.example/rest"))));
+    assert.equal(max <= 4, true, `background inflight ${max}`);
+    assert.ok(max >= 1);
+  } finally {
+    process.env.NODE_ENV = previousEnv;
+    restoreGate(previousGate, previousLimit);
+  }
+});
+
 test("a full database cap fails in about 2 seconds, and a slow 503 is not tried again", async () => {
   const previousGate = process.env.DB_REQUEST_GATE;
   const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;

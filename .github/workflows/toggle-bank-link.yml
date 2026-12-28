@@ -1,0 +1,174 @@
+# Reads or sets FEATURE_BANK_LINK on the API server and reloads pm2.
+# Run by hand: Actions → "Toggle Bank Link (Plaid) Feature Flag" → Run workflow.
+# Default is status so the current EC2 config can be checked before flipping the flag.
+# Nothing here runs on push. Changes only FEATURE_BANK_LINK. Secrets are never printed.
+name: Toggle Bank Link (Plaid) Feature Flag
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: Check the current bank-link config, or set FEATURE_BANK_LINK
+        type: choice
+        options:
+          - status
+          - "on"
+          - "off"
+        default: status
+
+concurrency:
+  group: bank-link-flag
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read or set FEATURE_BANK_LINK
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            state="${{ inputs.state }}"
+            case "$state" in
+              status) ;;
+              on|true) state="on" ;;
+              off|false) state="off" ;;
+              *)
+                echo "state must be status, on, or off."
+                exit 1
+                ;;
+            esac
+            cd ~/stayblz-backend
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+
+            env_value() {
+              key="$1"
+              line=$(grep -E "^${key}=" .env | tail -n1 || true)
+              if [ -z "$line" ]; then
+                printf ''
+                return
+              fi
+              val=${line#*=}
+              val=${val%$'\r'}
+              val=$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$val" in
+                \"*) val=${val#\"}; val=${val%\"} ;;
+                \'*) val=${val#\'}; val=${val%\'} ;;
+              esac
+              printf '%s' "$val"
+            }
+
+            report_secret() {
+              key="$1"
+              val=$(env_value "$key")
+              if [ -n "$val" ]; then
+                echo "${key}: set"
+              else
+                echo "${key}: MISSING"
+              fi
+              unset val
+            }
+
+            report_word() {
+              key="$1"
+              val=$(env_value "$key")
+              if [ -z "$val" ]; then
+                echo "${key}: MISSING"
+              else
+                case "$val" in
+                  *[!A-Za-z0-9._-]*) echo "${key}: set" ;;
+                  *) echo "${key}: ${val}" ;;
+                esac
+              fi
+              unset val
+            }
+
+            echo "Bank link env on EC2 (values are never printed):"
+            report_secret PLAID_CLIENT_ID
+            report_secret PLAID_SECRET
+            report_word PLAID_ENV
+            report_secret PLAID_WEBHOOK_URL
+            report_secret BANK_TOKEN_ENC_KEY
+            report_word FEATURE_BANK_LINK
+
+            features=$(curl -fsS localhost:4000/api/features || true)
+            echo "$features" | tr ',' '\n' | grep bankLink || echo "localhost /api/features: bankLink not reported"
+            public=$(curl -s https://api.stayblz-app.com/api/features || true)
+            echo "$public" | tr ',' '\n' | grep bankLink || echo "public /api/features: bankLink not reported"
+
+            if [ "$state" = "status" ]; then
+              echo "Status only. FEATURE_BANK_LINK was left unchanged."
+              exit 0
+            fi
+
+            if [ "$state" = "on" ]; then
+              missing=0
+              for key in PLAID_CLIENT_ID PLAID_SECRET BANK_TOKEN_ENC_KEY; do
+                val=$(env_value "$key")
+                if [ -z "$val" ]; then
+                  echo "Cannot turn FEATURE_BANK_LINK on: ${key} is MISSING on EC2."
+                  missing=1
+                fi
+                unset val
+              done
+              if [ "$missing" != "0" ]; then
+                echo "FEATURE_BANK_LINK was left unchanged."
+                exit 1
+              fi
+              case "$features" in
+                *bankLink*) ;;
+                *)
+                  echo "The live API does not yet report bankLink. The flag was left off."
+                  exit 1
+                  ;;
+              esac
+            fi
+
+            umask 077
+            cp .env ".env.before-bank-link-$(date -u +%Y%m%d%H%M%S)"
+            key=FEATURE_BANK_LINK
+            if grep -q "^${key}=" .env; then
+              sed -i "s/^${key}=.*/${key}=${state}/" .env
+            else
+              printf '\n%s=%s\n' "$key" "$state" >> .env
+            fi
+            grep -q "^FEATURE_BANK_LINK=${state}$" .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env && pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health >/dev/null
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features" | tr ',' '\n' | grep bankLink
+            public=""
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              public=$(curl -s https://api.stayblz-app.com/api/features || true)
+              case "$public" in
+                *bankLink*) break ;;
+              esac
+              sleep 3
+            done
+            echo "$public" | tr ',' '\n' | grep bankLink
+            if [ "$state" = "on" ]; then
+              if ! echo "$features" | grep -q '"bankLink":true' || ! echo "$public" | grep -q '"bankLink":true'; then
+                echo "::error::bankLink is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+                exit 1
+              fi
+            else
+              if ! echo "$features" | grep -q '"bankLink":false' || ! echo "$public" | grep -q '"bankLink":false'; then
+                echo "::error::bankLink is still on after the reload. Check: pm2 logs stayblz-api --lines 50"
+                exit 1
+              fi
+            fi
+            report_word FEATURE_BANK_LINK

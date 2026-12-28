@@ -14,6 +14,11 @@ function cacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
 }
 
+/** Tests and background fills: whether per-person answers are being kept. */
+export function userCacheOn() {
+  return cacheOn();
+}
+
 function store(slotKey: string, value: unknown) {
   slots.set(slotKey, { at: Date.now(), value });
   while (slots.size > MAX_SLOTS) {
@@ -56,12 +61,13 @@ function refresh<T>(slotKey: string, load: () => Promise<T>) {
     });
 }
 
-export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>): Promise<T> {
+export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>, ttlMs = TTL_MS): Promise<T> {
   if (!cacheOn() || !userId) return load();
   const slotKey = `${userId}:${key}`;
   const hit = slots.get(slotKey);
   const age = hit ? Date.now() - hit.at : Infinity;
-  if (hit && age < TTL_MS) return hit.value as T;
+  const freshMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : TTL_MS;
+  if (hit && age < freshMs) return hit.value as T;
   if (hit && age < STALE_MS) {
     refresh(slotKey, load);
     return hit.value as T;

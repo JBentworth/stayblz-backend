@@ -15,7 +15,8 @@ import { PRODUCTION_SITE } from "./site";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { isUuid } from "../middleware/stable";
 import { deliverText, SmsError } from "./smsDelivery";
-import { normalizePhoneE164, smsAvailable } from "./sms";
+import { normalizeUsPhoneE164, smsAvailable } from "./sms";
+import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
 
 export type InviteChannel = "link" | "email" | "sms";
 
@@ -214,8 +215,21 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
   const ids = clients.map((client) => client.id).filter(isUuid);
   if (!ids.length) return empty;
 
+  // SB-079: the stored links, the invites, and the email/phone account match do not depend on each other,
+  // so they go out together instead of one after another.
+  const emails = [...new Set(clients.map((client) => normEmail(client.email)).filter(Boolean))];
+  const phones = [...new Set(clients.map((client) => usPhoneDigits(client.phone)).filter((phone): phone is string => !!phone))];
+  const [linkedQuery, inviteQuery, found] = await Promise.all([
+    supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId),
+    supabase
+      .from("billing_client_invites")
+      .select("id,client_id,token,channel,invited_at,accepted_at,accepted_user_id")
+      .in("client_id", ids)
+      .eq("stable_id", stableId),
+    contactsFor(emails, phones),
+  ]);
+
   let links = new Map<string, string>();
-  const linkedQuery = await supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId);
   if (linkedQuery.error) {
     if (!missingSchema(linkedQuery.error)) throw linkedQuery.error;
   } else {
@@ -227,11 +241,6 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
   }
 
   const invitesByClient = new Map<string, InviteRow[]>();
-  const inviteQuery = await supabase
-    .from("billing_client_invites")
-    .select("id,client_id,token,channel,invited_at,accepted_at,accepted_user_id")
-    .in("client_id", ids)
-    .eq("stable_id", stableId);
   if (inviteQuery.error) {
     if (!missingSchema(inviteQuery.error)) throw inviteQuery.error;
   } else {
@@ -242,9 +251,6 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
     }
   }
 
-  const emails = [...new Set(clients.map((client) => normEmail(client.email)).filter(Boolean))];
-  const phones = [...new Set(clients.map((client) => usPhoneDigits(client.phone)).filter((phone): phone is string => !!phone))];
-  const found = await contactsFor(emails, phones);
   const linkedIds = [...new Set([...links.values()].filter((id) => !found.some((row) => row.id === id)))];
   const linkedAccounts = await accountsById(linkedIds);
   const people = [...found, ...linkedAccounts].filter((row) => row.status === "active");
@@ -274,12 +280,38 @@ async function stableName(stableId: string) {
 }
 
 /**
- * Email for a barn invite. Account mail goes through Supabase Auth, which is not a mailer a barn can use
- * to write to a client. Nothing is sent. The link is still returned.
+ * Email for a barn invite. Sent only when the barn calls the invite route with channel "email".
+ * Saving a client never emails. A missing address or a mailer that is off still returns the link.
  */
-function emailNote(email: string): { delivered: boolean; deliveryNote: string } {
+async function emailInvite(input: { email: string; name: string; barn: string; inviteUrl: string }): Promise<{ delivered: boolean; deliveryNote: string }> {
+  const email = normEmail(input.email);
   if (!email) return { delivered: false, deliveryNote: "This client has no email address on file. Share the link instead." };
-  return { delivered: false, deliveryNote: "Email isn't set up for barn invites. Share the link instead." };
+  const who = firstName(input.name) ?? "there";
+  const barn = input.barn.trim() || "Your barn";
+  const subject = `${barn} invited you to Stayblz`;
+  const text = [
+    `Hi ${who},`,
+    "",
+    `${barn} invited you to Stayblz so you can see your horses and bills.`,
+    "",
+    `Open the invite: ${input.inviteUrl}`,
+    "",
+    "If you were not expecting this, you can ignore the email.",
+  ].join("\n");
+  const html = stayblzEmailHtml({
+    preview: `${barn} invited you to Stayblz.`,
+    kicker: "Invitation",
+    title: `${barn} invited you to Stayblz`,
+    bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(who)}, ${escapeHtml(barn)} invited you to Stayblz so you can see your horses and bills.</p>`,
+    buttonLabel: "Open the invite",
+    buttonUrl: input.inviteUrl,
+    footer: "If you were not expecting this, you can ignore the email. No account is created until you accept.",
+  });
+  const result = await sendTransactionalEmail({ to: email, subject, text, html });
+  if (result.sent) return { delivered: true, deliveryNote: "Invite emailed to the client." };
+  if (result.reason === "off" || result.reason === "test")
+    return { delivered: false, deliveryNote: "Email isn't set up. Share the link instead." };
+  return { delivered: false, deliveryNote: "The invite email could not be sent. Share the link instead." };
 }
 
 async function deliverInvite(input: {
@@ -295,9 +327,9 @@ async function deliverInvite(input: {
   if (input.channel === "link") {
     return { delivered: false, deliveryNote: "Nothing was sent. Share this link with your client." };
   }
-  if (input.channel === "email") return emailNote(normEmail(input.email));
-  const phone = normalizePhoneE164(input.phone);
-  if (!phone) return { delivered: false, deliveryNote: "This client has no valid phone number. Share the link instead." };
+  if (input.channel === "email") return emailInvite({ email: input.email, name: input.name, barn: await stableName(input.stableId), inviteUrl: input.inviteUrl });
+  const phone = normalizeUsPhoneE164(input.phone);
+  if (!phone) return { delivered: false, deliveryNote: "This client has no valid US phone number. Share the link instead." };
   if (!smsAvailable()) return { delivered: false, deliveryNote: "Texting isn't set up. Share the link instead." };
   const who = firstName(input.name) ?? "you";
   try {
@@ -432,7 +464,15 @@ export async function createClientInvite(input: {
   };
 }
 
-const hiddenInvite = { barnName: null as string | null, clientFirstName: null as string | null, valid: false, alreadyAccepted: false };
+const hiddenInvite = {
+  barnName: null as string | null,
+  clientFirstName: null as string | null,
+  clientName: null as string | null,
+  valid: false,
+  alreadyAccepted: false,
+  expired: false,
+  status: "invalid" as const,
+};
 
 export async function previewClientInvite(token: string) {
   const clean = clientInviteToken(token);
@@ -449,11 +489,16 @@ export async function previewClientInvite(token: string) {
   ]);
   if (client.error && !missingSchema(client.error)) throw client.error;
   if (stable.error && !missingSchema(stable.error)) throw stable.error;
+  const alreadyAccepted = !!found.data.accepted_at;
+  const clientFirstName = firstName(client.data?.name);
   return {
     barnName: String(stable.data?.name ?? "").trim() || null,
-    clientFirstName: firstName(client.data?.name),
+    clientFirstName,
+    clientName: clientFirstName,
     valid: true,
-    alreadyAccepted: !!found.data.accepted_at,
+    alreadyAccepted,
+    expired: false,
+    status: alreadyAccepted ? ("used" as const) : ("valid" as const),
   };
 }
 

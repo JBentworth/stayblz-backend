@@ -26,6 +26,7 @@ export const LIMITS = {
   age: [0, 40],
   heightIn: [24, 80],
   description: 2000,
+  catalogNarrative: 4000,
 } as const;
 
 const invalid = () => new Error("invalid_input");
