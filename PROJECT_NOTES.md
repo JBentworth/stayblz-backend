@@ -10,7 +10,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-28: Merged main `6712793` into the horse-page branch. Stakes upcoming vs past from main stays behind `FEATURE_STAKES_UPCOMING_PAST`. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match.
+- 2026-12-28: Merged main `6712793` into the horse-page branch. Stakes upcoming vs past from main stays behind `FEATURE_STAKES_UPCOMING_PAST`. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, `npm test` (1953 passed, 1 skip).
 
 - 2026-12-28: Stakes upcoming vs past (branch `cursor/stakes-upcoming-past-0d2a`, from `origin/main` `e766e2b`). Jason Berry asked to keep Nominations / Stakes focused on races still worth mapping and paying, and to attach real results after a race has run. Hidden unless `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. When on, `GET /api/nominations/races` defaults to upcoming, `status=past` lists races that ran or whose payment windows closed, and a late or supplemental window keeps the stake upcoming with `latePayAvailable`. Past cards get `result` only from one stored FormFav, racing, or results-archive chart that matches name, track, and date; otherwise `result` is `null`. Equibase is not requested. No migration. Flag-off keeps the mixed list. Do not merge until asked.
 
