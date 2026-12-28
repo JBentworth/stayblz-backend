@@ -28,6 +28,7 @@ import {
   stableHorseSex,
 } from "./claimGamePolish";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
+import { reconcileTagMultiples } from "./claimPickScore";
 import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
@@ -1945,7 +1946,7 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   return {
     minPrice,
     maxPrice,
-    sex: one(query.sex, 40),
+    sex: blank(Array.isArray(query.sex) ? query.sex.join(",") : query.sex, 40),
     track: one(query.track, 80),
     days,
     targetStallion: one(query.targetStallion, 80),
@@ -2076,7 +2077,7 @@ function entryBase(input: {
   };
 }
 
-function sexMatches(sex: string | null, filter: string) {
+function sexMatchesOne(sex: string | null, filter: string) {
   if (!sex) return false;
   const left = sex.toLowerCase();
   const right = filter.toLowerCase().replace(/[\s\-&/]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
@@ -2094,6 +2095,12 @@ function sexMatches(sex: string | null, filter: string) {
   }
   if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|entire|\bhorse\b/.test(left);
   return left === right || left.startsWith(right);
+}
+
+function sexMatches(sex: string | null, filter: string) {
+  const parts = filter.split(",").map((item) => item.trim()).filter(Boolean);
+  if (parts.length > 1) return parts.some((part) => sexMatchesOne(sex, part));
+  return sexMatchesOne(sex, parts[0] ?? filter);
 }
 
 function inferEntrySex(entry: BoardEntry) {
@@ -2963,6 +2970,13 @@ function startBoardBuild(
   });
   boardInflight.set(cacheKey, job);
   return job;
+}
+
+/** Cached upcoming board rows, if a snapshot or earlier build is already in memory. This does not rebuild the board. */
+export async function peekClaimBoardEntries() {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  return (await peekSharedBoard(today, through, null))?.entries ?? [];
 }
 
 async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
@@ -3916,6 +3930,7 @@ function careerRaceFor(entry: BoardEntry, carried: ClaimValue) {
   };
   carried.earningsToTag = tagRatio(carried.earningsUsd, price);
   carried.saleToTag = tagRatio(sale, price);
+  if (carried.whyValue && price > 0) carried.whyValue = reconcileTagMultiples(carried.whyValue, price);
   carried.standout = false;
   carried.standoutRank = null;
   carried.reEntered = entry.reEntered;
@@ -3943,7 +3958,10 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
       entry.value.earningsToTag = tagRatio(carried.earningsUsd, price);
     }
     if (!entry.value.record && carried.record) entry.value.record = carried.record;
-    if (!entry.value.whyValue && carried.whyValue) entry.value.whyValue = carried.whyValue;
+    if (!entry.value.whyValue && carried.whyValue) {
+      const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+      entry.value.whyValue = price > 0 ? reconcileTagMultiples(carried.whyValue, price) : carried.whyValue;
+    }
     if (!entry.value.pedigree?.sire && carried.pedigree.sire) entry.value.pedigree = { ...entry.value.pedigree, ...carried.pedigree };
     if (!entry.value.ownBlackType) entry.value.ownBlackType = carried.ownBlackType;
     if (!entry.value.firstDam) entry.value.firstDam = carried.firstDam;
@@ -3972,7 +3990,10 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
     entry.damBlackType = true;
     if (!entry.damBlackTypeText) entry.damBlackTypeText = carried.firstDam.damBlackTypeText;
   }
-  if (!entry.summaryNotes) entry.summaryNotes = carried.whyValue;
+  if (!entry.summaryNotes && carried.whyValue) {
+    const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;
+    entry.summaryNotes = price > 0 ? reconcileTagMultiples(carried.whyValue, price) : carried.whyValue;
+  }
   if (!entry.blackTypeNotes) entry.blackTypeNotes = carried.blackTypeNotes;
   if (!entry.riskNotes) entry.riskNotes = carried.riskNotes;
   if (!entry.stayblzProfileUrl) entry.stayblzProfileUrl = carried.stayblzProfileUrl;

@@ -34,6 +34,9 @@ import { loadStudFeeForSire } from "../lib/claimPickEnrich";
 import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
+import { publicHorseTokenFacts, type PublicHorseTokenFacts } from "../lib/horseShare";
+import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
+import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex } from "../lib/stallionNameIndex";
 import { horsePageHistory1223On } from "../lib/features";
 import { loadPublicRaceChart } from "../lib/horsePageChart";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
@@ -86,6 +89,49 @@ function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
         resolve(null);
       },
     );
+  });
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Fill pedigree and breed the stored rows left empty from the ff_ link token,
+ * then attach stored-first pedigree links. Reads only the in-memory stallion
+ * directory, so it adds no database round trip to /share.
+ */
+function applyTokenAndPedigreeLinks(body: Record<string, unknown>, token: PublicHorseTokenFacts | null, history: PublicHorseHistory | null) {
+  if (token) {
+    for (const key of ["sire", "dam", "damSire"] as const) {
+      if (!str(body[key]) && token[key]) body[key] = token[key];
+    }
+  }
+  const code = body.formfavCode === "harness" || body.code === "harness" ? "harness" : "gallops";
+  if (code === "gallops") {
+    const directory = peekStallionNameIndex();
+    const current = str(body.breed);
+    const tokenBreed = namedBreed(token?.breed);
+    if (tokenBreed === "Quarter Horse" && namedBreed(current) !== "Quarter Horse") {
+      body.breed = "Quarter Horse";
+    } else if (!current || namedBreed(current) === "Thoroughbred") {
+      const inferred = inferPublicBreed({
+        code,
+        tokenBreed: token?.breed ?? null,
+        raceTexts: (history?.races ?? []).flatMap((race) => [race.race, race.raceClass, race.raceType]),
+        distances: (history?.races ?? []).map((race) => race.distance),
+        sireStallionBreed: directoryBreedForParent(str(body.sire), directory),
+        damSireStallionBreed: directoryBreedForParent(str(body.damSire), directory),
+      });
+      if (inferred) body.breed = inferred;
+    }
+  }
+  body.pedigreeLinks = pedigreeLinksFor({
+    code,
+    breed: str(body.breed),
+    sire: str(body.sire),
+    dam: str(body.dam),
+    damSire: str(body.damSire),
   });
 }
 
@@ -185,6 +231,7 @@ router.get(
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, publicHorseTokenFacts(req.params.id), history);
     if (value?.stored) body.claimValue = value;
     const fromHistory = stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
@@ -323,6 +370,7 @@ export const racingHorseShare = [
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, null, history);
     const fromHistory = stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {

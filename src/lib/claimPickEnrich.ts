@@ -14,6 +14,7 @@ import {
   CLAIM_PICK_CARD_VERSION,
   emptyStudFee,
   formatStudFeeLabel,
+  pickBestCareerRecord,
   type ClaimPickCard,
   type ClaimPickScoreInput,
   type StudFeeFact,
@@ -142,17 +143,16 @@ export function careerFactsFromProfile(row: Row | null | undefined): ProfileCare
   const details = objectOf(row.details);
   const profile = objectOf(details.stayblzProfile);
   const career = objectOf(profile.career);
-  const starts = num(career.starts);
-  const wins = num(career.wins);
-  const places = num(career.places);
-  const shows = num(career.shows);
+  const formfavCareer = objectOf(details.formfavCareer);
+  const profileRecord = recordFromCareer(num(career.starts), num(career.wins), num(career.places), num(career.shows));
+  const formfavRecord = recordFromCareer(num(formfavCareer.starts), num(formfavCareer.wins), num(formfavCareer.places), num(formfavCareer.shows));
   const earnings = parseClaimMoney(career.earnings)
     ?? usdCareerPrize(career.earnings)
     ?? usdCareerPrize(row.career_prize)
     ?? parseClaimMoney(row.career_prize);
   const sale = parseClaimSaleUsd(profile.sales) ?? parseClaimMoney(profile.sales);
   return {
-    record: recordFromCareer(starts, wins, places, shows),
+    record: pickBestCareerRecord(profileRecord, formfavRecord),
     earningsUsd: earnings != null && earnings >= 0 ? earnings : null,
     salePriceUsd: sale != null && sale > 0 ? sale : null,
   };
@@ -605,7 +605,7 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
     age: entry.age ?? entry.value?.age ?? null,
     claimingPrice: entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null,
     optionalClaiming: entry.isOptionalClaiming === true || entry.value?.race?.optionalClaiming === true,
-    record: entry.value?.record ?? profile.record ?? null,
+    record: pickBestCareerRecord(entry.value?.record, profile.record),
     earningsUsd: earnings ?? profile.earningsUsd,
     salePriceUsd,
     sireSalePriceUsd: salePriceUsd != null && salePriceUsd > 0 ? null : sireSale,

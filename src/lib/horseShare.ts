@@ -156,7 +156,7 @@ function fromB64Url(value: string): string | null {
   }
 }
 
-type RaceToken = { code?: string; name?: string; breed?: string; trainer?: string; starts?: number | null; wins?: number | null; places?: number | null; log?: number | null };
+type RaceToken = { code?: string; name?: string; breed?: string; trainer?: string; sire?: string; dam?: string; damSire?: string; starts?: number | null; wins?: number | null; places?: number | null; log?: number | null };
 type ManualToken = { name?: string; breed?: string; trainer?: string; sire?: string; dam?: string };
 
 function readToken<T>(value: string): T | null {
@@ -526,6 +526,23 @@ export async function publicRaceByName(code: string, name: string, ref?: string 
   if (found) return { ...found, name: name.trim() || found.name };
   const communityId = await visibleCommunityHorseId(viewer, parsed.code, name.trim()).catch(() => null);
   return tokenCard(formfavShareId({ code: parsed.code, name: name.trim() }), { code: parsed.code, name: name.trim() }, by, parsed.code, parsed.key, communityId);
+}
+
+export type PublicHorseTokenFacts = { breed: string | null; sire: string | null; dam: string | null; damSire: string | null };
+
+/** Pedigree and breed the website put in an ff_ link. Only used to fill a field that stored data left empty. */
+export function publicHorseTokenFacts(id: string): PublicHorseTokenFacts | null {
+  const raw = decodeURIComponentSafe(id).trim();
+  if (!raw.startsWith("ff_")) return null;
+  const body = readToken<RaceToken>(raw.slice(3));
+  if (!body) return null;
+  const facts = {
+    breed: text(body.breed, 40) || null,
+    sire: text(body.sire, 80) || null,
+    dam: text(body.dam, 80) || null,
+    damSire: text(body.damSire, 80) || null,
+  };
+  return facts.breed || facts.sire || facts.dam || facts.damSire ? facts : null;
 }
 
 /** The horse name on a public profile id, when the id itself carries one. */

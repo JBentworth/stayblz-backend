@@ -165,7 +165,8 @@ function breedLabel(value: unknown, code?: string | null): string | null {
     return raw;
   }
   if (code === "harness") return "Standardbred";
-  if (code === "gallops") return "Thoroughbred";
+  // gallops holds Thoroughbreds and Quarter Horses. With no stored breed the
+  // breed stays unknown here; the history read infers it from race evidence.
   return null;
 }
 
