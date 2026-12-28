@@ -438,6 +438,8 @@ function snapshotFromEntry(item: Row, entry: BoardEntry) {
     pedigree: pick.pedigree ?? pedigreeLine(sire, dam, damSire, entry.pedigree),
     record: pick.record,
     recordLine: pick.record,
+    careerStarts: pick.careerStarts,
+    ageAndRunway: pick.ageAndRunway ?? null,
     earningsUsd: entry.value?.earningsUsd ?? null,
     earningsToTag: entry.value?.earningsToTag ?? null,
     salesHistory: sales,
