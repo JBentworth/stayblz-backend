@@ -10,7 +10,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-28: Merged main `a17470d` into the horse-page branch. QuickBooks and Google Sheets invoice import from main stays behind `FEATURE_QUICKBOOKS_IMPORT`. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match.
+- 2026-12-28: Merged main `a17470d` into the horse-page branch. QuickBooks and Google Sheets invoice import from main stays behind `FEATURE_QUICKBOOKS_IMPORT`. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, `npm test` (1957 passed, 1 skip).
 
 - 2026-12-28: Merged origin/main into PR #455 (cursor/quickbooks-sheets-import-558b). Conflicts were PROJECT_NOTES.md and docs/rollback.md; this branch's QuickBooks and Google Sheets import notes and every entry already on main were kept.
 
