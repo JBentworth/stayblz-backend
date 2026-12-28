@@ -27,6 +27,10 @@ before(async () => {
   database = await installDatabase(supabase);
   db = database.db;
   today = require("../dist/lib/appTime").utahToday();
+  // Fixtures are dated Utah today, but a start with no post time stays on the board only through its
+  // track's local racing day. From Eastern midnight (05:00 UTC in winter) until Utah midnight (07:00 UTC), Eastern
+  // tracks are already on the next day, so pin the board clock to midday Utah time on that same date.
+  game.setClaimGameNow(new Date(today + "T19:00:00Z"));
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-filtered-speed@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-filtered-speed@example.test", "Jay", "Admin"]);
   admin = auth.createSession({
@@ -43,6 +47,7 @@ before(async () => {
 });
 
 after(async () => {
+  game.setClaimGameNow(null);
   game.clearClaimBoardCache();
   cache.clearUserCache();
   auth.destroySession(admin);
