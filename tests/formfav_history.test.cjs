@@ -275,8 +275,31 @@ test("tracking older horses: from the history or FormFav's search (US/Canada onl
   // Your horses: Old Timer's last run comes from the history.
   const watch = await call("/api/my-racing/race-watch");
   const timer = watch.data.horses.find((h) => h.name === "Old Timer");
-  assert.deepEqual([timer.race.lastStart.date, timer.race.lastStart.position, timer.race.fromHistory], [OLD, 1, true]);
+  assert.deepEqual([timer.race.lastStart.date, timer.race.lastStart.position, timer.race.fromHistory, timer.race.starts], [OLD, 1, true, 0]);
   assert.equal(watch.data.horses.find((h) => h.name === "Kissin Perfect").race, null);
+
+  // A history run inside the 30-day window still counts, even when the live index missed the horse.
+  const savedWindow = await supabase.rpc("formfav_history_save_day", {
+    p_code: "gallops",
+    p_date: RECENT,
+    p_races: [{
+      slug: "parx",
+      track: "Parx",
+      country: "us",
+      number: 8,
+      name: "Window Allowance",
+      runners: [{ key: "gallops|window ghost", name: "Window Ghost", position: 2, jockey: "A. Rider", jockeyKey: "a rider", trainer: "T. One", trainerKey: "t one" }],
+    }],
+  });
+  assert.equal(savedWindow.error, null, savedWindow.error?.message);
+  await db.query(
+    "insert into virtual_horses (user_id, source, name, formfav_name, formfav_code, formfav_key, formfav_linked_at) values ($1, 'manual', 'Window Ghost', 'Window Ghost', 'gallops', 'gallops|window ghost', now())",
+    [ann],
+  );
+  const windowWatch = await call("/api/my-racing/race-watch");
+  const ghost = windowWatch.data.horses.find((h) => h.name === "Window Ghost");
+  assert.ok(ghost?.race, JSON.stringify(windowWatch.data.horses));
+  assert.deepEqual([ghost.race.starts, ghost.race.wins, ghost.race.places, ghost.race.fromHistory, ghost.race.lastStart.date], [1, 0, 1, false, RECENT]);
 
   // Kissin Perfect is entered tomorrow: the index picks it up and the sync sends "is entered".
   world[`gallops|${TOMORROW}|parx`].races[0].placings.push(r("Kissin Perfect", "J. Canales", "T. Three"));

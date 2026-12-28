@@ -5,7 +5,13 @@ import * as ff from "../lib/formFav";
 import { ownPerson, ownRunner, ownSearch, ownTrackBias } from "../lib/formFavOwnStats";
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
+import { historyHorseByName, storedFormFavHorse } from "../lib/formFavHorseLookup";
 import { presentRaceMoney } from "../lib/raceMoney";
+import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
+import { entriesAheadOn, searchUpcomingEntries1223On } from "../lib/features";
+import { TRACK_TIMEZONES } from "../lib/trackTimezone";
+import { noteTrackView } from "../lib/alertTriggers";
+import { remember } from "../lib/freshCache";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -36,8 +42,10 @@ function date(v: string | undefined) {
   const at = Date.parse(`${v}T00:00:00Z`);
   if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== v) throw new Invalid();
   // FormFav serves 30 days back to 7 ahead; a day of slack either side covers time zones.
+  // FEATURE_ENTRIES_AHEAD=on widens the forward bound to 28 days.
   const today = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
-  if (at < today - 31 * DAY || at > today + 8 * DAY) throw new Invalid();
+  const aheadDays = entriesAheadOn() ? ENTRIES_AHEAD_HARD_CAP : 8;
+  if (at < today - 31 * DAY || at > today + aheadDays * DAY) throw new Invalid();
   return v;
 }
 /** One value that must be in `allowed`. */
@@ -57,7 +65,8 @@ function someOf<T extends string>(v: string | undefined, allowed: readonly T[]):
 const raceCode = (v: string | undefined) => oneOf(v, ff.RACE_CODES);
 /** Stayblz Data → FormFav covers the United States and Canada, by New York or Los Angeles days. */
 const country = (v: string | undefined) => oneOf(v, ff.COUNTRIES);
-const timezone = (v: string | undefined) => oneOf(v, ff.TIMEZONES);
+/** A race may be opened with the track's own zone. Meetings are still asked by New York or Los Angeles days. */
+const trackTimezone = (v: string | undefined) => oneOf(v, TRACK_TIMEZONES);
 function int(v: string | undefined, min: number, max: number) {
   if (v === undefined) return undefined;
   if (!/^\d{1,9}$/.test(v)) throw new Invalid();
@@ -92,12 +101,14 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
       return void res.status(429).json({ error: "That's a lot of lookups. Wait a moment.", retryAfterSeconds: 60 });
     }
     try {
+      const started = Date.now();
       const body = await run();
       res.set("Cache-Control", "private, max-age=60");
+      if (req.path === "/overview") res.set("Server-Timing", `formfav-overview;dur=${Date.now() - started}`);
       res.json(body);
     } catch (e) {
       if (e instanceof ff.FormFavError && e.status === 404) return void res.status(404).json({ error: "Not found." });
-      if (e instanceof ff.FormFavError && e.status === 400)
+      if (e instanceof ff.FormFavError && (e.status === 400 || e.status === 422))
         return void res.status(400).json({ error: "That racing lookup isn't valid." });
       res.status(503).json({ error: "Stayblz Racing Data isn't available right now." });
     }
@@ -106,7 +117,12 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
 
 router.get(
   "/status",
-  asyncRoute(async (_req, res) => void res.json(await ff.status())),
+  asyncRoute(async (_req, res) => {
+    const started = Date.now();
+    const body = await ff.status();
+    res.set("Server-Timing", `formfav-status;dur=${Date.now() - started}`);
+    res.json(body);
+  }),
 );
 
 router.get(
@@ -115,7 +131,7 @@ router.get(
     // ?from=&to= (to defaults to from: a single day), at most MAX_RANGE_DAYS days.
     const from = need(date(one(req, "from")));
     const to = date(one(req, "to")) ?? from;
-    if (to < from || Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) >= ff.MAX_RANGE_DAYS * DAY) throw new Invalid();
+    if (to < from || Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) >= ff.meetingsRangeDays() * DAY) throw new Invalid();
     const q = {
       from,
       to,
@@ -136,9 +152,15 @@ router.get(
       race: need(int(one(req, "race"), 1, 20)),
       raceCode: raceCode(one(req, "race_code")) ?? "gallops",
       country: country(one(req, "country")) ?? "us",
-      timezone: timezone(one(req, "timezone")) ?? "America/New_York",
+      timezone: trackTimezone(one(req, "timezone")) ?? "America/New_York",
     };
-    return () => ff.race(w);
+    const userId = (req as AuthenticatedRequest).user.id;
+    return async () => {
+      const body = await ff.race(w);
+      ff.prewarmMeetingRaces(w);
+      void noteTrackView(userId, w.track, String(w.race)).catch(() => undefined);
+      return body;
+    };
   }),
 );
 
@@ -172,7 +194,7 @@ router.get(
         source: "history" as const,
         results: hits.map((hit) =>
           hit.kind === "horse"
-            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null }
+            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null, damSire: null }
             : { name: hit.name, totalStarts: hit.rides, ambiguous: false },
         ),
       };
@@ -182,7 +204,7 @@ router.get(
       const history = await hist.historySearch(kind === "runner" ? "horse" : kind, q, code ? [code] : idx.INDEX_CODES, 50);
       const results = kind === "runner"
         ? [
-            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam })),
+            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam, damSire: hit.damSire })),
             ...history.filter((hit) => hit.kind === "horse" && !hits.some((own) => own.name.toLowerCase() === hit.name.toLowerCase())).map((hit) =>
               hit.kind === "horse" ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null } : null,
             ).filter((hit) => hit !== null),
@@ -244,9 +266,12 @@ for (const kind of ["jockey", "trainer"] as const) {
         const inWindow = idx.knownPerson(kind, name);
         const history = await hist.historyPerson(kind, name);
         const own = await ownPerson(kind, name, code, window);
+        const windowStats = idx.personWindow(kind, name);
         if (own) {
           return {
             ...own,
+            rides: windowStats?.rides ?? own.totalStarts,
+            upcoming: windowStats?.upcoming ?? 0,
             countryConfirmed: true,
             history,
           };
@@ -279,6 +304,8 @@ for (const kind of ["jockey", "trainer"] as const) {
             conditions: null,
           }),
           noStats: !stats,
+          rides: windowStats?.rides ?? (typeof stats?.totalStarts === "number" ? stats.totalStarts : history?.rides ?? null),
+          upcoming: windowStats?.upcoming ?? 0,
           countryConfirmed: inWindow || !!history,
           history,
           ...(savedStats ? { saved: true, stale: true, savedAt: null, source: "history" as const } : {}),
@@ -350,8 +377,15 @@ router.get(
       // Older runs from the Stayblz race history (before the window, or all of them for a horse not in it).
       const stored = await hist.historyHorse(idx.horseKey(name, code), horse ? idx.windowStart() : null);
       const older = stored && stored.starts.length ? stored : null;
-      if (!horse && !older) throw new ff.FormFavError(404);
-      return withHistory(horse, older, code);
+      if (horse || older) return withHistory(horse, older, code);
+      // Exact window/history miss: a trailing `(KY)` name, then stored entries and career rows.
+      const suffixHorse = idx.getHorseByBareName(name, code);
+      const suffixStored = await historyHorseByName(suffixHorse?.name ?? name, code, suffixHorse ? idx.windowStart() : null);
+      const suffixOlder = suffixStored && suffixStored.starts.length ? suffixStored : null;
+      if (suffixHorse || suffixOlder) return withHistory(suffixHorse, suffixOlder, code);
+      const fallback = await storedFormFavHorse(name, code);
+      if (!fallback) throw new ff.FormFavError(404);
+      return fallback;
     };
   }),
 );
@@ -367,7 +401,19 @@ router.get(
     };
     return async () => {
       idx.ensureIndex();
-      return idx.overview(q);
+      const load = async () => {
+        const body = idx.overview(q);
+        if (!body.building && body.loadError && !idx.hasIndexedDays()) throw new ff.FormFavError(503);
+        return body;
+      };
+      // A first build answers at once with whatever days are already in memory. The page polls while building.
+      if (idx.indexStatus().building) return load();
+      const stamp = idx.indexStatus().updatedAt ?? "none";
+      return remember(
+        `formfav-overview:${q.codes.join(",")}:${q.countries.join(",")}:${q.track ?? ""}:${stamp}`,
+        { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 2_500 },
+        load,
+      );
     };
   }),
 );
@@ -470,7 +516,8 @@ router.get(
           .filter((h) => h.kind === "horse" && !idx.getHorse(h.name, h.code))
           .slice(0, OLDER_MAX)
           .map((h) => ({ ...h, source: "history" as const, countryConfirmed: true }));
-        if (fromHistory.length) return { query: q, records: fromHistory };
+        const exactHistory = fromHistory.some((h) => fold(h.name) === fold(q));
+        if (fromHistory.length && (!searchUpcomingEntries1223On() || exactHistory)) return { query: q, records: fromHistory };
         const fromOwn = [];
         for (const code of codes) {
           for (const hit of await ownSearch("runner", q, code)) {
@@ -486,13 +533,15 @@ router.get(
               country: hit.country,
               sire: hit.sire,
               dam: hit.dam,
+              damSire: hit.damSire,
               source: "stayblz" as const,
               countryConfirmed: true,
             });
           }
         }
-        if (fromOwn.length) return { query: q, records: fromOwn.slice(0, OLDER_MAX) };
-        const seen = new Set(fromHistory.map((h) => h.key));
+        const exactOwn = fromOwn.some((h) => fold(h.name) === fold(q));
+        if (fromOwn.length && (!searchUpcomingEntries1223On() || exactOwn)) return { query: q, records: fromOwn.slice(0, OLDER_MAX) };
+        const seen = new Set([...fromHistory, ...fromOwn].map((h) => h.key));
         const fromFormFav: Record<string, unknown>[] = [];
         for (const code of codes) {
           let found;
@@ -522,7 +571,7 @@ router.get(
             });
           }
         }
-        return { query: q, records: [...fromHistory, ...fromFormFav].slice(0, OLDER_MAX) };
+        return { query: q, records: [...fromHistory, ...fromOwn, ...fromFormFav].slice(0, OLDER_MAX) };
       }
       const fromHistory = (await hist.historySearch(kind, q, [], OLDER_MAX * 2))
         .filter((p) => !idx.knownPerson(kind, p.name))

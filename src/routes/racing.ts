@@ -8,6 +8,7 @@ router.use(requireAuth);
 router.get(
   '/published/:kind',
   asyncRoute(async (req, res) => {
+    const started = Date.now();
     const kind = String(req.params.kind) as Kind;
     const rawOffset = req.query.offset;
     const offset = rawOffset === undefined ? 0 : Number(rawOffset);
@@ -30,6 +31,7 @@ router.get(
       });
       return;
     }
+    res.set("Server-Timing", `racing-published;dur=${Date.now() - started}`);
     res.json({
       records: source.slice(0, 50),
       nextOffset: source.length > 50 ? offset + 50 : null,

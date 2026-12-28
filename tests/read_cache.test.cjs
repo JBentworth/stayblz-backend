@@ -62,12 +62,14 @@ test("racing overview serves the last good page when the next read is slow", asy
     await wait(delay);
     return { data: args.p_kind === "racecards" ? [{ id: "r1", name: "Race 1" }] : [], error: null };
   };
-  supabase.from = () => {
+  supabase.from = (table) => {
     const builder = {
       select() { return this; },
       eq() { return this; },
       lte() { return this; },
       order() { return this; },
+      in() { return this; },
+      range() { return Promise.resolve({ data: [], error: table === "racing_days" ? { message: "use fallback" } : null }); },
       limit() { return Promise.resolve({ data: [], error: null }); },
     };
     return builder;

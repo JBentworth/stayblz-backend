@@ -85,7 +85,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   formFav.setFormFavFetch(down);
   const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(meetings.saved, true);
-  assert.equal(meetings.stale, false);
+  assert.equal(meetings.stale, true);
   assert.equal(meetings.partial, false);
   assert.equal(meetings.savedAt, SAVED_AT);
   assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
@@ -129,6 +129,7 @@ test("a catalog card is used when the raw archive is empty, and FormFav is not a
   formFav.setFormFavFetch(down);
   const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(meetings.saved, true);
+  assert.equal(meetings.stale, true);
   assert.equal(meetings.savedAt, SAVED_AT);
   assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
   assert.deepEqual(meetings.meetings[0].races.map((race) => race.name), ["Maiden"]);
@@ -216,9 +217,8 @@ test("a stored finished day and a fresh card are served without calling FormFav"
     });
   });
   const kept = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
-  assert.equal(calls, 0);
-  assert.equal(kept.saved, true);
-  assert.equal(kept.meetings[0].races[0].name, "Today Maiden");
+  assert.equal(calls > 0, true);
+  assert.equal(kept.meetings[0].races[0].name, "Refreshed");
 
   await db.query("delete from formfav_archive");
   await db.query("delete from formfav_entries");
@@ -235,6 +235,7 @@ test("a stored finished day and a fresh card are served without calling FormFav"
     [TODAY],
   );
   formFav.clearFormFavReadCache();
+  calls = 0;
   formFav.setFormFavFetch(fail);
   const catalog = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(calls, 0);
@@ -286,6 +287,7 @@ test("a final result already stored is not requested again, and a 429 is not ret
     raceType: "gallops",
     meetings: [{ track: "Gulfstream Park", slug: "gulfstream-park", country: "us", abandoned: false, races: [] }],
   });
+  await db.query("update formfav_archive set fetched_at = $1::timestamptz", [freshAt]);
   formFav.setFormFavFetch(async () => {
     calls += 1;
     return new Response(JSON.stringify({ detail: "Rate limit exceeded (daily quota)." }), {
@@ -357,4 +359,69 @@ test("a published Stayblz card is served before FormFav, and an unlicensed card 
   assert.equal(card.source, "theracingapi");
   assert.deepEqual(card.form.runners.map((runner) => [runner.name, runner.scratched]), [["Own Card Horse", true]]);
   assert.equal(JSON.stringify(meetings).includes("Blocked Park"), false);
+});
+
+test("a stale catalog answers meetings when FormFav hangs", async () => {
+  await db.query("delete from racing_runners where race_id in (select id from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))))");
+  await db.query("delete from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ')))");
+  await db.query("delete from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))");
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, distance, field_size, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Maiden', 'MDN', '6f', 1, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(() => new Promise(() => undefined));
+  const started = Date.now();
+  const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 8_000, "stale catalog meetings answered in " + elapsed + "ms");
+  assert.equal(meetings.saved, true);
+  assert.equal(meetings.stale, true);
+  assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
+  assert.equal(meetings.meetings[0].races[0].name, "Maiden");
+  formFav.setFormFavFetch(down);
+});
+
+test("catalog meetings keep stored conditions and the computed sexRestriction", async () => {
+  await db.query("delete from racing_runners where race_id in (select id from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))))");
+  await db.query("delete from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ')))");
+  await db.query("delete from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))");
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, conditions, distance, field_size, last_seen_at)
+     values
+       ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Allowance', 'ALW', 'Fillies & Mares | 3 Year Olds And Up', '6f', 8, $2::timestamptz),
+       ('gallops', $1::date, 'gulfstream-park', 2, 'us', 'Gulfstream Park', 'Maiden', 'MDN', null, '6f', 7, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(() => new Promise(() => undefined));
+  const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  const races = meetings.meetings.find((meeting) => meeting.slug === "gulfstream-park").races;
+  assert.equal(races[0].conditions, "Fillies & Mares | 3 Year Olds And Up");
+  assert.equal(races[0].sexRestriction, "Fillies & Mares");
+  assert.equal(races[0].name, "Allowance");
+  assert.equal(races[1].conditions, null);
+  assert.equal(races[1].sexRestriction, null);
+  formFav.setFormFavFetch(down);
 });

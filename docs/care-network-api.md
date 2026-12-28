@@ -322,7 +322,7 @@ A trainer's accept adds the horse to their Barn office (`member_horses.owner_hor
 { "ownerHorseId": "uuid", "registryDocumented": false, "owned": false, "ownerClaim": "claim_pending" }
 ```
 
-`ownerHorseId` is the owner's horse, or `null` when the barn added the horse itself. `registryDocumented` and `owned` are true only when `ownerClaim` is `registry_documented`. `ownerClaim` is `unverified`, `claim_pending`, `held`, `registry_documented`, `rejected`, or `null`. The barn shows "Sent by owner" when `ownerHorseId` is set.
+`ownerHorseId` is the owner's horse, or `null` when the barn added the horse itself. `registryDocumented` and `owned` are true only when `ownerClaim` is `registry_documented`. `ownerClaim` is `unverified`, `claim_pending`, `held`, `registry_documented`, `rejected`, or `null`. `sentByOwner` is true only when `ownerHorseId` is set and `ownership` is `client`. A stable-owned horse linked from My horses keeps `ownership: "stable"` and `sentByOwner: false`.
 
 ## Records
 

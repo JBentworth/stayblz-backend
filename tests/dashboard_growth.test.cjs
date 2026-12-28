@@ -54,7 +54,9 @@ before(async () => {
     [ben],
   );
   const track = (await db.query("insert into racing_tracks(code,name,country) values('SA','Santa Anita','US') returning id")).rows[0].id;
-  const day = (await db.query("insert into racing_days(track_id,race_date,status,published_at) values($1,'2026-12-22','published',now()) returning id", [track])).rows[0].id;
+  // Dashboard reads require published_at <= now(). The weekly digest is checked at a frozen
+  // Monday clock (2026-12-21T16:00:00Z) and drops a card published after that clock.
+  const day = (await db.query("insert into racing_days(track_id,race_date,status,published_at) values($1,'2026-12-22','published',least(now(), '2026-12-20T12:00:00Z'::timestamptz)) returning id", [track])).rows[0].id;
   raceId = (await db.query("insert into racing_races(day_id,race_number,name,status,race_type) values($1,4,'Santa Anita Stakes','scheduled','stakes') returning id", [day])).rows[0].id;
   horseA = (await db.query("insert into racing_horses(name,sire,dam,dam_sire,sex,foaled_year,color,breed) values('Data Runner','Into Mischief','Fast Lady','Storm Cat','colt',2022,'bay','thoroughbred') returning id")).rows[0].id;
   horseB = (await db.query("insert into racing_horses(name,country) values('Second Horse','US') returning id")).rows[0].id;
@@ -226,6 +228,12 @@ test("dashboard growth uses real follows, visits, checklist state, and referrals
 
 test("the weekly digest sends real entries once per ISO week and skips people who left it off", async () => {
   await db.query("insert into racing_follows(user_id,kind,horse_id) values($1,'horse',$2)", [ben, horseA]);
+  await db.query(
+    `insert into notification_settings (user_id, enabled, categories)
+     select id, true, '{"weekly_racing_digest":"off"}'::jsonb from accounts where id <> $1
+     on conflict (user_id) do update set categories = notification_settings.categories || '{"weekly_racing_digest":"off"}'::jsonb`,
+    [ben],
+  );
   const early = Date.parse("2026-12-21T14:00:00Z");
   assert.equal(await runWeeklyDigest(early), 0);
   const when = Date.parse("2026-12-21T16:00:00Z");

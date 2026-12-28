@@ -16,8 +16,8 @@ before(async () => {
 });
 after(() => new Promise((resolve) => server.close(resolve)));
 const profile = {
-  firstName: "Email",
-  lastName: "Test",
+  firstName: "Elena",
+  lastName: "Torres",
   country: "PH",
   racingRole: "fan",
   email: "authorized@example.test",

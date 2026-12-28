@@ -3,6 +3,7 @@ import { schemaMissing } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { januarySession, KEENELAND_JANUARY } from "./auction/keenelandJanuary";
 import { StayblzAiUnavailable } from "./stayblzAiEngine";
+import { trackTimezone } from "./trackTimezone";
 
 /**
  * Stored Stayblz rows for Stayblz AI. A missing table is an empty list.
@@ -28,8 +29,36 @@ export type GroundRunner = {
   form: string | null;
   last20: string | null;
   tags: string[];
+  badgeDetails: { label: string; detail: string | null }[];
   claimingPrice: number | null;
+  weight: number | null;
+  runningStyle: string | null;
+  cardFacts: CardFacts | null;
   horseId: string | null;
+};
+
+export type CardFacts = {
+  trackStarts: number | null;
+  trackWins: number | null;
+  trackPlaces: number | null;
+  distanceStarts: number | null;
+  distanceWins: number | null;
+  distancePlaces: number | null;
+  courseDistanceStarts: number | null;
+  courseDistanceWins: number | null;
+  courseDistancePlaces: number | null;
+  overallStarts: number | null;
+  overallWins: number | null;
+  overallPlaces: number | null;
+  firstUpStarts: number | null;
+  firstUpWins: number | null;
+  earlySpeedIndex: number | null;
+  settlingPosition: number | null;
+  careerEarnings: string | null;
+  classTrend: string | null;
+  currentRating: number | null;
+  raceClassFit: string | null;
+  oddsNote: string | null;
 };
 
 export type GroundRace = {
@@ -50,6 +79,18 @@ export type GroundRace = {
   claimingPrice: number | null;
   raceType: string | null;
   trackCondition: string | null;
+  timezone: string | null;
+  trackBias: TrackBiasFacts | null;
+  breed: string | null;
+  country: string | null;
+};
+
+export type TrackBiasFacts = {
+  biasStrength: string | null;
+  strongestBarrier: number | null;
+  weakestBarrier: number | null;
+  sampleRaces: number | null;
+  styleNotes: string[];
 };
 
 export type ClaimSignal = {
@@ -144,16 +185,120 @@ function ageFromFoaled(foaled: unknown, raceDate: string) {
   return age >= 1 && age <= 30 ? age : null;
 }
 
-function tagsFrom(details: unknown) {
-  if (!details || typeof details !== "object" || Array.isArray(details)) return [] as string[];
+function badgeDetailsFrom(details: unknown) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return [] as { label: string; detail: string | null }[];
   const row = details as Row;
   const raw = Array.isArray(row.decorators) ? row.decorators : Array.isArray(row.badges) ? row.badges : [];
-  const tags: string[] = [];
+  const badges: { label: string; detail: string | null }[] = [];
   for (const item of raw.slice(0, 12)) {
     const label = typeof item === "string" ? text(item, 40) : text((item as Row)?.label ?? (item as Row)?.name, 40);
-    if (label && !tags.includes(label)) tags.push(label);
+    if (!label || badges.some((badge) => badge.label === label)) continue;
+    badges.push({ label, detail: typeof item === "string" ? null : text((item as Row)?.detail ?? (item as Row)?.description, 160) });
   }
-  return tags;
+  return badges;
+}
+
+function tagsFrom(details: unknown) {
+  return badgeDetailsFrom(details).map((badge) => badge.label);
+}
+
+function runningStyleFrom(details: unknown) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return null;
+  const row = details as Row;
+  const speed = row.speedMap && typeof row.speedMap === "object" && !Array.isArray(row.speedMap) ? (row.speedMap as Row) : row;
+  return text(speed.runningStyle ?? speed.running_style, 20);
+}
+
+function weightFrom(value: unknown) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function horseKeyFor(name: string, code: string) {
+  return `${code}|${name.trim().replace(/\s+/g, " ").toLowerCase()}`;
+}
+
+function fillBlank<T>(current: T, next: T) {
+  if (current == null || current === "" || (Array.isArray(current) && !current.length)) return next;
+  return current;
+}
+
+function numOrNull(value: unknown) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function statBlock(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : null;
+}
+
+function cardFactsFrom(details: unknown): CardFacts | null {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return null;
+  const row = details as Row;
+  const stats = statBlock(row.stats);
+  const speed = statBlock(row.speedMap);
+  const klass = statBlock(row.classProfile);
+  const prices = Array.isArray(row.prices) ? row.prices : [];
+  const firstPrice = prices.find((item) => item && typeof item === "object") as Row | undefined;
+  const oddsNote =
+    firstPrice && (firstPrice.open != null || firstPrice.close != null)
+      ? `opened ${firstPrice.open ?? "not on file"}, latest ${firstPrice.close ?? firstPrice.startingPrice ?? "not on file"}`
+      : null;
+  if (!stats && !speed && !klass && !row.careerPrizeMoney && !oddsNote && !row.raceClassFit) return null;
+  const track = statBlock(stats?.track);
+  const distance = statBlock(stats?.distance);
+  const course = statBlock(stats?.trackDistance);
+  const overall = statBlock(stats?.overall);
+  const firstUp = statBlock(stats?.firstUp);
+  return {
+    trackStarts: numOrNull(track?.starts),
+    trackWins: numOrNull(track?.wins),
+    trackPlaces: numOrNull(track?.places),
+    distanceStarts: numOrNull(distance?.starts),
+    distanceWins: numOrNull(distance?.wins),
+    distancePlaces: numOrNull(distance?.places),
+    courseDistanceStarts: numOrNull(course?.starts),
+    courseDistanceWins: numOrNull(course?.wins),
+    courseDistancePlaces: numOrNull(course?.places),
+    overallStarts: numOrNull(overall?.starts),
+    overallWins: numOrNull(overall?.wins),
+    overallPlaces: numOrNull(overall?.places),
+    firstUpStarts: numOrNull(firstUp?.starts),
+    firstUpWins: numOrNull(firstUp?.wins),
+    earlySpeedIndex: numOrNull(speed?.earlySpeedIndex),
+    settlingPosition: numOrNull(speed?.settlingPosition),
+    careerEarnings: text(row.careerPrizeMoney, 40),
+    classTrend: text(klass?.trend, 40),
+    currentRating: numOrNull(klass?.currentRating),
+    raceClassFit: text(row.raceClassFit, 80),
+    oddsNote,
+  };
+}
+
+async function loadTrackBias(slug: string): Promise<TrackBiasFacts | null> {
+  const found = await rows(() => supabase.from("formfav_track_bias").select("track,report").limit(80));
+  const want = foldTrack(slug);
+  const match = found.find((row) => foldTrack(String(row.track ?? "")).includes(want) || want.includes(foldTrack(String(row.track ?? ""))));
+  const report = match?.report && typeof match.report === "object" ? (match.report as Row) : null;
+  if (!report) return null;
+  const styles = Array.isArray(report.runningStyleStats) ? report.runningStyleStats : [];
+  return {
+    biasStrength: text(report.biasStrength, 40),
+    strongestBarrier: numOrNull(report.strongestBarrier),
+    weakestBarrier: numOrNull(report.weakestBarrier),
+    sampleRaces: numOrNull(report.totalRaces),
+    styleNotes: styles
+      .map((item) => {
+        const row = statBlock(item);
+        if (!row) return "";
+        const label = text(row.label ?? row.runningStyle, 40);
+        const wins = numOrNull(row.wins);
+        const starts = numOrNull(row.totalStarts);
+        return label && starts ? `${label} won ${wins ?? 0} of ${starts}` : "";
+      })
+      .filter(Boolean)
+      .slice(0, 4),
+  };
 }
 
 async function selectRows(table: string, full: string, base: string, build: (columns: string) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
@@ -176,7 +321,7 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
   if (!days.length) return null;
   const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
   const tracks = trackIds.length
-    ? await rows(() => supabase.from("racing_tracks").select("id,name,code").in("id", trackIds).limit(80))
+    ? await rows(() => supabase.from("racing_tracks").select("id,name,code,breed,country").in("id", trackIds).limit(80))
     : [];
   const want = foldTrack(trackName);
   const matched = tracks.filter((track) => foldTrack(String(track.name ?? "")) === want || (String(track.code ?? "").length >= 2 && foldTrack(String(track.code ?? "")) === want));
@@ -225,7 +370,11 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
       form: null,
       last20: null,
       tags: [],
+      badgeDetails: [],
       claimingPrice: moneyAmount(row.claiming_price),
+      weight: null,
+      runningStyle: null,
+      cardFacts: null,
       horseId: typeof row.horse_id === "string" ? row.horse_id : null,
     });
   }
@@ -247,12 +396,19 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
     claimingPrice: moneyAmount(race.claiming_price),
     raceType: text(race.race_type, 40),
     trackCondition: text(race.track_condition, 20),
+    timezone: trackTimezone(text(matched[0].name, 80) ?? trackName, String(matched[0].country ?? "").toUpperCase() === "CA" ? "ca" : "us"),
+    trackBias: null,
+    breed: text(matched[0].breed, 40),
+    country: text(matched[0].country, 8),
   };
 }
 
 async function formFavRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
-  const cards = await rows(() =>
-    supabase.from("formfav_cards").select("code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status").eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
+  const cards = await selectRows(
+    "formfav_cards",
+    "code,slug,track,country,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status,timezone",
+    "code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status",
+    (columns) => supabase.from("formfav_cards").select(columns).eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
   );
   const want = foldTrack(trackName);
   const matched = cards.filter((card) => foldTrack(String(card.track ?? "")) === want || foldTrack(String(card.slug ?? "")) === want);
@@ -261,35 +417,54 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
   const entries = await rows(() =>
     supabase
       .from("formfav_entries")
-      .select("horse_name,program,barrier,jockey_name,trainer_name,sire,dam,scratched,position,form,last20,age,sex,details")
+      .select("horse_key,horse_name,program,barrier,jockey_name,trainer_name,sire,dam,scratched,position,form,last20,age,sex,weight,claim,details")
       .eq("code", card.code)
       .eq("race_date", raceDate)
       .eq("slug", card.slug)
       .eq("race_number", raceNumber)
       .limit(40),
   );
+  const [savedForm, trackBias] = await Promise.all([
+    loadSavedFormCard(String(card.slug), raceDate, raceNumber, String(card.code)),
+    loadTrackBias(String(card.slug)),
+  ]);
+  const profileKeys = entries.map((row) => text(row.horse_key, 160) ?? horseKeyFor(String(row.horse_name ?? ""), String(card.code))).filter((key) => key.length >= 3);
+  const profiles = profileKeys.length
+    ? await rows(() => supabase.from("formfav_horse_profiles").select("horse_key,sire,dam,sex").in("horse_key", profileKeys).limit(40))
+    : [];
+  const profileByKey = new Map(profiles.map((row) => [String(row.horse_key), row]));
+  const savedByName = new Map((savedForm?.runners ?? []).map((runner) => [fold(runner.horseName), runner]));
   const runners: GroundRunner[] = [];
   for (const row of entries) {
     const horseName = text(row.horse_name, 80);
     if (!horseName) continue;
+    const saved = savedByName.get(fold(horseName));
+    const profile = profileByKey.get(text(row.horse_key, 160) ?? horseKeyFor(horseName, String(card.code)));
+    const entryDetails = row.details && typeof row.details === "object" && !Array.isArray(row.details) && Object.keys(row.details as Row).length ? row.details : null;
+    const details = entryDetails ?? savedForm?.detailsByName.get(fold(horseName)) ?? row.details;
+    const badges = badgeDetailsFrom(details).length ? badgeDetailsFrom(details) : saved?.badgeDetails ?? [];
     runners.push({
       horseName,
-      postPosition: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
-      program: row.program == null ? null : String(row.program),
-      jockey: text(row.jockey_name, 80),
-      trainer: text(row.trainer_name, 80),
-      morningLine: detailLine(row.details),
+      postPosition: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : saved?.postPosition ?? null,
+      program: row.program == null ? saved?.program ?? null : String(row.program),
+      jockey: text(row.jockey_name, 80) ?? saved?.jockey ?? null,
+      trainer: text(row.trainer_name, 80) ?? saved?.trainer ?? null,
+      morningLine: detailLine(details) ?? saved?.morningLine ?? null,
       scratched: row.scratched === true,
-      sire: text(row.sire, 80),
-      dam: text(row.dam, 80),
-      damSire: null,
+      sire: text(row.sire, 80) ?? saved?.sire ?? text(profile?.sire, 80),
+      dam: text(row.dam, 80) ?? saved?.dam ?? text(profile?.dam, 80),
+      damSire: saved?.damSire ?? null,
       finish: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
-      age: whole(row.age),
-      sex: text(row.sex, 40),
-      form: text(row.form, 40),
-      last20: text(row.last20, 80),
-      tags: tagsFrom(row.details),
-      claimingPrice: moneyAmount((row.details as Row | undefined)?.claimingPrice ?? (row.details as Row | undefined)?.claiming_price),
+      age: whole(row.age) ?? saved?.age ?? null,
+      sex: text(row.sex, 40) ?? saved?.sex ?? text(profile?.sex, 40),
+      form: text(row.form, 40) ?? saved?.form ?? null,
+      last20: text(row.last20, 80) ?? saved?.last20 ?? null,
+      tags: badges.map((badge) => badge.label),
+      badgeDetails: badges,
+      claimingPrice: moneyAmount((details as Row | undefined)?.claimingPrice ?? (details as Row | undefined)?.claiming_price ?? row.claim ?? saved?.claimingPrice),
+      weight: weightFrom(row.weight) ?? saved?.weight ?? null,
+      runningStyle: runningStyleFrom(details) ?? saved?.runningStyle ?? null,
+      cardFacts: cardFactsFrom(details) ?? saved?.cardFacts ?? null,
       horseId: null,
     });
   }
@@ -301,27 +476,248 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
     raceDate,
     raceNumber,
     raceName: text(card.race_name, 120),
-    surface: null,
-    distance: text(card.distance, 40),
-    purse: Number.isFinite(purseDigits) ? Math.round(purseDigits) : null,
-    conditions: text(card.conditions ?? card.race_class, 300),
+    surface: text(savedForm?.surface, 20),
+    distance: text(card.distance, 40) ?? savedForm?.distance ?? null,
+    purse: Number.isFinite(purseDigits) ? Math.round(purseDigits) : savedForm?.purse ?? null,
+    conditions: text(card.conditions ?? card.race_class, 300) ?? savedForm?.conditions ?? null,
     status: text(card.status, 20),
     runners,
     morningLineOnFile: runners.some((runner) => !!runner.morningLine),
-    pastPerformancesOnFile: entries.some((row) => !!text(row.form, 40) || !!text(row.last20, 80)),
+    pastPerformancesOnFile: runners.some((runner) => !!runner.form || !!runner.last20 || runner.tags.length > 0),
     postTime: text(card.start_time, 40),
-    claimingPrice: moneyAmount(String(card.claiming ?? "").replace(/[^0-9.]/g, "")),
-    raceType: text(card.race_class, 80),
-    trackCondition: text(card.condition, 80),
+    claimingPrice: moneyAmount(String(card.claiming ?? "").replace(/[^0-9.]/g, "")) ?? savedForm?.claimingPrice ?? null,
+    raceType: text(card.race_class, 80) ?? savedForm?.raceType ?? null,
+    trackCondition: text(card.condition, 80) ?? savedForm?.trackCondition ?? null,
+    timezone: text(card.timezone, 64) ?? savedForm?.timezone ?? trackTimezone(text(card.track, 80) ?? trackName, String(card.country ?? "").toLowerCase() === "ca" ? "ca" : "us"),
+    trackBias,
+    breed: null,
+    country: text(card.country, 8),
+  };
+}
+
+type SavedFormCard = {
+  surface: string | null;
+  distance: string | null;
+  purse: number | null;
+  conditions: string | null;
+  claimingPrice: number | null;
+  raceType: string | null;
+  trackCondition: string | null;
+  timezone: string | null;
+  detailsByName: Map<string, unknown>;
+  runners: GroundRunner[];
+};
+
+async function loadSavedFormCard(slug: string, raceDate: string, raceNumber: number, code: string): Promise<SavedFormCard | null> {
+  const archive = await rows(() =>
+    supabase.from("formfav_archive").select("entity_key,response,fetched_at").eq("endpoint", "/form").eq("race_date", raceDate).order("fetched_at", { ascending: false }).limit(40),
+  );
+  const snapshots = archive.length
+    ? []
+    : await rows(() =>
+        supabase.from("formfav_snapshots").select("entity_key,payload,last_seen_at").eq("source_endpoint", "/form").eq("race_date", raceDate).order("last_seen_at", { ascending: false }).limit(40),
+      );
+  const wantSlug = foldTrack(slug);
+  const match = [...archive, ...snapshots].find((row) => {
+    const key = String(row.entity_key ?? "");
+    const parts = key.split("|");
+    return parts[0] === raceDate && foldTrack(parts[1] ?? "") === wantSlug && Number(parts[2]) === raceNumber && (!parts[3] || parts[3] === code);
+  });
+  const body = (match?.response ?? match?.payload) as Row | undefined;
+  if (!body || typeof body !== "object") return null;
+  const rawRunners = Array.isArray(body.runners) ? body.runners : [];
+  const runners: GroundRunner[] = [];
+  const detailsByName = new Map<string, unknown>();
+  for (const item of rawRunners) {
+    const row = item && typeof item === "object" ? (item as Row) : null;
+    const horseName = text(row?.name ?? row?.horse_name, 80);
+    if (!row || !horseName) continue;
+    detailsByName.set(fold(horseName), row);
+    const badges = badgeDetailsFrom(row);
+    runners.push({
+      horseName,
+      postPosition: whole(row.barrier),
+      program: row.number == null && row.program == null ? null : String(row.number ?? row.program),
+      jockey: text(row.jockey, 80),
+      trainer: text(row.trainer, 80),
+      morningLine: morningLine(row.mlOdds ?? row.ml_odds ?? row.morningLine ?? row.morning_line ?? row.ml),
+      scratched: row.scratched === true,
+      sire: text(row.sire, 80),
+      dam: text(row.dam, 80),
+      damSire: text(row.damSire ?? row.dam_sire ?? row.damsire, 80),
+      finish: null,
+      age: whole(row.age),
+      sex: text(row.sex, 40),
+      form: text(row.form, 40),
+      last20: text(row.last20Starts ?? row.last20, 80),
+      tags: badges.map((badge) => badge.label),
+      badgeDetails: badges,
+      claimingPrice: moneyAmount(row.claimingPrice ?? row.claim),
+      weight: weightFrom(row.weight),
+      runningStyle: runningStyleFrom(row),
+      cardFacts: cardFactsFrom(row),
+      horseId: null,
+    });
+  }
+  const purseText = text(body.prizeMoney ?? body.prize_money, 40);
+  const purseDigits = purseText ? Number(purseText.replace(/[^0-9.]/g, "")) : NaN;
+  return {
+    surface: text(body.surface, 20),
+    distance: text(body.distance, 40),
+    purse: Number.isFinite(purseDigits) ? Math.round(purseDigits) : null,
+    conditions: text(body.conditions ?? body.raceClass ?? body.race_class, 300),
+    claimingPrice: moneyAmount(String(body.claiming ?? "").replace(/[^0-9.]/g, "")),
+    raceType: text(body.raceClass ?? body.race_class, 80),
+    trackCondition: text(body.condition, 80),
+    timezone: text(body.timezone, 64),
+    detailsByName,
+    runners,
+  };
+}
+
+function mergeRunnerFacts(base: GroundRunner, extra: GroundRunner | undefined): GroundRunner {
+  if (!extra) return base;
+  const badges = base.badgeDetails.length ? base.badgeDetails : extra.badgeDetails;
+  return {
+    ...base,
+    postPosition: fillBlank(base.postPosition, extra.postPosition),
+    program: fillBlank(base.program, extra.program),
+    jockey: fillBlank(base.jockey, extra.jockey),
+    trainer: fillBlank(base.trainer, extra.trainer),
+    morningLine: fillBlank(base.morningLine, extra.morningLine),
+    sire: fillBlank(base.sire, extra.sire),
+    dam: fillBlank(base.dam, extra.dam),
+    damSire: fillBlank(base.damSire, extra.damSire),
+    age: fillBlank(base.age, extra.age),
+    sex: fillBlank(base.sex, extra.sex),
+    form: fillBlank(base.form, extra.form),
+    last20: fillBlank(base.last20, extra.last20),
+    tags: badges.map((badge) => badge.label),
+    badgeDetails: badges,
+    claimingPrice: fillBlank(base.claimingPrice, extra.claimingPrice),
+    weight: fillBlank(base.weight, extra.weight),
+    runningStyle: fillBlank(base.runningStyle, extra.runningStyle),
+    cardFacts: base.cardFacts ?? extra.cardFacts,
   };
 }
 
 export async function loadStoredRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
-  const racing = await publishedRace(trackName, raceDate, raceNumber);
-  if (racing?.runners.length) return racing;
-  const saved = await formFavRace(trackName, raceDate, raceNumber);
+  const [racing, saved] = await Promise.all([
+    publishedRace(trackName, raceDate, raceNumber),
+    formFavRace(trackName, raceDate, raceNumber),
+  ]);
+  if (racing?.runners.length) {
+    if (!saved?.runners.length) return racing;
+    const extra = new Map(saved.runners.map((runner) => [fold(runner.horseName), runner]));
+    const runners = racing.runners.map((runner) => mergeRunnerFacts(runner, extra.get(fold(runner.horseName))));
+    return {
+      ...racing,
+      surface: racing.surface ?? saved.surface,
+      distance: racing.distance ?? saved.distance,
+      purse: racing.purse ?? saved.purse,
+      conditions: racing.conditions ?? saved.conditions,
+      claimingPrice: racing.claimingPrice ?? saved.claimingPrice,
+      trackCondition: racing.trackCondition ?? saved.trackCondition,
+      timezone: racing.timezone ?? saved.timezone,
+      trackBias: racing.trackBias ?? saved.trackBias,
+      breed: racing.breed ?? saved.breed,
+      country: racing.country ?? saved.country,
+      runners,
+      morningLineOnFile: runners.some((runner) => !!runner.morningLine),
+      pastPerformancesOnFile: runners.some((runner) => !!runner.form || !!runner.last20 || runner.tags.length > 0),
+    };
+  }
   if (saved?.runners.length) return saved;
+  const ahead = await entriesAheadRace(trackName, raceDate, raceNumber);
+  if (ahead?.runners.length) return ahead;
   return racing ?? saved;
+}
+
+async function entriesAheadRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
+  try {
+    const found = await supabase
+      .from("entries_ahead_cards")
+      .select("track_slug,track_name,country,races")
+      .eq("code", "gallops")
+      .eq("race_date", raceDate)
+      .limit(80);
+    if (found.error || !found.data?.length) return null;
+    const want = foldTrack(trackName);
+    const matched = found.data.filter((card) => foldTrack(String(card.track_name ?? "")) === want || foldTrack(String(card.track_slug ?? "")) === want);
+    if (matched.length !== 1) return null;
+    const races = Array.isArray(matched[0].races) ? matched[0].races : [];
+    const race = races.find((row) => row && typeof row === "object" && Number((row as { number?: unknown }).number) === raceNumber) as
+      | {
+          name?: string | null;
+          distance?: string | null;
+          surface?: string | null;
+          raceClass?: string | null;
+          conditions?: string | null;
+          startTime?: string | null;
+          timezone?: string | null;
+          purse?: number | null;
+          claimingPrice?: number | null;
+          runners?: Array<Record<string, unknown>>;
+        }
+      | undefined;
+    if (!race?.runners?.length) return null;
+    const runners: GroundRunner[] = [];
+    for (const row of race.runners) {
+      const horseName = text(row.name, 80);
+      if (!horseName) continue;
+      const figures = Array.isArray(row.recentFigures) ? row.recentFigures.map((item) => Number(item)).filter((item) => Number.isFinite(item)) : [];
+      runners.push({
+        horseName,
+        postPosition: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
+        program: row.number == null ? null : String(row.number),
+        jockey: text(row.jockey, 80),
+        trainer: text(row.trainer, 80),
+        morningLine: text(row.morningLine, 20),
+        scratched: row.scratched === true,
+        sire: text(row.sire, 80),
+        dam: text(row.dam, 80),
+        damSire: text(row.damSire, 80),
+        finish: null,
+        age: null,
+        sex: null,
+        form: figures.length ? figures.join("-") : null,
+        last20: null,
+        tags: [],
+        badgeDetails: [],
+        claimingPrice: moneyAmount(row.claimingPrice),
+        weight: weightFrom(typeof row.weight === "string" ? row.weight.replace(/[^\d.]/g, "") : row.weight),
+        runningStyle: null,
+        cardFacts: null,
+        horseId: null,
+      });
+    }
+    if (!runners.length) return null;
+    return {
+      source: "formfav",
+      trackName: text(matched[0].track_name, 80) ?? trackName,
+      raceDate,
+      raceNumber,
+      raceName: text(race.name, 120),
+      surface: text(race.surface, 20),
+      distance: text(race.distance, 40),
+      purse: Number.isFinite(Number(race.purse)) ? Number(race.purse) : null,
+      conditions: text(race.conditions ?? race.raceClass, 300),
+      status: "upcoming",
+      runners,
+      morningLineOnFile: runners.some((runner) => !!runner.morningLine),
+      pastPerformancesOnFile: runners.some((runner) => !!runner.form),
+      postTime: text(race.startTime, 40),
+      claimingPrice: moneyAmount(race.claimingPrice),
+      raceType: text(race.raceClass, 80),
+      trackCondition: null,
+      timezone: text(race.timezone, 40) ?? trackTimezone(text(matched[0].track_name, 80) ?? trackName, String(matched[0].country ?? "").toLowerCase() === "ca" ? "ca" : "us"),
+      trackBias: null,
+      breed: "thoroughbred",
+      country: text(matched[0].country, 8),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadClaimSignals(trackName: string, raceDate: string, raceNumber: number): Promise<ClaimSignal[]> {

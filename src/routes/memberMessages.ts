@@ -6,6 +6,7 @@ import { supabase } from "../lib/supabase";
 import { scope, participantIds } from "../lib/workspace";
 import { chatError, chatRoutes, loadThread } from "./chat";
 import { notifyChat } from "../lib/chatAlerts";
+import { forgetBeforeAnswer } from "../lib/userCache";
 
 /** Team chats inside the selected stable (X-Stayblz-Stable). Only teammates can be added. */
 const router = Router();
@@ -17,6 +18,11 @@ router.use((req, _res, next) => {
   next();
 });
 router.use(requireAuth, requireStable);
+// Your own list and badge show what you just did on the next look.
+router.use((req, res, next) => {
+  if (req.method !== "GET" && !req.path.endsWith("/typing")) forgetBeforeAnswer(scope(req).user.id, res);
+  next();
+});
 
 /** Start (or reopen) a one-to-one chat with a teammate. */
 router.post(

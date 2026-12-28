@@ -12,7 +12,7 @@ const router = Router();
 const lookupLimit = authLimit("client-invite-lookup", 60, 10 * 60_000);
 const acceptLimit = authLimit("client-invite-accept", 30, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
-const blank = { barnName: null, clientFirstName: null, valid: false, alreadyAccepted: false };
+const blank = { barnName: null, clientFirstName: null, clientName: null, valid: false, alreadyAccepted: false, expired: false, status: "invalid" };
 
 router.get(
   "/:token",

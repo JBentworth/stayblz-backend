@@ -99,7 +99,11 @@ async function invoice(cents) {
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   return sent.data.invoice;
 }
-const payLink = (inv, body) => call(null, `/api/pay/${inv.payToken}/pay`, { body: { key: key(), ...body } });
+const { withFeeAcceptance } = require("./support/feeAccept.cjs");
+const payLink = async (inv, body) => {
+  const quoted = await withFeeAcceptance((path, options) => call(null, path, options), `/api/pay/${inv.payToken}/quote`, { key: key(), ...body });
+  return call(null, `/api/pay/${inv.payToken}/pay`, { body: quoted });
+};
 function hook(event) {
   const raw = JSON.stringify(event);
   return call(null, "/api/billing/webhook/test", { raw, headers: { [TEST_SIGNATURE_HEADER]: signTestWebhook(raw, WEBHOOK_SECRET) } });

@@ -16,8 +16,28 @@ export function cleanRaceName(name: unknown, year: unknown, trackName: unknown):
   return text;
 }
 
+const TRACK_ALIASES: Record<string, string> = {
+  "los alamitos race course": "los alamitos",
+  "los alamitos quarter horse": "los alamitos",
+  "nd horse park": "north dakota horse park",
+  "north dakota horse park": "north dakota horse park",
+  "grants pass downs": "grants pass",
+  "remington park heritage place": "remington park",
+};
+
 export function trackKey(name: unknown, state: unknown): string {
-  const label = typeof name === "string" ? name.replace(/\s+\([^)]*\)\s*$/, "").replace(/\s+/g, " ").trim().toLowerCase() : "";
+  let label = typeof name === "string" ? name.replace(/\s+\([^)]*\)\s*$/, "").replace(/\s+/g, " ").trim().toLowerCase() : "";
+  label = label.replace(/\brace course\b/g, "").replace(/\s+/g, " ").trim();
+  label = TRACK_ALIASES[label] ?? label;
   const place = typeof state === "string" ? state.trim().toLowerCase() : "";
   return `${label}|${place}`;
+}
+
+/** Same stakes under a year-prefixed or year-suffixed title, at the same track and season. */
+export function raceDedupeKey(track: unknown, name: unknown, year: unknown): string {
+  const trackPart = trackKey(track, "").split("|")[0] ?? "";
+  let title = typeof name === "string" ? name.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  title = title.replace(/\b20\d{2}\b/g, " ").replace(/\s+/g, " ").trim();
+  const season = year == null ? "" : String(year).trim();
+  return `${trackPart}|${title}|${season}`;
 }

@@ -1,11 +1,42 @@
 /**
  * A catalog page is captured only after the accuracy gate accepts it and font emphasis is known.
- * Live Stripe keys are refused. Test mode uses sk_test_ only.
+ * Test keys work whenever the paywall charges. Live keys work only while FEATURE_CATALOG_PAYWALL is on.
  */
 import { billingRateCents } from "../billing/rate";
+import { catalogPaywallOn } from "../features";
+import { supabase } from "../supabase";
 
-/** Card surcharge passed to the customer: 3.9% + 30¢, the Stayblz card rule. */
+/** Used only when billing_settings.fees.card cannot be read. */
 export const CATALOG_CARD_RATE = { bps: 390, fixed: 30, cap: 0 };
+
+export type CatalogCardRate = { bps: number; fixed: number; cap: number };
+
+let rateOverride: CatalogCardRate | null = null;
+
+export function useCatalogCardRate(next: CatalogCardRate | null) {
+  rateOverride = next;
+}
+
+function rateFromFees(fees: unknown): CatalogCardRate | null {
+  if (!fees || typeof fees !== "object") return null;
+  const card = (fees as { card?: unknown }).card;
+  if (!card || typeof card !== "object") return null;
+  const row = card as { bps?: unknown; fixed?: unknown; cap?: unknown };
+  if (!Number.isInteger(row.bps) || !Number.isInteger(row.fixed)) return null;
+  const cap = Number.isInteger(row.cap) ? (row.cap as number) : 0;
+  return { bps: row.bps as number, fixed: row.fixed as number, cap };
+}
+
+/** Card rate from billing_settings.fees.card. Falls back to the previous catalog rate if that row cannot be read. */
+export async function catalogCardRate(): Promise<CatalogCardRate> {
+  if (rateOverride) return rateOverride;
+  try {
+    const { data } = await supabase.from("billing_settings").select("fees").eq("id", true).maybeSingle();
+    return rateFromFees(data?.fees) ?? CATALOG_CARD_RATE;
+  } catch {
+    return CATALOG_CARD_RATE;
+  }
+}
 
 export function catalogPriceCents(): number {
   const raw = Number(process.env.CATALOG_PAGE_PRICE_CENTS ?? 1500);
@@ -13,13 +44,13 @@ export function catalogPriceCents(): number {
   return raw;
 }
 
-/** Card fee for a catalog page, from billingRateCents. $15.00 is a fee of $0.89, total $15.89. */
-export function cardFeeCents(priceCents: number): number {
-  return billingRateCents(priceCents, CATALOG_CARD_RATE);
+/** Card fee for a catalog page. The sync form uses the fallback rate; charges use catalogChargeCents. */
+export function cardFeeCents(priceCents: number, rate: CatalogCardRate = CATALOG_CARD_RATE): number {
+  return billingRateCents(priceCents, rate);
 }
 
-export function catalogChargeCents(priceCents = catalogPriceCents()): { amountCents: number; feeCents: number; totalCents: number } {
-  const feeCents = cardFeeCents(priceCents);
+export async function catalogChargeCents(priceCents = catalogPriceCents()): Promise<{ amountCents: number; feeCents: number; totalCents: number }> {
+  const feeCents = cardFeeCents(priceCents, await catalogCardRate());
   return { amountCents: priceCents, feeCents, totalCents: priceCents + feeCents };
 }
 
@@ -38,16 +69,18 @@ export function useCatalogStripe(next: CatalogStripe | null) {
 
 export function catalogStripe(): CatalogStripe {
   if (stripeOverride) return stripeOverride;
-  return stripeTestClient();
+  return stripeCatalogClient();
 }
 
-function stripeTestClient(): CatalogStripe {
+function stripeCatalogClient(): CatalogStripe {
   const key = (process.env.STRIPE_SECRET_KEY ?? "").trim();
-  if (key.startsWith("sk_live_")) {
-    throw new Error("Catalog payments stay on Stripe test mode.");
+  const live = key.startsWith("sk_live_");
+  const test = key.startsWith("sk_test_");
+  if (live && !catalogPaywallOn()) {
+    throw new Error("Catalog payments use a live Stripe key only while the catalog paywall is on.");
   }
-  if (!key.startsWith("sk_test_")) {
-    throw new Error("Catalog payments need a Stripe test key.");
+  if (!live && !test) {
+    throw new Error("Catalog payments need a Stripe test key, or a live key while the catalog paywall is on.");
   }
   const call = async (path: string, body: URLSearchParams, idempotencyKey?: string) => {
     const headers: Record<string, string> = {

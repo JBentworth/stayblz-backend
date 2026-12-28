@@ -1,4 +1,5 @@
 import type { ProfileDetails } from "./accounts";
+import { isRealPersonName } from "./realPersonName";
 
 /** Keys match public.stayblz_community_roles(). They describe people; they never grant access. Vet and farrier are labels only. */
 export const COMMUNITY_ROLES = [
@@ -42,6 +43,7 @@ export function profileInput(body: Record<string, unknown>): ProfileDetails | nu
   if (
     !text(body.firstName, 1, 60) ||
     !text(body.lastName, 1, 60) ||
+    !isRealPersonName(body.firstName, body.lastName) ||
     typeof body.country !== "string" ||
     !/^[A-Z]{2}$/.test(body.country) ||
     typeof body.racingRole !== "string" ||
@@ -60,7 +62,7 @@ export function profileInput(body: Record<string, unknown>): ProfileDetails | nu
     !optional(body.bio, 280, true)
   )
     return null;
-  const clean = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const clean = (value: unknown) => (typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "");
   return {
     first_name: clean(body.firstName),
     last_name: clean(body.lastName),
@@ -83,9 +85,10 @@ export function signupDetails(body: Record<string, unknown>): ProfileDetails | n
   );
   if (extras) return profileInput(body);
   if (!text(body.firstName, 1, 60) || !text(body.lastName, 1, 60)) return null;
+  if (!isRealPersonName(body.firstName, body.lastName)) return null;
   return {
-    first_name: (body.firstName as string).trim(),
-    last_name: (body.lastName as string).trim(),
+    first_name: (body.firstName as string).trim().replace(/\s+/g, " "),
+    last_name: (body.lastName as string).trim().replace(/\s+/g, " "),
     country: "",
     racing_role: "",
     community_roles: [],
