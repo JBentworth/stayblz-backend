@@ -12,12 +12,30 @@ const { connectionConfig, formatError, statementsOf } = require("./apply-claim-g
 const APPLY = ["202701010005_horse_handoffs.sql"];
 const ROLLBACK = ["202701010005_horse_handoffs.down.sql"];
 const TABLES = ["horse_handoff_horses", "horse_handoffs"];
+const INDEXES = [
+  "horse_handoff_horses_horse_idx",
+  "horse_handoffs_accepted_by_idx",
+  "horse_handoffs_barn_office_lead_idx",
+  "horse_handoffs_open_reminders_idx",
+  "horse_handoffs_sender_idx",
+];
 
 const CHECK_SQL = `
-SELECT table_name AS detail
+SELECT 'table ' || table_name AS detail
 FROM information_schema.tables
 WHERE table_schema = 'public' AND table_name IN ('horse_handoffs', 'horse_handoff_horses')
-ORDER BY table_name
+UNION ALL
+SELECT 'index ' || indexname AS detail
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND indexname IN (
+    'horse_handoff_horses_horse_idx',
+    'horse_handoffs_accepted_by_idx',
+    'horse_handoffs_barn_office_lead_idx',
+    'horse_handoffs_open_reminders_idx',
+    'horse_handoffs_sender_idx'
+  )
+ORDER BY detail
 `.trim();
 
 function filesFor(direction) {
@@ -38,11 +56,14 @@ function assertFiles(direction, files) {
 }
 
 function assertChecks(direction, rows) {
-  const tables = rows.map((row) => String(row.detail)).sort();
+  const details = rows.map((row) => String(row.detail));
+  const tables = details.filter((d) => d.startsWith("table ")).map((d) => d.slice(6)).sort();
+  const indexes = details.filter((d) => d.startsWith("index ")).map((d) => d.slice(6)).sort();
   if (direction === "apply") {
     if (tables.join(",") !== TABLES.join(",")) throw new Error("Expected the horse handoff tables.");
-  } else if (tables.length !== 0) {
-    throw new Error("Expected the horse handoff tables to be gone.");
+    if (indexes.join(",") !== INDEXES.join(",")) throw new Error("Expected the horse handoff indexes.");
+  } else if (tables.length !== 0 || indexes.length !== 0) {
+    throw new Error("Expected the horse handoff tables and indexes to be gone.");
   }
 }
 
@@ -65,7 +86,7 @@ async function run(direction, files, client, log = console.log) {
   const rows = check && Array.isArray(check.rows) ? check.rows : [];
   assertChecks(direction, rows);
   log("Horse handoff schema:");
-  for (const row of rows) log("table " + String(row.detail));
+  for (const row of rows) log(String(row.detail));
   return rows;
 }
 
@@ -116,4 +137,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { APPLY, ROLLBACK, CHECK_SQL, TABLES, assertChecks, assertFiles, filesFor, run };
+module.exports = { APPLY, ROLLBACK, CHECK_SQL, INDEXES, TABLES, assertChecks, assertFiles, filesFor, run };

@@ -1,8 +1,8 @@
 # Multi-horse handoff V1 API
 
-Pre-merge `main` is `638184ba`. Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`). Deploy does not apply that file. Until it is applied by hand, the routes answer 503 `schema_pending`. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `f4a06cdd` (SB-079 indexes apply workflow, #463). Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`, five indexes). Jason Berry approved (Dec 27, 2026, 8:37 PM MT) merging this and applying the migration by hand. Deploy does not apply that file; it is applied by Actions -> "Apply horse handoff migration". Until it is applied, the routes answer 503 `schema_pending`. The apply runner checks that both tables and the five indexes exist after apply. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `638184ba99f78da34c6e5863415df87b2593417c`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `638184ba99f78da34c6e5863415df87b2593417c`.
+To roll this back, revert the squash-merge, or deploy `f4a06cddcfb1462a3b649cf1d61e8ec24bf05626`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `f4a06cddcfb1462a3b649cf1d61e8ec24bf05626`.
 
 # Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
 
