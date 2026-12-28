@@ -8,11 +8,12 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { yieldLoop } from "./yieldLoop";
 
-/** Bump when restored boards must carry career sales, earnings, and comps. Version 1 snapshots predate that attach. */
+/** Written after a rebuild. Version 1 files are still restored so a deploy does not wait on a cold build. */
 export const CLAIM_BOARD_SNAPSHOT_VERSION = 2;
+export const CLAIM_BOARD_SNAPSHOT_READ_VERSIONS = [1, 2] as const;
 
 export type ClaimBoardSnapshot = {
-  version: typeof CLAIM_BOARD_SNAPSHOT_VERSION;
+  version: (typeof CLAIM_BOARD_SNAPSHOT_READ_VERSIONS)[number];
   today: string;
   through: string;
   savedAt: number;
@@ -49,7 +50,12 @@ export function clearClaimBoardSnapshotMemory() {
 }
 
 function validSnapshot(value: ClaimBoardSnapshot | null): value is ClaimBoardSnapshot {
-  return !!value && value.version === CLAIM_BOARD_SNAPSHOT_VERSION && Array.isArray(value.entries) && value.entries.length > 0 && !!value.today && !!value.through;
+  return !!value
+    && (CLAIM_BOARD_SNAPSHOT_READ_VERSIONS as readonly number[]).includes(value.version)
+    && Array.isArray(value.entries)
+    && value.entries.length > 0
+    && !!value.today
+    && !!value.through;
 }
 
 function remember(path: string, mtimeMs: number, size: number, snapshot: ClaimBoardSnapshot) {
@@ -103,7 +109,7 @@ export async function loadClaimBoardSnapshot(): Promise<ClaimBoardSnapshot | nul
   return loadInflight;
 }
 
-export async function writeClaimBoardSnapshot(snapshot: ClaimBoardSnapshot) {
+export async function writeClaimBoardSnapshot(snapshot: Omit<ClaimBoardSnapshot, "version"> & { version: typeof CLAIM_BOARD_SNAPSHOT_VERSION }) {
   if (!claimBoardSnapshotOn() || snapshot.entries.length === 0) return;
   try {
     const path = claimBoardSnapshotPath();

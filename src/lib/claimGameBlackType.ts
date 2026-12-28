@@ -165,7 +165,7 @@ function mergeKnown(current: boolean | null | undefined, stored: boolean | null)
 export function applyStoredBlackType(
   entry: {
     horseName: string;
-    ownBlackType?: boolean;
+    ownBlackType?: boolean | null;
     ownBlackTypeText?: string | null;
     damBlackType?: boolean;
     damBlackTypeText?: string | null;
@@ -190,7 +190,13 @@ export function applyStoredBlackType(
   if (own?.placed) entry.ownStakesPlaced = true;
   if (dam?.winner) entry.damStakesWinner = true;
   if (dam?.placed) entry.damStakesPlaced = true;
-  entry.ownBlackType = entry.ownStakesWinner === true || entry.ownStakesPlaced === true || !!own || entry.ownBlackType === true;
+  if (entry.ownStakesWinner === true || entry.ownStakesPlaced === true || !!own || entry.ownBlackType === true) {
+    entry.ownBlackType = true;
+  } else if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) {
+    entry.ownBlackType = false;
+  } else {
+    entry.ownBlackType = null;
+  }
   entry.damBlackType = entry.damStakesWinner === true || entry.damStakesPlaced === true || !!dam || entry.damBlackType === true;
   entry.ownBlackTypeText = own?.text ?? (ownRejected ? blackTypeKind(entry.ownBlackTypeText)?.text ?? null : ownText);
   entry.damBlackTypeText = dam?.text ?? (damRejected ? blackTypeKind(entry.damBlackTypeText)?.text ?? null : damText);

@@ -114,7 +114,7 @@ test("black type credentials come from stored win and place text, not from a sta
   assert.equal(winner.ownBlackTypeText, "Acorn S. [G1]");
   assert.equal(winner.damBlackType, true);
   assert.equal(winner.damBlackTypeText, "Won the Test Stakes");
-  assert.equal(named.ownBlackType, false);
+  assert.equal(named.ownBlackType, null);
   assert.equal(named.ownBlackTypeText, null);
   assert.equal(named.damBlackType, false);
   assert.equal(named.damBlackTypeText, null);
@@ -214,7 +214,7 @@ test("stored stakes finishes count as black type, and a stakes entry alone does 
   assert.equal(won.ownBlackType, true);
   assert.match(String(show.ownBlackTypeText), /3rd Jockey Club Oaks/);
   assert.match(String(show.ownBlackTypeText), /Stakes/);
-  assert.equal(onlyEntered.ownBlackType, false);
+  assert.equal(onlyEntered.ownBlackType, null);
   assert.equal(onlyEntered.ownBlackTypeText, null);
   assert.equal(child.damBlackType, true);
   assert.match(String(child.damBlackTypeText), /1st Test Stakes/);
@@ -249,7 +249,7 @@ test("novice, handicap, maiden, and virtual stakes finishes are not black type",
   );
   const board = await call("/api/claim-game/board?limit=20");
   const entry = findEntry(board.data, "Novice Winner");
-  assert.equal(entry.ownBlackType, false);
+  assert.equal(entry.ownBlackType, null);
   assert.equal(entry.ownBlackTypeText, null);
 });
 

@@ -38,7 +38,7 @@ export type ScoreFactor = {
   available: boolean;
   tier: FactorTier;
   displayValue: string;
-  note: string;
+  note: string | null;
 };
 
 export type ScoreBreakdown = {
@@ -74,9 +74,15 @@ export type RaceRecordFact = {
 
 export type WorkoutFact = {
   date: string | null;
+  track?: string | null;
+  distance?: string | null;
 };
 
+/** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
+export const CLAIM_PICK_CARD_VERSION = 2;
+
 export type ClaimPickCard = StudFeeFact & StakesCredentials & {
+  cardVersion: number;
   siblingsAvailable: false;
   siblingsNote: "Not on file";
   stayblzScore: number;
@@ -89,6 +95,8 @@ export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   whatsGood: string[];
   whatsNotGood: string[];
   commercialValueEstimate: CommercialValueEstimate | null;
+  /** Set after a request-path score so a still-null estimate is not rebuilt on every board read. */
+  commercialResolved?: boolean;
   valueTier: ValueTier;
   valueTierLabel: (typeof VALUE_TIER_FROM_SCORE)[ValueTier];
   valueTierPhrase: string;
@@ -104,7 +112,7 @@ export type ClaimPickScoreInput = {
   earningsUsd: number | null;
   salePriceUsd: number | null;
   sireSalePriceUsd?: number | null;
-  ownBlackType: boolean;
+  ownBlackType: boolean | null;
   ownBlackTypeText: string | null;
   ownStakesWinner: boolean | null;
   ownStakesPlaced: boolean | null;
@@ -248,8 +256,70 @@ function sexWord(sex: string | null) {
   return "horse";
 }
 
+function recordFromStartsList(starts?: CareerStartFact[] | null): RaceRecordFact | null {
+  if (!starts || !starts.length) return null;
+  let wins = 0;
+  let places = 0;
+  let shows = 0;
+  let finished = 0;
+  for (const start of starts) {
+    if (start.finishPosition == null) continue;
+    finished += 1;
+    if (start.finishPosition === 1) wins += 1;
+    else if (start.finishPosition === 2) places += 1;
+    else if (start.finishPosition === 3) shows += 1;
+  }
+  if (finished > 0) {
+    return { starts: starts.length, wins, places, shows, label: `${starts.length} sts: ${wins}-${places}-${shows}` };
+  }
+  return null;
+}
+
+/**
+ * Pick the most complete lifetime career record across sources (e.g. stored value row vs
+ * formfav_horse_profiles). Matches publicHorseHistory.ts, which prefers the higher starts count.
+ */
+export function pickBestCareerRecord(...candidates: Array<string | null | undefined>): string | null {
+  let bestText: string | null = null;
+  let bestStarts = -1;
+  let fallback: string | null = null;
+  for (const candidate of candidates) {
+    const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+    if (!trimmed) continue;
+    if (!fallback) fallback = trimmed;
+    const parsed = parseRaceRecord(trimmed);
+    if (parsed && parsed.starts > bestStarts) {
+      bestStarts = parsed.starts;
+      bestText = trimmed;
+    }
+  }
+  return bestText ?? fallback;
+}
+
+/**
+ * Reconcile stale claiming-tag multiples embedded in carried/archived why_value or summary_notes
+ * prose (e.g. "Auction sale $47,000 (9.4x $5,000 tag)") against the current entry's claiming price.
+ */
+export function reconcileTagMultiples(textValue: string | null | undefined, currentTag: number | null | undefined): string | null {
+  if (textValue == null) return null;
+  if (currentTag == null || !Number.isFinite(currentTag) || currentTag <= 0) return textValue;
+  const tagFormatted = Math.round(currentTag).toLocaleString("en-US");
+  return textValue.replace(
+    /(\$(\d[\d,]*(?:\.\d+)?)\s*\(\s*)[\d]+(?:\.[\d]+)?\s*[x×]\s*\$(\d[\d,]*(?:\.\d+)?)\s*tag(\s*\))/gi,
+    (match, prefix: string, amountRaw: string, oldTagRaw: string, suffix: string) => {
+      const amount = Number(amountRaw.replace(/,/g, ""));
+      const oldTag = Number(oldTagRaw.replace(/,/g, ""));
+      if (!Number.isFinite(amount) || !Number.isFinite(oldTag) || oldTag <= 0) return match;
+      if (Math.round(oldTag) === Math.round(currentTag)) return match;
+      const multiple = Math.round((amount / currentTag) * 10) / 10;
+      return `${prefix}${multiple}x $${tagFormatted} tag${suffix}`;
+    },
+  );
+}
+
 export function parseRaceRecord(record: string | null, starts?: CareerStartFact[] | null): RaceRecordFact | null {
   const text = (record ?? "").replace(/\s+/g, " ").trim();
+  const fromStarts = recordFromStartsList(starts);
   const labeled = text.match(/(\d+)\s*(?:sts|starts)\s*:?\s*(\d+)\s*[-–]\s*(\d+)\s*[-–]\s*(\d+)/i)
     ?? text.match(/(\d+)\s*:\s*(\d+)\s*[-–]\s*(\d+)\s*[-–]\s*(\d+)/);
   if (labeled) {
@@ -258,6 +328,7 @@ export function parseRaceRecord(record: string | null, starts?: CareerStartFact[
     const places = Number(labeled[3]);
     const shows = Number(labeled[4]);
     if (startsCount > 0) {
+      if (fromStarts && fromStarts.starts > startsCount) return fromStarts;
       return { starts: startsCount, wins, places, shows, label: `${startsCount} sts: ${wins}-${places}-${shows}` };
     }
   }
@@ -271,23 +342,7 @@ export function parseRaceRecord(record: string | null, starts?: CareerStartFact[
       label: `${starts.length} sts: ${compact[1]}-${compact[2]}-${compact[3]}`,
     };
   }
-  if (starts && starts.length) {
-    let wins = 0;
-    let places = 0;
-    let shows = 0;
-    let finished = 0;
-    for (const start of starts) {
-      if (start.finishPosition == null) continue;
-      finished += 1;
-      if (start.finishPosition === 1) wins += 1;
-      else if (start.finishPosition === 2) places += 1;
-      else if (start.finishPosition === 3) shows += 1;
-    }
-    if (finished > 0) {
-      return { starts: starts.length, wins, places, shows, label: `${starts.length} sts: ${wins}-${places}-${shows}` };
-    }
-  }
-  return null;
+  return fromStarts;
 }
 
 function tierFor(ratio: number, available: boolean): FactorTier {
@@ -314,7 +369,7 @@ function missingFactor(key: FactorKey, weight: number, displayValue = "Not on fi
   };
 }
 
-function scoredFactor(key: FactorKey, weight: number, ratio: number, displayValue: string, note: string): ScoreFactor {
+function scoredFactor(key: FactorKey, weight: number, ratio: number, displayValue: string, note: string | null): ScoreFactor {
   const clamped = clamp(ratio, 0, 1);
   return {
     key,
@@ -542,12 +597,18 @@ function formFactor(input: ClaimPickScoreInput, record: RaceRecordFact | null, w
     notes.push("workout within 21 days");
   }
   ratio = clamp(ratio, 0, 1);
+  const displayValue = notes[0] ?? "Form on file";
+  const note = notes.length > 1
+    ? notes.join("; ")
+    : notes.length === 1
+      ? null
+      : "Stored form, layoff, or age/starts wear.";
   return scoredFactor(
     "form_soundness",
     weight,
     ratio,
-    notes[0] ?? "Form on file",
-    notes.length ? notes.join("; ") : "Stored form, layoff, or age/starts wear.",
+    displayValue,
+    note,
   );
 }
 
@@ -865,7 +926,7 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
     ownBlackTypeText: input.ownBlackTypeText,
     ownStakesWinner: input.ownStakesWinner,
     ownStakesPlaced: input.ownStakesPlaced,
-  });
+  }) || input.ownBlackType === true || input.ownBlackType === false;
   const studFee = input.studFee ?? emptyStudFee();
   const scoredInput = { ...input, studFee };
   const track = scoreTrackFor(input.sex);
@@ -891,6 +952,7 @@ export function buildClaimPickCard(input: ClaimPickScoreInput): ClaimPickCard {
   return {
     ...studFee,
     ...credentials,
+    cardVersion: CLAIM_PICK_CARD_VERSION,
     siblingsAvailable: false,
     siblingsNote: "Not on file",
     stayblzScore: combined.stayblzScore,

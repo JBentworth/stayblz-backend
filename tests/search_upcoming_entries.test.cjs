@@ -18,7 +18,23 @@ const ann = "a1111111-1111-4111-8111-111111111111";
 let database, db, server, origin, token;
 const formFavCalls = [];
 
+// The fixtures use Oaklawn on 2026-12-26 as an upcoming entry and a stored
+// last_date of 2026-12-26 that should not count as a past race. Pin the clock to
+// midday Eastern on that day so the checks do not change once the date passes.
+const RealDate = Date;
+const pinnedNow = RealDate.parse("2026-12-26T17:00:00Z");
+class PinnedDate extends RealDate {
+  constructor(...args) {
+    if (args.length === 0) super(pinnedNow);
+    else super(...args);
+  }
+  static now() {
+    return pinnedNow;
+  }
+}
+
 before(async () => {
+  global.Date = PinnedDate;
   database = await installDatabase(supabase);
   db = database.db;
   await db.query("insert into auth.users(id, email) values ($1, $2)", [ann, "ann@example.test"]);
@@ -39,6 +55,7 @@ after(async () => {
   delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
   if (server) await new Promise((resolve) => server.close(resolve));
   if (database) await database.close();
+  global.Date = RealDate;
 });
 
 async function call(url, { method = "GET", body, who } = {}) {
