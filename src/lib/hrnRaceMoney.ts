@@ -46,6 +46,7 @@ const SLUGS: Record<string, string> = {
   turfway: "turfway-park",
   "parx racing": "parx-racing",
   parx: "parx-racing",
+  prx: "parx-racing",
   "philadelphia park": "parx-racing",
   "laurel park": "laurel-park",
   laurel: "laurel-park",
@@ -70,6 +71,89 @@ const SLUGS: Record<string, string> = {
   "hastings park": "hastings-park",
   "assiniboia downs": "assiniboia-downs",
   "century mile": "century-mile",
+  gp: "gulfstream-park",
+  sa: "santa-anita",
+  cd: "churchill-downs",
+  kee: "keeneland",
+  sar: "saratoga",
+  dmr: "del-mar",
+  "del mar": "del-mar",
+  op: "oaklawn-park",
+  fg: "fair-grounds",
+  tp: "turfway-park",
+  tam: "tampa-bay-downs",
+  mvr: "mahoning-valley",
+  lrl: "laurel-park",
+  pim: "pimlico",
+  pen: "penn-national",
+  "penn national race course": "penn-national",
+  ct: "charles-town",
+  "charles town races": "charles-town",
+  "hollywood casino at charles town races": "charles-town",
+  "hollywood casino at charles town": "charles-town",
+  ded: "delta-downs",
+  delta: "delta-downs",
+  evd: "evangeline-downs",
+  hou: "sam-houston",
+  "sam houston": "sam-houston",
+  "sam houston race park": "sam-houston",
+  sun: "sunland-park",
+  sunland: "sunland-park",
+  tup: "turf-paradise",
+  "turf paradise": "turf-paradise",
+  aqu: "aqueduct",
+  bel: "belmont-park",
+  belmont: "belmont-park",
+  wo: "woodbine",
+  fe: "fort-erie",
+  gg: "golden-gate",
+  lrc: "los-alamitos",
+  los: "los-alamitos",
+  ls: "lone-star-park",
+  "lone star": "lone-star-park",
+  "lone star park": "lone-star-park",
+  ind: "horseshoe-indianapolis",
+  "indiana grand": "horseshoe-indianapolis",
+  "horseshoe indianapolis": "horseshoe-indianapolis",
+  kd: "kentucky-downs",
+  "kentucky downs": "kentucky-downs",
+  elp: "ellis-park",
+  "ellis park": "ellis-park",
+  cnl: "colonial-downs",
+  "colonial downs": "colonial-downs",
+  cby: "canterbury-park",
+  canterbury: "canterbury-park",
+  "canterbury park": "canterbury-park",
+  emd: "emerald-downs",
+  emerald: "emerald-downs",
+  "emerald downs": "emerald-downs",
+  fl: "finger-lakes",
+  "finger lakes": "finger-lakes",
+  "finger lakes racetrack": "finger-lakes",
+  mnr: "mountaineer-park",
+  mountaineer: "mountaineer-park",
+  "mountaineer park": "mountaineer-park",
+  mth: "monmouth-park",
+  monmouth: "monmouth-park",
+  "monmouth park": "monmouth-park",
+  del: "delaware-park",
+  delaware: "delaware-park",
+  "delaware park": "delaware-park",
+  pid: "presque-isle-downs",
+  "presque isle": "presque-isle-downs",
+  "presque isle downs": "presque-isle-downs",
+  rp: "remington-park",
+  remington: "remington-park",
+  lad: "louisiana-downs",
+  "louisiana downs": "louisiana-downs",
+  haw: "hawthorne",
+  hawthorne: "hawthorne",
+  tdn: "thistledown",
+  thistledown: "thistledown",
+  "hollywood gaming at mahoning valley": "mahoning-valley",
+  "hollywood gaming at mahoning valley race course": "mahoning-valley",
+  "will rogers downs": "will-rogers-downs",
+  "prairie meadows": "prairie-meadows",
 };
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -134,6 +218,30 @@ export function hrnSlug(name: unknown): string | null {
   if (mapped) return mapped;
   const kebab = folded.replace(/ /g, "-");
   return SLUG.test(kebab) ? kebab : null;
+}
+
+/** Alias-table slug only. An unknown name stays unmapped so the published label can be kept. */
+export function mappedTrackSlug(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  const folded = foldName(name);
+  if (!folded) return null;
+  return SLUGS[folded] ?? null;
+}
+
+/** Folded alias spellings from the Horse Racing Nation table, including short codes. */
+export function mappedTrackAliasEntries(): Array<readonly [string, string]> {
+  return Object.entries(SLUGS);
+}
+
+/** Published track name when FormFav uses a short alias. The slug stays the one FormFav already returned. */
+const DISPLAY_NAMES: Record<string, string> = {
+  "parx-racing": "Parx Racing",
+};
+
+export function canonicalTrackName(name: unknown): string | null {
+  const slug = hrnSlug(name);
+  if (!slug) return null;
+  return DISPLAY_NAMES[slug] ?? null;
 }
 
 function decodeHtml(value: string) {
@@ -371,11 +479,11 @@ function stampCards(day: HrnDay, formfavSlug: string) {
   retry.unref?.();
 }
 
-async function loadReady(jobs: Array<Promise<unknown>>) {
+async function loadReady(jobs: Array<Promise<unknown>>, budgetMs = BUDGET_MS) {
   if (!jobs.length) return;
   await Promise.race([
     Promise.allSettled(jobs),
-    new Promise((resolve) => setTimeout(resolve, BUDGET_MS)),
+    new Promise((resolve) => setTimeout(resolve, budgetMs)),
   ]);
 }
 
@@ -493,10 +601,14 @@ interface RaceBody {
   claimingPriceMax?: number | null;
 }
 
+/** Race-card opens keep a short HRN budget so a slow purse fill cannot hold TTFB. */
+export const RACE_HRN_BUDGET_MS = 800;
+
 /** Fill one FormFav race (form and results) from the same HRN card. */
 export async function applyHrnRace<T extends { form: RaceBody; results: RaceBody | null }>(
   body: T,
   where: { date: string; track: string; race: number; raceCode: string; country: string },
+  budgetMs = BUDGET_MS,
 ): Promise<T> {
   if (!enabled()) return body;
   if (where.raceCode !== "gallops" || (where.country !== "us" && where.country !== "ca")) return body;
@@ -505,7 +617,7 @@ export async function applyHrnRace<T extends { form: RaceBody; results: RaceBody
   if (!formNeeds && !resultNeeds) return body;
   const slug = hrnSlug(body.form.track) ?? hrnSlug(where.track);
   if (!slug) return body;
-  await loadReady([loadDay(slug, where.date, where.country)]);
+  await loadReady([loadDay(slug, where.date, where.country)], budgetMs);
   const day = dayFromMemory(slug, where.date);
   const hrn = day?.races.find((race) => race.number === where.race);
   if (!hrn || !day) return body;

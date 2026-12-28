@@ -1,0 +1,99 @@
+# Connects the API to Stripe by setting BILLING_PROVIDER=stripe and reloading pm2.
+# Does not change Stripe keys or webhook secrets, and does not press Go live.
+# A push to the billing-provider branch runs it once. Later runs stay manual.
+name: Connect Stripe billing processor
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cursor/billing-stripe-provider-aa03]
+    paths:
+      - .github/workflows/billing-provider-stripe.yml
+
+concurrency:
+  group: billing-provider-stripe
+  cancel-in-progress: false
+
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Record rollback, set BILLING_PROVIDER=stripe, reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            echo "BILLING_ROLLBACK commit $(git rev-parse HEAD)"
+            echo "BILLING_ROLLBACK health $(curl -fsS localhost:4000/api/health)"
+            before=$(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2- || true)
+            if [ -z "${before}" ]; then
+              echo "BILLING_ROLLBACK BILLING_PROVIDER unset"
+            else
+              echo "BILLING_ROLLBACK BILLING_PROVIDER ${before}"
+            fi
+            node <<'NODE'
+            const fs = require("fs");
+            const env = {};
+            for (const line of fs.readFileSync(".env", "utf8").split(/\n/)) {
+              const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+              if (match) env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+            }
+            const mode = (value, kind) => {
+              const text = String(value || "").trim();
+              if (!text) return "missing";
+              const match = kind === "secret" ? /^(?:sk|rk)_(test|live)_/.exec(text) : /^pk_(test|live)_/.exec(text);
+              return match ? match[1] : "unrecognized";
+            };
+            const secret = mode(env.STRIPE_SECRET_KEY, "secret");
+            const publishable = mode(env.STRIPE_PUBLISHABLE_KEY, "publishable");
+            const webhook = String(env.STRIPE_WEBHOOK_SECRET || "").trim() ? "present" : "missing";
+            const connect = String(env.STRIPE_CONNECT_WEBHOOK_SECRET || "").trim() ? "present" : "missing";
+            console.log("BILLING_KEYS secret", secret, "publishable", publishable, "webhook", webhook, "connect", connect);
+            if (secret !== "live" || publishable !== "live" || webhook !== "present" || connect !== "present") {
+              console.log("BILLING_KEYS not ready; leaving BILLING_PROVIDER unchanged");
+              process.exit(1);
+            }
+            NODE
+            cp .env ".env.before-billing-provider-stripe-$(date -u +%Y%m%d%H%M%S)"
+            if grep -q '^BILLING_PROVIDER=' .env; then
+              sed -i 's/^BILLING_PROVIDER=.*/BILLING_PROVIDER=stripe/' .env
+            else
+              printf '\nBILLING_PROVIDER=stripe\n' >> .env
+            fi
+            grep -q '^BILLING_PROVIDER=stripe$' .env
+            # Keys and webhook secrets stay as they were.
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            echo "BILLING_AFTER health $(curl -fsS localhost:4000/api/health)"
+            echo "BILLING_AFTER BILLING_PROVIDER $(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2-)"
+            curl -fsS localhost:4000/api/pay/processor | node -e '
+              let body = "";
+              process.stdin.on("data", (chunk) => { body += chunk; });
+              process.stdin.on("end", () => {
+                const data = JSON.parse(body);
+                const key = data && data.processor && data.processor.publishableKey;
+                const prefix = typeof key === "string" && key.startsWith("pk_live_") ? "pk_live_" : (key == null ? "null" : "other");
+                if (data && data.processor) data.processor.publishableKey = prefix;
+                console.log("BILLING_AFTER processor", JSON.stringify(data));
+                if (!data || !data.processor || data.processor.provider !== "stripe" || data.processor.live !== true || prefix !== "pk_live_") {
+                  console.log("BILLING_AFTER processor is not live Stripe");
+                  process.exit(1);
+                }
+              });
+            '
+            webhook_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST localhost:4000/api/billing/webhook/stripe || true)
+            echo "BILLING_AFTER webhook_path /api/billing/webhook/stripe status ${webhook_code}"
+            pm2 logs stayblz-api --lines 80 --nostream 2>/dev/null | grep -E 'processor "stripe"|billing' | tail -n 20 || true

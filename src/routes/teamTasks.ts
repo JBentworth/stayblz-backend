@@ -9,6 +9,8 @@ import { supabase } from "../lib/supabase";
 import { mediaStore, supabaseFiles } from "../lib/mediaStore";
 import { r2Storage, StorageError } from "../lib/r2Storage";
 import { notify } from "../lib/notify";
+import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, withPlayCopies } from "../lib/chatVideoTranscode";
+import { writeFile } from "node:fs/promises";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import {
   KINDS,
@@ -27,6 +29,8 @@ import {
   requireBoard,
   touch,
   unavailable,
+  rememberTeamTaskRead,
+  dropTeamTaskReads,
   type CheckItem,
 } from "../lib/teamTasks";
 import boardRoutes, { loadGroups } from "./teamTaskBoard";
@@ -41,6 +45,10 @@ import boardRoutes, { loadGroups } from "./teamTaskBoard";
 const router = Router();
 const body = express.json({ limit: "48kb" });
 router.use(requireAuth, requireBoard);
+router.use((req, _res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") dropTeamTaskReads();
+  next();
+});
 router.use(boardRoutes);
 
 export { STATUSES, PRIORITIES, KINDS };
@@ -85,6 +93,25 @@ async function openFile(path: string, range?: string): Promise<{ stream: Readabl
     }
   }
   return { body: await supabaseStore.download(path) };
+}
+
+async function loadTaskActivityCounts(): Promise<{ comments: Map<string, number>; files: Map<string, number> }> {
+  const comments = new Map<string, number>();
+  const files = new Map<string, number>();
+  const rpc = await supabase.rpc("team_task_board_counts");
+  if (!rpc.error && rpc.data && typeof rpc.data === "object") {
+    const payload = rpc.data as { comments?: Record<string, number>; files?: Record<string, number> };
+    for (const [id, n] of Object.entries(payload.comments ?? {})) comments.set(id, Number(n) || 0);
+    for (const [id, n] of Object.entries(payload.files ?? {})) files.set(id, Number(n) || 0);
+    return { comments, files };
+  }
+  const [commentRows, fileRows] = await Promise.all([
+    allRows<{ task_id: string }>((a, b) => supabase.from("team_task_comments").select("task_id,id").order("id").range(a, b)),
+    allRows<{ task_id: string }>((a, b) => supabase.from("team_task_files").select("task_id,id").order("id").range(a, b)),
+  ]);
+  for (const row of commentRows) comments.set(row.task_id, (comments.get(row.task_id) ?? 0) + 1);
+  for (const row of fileRows) files.set(row.task_id, (files.get(row.task_id) ?? 0) + 1);
+  return { comments, files };
 }
 
 /** Every row of a read, page by page: Supabase answers at most 1000 rows per request (max_rows). */
@@ -278,42 +305,42 @@ router.get(
   asyncRoute(async (req, res) => {
     const mine = me(req);
     try {
-      const [taskRows, assigneeRows, commentRows, fileRows, seenRows, people, projects] = await Promise.all([
-        allRows<TaskRow>((a, b) => supabase.from("team_tasks").select(TASK_COLUMNS).order("updated_at", { ascending: false }).order("id").range(a, b), 5000),
-        allRows<{ task_id: string; account_id: string }>((a, b) =>
-          supabase.from("team_task_assignees").select("task_id,account_id,added_at").order("added_at", { ascending: true }).order("task_id").order("account_id").range(a, b),
-        ),
-        allRows<{ task_id: string }>((a, b) => supabase.from("team_task_comments").select("task_id,id").order("id").range(a, b)),
-        allRows<{ task_id: string }>((a, b) => supabase.from("team_task_files").select("task_id,id").order("id").range(a, b)),
-        allRows<{ task_id: string; seen_at: string }>((a, b) => supabase.from("team_task_seen").select("task_id,seen_at").eq("account_id", mine).order("task_id").range(a, b)),
-        boardPeople(),
-        loadGroups(),
-      ]);
-      const count = (rows: { task_id: string }[] | null) => {
-        const map = new Map<string, number>();
-        for (const r of rows ?? []) map.set(r.task_id, (map.get(r.task_id) ?? 0) + 1);
-        return map;
-      };
-      const c = count(commentRows);
-      const f = count(fileRows);
-      const who = new Map<string, string[]>();
-      for (const r of assigneeRows)
-        who.set(r.task_id, [...(who.get(r.task_id) ?? []), r.account_id]);
-      const seenAt = new Map(seenRows.map((r) => [r.task_id, Date.parse(r.seen_at)]));
-      res.json({
-        tasks: taskRows.map((t) => {
-          const ids = who.get(t.id) ?? [];
-          // "New activity" only on tasks you're part of: you reported it or it's yours.
-          const involved = t.created_by === mine || ids.includes(mine);
-          const last = seenAt.get(t.id);
-          const unseen = involved && (last === undefined ? t.created_by !== mine : Date.parse(t.updated_at) > last + 1000);
-          return toTask(t, { assigneeIds: ids, comments: c.get(t.id) ?? 0, files: f.get(t.id) ?? 0, unseen });
-        }),
-        people,
-        projects,
-        fileLimits: taskFileLimits(),
-        canManage: (req as AuthenticatedRequest).user.role === "admin" || (req as AuthenticatedRequest).user.role === "superadmin",
+      const body = await rememberTeamTaskRead(mine, async () => {
+        const [taskRows, assigneeRows, countRows, seenRows, people, projects] = await Promise.all([
+          allRows<TaskRow>((a, b) => supabase.from("team_tasks").select(TASK_COLUMNS).order("updated_at", { ascending: false }).order("id").range(a, b), 5000),
+          allRows<{ task_id: string; account_id: string }>((a, b) =>
+            supabase.from("team_task_assignees").select("task_id,account_id,added_at").order("added_at", { ascending: true }).order("task_id").order("account_id").range(a, b),
+          ),
+          loadTaskActivityCounts(),
+          allRows<{ task_id: string; seen_at: string }>((a, b) => supabase.from("team_task_seen").select("task_id,seen_at").eq("account_id", mine).order("task_id").range(a, b)),
+          boardPeople(),
+          loadGroups(),
+        ]);
+        const who = new Map<string, string[]>();
+        for (const r of assigneeRows)
+          who.set(r.task_id, [...(who.get(r.task_id) ?? []), r.account_id]);
+        const seenAt = new Map(seenRows.map((r) => [r.task_id, Date.parse(r.seen_at)]));
+        return {
+          tasks: taskRows.map((t) => {
+            const ids = who.get(t.id) ?? [];
+            // "New activity" only on tasks you're part of: you reported it or it's yours.
+            const involved = t.created_by === mine || ids.includes(mine);
+            const last = seenAt.get(t.id);
+            const unseen = involved && (last === undefined ? t.created_by !== mine : Date.parse(t.updated_at) > last + 1000);
+            return toTask(t, {
+              assigneeIds: ids,
+              comments: countRows.comments.get(t.id) ?? 0,
+              files: countRows.files.get(t.id) ?? 0,
+              unseen,
+            });
+          }),
+          people,
+          projects,
+          fileLimits: taskFileLimits(),
+          canManage: (req as AuthenticatedRequest).user.role === "admin" || (req as AuthenticatedRequest).user.role === "superadmin",
+        };
       });
+      res.json(body);
     } catch {
       unavailable(res);
     }
@@ -540,7 +567,7 @@ router.delete(
       const { error } = await supabase.from("team_tasks").delete().eq("id", task.id);
       if (error) return unavailable(res);
       const paths = (pics ?? []).map((p: { storage_path: string }) => p.storage_path);
-      if (paths.length) files.remove(paths).catch(() => undefined);
+      if (paths.length) files.remove(withPlayCopies(paths)).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -670,7 +697,7 @@ router.delete(
       const { error } = await supabase.from("team_task_comments").delete().eq("id", row.id);
       if (error) return unavailable(res);
       const paths = (pics ?? []).map((p: { storage_path: string }) => p.storage_path);
-      if (paths.length) files.remove(paths).catch(() => undefined);
+      if (paths.length) files.remove(withPlayCopies(paths)).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -728,7 +755,7 @@ router.post(
         .select("id,uploaded_by,comment_id,name,content_type,size_bytes,created_at")
         .single();
       if (error || !row) {
-        files.remove([path]).catch(() => undefined);
+        files.remove(withPlayCopies([path])).catch(() => undefined);
         return unavailable(res);
       }
       await touch(task.id, actor);
@@ -745,6 +772,13 @@ router.post(
         });
       }
       res.status(201).json({ file: toFile(row as FileRow) });
+      if (type.startsWith("video/")) {
+        queueVideoTranscode({
+          label: `task ${row.id}`,
+          load: (dest) => writeFile(dest, data),
+          save: (body) => files.upload(playPath(path), body, "video/mp4"),
+        });
+      }
     } catch {
       unavailable(res);
     }
@@ -765,7 +799,7 @@ router.delete(
       if (row.uploaded_by !== user.id && user.role !== "superadmin") return res.status(403).json({ error: "You can only remove files you added." });
       const { error: gone } = await supabase.from("team_task_files").delete().eq("id", row.id);
       if (gone) return unavailable(res);
-      files.remove([row.storage_path]).catch(() => undefined);
+      files.remove(withPlayCopies([row.storage_path])).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -783,11 +817,24 @@ router.get(
       if (error) return unavailable(res);
       if (!data) return res.status(404).json({ error: "That file no longer exists." });
       const row = data as { storage_path: string; content_type: string; name: string };
-      const type = FILES[row.content_type] ? row.content_type : "application/octet-stream";
+      let type = FILES[row.content_type] ? row.content_type : "application/octet-stream";
+      let servedName = row.name;
       const asked = String(req.headers.range ?? "");
+      const byteRange = /^bytes=\d*-\d*$/.test(asked) && asked !== "bytes=-" ? asked : undefined;
       let opened: Awaited<ReturnType<typeof openFile>>;
       try {
-        opened = await openFile(row.storage_path, /^bytes=\d*-\d*$/.test(asked) && asked !== "bytes=-" ? asked : undefined);
+        if (type.startsWith("video/") && chatVideoTranscodeOn()) {
+          try {
+            opened = await openFile(playPath(row.storage_path), byteRange);
+            type = "video/mp4";
+            servedName = mp4FileName(row.name);
+          } catch (playError) {
+            if (playError instanceof StorageError && playError.message === "range_not_satisfiable") throw playError;
+            opened = await openFile(row.storage_path, byteRange);
+          }
+        } else {
+          opened = await openFile(row.storage_path, byteRange);
+        }
       } catch (error) {
         if (error instanceof StorageError && error.message === "range_not_satisfiable") {
           res.setHeader("Content-Range", "bytes */*");
@@ -801,7 +848,7 @@ router.get(
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader(
         "Content-Disposition",
-        `${type.startsWith("image/") ? "inline" : "attachment"}; filename="${row.name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+        `${type.startsWith("image/") ? "inline" : "attachment"}; filename="${(type === "video/mp4" ? mp4FileName(servedName) : servedName).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(type === "video/mp4" ? mp4FileName(servedName) : servedName)}`,
       );
       if ("stream" in opened) {
         // R2: only the bytes asked for, straight through (never the whole video in memory).

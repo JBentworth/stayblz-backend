@@ -184,7 +184,9 @@ test("settings list the categories you can set; locked ones can't be lowered", a
   const keys = mine.data.categories.map((c) => c.key);
   assert.ok(keys.includes("security") && keys.includes("stables") && keys.includes("news"));
   assert.ok(!keys.includes("admin"), "customers don't see the admin category");
-  assert.equal(mine.data.categories.find((c) => c.key === "news").level, "bell", "news defaults to the bell only");
+  assert.equal(mine.data.categories.find((c) => c.key === "news").level, "all", "news defaults on");
+  assert.equal(mine.data.categories.find((c) => c.key === "weekly_racing_digest").level, "all", "weekly digest defaults on");
+  assert.equal(mine.data.settings.enabled, true, "no saved switch = alerts on");
   assert.equal(mine.data.categories.find((c) => c.key === "chat").ownSwitches, true);
   const admin = await call(dan, "/api/notifications/settings");
   assert.ok(admin.data.categories.some((c) => c.key === "admin"));
@@ -331,8 +333,10 @@ test("Stayblz news: a published post reaches every active member's bell once; dr
   await notifySettled();
   for (const id of [ann, ben, cat, dan]) assert.equal((await alertsOf(id, "news")).length, 1, id);
   assert.equal((await alertsOf(eve, "news")).length, 0);
-  // Only Ben chose device alerts for news.
-  assert.deepEqual(pushed.map((p) => p.endpoint), [device(ben)]);
+  // News defaults on, so subscribed members who have not turned it off get the device alert.
+  const newsPush = pushed.map((p) => p.endpoint);
+  for (const id of [ben, cat, dan]) assert.ok(newsPush.includes(device(id)), id);
+  assert.equal(newsPush.includes(device(eve)), false);
   assert.equal(pushesTo(ben)[0].url, "/updates/big-news");
 });
 

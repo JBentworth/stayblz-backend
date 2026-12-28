@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
-import { hasActivePaymentMethod } from "./billing/engine";
+import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 
@@ -10,6 +10,7 @@ import type { User } from "../types";
  * Stayblz AI. $19/month, 100 included runs, and $0.25 per extra run are Stayblz prices.
  * They are not a third-party pass-through. Admins, superadmins, and an optional email
  * allowlist use Stayblz AI without a card and without an overage charge.
+ * While Paid access is off, every signed-in member can use Stayblz AI with no card.
  * A missing migration answers 503. A missing API key answers 503 and never invents a reply.
  */
 
@@ -78,6 +79,7 @@ export interface StayblzAiPeriodUsage {
 export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage {
   available: boolean;
   complimentary: boolean;
+  paywallsOff: boolean;
   hasAccess: boolean;
   consented: boolean;
   hasConsent: boolean;
@@ -185,6 +187,141 @@ export function aiConfigured() {
   return aiConnection() != null;
 }
 
+const GEMINI_HOST_NAME = "generativelanguage.googleapis.com";
+/** Flash-tier default. This billed project already uses gemini-3.8-flash; gemini-2.5-flash 404s on new keys. */
+const DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_TIER1_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_TIER4_MODEL = "gemini-2.5-pro";
+
+export type GeminiRouteTier = 1 | 2 | 3 | 4;
+
+export type GeminiRoute = {
+  tier: GeminiRouteTier;
+  model: string;
+  search: boolean;
+};
+
+export type GeminiAssistantConnection = {
+  apiKey: string;
+  model: string;
+  host: string;
+};
+
+/**
+ * Stayblz AI chat uses Gemini only after an explicit switch.
+ * A GEMINI_API_KEY already on the server for horse search does not change chat.
+ */
+export function assistantUsesGemini() {
+  const key = envValue("GEMINI_API_KEY");
+  if (!key) return false;
+  const provider = (envValue("STAYBLZ_AI_PROVIDER") ?? "").toLowerCase();
+  if (provider === "gemini") return true;
+  const model = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(model)) return true;
+  const base = envValue("STAYBLZ_AI_BASE_URL");
+  return !!base && hostOf(base) === GEMINI_HOST_NAME;
+}
+
+/** Shared Flash connection for Loop 2 engine and Anna wiring. Null when no Gemini key is set. */
+export function geminiFlashConnection(): GeminiAssistantConnection | null {
+  const apiKey = envValue("GEMINI_API_KEY");
+  if (!apiKey) return null;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  const model = /^gemini-/i.test(requested) ? requested : envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+  return { apiKey, model, host: GEMINI_HOST_NAME };
+}
+
+export function geminiAssistantConnection(): GeminiAssistantConnection | null {
+  if (!assistantUsesGemini()) return null;
+  return geminiFlashConnection();
+}
+
+export function assistantChatConfigured() {
+  return geminiAssistantConnection() != null || aiConnection() != null;
+}
+
+/** Google Search grounding for Stayblz AI chat. Off in tests unless STAYBLZ_AI_WEB_SEARCH=on. */
+export function assistantWebSearchEnabled() {
+  const flag = (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (process.env.NODE_ENV === "test" && flag !== "on") return false;
+  if (geminiAssistantConnection()) return true;
+  const connection = aiConnection();
+  if (!connection) return flag === "on";
+  const host = hostOf(connection.baseUrl);
+  return host === "api.x.ai" || host.endsWith(".x.ai") || flag === "on";
+}
+
+export function assistantQuestionNeedsWebSearch(message: string) {
+  const text = message.toLowerCase();
+  if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
+  if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
+  // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text)) return false;
+  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|thoroughbred|stallion|horse)\b/.test(text);
+}
+
+function geminiTierModel(tier: GeminiRouteTier) {
+  const named =
+    tier === 1
+      ? envValue("STAYBLZ_AI_GEMINI_TIER1_MODEL")
+      : tier === 4
+        ? envValue("STAYBLZ_AI_GEMINI_TIER4_MODEL")
+        : tier === 3
+          ? envValue("STAYBLZ_AI_GEMINI_TIER3_MODEL")
+          : envValue("STAYBLZ_AI_GEMINI_TIER2_MODEL");
+  if (named) return named;
+  if (tier === 1) return DEFAULT_GEMINI_TIER1_MODEL;
+  if (tier === 4) return envValue("STAYBLZ_AI_GEMINI_PRO_MODEL") ?? DEFAULT_GEMINI_TIER4_MODEL;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(requested) && !/pro/i.test(requested)) return requested;
+  return envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+}
+
+/** Flash is the baseline. Flash-Lite is only for trivial nav and reminders. Quality wins ties. */
+export function routeGeminiTier(input: {
+  message: string;
+  feature?: string;
+  hasImages?: boolean;
+  liveVision?: boolean;
+}): GeminiRoute {
+  const text = input.message.toLowerCase();
+  const feature = (input.feature ?? "").toLowerCase();
+  const deep =
+    input.hasImages === true ||
+    input.liveVision === true ||
+    feature === "sale_hip_analyze" ||
+    feature === "claiming_value" ||
+    /\b(hip|pedigree|photo|claiming strategy|claiming versus|nicking|inbreeding|broodmare|conformation)\b/.test(text);
+  const search = assistantQuestionNeedsWebSearch(input.message) || feature === "race_briefing";
+  if (deep) return { tier: 4, model: geminiTierModel(4), search };
+  if (search) return { tier: 3, model: geminiTierModel(3), search: true };
+  const trivialNavOrReminder =
+    /^(remind me|set a reminder|open |go to |take me to |navigate to )\b/.test(text.trim()) ||
+    (/^(hi|hello|hey|thanks|thank you)[\s!.]*$/.test(text.trim()));
+  if (trivialNavOrReminder) return { tier: 1, model: geminiTierModel(1), search: false };
+  return { tier: 2, model: geminiTierModel(2), search: false };
+}
+
+export function geminiUsageModelLabel(route: GeminiRoute) {
+  return `${route.model}|t${route.tier}|gs${route.search ? 1 : 0}`.slice(0, 80);
+}
+
+function visionCapableModel(model: string) {
+  return /vision|grok-4|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision/i.test(model);
+}
+
+/** Vision-capable chat model for photo attachments. Does not log or return the API key. */
+export function visionModelFor(connection: AiConnection) {
+  const override = (process.env.STAYBLZ_AI_VISION_MODEL ?? "").trim();
+  if (override) return override;
+  if (visionCapableModel(connection.model)) return connection.model;
+  const host = hostOf(connection.baseUrl);
+  if (host === "api.x.ai" || connection.source === "xai") return "grok-2-vision-1212";
+  if (host === "api.openai.com" || connection.source === "openai") return "gpt-4o-mini";
+  return connection.model;
+}
+
 function denverOffsetMinutes(date: Date) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: APP_ZONE,
@@ -286,19 +423,22 @@ async function paymentOnFile(userId: string) {
 function statusFrom(input: {
   available: boolean;
   complimentary: boolean;
+  paywallsOff: boolean;
   consented: boolean;
   hasPaymentMethod: boolean;
   billingDown: boolean;
   usage: StayblzAiPeriodUsage;
 }): StayblzAiStatus {
   const pricing = stayblzAiPricing();
-  const consented = input.complimentary || input.consented;
-  const unlocked = input.complimentary || (!input.billingDown && consented && input.hasPaymentMethod);
+  const free = input.complimentary || input.paywallsOff;
+  const consented = free || input.consented;
+  const unlocked = free || (!input.billingDown && consented && input.hasPaymentMethod);
   return {
     ...pricing,
     ...input.usage,
     available: input.available,
     complimentary: input.complimentary,
+    paywallsOff: input.paywallsOff,
     hasAccess: input.available && unlocked,
     consented,
     hasConsent: consented,
@@ -352,21 +492,28 @@ export function publicStatus(status: StayblzAiStatus) {
 export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const complimentary = isComplimentary(user);
   const pricing = stayblzAiPricing();
-  const [payment, usage, consents] = await Promise.all([
+  const period = billingPeriod();
+  const [payment, usage, consents, settings] = await Promise.all([
     paymentOnFile(user.id),
-    periodRows(user.id),
+    readRows("stayblz_ai_usage_logs", () =>
+      supabase.from("stayblz_ai_usage_logs").select("credits_used,overage_cents").eq("user_id", user.id).gte("created_at", period.start).lt("created_at", period.end).limit(5000),
+    ),
     readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
+    billingSettings(),
   ]);
   const missing = usage.missing || consents.missing;
   const consented = consents.rows.some(
     (row) => Number(row.price_cents) === pricing.priceCents && Number(row.included_credits) === pricing.includedCredits && Number(row.overage_cents) === pricing.overageCents,
   );
+  const paywallsOff = settings.enforcePaywalls !== true;
+  const free = complimentary || paywallsOff;
   return statusFrom({
     available: !missing && !usage.failed && !consents.failed,
     complimentary,
+    paywallsOff,
     consented,
     hasPaymentMethod: payment.hasPaymentMethod,
-    usage: usageFrom(usage.rows, complimentary, pricing.includedCredits),
+    usage: usageFrom(usage.rows, free, pricing.includedCredits),
     billingDown: payment.billingDown,
   });
 }
@@ -379,7 +526,7 @@ function paymentRequired() {
 
 export function assertAccess(status: StayblzAiStatus) {
   if (!status.available) throw new StayblzAiUnavailable();
-  if (status.complimentary) return;
+  if (status.complimentary || status.paywallsOff) return;
   if (status.billingDown) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   if (!status.hasPaymentMethod) throw paymentRequired();
   if (!status.consented) {
@@ -390,6 +537,7 @@ export function assertAccess(status: StayblzAiStatus) {
 export async function recordConsent(user: User, ip: string | null, userAgent: string | null) {
   const status = await loadStatus(user);
   if (!status.available) throw new StayblzAiUnavailable();
+  if (status.paywallsOff) return status;
   if (!status.complimentary && status.billingDown) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -590,6 +738,43 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
   return usage;
 }
 
+/** Current meter, without charging a run. Used when a briefing falls back to stored facts. */
+export async function usageSnapshot(user: User, feature: StayblzAiFeature): Promise<RunUsage> {
+  const status = await loadStatus(user);
+  assertAccess(status);
+  const pricing = stayblzAiPricing();
+  const prior = await periodRows(user.id);
+  if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
+  const period = usageFrom(prior.rows, status.complimentary || status.paywallsOff, pricing.includedCredits);
+  return {
+    ...period,
+    feature,
+    creditsUsedThisRun: 0,
+    overageCents: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    model: "stored-facts",
+    used: period.creditsUsed,
+    included: pricing.includedCredits,
+    remaining: period.creditsRemaining,
+    overage: period.overageRuns,
+    cycle: cycleLabel(),
+    byFeature: byFeature(prior.rows),
+  };
+}
+
+/** Meter a finished Stayblz AI run that did not go through the chat model, such as a Gemini hip analysis. */
+export async function meterStayblzAiRun(
+  user: User,
+  feature: StayblzAiFeature,
+  tokens: { inputTokens: number; outputTokens: number },
+  model: string,
+) {
+  const status = await loadStatus(user);
+  assertAccess(status);
+  return meter(user, feature, tokens, model, status.complimentary || status.paywallsOff);
+}
+
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
 export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
   const status = await loadStatus(user);
@@ -597,6 +782,6 @@ export async function runStayblzAi(user: User, feature: StayblzAiFeature, instru
   const connection = aiConnection();
   if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
   const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000);
-  const usage = await meter(user, feature, completed, connection.model, status.complimentary);
+  const usage = await meter(user, feature, completed, connection.model, status.complimentary || status.paywallsOff);
   return { json: completed.json, usage };
 }

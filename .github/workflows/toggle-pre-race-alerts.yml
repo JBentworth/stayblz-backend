@@ -1,0 +1,152 @@
+# Reads or sets ALERT_PRE_RACE and ALERT_PRE_RACE_BROADCAST on the API server and reloads pm2.
+# Run by hand: Actions → "Toggle pre-race alerts" → Run workflow.
+# Default is status so the current EC2 flags can be checked before flipping them.
+# Nothing here runs on push. Changes only those two flags. Secrets and .env values are never printed.
+# pm2 stays fork mode with 1 instance.
+name: Toggle pre-race alerts
+
+on:
+  workflow_dispatch:
+    inputs:
+      pre_race:
+        description: Check or set ALERT_PRE_RACE
+        type: choice
+        options:
+          - status
+          - "on"
+          - "off"
+        default: status
+      pre_race_broadcast:
+        description: Check or set ALERT_PRE_RACE_BROADCAST
+        type: choice
+        options:
+          - status
+          - "on"
+          - "off"
+        default: status
+
+concurrency:
+  group: pre-race-alerts-flag
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read or set the pre-race alert flags
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            personal="${{ inputs.pre_race }}"
+            broadcast="${{ inputs.pre_race_broadcast }}"
+            case "$personal" in
+              status|on|off) ;;
+              *)
+                echo "pre_race must be status, on, or off."
+                exit 1
+                ;;
+            esac
+            case "$broadcast" in
+              status|on|off) ;;
+              *)
+                echo "pre_race_broadcast must be status, on, or off."
+                exit 1
+                ;;
+            esac
+            cd ~/stayblz-backend
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+
+            env_flag() {
+              key="$1"
+              line=$(grep -E "^${key}=" .env | tail -n1 || true)
+              if [ -z "$line" ]; then
+                printf 'off'
+                return
+              fi
+              val=${line#*=}
+              val=${val%$'\r'}
+              val=$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$val" in
+                \"*) val=${val#\"}; val=${val%\"} ;;
+                \'*) val=${val#\'}; val=${val%\'} ;;
+              esac
+              case "$val" in
+                on|ON|On) printf 'on' ;;
+                *) printf 'off' ;;
+              esac
+              unset val
+            }
+
+            report_flags() {
+              echo "ALERT_PRE_RACE: $(env_flag ALERT_PRE_RACE)"
+              echo "ALERT_PRE_RACE_BROADCAST: $(env_flag ALERT_PRE_RACE_BROADCAST)"
+            }
+
+            set_flag() {
+              key="$1"
+              state="$2"
+              if grep -q "^${key}=" .env; then
+                sed -i "s/^${key}=.*/${key}=${state}/" .env
+              else
+                printf '\n%s=%s\n' "$key" "$state" >> .env
+              fi
+              grep -q "^${key}=${state}$" .env
+            }
+
+            echo "Pre-race alert flags on EC2 (on/off only):"
+            report_flags
+
+            if [ "$personal" = "status" ] && [ "$broadcast" = "status" ]; then
+              echo "Status only. The pre-race alert flags were left unchanged."
+              exit 0
+            fi
+
+            umask 077
+            cp .env ".env.before-pre-race-alerts-$(date -u +%Y%m%d%H%M%S)"
+            if [ "$personal" != "status" ]; then
+              set_flag ALERT_PRE_RACE "$personal"
+            fi
+            if [ "$broadcast" != "status" ]; then
+              set_flag ALERT_PRE_RACE_BROADCAST "$broadcast"
+            fi
+            chmod 600 .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            mode=$(pm2 jlist | node -e '
+              let s = "";
+              process.stdin.on("data", (d) => s += d);
+              process.stdin.on("end", () => {
+                const apps = JSON.parse(s).filter((p) => p.name === "stayblz-api");
+                if (apps.length !== 1) { console.log("pm2 stayblz-api count " + apps.length); process.exit(1); }
+                const env = apps[0].pm2_env || {};
+                console.log("pm2", env.exec_mode || "", "instances", env.instances == null ? 1 : env.instances);
+                if (env.exec_mode !== "fork_mode" && env.exec_mode !== "fork") process.exit(1);
+                if (Number(env.instances || 1) !== 1) process.exit(1);
+              });
+            ')
+            echo "$mode"
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health >/dev/null
+            echo "Pre-race alert flags after reload (on/off only):"
+            report_flags
+            if [ "$personal" != "status" ] && [ "$(env_flag ALERT_PRE_RACE)" != "$personal" ]; then
+              echo "ALERT_PRE_RACE did not stay at the requested on/off state."
+              exit 1
+            fi
+            if [ "$broadcast" != "status" ] && [ "$(env_flag ALERT_PRE_RACE_BROADCAST)" != "$broadcast" ]; then
+              echo "ALERT_PRE_RACE_BROADCAST did not stay at the requested on/off state."
+              exit 1
+            fi

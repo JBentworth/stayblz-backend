@@ -16,7 +16,7 @@ test("hip warm-up keeps sales that already have hips and skips catalog-only and 
   assert.equal(hipSaleWorthWarming({ id: "cal~keeneland~2027~jan", when: "upcoming", hipCount: 100 }), false);
 });
 
-test("a warmed hip page stays fresh for five minutes and a fill waits for the load", async () => {
+test("a warmed hip page, including a later page, stays fresh for five minutes and a fill waits for the load", async () => {
   clearFreshCache();
   let loads = 0;
   const load = async () => {
@@ -26,10 +26,14 @@ test("a warmed hip page stays fresh for five minutes and a fill waits for the lo
   };
   const opts = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
   const first = await fillFresh("auction-hips:sale:0:200::", load);
+  const later = await fillFresh("auction-hips:sale:1:200::", load);
   const second = await fresh("auction-hips:sale:0:200::", opts, load);
+  const next = await fresh("auction-hips:sale:1:200::", opts, load);
   assert.deepEqual(first, { n: 1 });
+  assert.deepEqual(later, { n: 2 });
   assert.deepEqual(second, { n: 1 });
-  assert.equal(loads, 1);
+  assert.deepEqual(next, { n: 2 });
+  assert.equal(loads, 2);
   clearFreshCache();
 });
 

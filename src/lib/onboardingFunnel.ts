@@ -153,6 +153,17 @@ export function horseFollowed(event: OnboardingEventInput) {
   return event.stepKey === "follow_horse" && eventCompleted(event);
 }
 
+/** View and click telemetry does not change the Getting Started checklist. */
+export function eventChangesGrowth(event: OnboardingEventInput) {
+  return (
+    shareCompleted(event) ||
+    alertsEnabled(event) ||
+    horseFollowed(event) ||
+    flowDismissed(event) ||
+    eventCompleted(event)
+  );
+}
+
 /** Closing the whole setup list. Dismissing one step stays in the funnel and does not stop nudges. */
 export function flowDismissed(event: OnboardingEventInput) {
   return (

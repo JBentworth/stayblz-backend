@@ -23,12 +23,15 @@ let db, database, server, origin;
 
 const nyDate = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const shift = (iso, n) => new Date(Date.parse(iso + "T12:00:00Z") + n * 86400000).toISOString().slice(0, 10);
-const TODAY = nyDate(new Date());
+// Pin midday Eastern so a CI run that crosses midnight does not change "today" under the fixtures.
+const NOW = Date.parse("2026-12-26T17:00:00Z");
+const clock = () => new Date(NOW);
+const TODAY = nyDate(clock());
 const YESTERDAY = shift(TODAY, -1);
 const TOMORROW = shift(TODAY, 1);
 const EARLIER = shift(TODAY, -6);
-const IN_ONE_HOUR = new Date(Date.now() + 3600_000).toISOString();
-const IN_TWO_HOURS = new Date(Date.now() + 7200_000).toISOString();
+const IN_ONE_HOUR = new Date(NOW + 3600_000).toISOString();
+const IN_TWO_HOURS = new Date(NOW + 7200_000).toISOString();
 
 const r = (name, jockey, trainer, position = null, extra = {}) => ({ name, jockey, trainer, number: 1, position, scratched: false, ...extra });
 // world[`${code}|${date}|${slug}`] = { track, country, classes: {raceNumber: class} (listing only), races }
@@ -106,7 +109,7 @@ before(async () => {
   origin = "http://127.0.0.1:" + server.address().port;
   formFav.setFormFavFetch(async (url) => fakeFormFav(url));
   index.setIndexStore(null);
-  index.resetIndex();
+  index.resetIndex(clock);
   await index.refreshIndex();
 });
 after(async () => {
@@ -203,7 +206,7 @@ test("an older saved day without race classes still loads", async () => {
   const day = { v: 1, date: shift(TODAY, -10), code: "gallops", complete: true, meetings: [{ track: "Parx", slug: "parx", country: "us", races: [{ number: 1, name: "Pennsylvania Derby", distance: null, startTime: null, status: "final", abandoned: false, runners: [{ name: "Old Timer", jockey: "A", trainer: "B", number: 1, position: 1, scratched: false }] }] }] };
   saved.set(`gallops/${day.date}`, JSON.stringify(day));
   index.setIndexStore({ get: async (k) => saved.get(k) ?? null, put: async () => {} });
-  index.resetIndex();
+  index.resetIndex(clock);
   await index.refreshIndex();
   try {
     const o = (await call(ann, OV)).data;
@@ -212,7 +215,7 @@ test("an older saved day without race classes still loads", async () => {
     assert.equal(derby.stakes, true, "detected by name");
   } finally {
     index.setIndexStore(null);
-    index.resetIndex();
+    index.resetIndex(clock);
     await index.refreshIndex();
   }
 });

@@ -11,15 +11,59 @@
  * A call that finds the cap full waits up to 2 seconds for a free slot, then fails. It does not sit
  * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
  * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
+ * Background jobs share a quarter of the cap so live reads, billing, and nominations keep headroom.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { NextFunction, Request, Response } from "express";
 
 type Fetch = typeof globalThis.fetch;
 
 const deadlines = new AsyncLocalStorage<number>();
+const httpRequests = new AsyncLocalStorage<boolean>();
+const backgroundJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
 const SLOW_MS = 2_000;
+
+let liveHttp = 0;
+
+/** How many HTTP requests are still open. Sibling-race warm-up waits while this is above zero. */
+export function liveHttpCount() {
+  return liveHttp;
+}
+
+/** Live HTTP work keeps the full PostgREST cap. Background jobs share the rest. */
+export function markHttpRequest(_req: Request, res: Response, next: NextFunction) {
+  liveHttp += 1;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    liveHttp = Math.max(0, liveHttp - 1);
+  };
+  res.on("finish", finish);
+  res.on("close", finish);
+  httpRequests.run(true, next);
+}
+
+/** Keep a sibling-race warm-up from taking the live request's PostgREST slots. */
+export function runAsBackground<T>(work: () => Promise<T>): Promise<T> {
+  return backgroundJobs.run(true, work);
+}
+
+/** Tests: treat the following database calls as a live HTTP request. */
+export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
+  return httpRequests.run(true, work);
+}
+
+function backgroundLimit(max: number) {
+  if (max <= 0) return 0;
+  if (process.env.NODE_ENV === "test") return max;
+  if (httpRequests.getStore()) return max;
+  // Background and unscoped jobs share a quarter of the pool so live reads,
+  // billing, and nominations keep headroom on the single API process.
+  return Math.max(2, Math.floor(max / 4));
+}
 
 export class DatabaseBusyError extends Error {
   constructor() {
@@ -43,17 +87,26 @@ function limit() {
 }
 
 let active = 0;
-const waiters: Array<{ go: () => void }> = [];
+const waiters: Array<{ go: () => void; http: boolean }> = [];
+
+function takeWaiter() {
+  const httpIndex = waiters.findIndex((waiter) => waiter.http);
+  if (httpIndex >= 0) return waiters.splice(httpIndex, 1)[0];
+  return waiters.shift();
+}
 
 function acquire(): Promise<void> {
-  const max = limit();
+  const max = backgroundLimit(limit());
   if (max <= 0) return Promise.resolve();
-  if (active < max) {
+  const http = !!httpRequests.getStore();
+  const httpQueued = waiters.some((waiter) => waiter.http);
+  if (active < max && (http || !httpQueued)) {
     active += 1;
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
     const waiter = {
+      http,
       go: () => {
         clearTimeout(timer);
         active += 1;
@@ -72,13 +125,25 @@ function acquire(): Promise<void> {
 function release() {
   if (limit() <= 0) return;
   active = Math.max(0, active - 1);
-  const next = waiters.shift();
+  const next = takeWaiter();
   if (next) next.go();
 }
 
 function methodOf(input: RequestInfo | URL, init?: RequestInit) {
   const raw = init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET");
   return String(raw || "GET").toUpperCase();
+}
+
+function requestUrl(input: RequestInfo | URL) {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  if (typeof Request !== "undefined" && input instanceof Request) return input.url;
+  return String(input);
+}
+
+/** Sign-in checks are not PostgREST. Holding a pool slot for them starves page reads. */
+function usesDatabaseGate(input: RequestInfo | URL) {
+  return !requestUrl(input).includes("/auth/v1/");
 }
 
 const read = (method: string) => method === "GET" || method === "HEAD";
@@ -99,6 +164,7 @@ function withTimeout(init: RequestInit | undefined): RequestInit | undefined {
 }
 
 async function once(base: Fetch, input: RequestInfo | URL, init: RequestInit | undefined) {
+  if (!usesDatabaseGate(input)) return base(input, init);
   await acquire();
   try {
     return await base(input, init);

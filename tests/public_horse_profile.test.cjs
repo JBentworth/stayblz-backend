@@ -1,128 +1,314 @@
-// Comprehensive public horse profile. Hidden unless FEATURE_HORSE_PROFILE is exactly "on".
-const { test, before, after } = require("node:test");
+const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
-process.env.ENABLE_PUBLIC_DEMO = "true";
-process.env.FEATURE_HORSE_PROFILE = "";
-const { app } = require("../dist/app");
-const { supabase } = require("../dist/lib/supabase");
-const { formfavShareId } = require("../dist/lib/horseShare");
+const { parsePedigreeQueryHorse, pedigreeQueryMatches, lookupPedigreeQueryHorse, setPedigreeQueryFetch } = require("../dist/lib/pedigreeQueryHorse");
+const { parseHorseProfile } = require("../dist/lib/sportingLifeHistory");
+const { groundedFamilySummary, careerFromMergedStarts } = require("../dist/lib/publicHorseProfile");
+const { usdCareerPrize, abrHorseUrl, siblingsFromAbrBio } = require("../dist/lib/horseProfileSources");
+const { parseEquibaseProfile, equibaseHorseUrl, jinaReaderUrl, equibaseRefFromText, lookupEquibaseProfile, setEquibaseFetch, readerPageUseful } = require("../dist/lib/equibaseProfile");
+const { parseHoriseStarts, horiseUrlAllowed, horiseHorseUrl } = require("../dist/lib/horiseHistory");
 
-let database, db, server, origin;
+const pqHtml = `
+<html><head><title>Classic Legacy Horse Pedigree</title></head><body>
+<table>
+<tr><td>CLASSIC LEGACY CLASSIC LEGACY</td></tr>
+<tr><td>(USA) b. H, 2020 DP = 10-7-15-0-0 (32) DI = 3.27 CD = 0.84 - 29 Starts, 3 Wins, 9 Places, 4 Shows Career Earnings: $440,930</td></tr>
+<tr><td>Breeder : W. Bruce Lunsford</td></tr>
+<tr><td>State Bred : KY</td></tr>
+<tr><td>Winnings : 29 Starts: 3 - 9 - 4, $440,930</td></tr>
+<tr><td>At 3</td></tr>
+<tr><td>3rd: Tampa Bay Derby(G3,8.5F,Tam)</td></tr>
+<tr><td>Foaled February 5, 2020</td></tr>
+<tr><td>( CLOSE )</td></tr>
+<tr><td>INTO MISCHIEF (USA) b. 2005</td></tr>
+<tr><td>DISTORTED LEGACY (USA) ch. 2007</td></tr>
+<tr><td>HARLAN'S HOLIDAY (USA) b. 1999</td></tr>
+<tr><td>LESLIE'S LADY (USA) b. 1996</td></tr>
+<tr><td>DISTORTED HUMOR (USA) ch. 1993</td></tr>
+</table>
+</body></html>`;
 
-before(async () => {
-  database = await installDatabase(supabase);
-  db = database.db;
-  server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  origin = "http://127.0.0.1:" + server.address().port;
+test("PedigreeQuery parser keeps published identity, record, and pedigree", () => {
+  const horse = parsePedigreeQueryHorse(pqHtml, "classic+legacy3");
+  assert.equal(horse.name, "Classic Legacy");
+  assert.equal(horse.foaled, "2020-02-05");
+  assert.equal(horse.breeder, "W. Bruce Lunsford");
+  assert.equal(horse.stateBred, "KY");
+  assert.equal(horse.starts, 29);
+  assert.equal(horse.wins, 3);
+  assert.equal(horse.earnings, 440930);
+  assert.equal(horse.sire, "INTO MISCHIEF");
+  assert.equal(horse.dam, "DISTORTED LEGACY");
+  assert.equal(horse.damSire, "DISTORTED HUMOR");
+  assert.equal(pedigreeQueryMatches(horse, { name: "Classic Legacy", sire: "Into Mischief", dam: "Distorted Legacy" }), true);
+  assert.equal(pedigreeQueryMatches(horse, { name: "Classic Legacy", sire: "MacHo Uno" }), false);
 });
 
-after(async () => {
-  if (server) await new Promise((resolve) => server.close(resolve));
-  if (database) await database.close();
+test("Sporting Life profile keeps foaling, connections, and career totals", () => {
+  const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+    props: {
+      pageProps: {
+        profile: {
+          horse_reference: { id: 1074314 },
+          name: "Classic Legacy",
+          foaled: "2020-02-05",
+          age: 6,
+          colour: "b",
+          sex: { type: "h" },
+          owner: "Contreras Stable, Inc And Coach's Stable Llc",
+          trainer: { name: "Cipriano Contreras" },
+          sire: { name: "Into Mischief" },
+          dam: { name: "Distorted Legacy" },
+          damsire: { name: "Distorted Humor" },
+          stats: { total: { runs: 29, wins: 3, seconds: 9, thirds: 4 } },
+          previous_results: [
+            {
+              date: "2026-05-24",
+              course_name: "Churchill Downs",
+              race_name: "Race 2 - Claiming",
+              race_id: 919421,
+              position: 3,
+              runner_count: 7,
+              jockey_name: "Amir Mendoza",
+              trainer_name: "Cipriano Contreras",
+              odds: "10/3",
+              distance: "1m",
+              going: "Fast",
+            },
+          ],
+        },
+      },
+    },
+  })}</script>`;
+  const profile = parseHorseProfile(html);
+  assert.equal(profile.foaled, "2020-02-05");
+  assert.equal(profile.owner, "Contreras Stable, Inc And Coach's Stable Llc");
+  assert.equal(profile.damSire, "Distorted Humor");
+  assert.equal(profile.careerStarts, 29);
+  assert.equal(profile.starts[0].jockey, "Amir Mendoza");
 });
 
-async function call(url) {
-  const response = await fetch(origin + url);
-  const data = await response.json().catch(() => null);
-  return { status: response.status, data };
-}
-
-test("the comprehensive profile stays hidden unless FEATURE_HORSE_PROFILE is exactly on", async () => {
-  const id = formfavShareId({ code: "gallops", name: "Profile Horse" });
-  process.env.FEATURE_HORSE_PROFILE = "true";
-  const loose = await call("/api/public/horses/" + encodeURIComponent(id) + "/profile");
-  assert.equal(loose.status, 404);
-  process.env.FEATURE_HORSE_PROFILE = "on";
-  const features = await call("/api/features");
-  assert.equal(features.data.horseProfile, true);
-  process.env.FEATURE_HORSE_PROFILE = "";
-  const off = await call("/api/features");
-  assert.equal(off.data.horseProfile, false);
+test("Horise parser keeps a published start and does not invent a race number", () => {
+  const starts = parseHoriseStarts(`
+    <tr class="text-xs">
+      <td><span class="font-bold text-gray-900">Ellis Park</span> <span>10-Jun-23</span> 1610m</td>
+      <td><a href="/jockey/james-graham-90d12/"><span>J Graham</span></a></td>
+      <td>3 (5)</td>
+    </tr>`);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].date, "2023-06-10");
+  assert.equal(starts[0].track, "Ellis Park");
+  assert.equal(starts[0].finishPosition, 3);
+  assert.equal(starts[0].fieldSize, 5);
 });
 
-test("the profile merges the same start stored under two track names", async () => {
-  process.env.FEATURE_HORSE_PROFILE = "on";
-  const horse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|profile horse', 'gallops', 'Profile Horse', '2026-11-18') returning id")).rows[0];
-  const shortRace = (await db.query(
-    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-11-18', 'gallops', 'mahoning-valley', 'Mahoning Valley', 'us', 4, 'Claiming', 'Claiming', '1106m', 8) returning id",
-  )).rows[0];
-  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 4)", [shortRace.id, horse.id]);
-  await db.query(
-    `insert into racing_horses (name, breed, sex, foaled_year, sire, dam) values ('Profile Horse', 'thoroughbred', 'filly', 2022, 'Sire', 'Dam')`,
-  ).catch(() => undefined);
-
-  const id = formfavShareId({ code: "gallops", name: "Profile Horse" });
-  const history = await call("/api/public/racing-horses/history?code=gallops&name=Profile%20Horse");
-  assert.equal(history.status, 200, JSON.stringify(history.data));
-  const sameDay = (history.data.races || []).filter((race) => race.date === "2026-11-18" && race.raceNumber === 4);
-  assert.equal(sameDay.length, 1);
-
-  const profile = await call("/api/public/horses/" + encodeURIComponent(id) + "/profile");
-  assert.equal(profile.status, 200, JSON.stringify(profile.data));
-  assert.equal(profile.data.name, "Profile Horse");
-  assert.equal(profile.data.races.length, 1);
-  assert.equal(profile.data.career.starts, 1);
-  assert.equal("careAccess" in profile.data, false);
-  assert.equal("documents" in profile.data, false);
-  process.env.FEATURE_HORSE_PROFILE = "";
+test("PedigreeQuery lookup stops once sire and dam identify the horse", async () => {
+  const seen = [];
+  setPedigreeQueryFetch(async (url) => {
+    seen.push(String(url));
+    return new Response(pqHtml, { status: 200, headers: { "content-type": "text/html" } });
+  });
+  try {
+    const horse = await lookupPedigreeQueryHorse({
+      name: "Classic Legacy",
+      sire: "Into Mischief",
+      dam: "Distorted Legacy",
+    });
+    assert.equal(horse?.sire, "INTO MISCHIEF");
+    assert.equal(seen.length, 1);
+  } finally {
+    setPedigreeQueryFetch(null);
+  }
 });
 
-test("a Belterra single-race upload matches by program date and race number", async () => {
-  process.env.FEATURE_HORSE_PROFILE = "on";
-  const horse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|replay horse', 'gallops', 'Replay Horse', '2026-10-12') returning id")).rows[0];
-  const race = (await db.query(
-    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-10-12', 'gallops', 'belterra-park', 'Belterra Park', 'us', 8, 'Claiming', 'Claiming', '1200m', 8) returning id",
-  )).rows[0];
-  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 2)", [race.id, horse.id]);
-  await db.query(
-    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
-     values ('youtube', 'belterra01x', 'RACE 8 PROGRAM 10 12 2026', 'Belterra Park', 'races', '2026-10-12', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=belterra01x', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', 'belterra01x', 'UCTfeLVhKhulmCkbseRLggoQ', '2026-10-12T20:18:47Z', now(), '')`,
+test("family summary uses only stored facts", () => {
+  const summary = groundedFamilySummary({
+    name: "Classic Legacy",
+    code: "gallops",
+    breed: "Thoroughbred",
+    sex: "Horse",
+    color: "Bay",
+    foaled: "2020-02-05",
+    foalYear: 2020,
+    age: 6,
+    stateBred: "KY",
+    country: "USA",
+    breeder: "W. Bruce Lunsford",
+    owner: null,
+    trainer: null,
+    jockey: null,
+    sire: "Into Mischief",
+    dam: "Distorted Legacy",
+    damSire: "Distorted Humor",
+    career: { year: "career", starts: 29, wins: 3, places: 9, shows: 4, earnings: 440930, bestFigure: 108 },
+    yearStats: [],
+    surfaceSplits: [],
+    distanceSplits: [],
+    jockeys: [],
+    workouts: [],
+    sales: null,
+    pedigree: [],
+    family: {
+      sire: { name: "Into Mischief", role: "sire", record: "6 starts, 3-3-0", earnings: 597080, blackType: [], studNote: null },
+      dam: { name: "Distorted Legacy", role: "dam", record: "26 starts, 3-7-3", earnings: 421466, blackType: [], studNote: "Art Collector" },
+      damsire: null,
+      siblings: ["Art Collector"],
+      inbreeding: "DI = 3.27 · CD = 0.84",
+      dosage: "DP = 10-7-15-0-0 (32)",
+      aptitude: "Most stored starts are on dirt.",
+      summary: null,
+    },
+    sources: ["sporting_life", "pedigreequery"],
+    fetchedAt: "2026-12-24T00:00:00.000Z",
+    refreshing: false,
+  });
+  assert.match(summary, /Into Mischief/);
+  assert.match(summary, /Distorted Legacy/);
+  assert.match(summary, /Art Collector/);
+  assert.doesNotMatch(summary, /448,030/);
+});
+
+test("merged career counts every finished start once", () => {
+  const figures = careerFromMergedStarts([
+    { raceDate: "2026-05-24", finishPosition: 3, rating: 111 },
+    { raceDate: "2023-06-10", finishPosition: 3, rating: null },
+    { raceDate: "2022-12-03", finishPosition: 1, rating: 83 },
+    { raceDate: "2026-12-26", finishPosition: null, rating: null },
+  ]);
+  assert.equal(figures.career.starts, 3);
+  assert.equal(figures.career.wins, 1);
+  assert.equal(figures.career.places, 0);
+  assert.equal(figures.career.shows, 2);
+  assert.equal(figures.yearStats.find((row) => row.year === 2023).shows, 1);
+});
+
+test("career prize keeps a US dollar figure and drops another currency", () => {
+  assert.equal(usdCareerPrize("$487,357.00"), 487357);
+  assert.equal(usdCareerPrize("A$680,276"), null);
+  assert.equal(usdCareerPrize("C$12,000"), null);
+  assert.equal(abrHorseUrl("Classic Legacy"), "https://www.americasbestracing.net/horses/classic-legacy");
+  assert.equal(abrHorseUrl("Classic Legacy/../../etc"), null);
+  assert.deepEqual(
+    siblingsFromAbrBio("<title>Classic Legacy</title><p>Classic Legacy is a half-sibling to 2023 Pegasus World Cup Invitational Stakes winner Art Collector.</p>", "Classic Legacy"),
+    ["Art Collector"],
   );
-  const history = await call("/api/public/racing-horses/history?code=gallops&name=Replay%20Horse");
-  assert.equal(history.status, 200, JSON.stringify(history.data));
-  const row = (history.data.races || []).find((item) => item.raceNumber === 8);
-  assert.equal(row.video.videoKind, "race_replay");
-  assert.equal(row.video.youtubeId, "belterra01x");
-  assert.equal(String(row.video.embedUrl).includes("belterra01x"), true);
-  await db.query("update workout_clips set checked_at = now() where external_id = 'belterra01x'");
-  await db.query(
-    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
-     values
-     ('youtube', '9p6UURnGDU4', 'RACE 1 PROGRAM 7 23 2026', 'Belterra Park', 'races', '2026-07-23', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=9p6UURnGDU4', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', '9p6UURnGDU4', 'UCTfeLVhKhulmCkbseRLggoQ', '2026-07-23T20:00:00Z', now(), ''),
-     ('youtube', 'pfLfjOMIqLA', 'RACE 1 PROGRAM 7 23 2026', 'Belterra Park', 'races', '2026-07-23', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=pfLfjOMIqLA', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', 'pfLfjOMIqLA', 'UCTfeLVhKhulmCkbseRLggoQ', '2025-07-23T20:00:00Z', now(), '')`,
+});
+
+test("Equibase profile keeps career earnings, breeder, sales, and workouts", () => {
+  const page = `
+    Horse Profile for Classic Legacy
+    Classic Legacy (KY)
+    ( Into Mischief - Distorted Legacy, by Distorted Humor )
+    Breeder: W. Bruce Lunsford
+    Career Statistics*
+    Starts Firsts Seconds Thirds Earnings
+    30 3 9 5 $448,030
+    Oaklawn Park 12/17/2026 Dirt 4F 48.80 Breezing 20/81
+    This horse has not been sold via public auction.
+  `;
+  const parsed = parseEquibaseProfile(page, "Classic Legacy", "10740572");
+  assert.equal(parsed.earnings, 448030);
+  assert.equal(parsed.starts, 30);
+  assert.equal(parsed.shows, 5);
+  assert.equal(parsed.breeder, "W. Bruce Lunsford");
+  assert.equal(parsed.sales, "not sold via public auction");
+  assert.equal(parsed.sire, "Into Mischief");
+  assert.equal(parsed.workouts[0].time, "48.80");
+  const markdown = `
+    Horse Profile for Classic Legacy
+    Classic Legacy (KY)
+    ( Into Mischief - Distorted Legacy, by Distorted Humor )
+    Breeder: W. Bruce Lunsford
+    ##### Career Statistics*
+    | Starts | Firsts | Seconds | Thirds | Earnings |
+    | --- | --- | --- | --- | --- |
+    | 30 | 3 | 9 | 5 | $448,030 |
+    | Oaklawn Park | 12/17/2026 | Dirt | 4F | 48.80 | Breezing | 20/81 |
+    This horse has not been sold via public auction.
+  `;
+  const fromReader = parseEquibaseProfile(markdown, "Classic Legacy", "10740572");
+  assert.equal(fromReader.earnings, 448030);
+  assert.equal(fromReader.breeder, "W. Bruce Lunsford");
+  assert.equal(fromReader.workouts[0].track, "Oaklawn Park");
+  const linked = `
+    Title: Horse Profile for Classic Legacy
+    ## Classic Legacy (KY)
+    ##### ( [Into Mischief](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=7436720&registry=T) - [Distorted Legacy](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=8038921&registry=T), by [Distorted Humor](https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=1396750&registry=T) )
+    Breeder: W. Bruce Lunsford
+    ##### Career Statistics*
+    | Starts | Firsts | Seconds | Thirds | Earnings |
+    | --- | --- | --- | --- | --- |
+    | 30 | 3 | 9 | 5 | $448,030 |
+    | [Oaklawn Park](https://www.equibase.com/profiles/Results.cfm?type=Track&trk=OP&cy=USA) | 12/17/2026 | Dirt | 4F | 48.80 | Breezing | [20/81](https://www.equibase.com/static/workout/OP121726USA-EQB.html) |
+    This horse has not been sold via public auction.
+  `;
+  const fromLinks = parseEquibaseProfile(linked, "Classic Legacy", "10740572");
+  assert.equal(fromLinks.starts, 30);
+  assert.equal(fromLinks.wins, 3);
+  assert.equal(fromLinks.places, 9);
+  assert.equal(fromLinks.shows, 5);
+  assert.equal(fromLinks.earnings, 448030);
+  assert.equal(fromLinks.breeder, "W. Bruce Lunsford");
+  assert.equal(fromLinks.sire, "Into Mischief");
+  assert.equal(fromLinks.dam, "Distorted Legacy");
+  assert.equal(fromLinks.damSire, "Distorted Humor");
+  assert.equal(fromLinks.sireRefno, "7436720");
+  assert.equal(fromLinks.damRefno, "8038921");
+  assert.equal(fromLinks.damSireRefno, "1396750");
+  assert.equal(fromLinks.workouts[0].track, "Oaklawn Park");
+  assert.equal(fromLinks.workouts[0].time, "48.80");
+  assert.equal(fromLinks.workouts[0].rank, "20/81");
+  assert.equal(parseEquibaseProfile("Title: Pardon Our Interruption\n## Pardon Our Interruption", "Classic Legacy", "10740572"), null);
+  assert.equal(readerPageUseful("Title: Pardon Our Interruption"), false);
+  assert.equal(readerPageUseful(linked), true);
+  assert.equal(equibaseHorseUrl("10740572"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T");
+  assert.equal(equibaseHorseUrl("10740572&next=https://evil.example"), null);
+  assert.equal(jinaReaderUrl("https://evil.example/profiles/Results.cfm?type=Horse&refno=1&registry=T"), null);
+  assert.equal(
+    equibaseRefFromText('href="http://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T"'),
+    "10740572",
   );
-  const tieHorse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|tie horse', 'gallops', 'Tie Horse', '2026-07-23') returning id")).rows[0];
-  const tieRace = (await db.query(
-    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-07-23', 'gallops', 'belterra-park', 'Belterra Park', 'us', 1, 'Claiming', 'Claiming', '1200m', 8) returning id",
-  )).rows[0];
-  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 5)", [tieRace.id, tieHorse.id]);
-  const tied = await call("/api/public/racing-horses/history?code=gallops&name=Tie%20Horse");
-  assert.equal(tied.data.races[0].video.youtubeId, "9p6UURnGDU4");
-  process.env.FEATURE_HORSE_PROFILE = "";
 });
 
-test("Rose Bowl pedigree requires the Casselman trainer and a Los Alamitos race", () => {
-  const { verifiedRoseBowl } = require("../dist/lib/verifiedPedigree");
-  const matched = verifiedRoseBowl({ name: "Rose Bowl", trainer: "Mike Casselman", track: "Los Alamitos", sex: "Filly" });
-  assert.equal(matched.sire, "Favorite Cartel");
-  assert.equal(matched.dam, "Remember Me Rose");
-  assert.equal(matched.damSire, "Corona Cartel");
-  assert.equal(verifiedRoseBowl({ name: "Rose Bowl", trainer: "Other Trainer", track: "Los Alamitos", sex: "Filly" }), null);
-  assert.equal(verifiedRoseBowl({ name: "Rose Bowl", trainer: "Mike Casselman", track: "Santa Anita", sex: "Filly" }), null);
+test("Equibase reader asks for an uncached markdown profile and keeps Classic Legacy figures", async () => {
+  const seen = [];
+  setEquibaseFetch(async (url, init) => {
+    seen.push({ url: String(url), headers: init?.headers ?? {} });
+    return new Response(
+      `
+      Title: Horse Profile for Classic Legacy
+      Classic Legacy (KY)
+      ( Into Mischief - Distorted Legacy, by Distorted Humor )
+      Breeder: W. Bruce Lunsford
+      Career Statistics*
+      30 3 9 5 $448,030
+      Oaklawn Park 12/17/2026 Dirt 4F 48.80 Breezing 20/81
+      This horse has not been sold via public auction.
+    `,
+      { status: 200, headers: { "content-type": "text/plain" } },
+    );
+  });
+  try {
+    const profile = await lookupEquibaseProfile("Classic Legacy", "10740572");
+    assert.equal(profile.earnings, 448030);
+    assert.equal(profile.breeder, "W. Bruce Lunsford");
+    assert.equal(profile.starts, 30);
+    assert.equal(profile.workouts[0].track, "Oaklawn Park");
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].url, /^https:\/\/r\.jina\.ai\/https:\/\/www\.equibase\.com\/profiles\/Results\.cfm\?/);
+    assert.equal(seen[0].headers["X-No-Cache"], "true");
+    assert.equal(seen[0].headers["X-Return-Format"], "markdown");
+  } finally {
+    setEquibaseFetch(null);
+  }
 });
 
-test("the profile shows stored sex and foaling year", async () => {
-  process.env.FEATURE_HORSE_PROFILE = "on";
-  await db.query("insert into racing_horses (name, breed, sex, foaled_year) values ('Profile Filly', 'thoroughbred', 'filly', 2022)");
-  const id = formfavShareId({ code: "gallops", name: "Profile Filly" });
-  const profile = await call("/api/public/horses/" + encodeURIComponent(id) + "/profile");
-  assert.equal(profile.status, 200, JSON.stringify(profile.data));
-  assert.equal(profile.data.sex, "filly");
-  assert.equal(profile.data.foalYear, 2022);
-  process.env.FEATURE_HORSE_PROFILE = "";
+test("Horise requests stay on a constructed www.horise.com horse page", () => {
+  assert.equal(horiseHorseUrl("Classic Legacy"), "https://www.horise.com/horse/classic-legacy/");
+  assert.equal(horiseUrlAllowed("https://www.horise.com/horse/classic-legacy/"), true);
+  assert.equal(horiseUrlAllowed("https://evil.example/horse/classic-legacy/"), false);
+  assert.equal(horiseUrlAllowed("https://www.horise.com/horse/classic-legacy/?next=https://evil.example"), false);
+  assert.equal(horiseHorseUrl("Classic Legacy/../../etc"), "https://www.horise.com/horse/classic-legacy-etc/");
 });

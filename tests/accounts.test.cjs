@@ -100,7 +100,8 @@ test("every sign-in identity gets its own cleaned account row with the customer 
 test("admin and superadmin access are separate tiers", async () => {
   assert.equal((await call(customer, "/api/admin/stables")).status, 403);
   assert.equal((await call(admin, "/api/admin/stables")).status, 200);
-  assert.equal((await call(admin, "/api/admin/accounts")).status, 403);
+  assert.equal((await call(customer, "/api/admin/accounts")).status, 403);
+  assert.equal((await call(admin, "/api/admin/accounts")).status, 200);
   assert.equal((await call(admin, "/api/admin/events")).status, 403);
   const listed = await call(superadmin, "/api/admin/accounts");
   assert.equal(listed.status, 200);
@@ -125,12 +126,13 @@ test("View as lowers access until switched back, and can never raise it", async 
   assert.equal((await call(admin, "/api/admin/stables")).status, 200);
   r = await call(superadmin, "/api/auth/view-as", { body: { role: "admin" } });
   assert.equal(r.data.user.role, "admin");
-  assert.equal((await call(superadmin, "/api/admin/accounts")).status, 403);
+  assert.equal((await call(superadmin, "/api/admin/accounts")).status, 200);
+  assert.equal((await call(superadmin, "/api/admin/events")).status, 403);
   await call(superadmin, "/api/auth/view-as", { body: { role: "superadmin" } });
 });
 
-test("a superadmin can suspend and restore accounts, which applies on the next request", async () => {
-  let r = await call(superadmin, `/api/admin/accounts/${guarded}/status`, { body: { status: "suspended", reason: "Spam" } });
+test("an admin or superadmin can suspend and restore accounts, which applies on the next request", async () => {
+  let r = await call(admin, `/api/admin/accounts/${guarded}/status`, { body: { status: "suspended", reason: "Spam" } });
   assert.equal(r.status, 200);
   assert.equal(r.data.account.status, "suspended");
   r = await call(guarded, "/api/auth/me");
@@ -138,14 +140,20 @@ test("a superadmin can suspend and restore accounts, which applies on the next r
   assert.equal(r.data.code, "account_suspended");
   // Superadmins cannot be suspended through the website, nor can you suspend yourself.
   assert.equal((await call(superadmin, `/api/admin/accounts/${superadmin}/status`, { body: { status: "suspended" } })).status, 403);
-  assert.equal((await call(admin, `/api/admin/accounts/${customer}/status`, { body: { status: "suspended" } })).status, 403);
+  assert.equal((await call(admin, `/api/admin/accounts/${admin}/status`, { body: { status: "suspended" } })).status, 403);
+  assert.equal((await call(admin, `/api/admin/accounts/${superadmin}/status`, { body: { status: "suspended" } })).status, 403);
+  assert.equal((await call(customer, `/api/admin/accounts/${guarded}/status`, { body: { status: "suspended" } })).status, 403);
   assert.equal((await call(superadmin, `/api/admin/accounts/not-a-uuid/status`, { body: { status: "suspended" } })).status, 400);
-  r = await call(superadmin, `/api/admin/accounts/${guarded}/status`, { body: { status: "active" } });
+  r = await call(admin, `/api/admin/accounts/${guarded}/status`, { body: { status: "active" } });
   assert.equal(r.status, 200);
   assert.equal((await call(guarded, "/api/auth/me")).status, 200);
+  r = await call(superadmin, `/api/admin/accounts/${guarded}/status`, { body: { status: "suspended", reason: "Spam" } });
+  assert.equal(r.status, 200);
+  r = await call(superadmin, `/api/admin/accounts/${guarded}/status`, { body: { status: "active" } });
+  assert.equal(r.status, 200);
   const events = await call(superadmin, "/api/admin/events");
   const changes = events.data.events.filter((e) => e.event === "account.status_changed");
-  assert.equal(changes.length, 2);
+  assert.equal(changes.length, 4);
   assert.equal(changes[0].actorId, superadmin);
 });
 

@@ -1,111 +1,32 @@
 {
   "text": [
-    {
-      "acroform": "A",
-      "source": "proposed_names.0",
-      "label": "First name choice"
-    },
-    {
-      "acroform": "B",
-      "source": "proposed_names.1",
-      "label": "Second name choice"
-    },
-    {
-      "acroform": "DAM",
-      "source": "horse.dam_name",
-      "label": "Dam"
-    },
-    {
-      "acroform": "Reg No",
-      "source": "horse.dam_reg",
-      "label": "Dam registration number"
-    },
-    {
-      "acroform": "SIRE",
-      "source": "horse.sire_name",
-      "label": "Sire"
-    },
-    {
-      "acroform": "Reg No_2",
-      "source": "horse.sire_reg",
-      "label": "Sire registration number"
-    },
-    {
-      "acroform": "AQHA ID",
-      "source": "owner.member_id",
-      "label": "Owner AQHA ID"
-    },
-    {
-      "acroform": "PHONE",
-      "source": "owner.phone",
-      "label": "Owner phone"
-    },
-    {
-      "acroform": "EMAIL",
-      "source": "owner.email",
-      "label": "Owner email"
-    },
-    {
-      "acroform": "Color of Horse",
-      "source": "horse.color",
-      "label": "Color"
-    },
-    {
-      "acroform": "Microchip number place manufacturer label HERE if possible",
-      "source": "horse.microchip",
-      "label": "Microchip"
-    }
+    { "acroform": "A", "source": "proposed_names.0", "label": "First name choice" },
+    { "acroform": "B", "source": "proposed_names.1", "label": "Second name choice" },
+    { "acroform": "DAM", "source": "horse.dam_name", "label": "Dam" },
+    { "acroform": "Reg No", "source": "horse.dam_reg", "label": "Dam registration number" },
+    { "acroform": "SIRE", "source": "horse.sire_name", "label": "Sire" },
+    { "acroform": "Reg No_2", "source": "horse.sire_reg", "label": "Sire registration number" },
+    { "acroform": "AQHA ID", "source": "owner.member_id", "label": "Owner AQHA ID" },
+    { "acroform": "ADDRESS 1", "source": "owner.address", "label": "Owner address" },
+    { "acroform": "ADDRESS 2", "source": "owner.address_line2", "label": "Owner address line 2" },
+    { "acroform": "undefined_8", "source": "owner.city_state_zip", "label": "Owner city, state, ZIP" },
+    { "acroform": "PHONE", "source": "owner.phone", "label": "Owner phone" },
+    { "acroform": "EMAIL", "source": "owner.email", "label": "Owner email" },
+    { "acroform": "Color of Horse", "source": "horse.color", "label": "Color" },
+    { "acroform": "Microchip number place manufacturer label HERE if possible", "source": "horse.microchip", "label": "Microchip" }
   ],
   "checks": [
-    {
-      "acroform": "Stallion",
-      "source": "horse.sex",
-      "when": "stallion"
-    },
-    {
-      "acroform": "Mare",
-      "source": "horse.sex",
-      "when": "mare"
-    },
-    {
-      "acroform": "Gelding",
-      "source": "horse.sex",
-      "when": "gelding"
-    },
-    {
-      "acroform": "100 RUSH FEE for expedited service",
-      "source": "choice.rush",
-      "when": "rush"
-    },
-    {
-      "acroform": "OVERNIGHT mail for US",
-      "source": "choice.overnight",
-      "when": "us"
-    },
-    {
-      "acroform": "OVERNIGHT mail for International",
-      "source": "choice.overnight",
-      "when": "international"
-    },
-    {
-      "acroform": "2day mailing within the US only",
-      "source": "choice.overnight",
-      "when": "two_day"
-    },
-    {
-      "acroform": "12 Month  70",
-      "source": "choice.membership",
-      "when": "12-month"
-    },
-    {
-      "acroform": "3 Year  180",
-      "source": "choice.membership",
-      "when": "36-month"
-    },
-    {
-      "acroform": "Life  1500",
-      "source": "choice.membership",
-      "when": "life"
-    }
+    { "acroform": "Stallion", "source": "horse.sex", "when": "stallion" },
+    { "acroform": "Mare", "source": "horse.sex", "when": "mare" },
+    { "acroform": "Gelding", "source": "horse.sex", "when": "gelding" },
+    { "acroform": "100 RUSH FEE for expedited service", "source": "choice.rush", "when": "rush" },
+    { "acroform": "OVERNIGHT mail for US", "source": "choice.overnight", "when": "us" },
+    { "acroform": "OVERNIGHT mail for International", "source": "choice.overnight", "when": "international" },
+    { "acroform": "2day mailing within the US only", "source": "choice.overnight", "when": "two_day" },
+    { "acroform": "12 Month  70", "source": "choice.membership", "when": "12-month" },
+    { "acroform": "3 Year  180", "source": "choice.membership", "when": "36-month" },
+    { "acroform": "Life  1500", "source": "choice.membership", "when": "life" },
+    { "acroform": "CHECK", "source": "payment.method", "when": "check" },
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
   ]
 }

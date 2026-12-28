@@ -113,6 +113,7 @@ describe("Stayblz AI workflows", { concurrency: 1 }, () => {
     assert.equal(workflowFeature("hip-analyzer"), "sale_hip_analyze");
     assert.equal(workflowFeature("note-to-invoice"), "invoice_draft");
     assert.equal(workflowFeature("listing"), "listing_writer");
+    assert.equal(workflowFeature("feed-draft"), "listing_writer");
     assert.equal(workflowFeature("claim-game"), "claiming_value");
     assert.equal(workflowFeature("race-brief"), "race_briefing");
     const hip = normalizeWorkflowBody("sale_hip_analyze", { hip: "1", horse: "Haafilah", sale: "January Sale", damsire: "Into Oblivion", coveringSire: "Yaupon" });

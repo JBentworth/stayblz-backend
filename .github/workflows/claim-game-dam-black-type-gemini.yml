@@ -1,0 +1,192 @@
+# Looks up unknown Claim Game first dams with Gemini Google Search and stores
+# each result permanently. Run by hand:
+# Actions → "Fill Claim Game dam black type with Gemini" → Run workflow.
+#
+# It reads DATABASE_URL, SUPABASE_URL, SUPABASE_SECRET_KEY, and GEMINI_API_KEY
+# from the server .env and does not print those values.
+# Node and the pg driver, copied into a temporary directory for this run, apply
+# migrations/202612280014_claim_game_horse_black_type.sql,
+# migrations/202612290004_claim_game_pedigree_cache.sql, and
+# migrations/202612290005_claim_game_dam_lookup.sql.
+# Then it runs scripts/fill-claim-game-dam-black-type.cjs in the deployed checkout.
+# Stored race history, catalog hips, and the pedigree cache are read first.
+# A dam already checked is not looked up again. PedigreeQuery and FormFav are
+# not called. The server checkout, .env, and flags are left as they are. The API
+# is not reloaded. This workflow is workflow_dispatch only.
+name: Fill Claim Game dam black type with Gemini
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_lookups:
+        description: Maximum Gemini dam lookups this run
+        required: false
+        default: "50"
+      dry_run:
+        description: If true, list dams and skip Gemini calls
+        required: false
+        default: "false"
+
+concurrency:
+  group: claim-game-dam-black-type-gemini
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check the inputs
+        env:
+          MAX_LOOKUPS: ${{ github.event.inputs.max_lookups }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set -eu
+          max="${MAX_LOOKUPS:-50}"
+          dry="${DRY_RUN:-false}"
+          case "$max" in
+            ''|*[!0-9]*) echo "max_lookups must be a whole number."; exit 1 ;;
+          esac
+          if [ "$max" -lt 1 ] || [ "$max" -gt 500 ]; then
+            echo "max_lookups must be between 1 and 500."
+            exit 1
+          fi
+          case "$dry" in
+            true|false) ;;
+            *) echo "dry_run must be true or false."; exit 1 ;;
+          esac
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/claim-game-pedigree-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-claim-game-pedigree-sql.cjs "$stage/apply-claim-game-pedigree-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202612280014_claim_game_horse_black_type.sql "$stage/202612280014_claim_game_horse_black_type.sql"
+          cp migrations/202612290004_claim_game_pedigree_cache.sql "$stage/202612290004_claim_game_pedigree_cache.sql"
+          cp migrations/202612290005_claim_game_dam_lookup.sql "$stage/202612290005_claim_game_dam_lookup.sql"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          tar -czf "$RUNNER_TEMP/claim-game-pedigree-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/claim-game-pedigree-sql.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-claim-game-dam-gemini-sql-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Apply the tables and fill dam black type
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 170m
+          script: |
+            set -eu
+            archive=/tmp/stayblz-claim-game-dam-gemini-sql-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-claim-game-dam-gemini-sql.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            if [ ! -f scripts/fill-claim-game-dam-black-type.cjs ]; then
+              echo "The deployed checkout is missing scripts/fill-claim-game-dam-black-type.cjs."
+              exit 1
+            fi
+            if [ ! -f dist/lib/claimGameDamBlackTypeFill.js ]; then
+              echo "The deployed API build is missing. Deploy this change before filling dam black type."
+              exit 1
+            fi
+            max_lookups="${{ github.event.inputs.max_lookups }}"
+            dry_run="${{ github.event.inputs.dry_run }}"
+            max_lookups="${max_lookups:-50}"
+            dry_run="${dry_run:-false}"
+            case "$max_lookups" in
+              ''|*[!0-9]*) echo "max_lookups must be a whole number."; exit 1 ;;
+            esac
+            if [ "$max_lookups" -lt 1 ] || [ "$max_lookups" -gt 500 ]; then
+              echo "max_lookups must be between 1 and 500."
+              exit 1
+            fi
+            case "$dry_run" in
+              true|false) ;;
+              *) echo "dry_run must be true or false."; exit 1 ;;
+            esac
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            node "$work/apply-claim-game-pedigree-sql.cjs" \
+              "$work/202612280014_claim_game_horse_black_type.sql" \
+              "$work/202612290004_claim_game_pedigree_cache.sql" \
+              "$work/202612290005_claim_game_dam_lookup.sql"
+            supabase_url=$(read_env SUPABASE_URL)
+            supabase_key=$(read_env SUPABASE_SECRET_KEY)
+            gemini_key=$(read_env GEMINI_API_KEY)
+            if [ -z "$supabase_url" ] || [ -z "$supabase_key" ]; then
+              echo "SUPABASE_URL and SUPABASE_SECRET_KEY must be set in the server .env."
+              unset DATABASE_URL supabase_url supabase_key gemini_key
+              exit 1
+            fi
+            if [ "$dry_run" != "true" ] && [ -z "$gemini_key" ]; then
+              echo "GEMINI_API_KEY is not set in the server .env."
+              unset DATABASE_URL supabase_url supabase_key gemini_key
+              exit 1
+            fi
+            export SUPABASE_URL="$supabase_url"
+            export SUPABASE_SECRET_KEY="$supabase_key"
+            export GEMINI_API_KEY="$gemini_key"
+            export MAX_LOOKUPS="$max_lookups"
+            export DRY_RUN="$dry_run"
+            unset supabase_url supabase_key gemini_key raw value
+            node scripts/fill-claim-game-dam-black-type.cjs
+            unset SUPABASE_URL SUPABASE_SECRET_KEY GEMINI_API_KEY MAX_LOOKUPS DRY_RUN
+            node "$work/apply-claim-game-pedigree-sql.cjs" --counts
+            unset DATABASE_URL

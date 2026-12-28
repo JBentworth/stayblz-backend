@@ -3,6 +3,7 @@ import { rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import type { PayResult } from "./engine";
 import { shortDay } from "../appTime";
+import { deliverInvoiceReceipt } from "../invoiceEmail";
 
 /**
  * What happens after a payment, refund, dispute or payout changes state, whoever noticed first: the API call, the
@@ -32,6 +33,7 @@ export async function announcePaid(result: PayResult) {
         `/billing/invoices/${invoice.id}`,
         invoice.id,
       );
+    void deliverInvoiceReceipt(result).catch(() => undefined);
   }
 }
 

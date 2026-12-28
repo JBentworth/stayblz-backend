@@ -86,9 +86,12 @@ test("sire and dam match, and a different foal year is not this horse", () => {
   assert.equal(ranked[0].yearMatch, true);
 });
 
-test("the card fee is 3.9 percent plus 30 cents, so 15 dollars is 15.89", () => {
+test("the fallback card fee is 3.9 percent plus 30 cents, so 15 dollars is 15.89", async () => {
   assert.equal(cardFeeCents(1500), 89);
-  assert.deepEqual(catalogChargeCents(1500), { amountCents: 1500, feeCents: 89, totalCents: 1589 });
+  const { useCatalogCardRate } = require("../dist/lib/auction/catalogPay");
+  useCatalogCardRate({ bps: 390, fixed: 30, cap: 0 });
+  assert.deepEqual(await catalogChargeCents(1500), { amountCents: 1500, feeCents: 89, totalCents: 1589 });
+  useCatalogCardRate(null);
 });
 
 test("a catalog host can be asked only once per gap", () => {
@@ -318,8 +321,8 @@ describe("catalog paywall", { concurrency: false }, () => {
     const shown = await preview.json();
     assert.equal(shown.state, "preview");
     assert.equal(shown.priceCents, 1500);
-    assert.equal(shown.feeCents, 89);
-    assert.equal(shown.totalCents, 1589);
+    assert.equal(shown.feeCents, 45);
+    assert.equal(shown.totalCents, 1545);
   });
 
   test("a changed source PDF is gated again and a miss leaves the saved page", async () => {
