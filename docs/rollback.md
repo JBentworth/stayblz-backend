@@ -1,3 +1,9 @@
+# Race briefing copy and model runner text
+
+Pre-merge `main` is `598413ed747fd78e82ae3374a48d3e940afef931`. A successful race briefing keeps the model's runner brief and projected-order reason when those lines are present. Stored-fact form copy is shorter, FormFav `X` is a spell, and a four-leg Trifecta label becomes Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `598413ed747fd78e82ae3374a48d3e940afef931`. Rollback SHA: `598413ed747fd78e82ae3374a48d3e940afef931`.
+
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
 Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.

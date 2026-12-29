@@ -72,7 +72,7 @@ function surfacePhrase(surface: string | null) {
 function connectionRate(role: "Trainer" | "Jockey", name: string | null, winPct: number | null, itmPct: number | null, sample: number | null) {
   if (!sample || winPct == null || itmPct == null) return name ? `${role} ${name}` : "";
   const who = name ? `${role} ${name}` : role;
-  return `${who} has won ${winPct}% and finished in the money ${itmPct}% of ${countLabel(sample, "start")}`;
+  return `${who} has a ${winPct}% win rate and a ${itmPct}% in-the-money rate from ${countLabel(sample, "start")}`;
 }
 
 function titleTrack(name: string | null | undefined) {
@@ -82,33 +82,44 @@ function titleTrack(name: string | null | undefined) {
 }
 
 function finishWordFromDigit(digit: string) {
-  if (digit === "0") return "unplaced";
-  if (digit.toLowerCase() === "x") return "did not finish";
+  if (digit === "0") return "10th or worse";
+  if (digit.toLowerCase() === "x") return "spell";
   const finish = Number(digit);
   if (!Number.isInteger(finish) || finish < 1) return digit;
-  if (finish === 1) return "first";
-  if (finish === 2) return "second";
-  if (finish === 3) return "third";
+  if (finish === 1) return "1st";
+  if (finish === 2) return "2nd";
+  if (finish === 3) return "3rd";
   return `${finish}th`;
 }
 
-/** Form strings store finish positions. The leftmost figure is the older start. */
+function formFigures(form: string) {
+  return form.replace(/[^0-9xX]/g, "").toUpperCase();
+}
+
+/** FormFav form is oldest first. Digits are finishes, 0 is 10th or worse, X is a spell. */
 export function explainFormFigures(form: string) {
-  const figures = form.replace(/[^0-9xX]/g, "");
+  const figures = formFigures(form);
   if (!figures) return form;
-  const meaning = [...figures].map(finishWordFromDigit).join(", ");
-  return `${form} (finishes from the older start to the latest: ${meaning})`;
+  return `Recent finishes (oldest first): ${[...figures].map(finishWordFromDigit).join(", ")}.`;
+}
+
+function last20AddsFigures(form: string | null, last20: string | null) {
+  const longer = usable(last20);
+  if (!longer) return null;
+  const recent = usable(form);
+  const longFigures = formFigures(longer);
+  const recentFigures = recent ? formFigures(recent) : "";
+  if (!longFigures) return null;
+  if (recentFigures && (longFigures === recentFigures || longFigures.endsWith(recentFigures) || longFigures.includes(recentFigures))) return null;
+  return longFigures.slice(-8);
 }
 
 function recentFormNote(form: string | null, last20: string | null) {
   const recent = usable(form);
-  const longer = usable(last20);
-  if (recent && longer && recent === longer) {
-    return `Recent form is ${explainFormFigures(recent)}. Each figure is a finish position`;
-  }
+  const extra = last20AddsFigures(form, last20);
   return joinSentences([
-    recent ? `Recent form is ${explainFormFigures(recent)}. Each figure is a finish position` : "",
-    longer && longer !== recent ? `The last 20 starts are ${explainFormFigures(longer)}. Each figure is a finish position` : "",
+    recent ? explainFormFigures(recent) : "",
+    extra ? `Earlier finishes (oldest first): ${[...extra].map(finishWordFromDigit).join(", ")}.` : "",
   ]);
 }
 
@@ -217,8 +228,9 @@ export function cleanBriefingText(value: string, race: GroundRace | null = null)
     .replace(/\b(\d+) finishs\b/g, "$1 finishes")
     .replace(/\b1 stored finishes\b/g, "1 stored finish")
     .replace(/\b1 starts\b/g, "1 start")
-    .replace(/\band,\s+finished\b/gi, "and finished")
     .replace(/(^|[\s,;:])other(?=[\s,.;:]|$)/g, "$1")
+    .replace(/\band,\s+finished\b/gi, "and finished")
+    .replace(/\b1 stored starts\b/g, "1 stored start")
     .replace(/\.{2,}/g, ".")
     .replace(/\s+,/g, ",")
     .replace(/[ \t]+\n/g, "\n")
@@ -243,7 +255,7 @@ function startLine(start: StartFact, race: GroundRace | null = null) {
   const distance = spokenDistance(start.distance, race);
   return [
     `Finished ${finishWord(start.finish)}`,
-    usable(start.trackName) ? `at ${start.trackName}` : "",
+    usable(start.trackName) ? `at ${titleTrack(start.trackName)}` : "",
     start.raceNumber != null ? `race ${start.raceNumber}` : "",
     `on ${start.raceDate}`,
     distance ? `at ${distance}` : "",
@@ -350,13 +362,13 @@ export function runnerConsiderations(
         freshened ?? "",
         badgeNote(runner, "Race Fitness") ?? "",
         workouts.length ? workouts.map((work) => `${work.workDate} ${spokenDistance(work.distance, race) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
-        facts?.firstUpStarts ? `first-up record ${facts.firstUpWins ?? 0} wins from ${countLabel(facts.firstUpStarts, "start")}` : "",
+        facts?.firstUpStarts ? `First-up record is ${facts.firstUpWins ?? 0} wins from ${countLabel(facts.firstUpStarts, "start")}` : "",
       ]),
     },
     {
       name: "Equipment and changes",
       applied: runner.weight != null,
-      note: runner.weight != null ? `Carries ${runner.weight}` : "",
+      note: runner.weight != null ? `Carries ${runner.weight}.` : "",
     },
     {
       name: "Connections",
@@ -435,7 +447,7 @@ export function paceSetup(race: GroundRace | null) {
   const lines = [
     `${early.length} of ${live.length} runners show early speed or on-pace style.`,
     leaders.length ? `Likely leaders: ${leaders.map((row) => row.name).join(", ")}.` : "No runner is marked as a lone early leader.",
-    known.map((row) => `${row.name} is ${/^[aeiou]/i.test(row.style ?? "") ? "an" : "a"} ${row.style}`).join(". ") + ".",
+    known.map((row) => `${row.name} is ${/^[aeiou]/i.test(row.style ?? "") ? "an" : "a"} ${row.style} runner`).join(". ") + ".",
   ];
   if (race?.trackBias?.styleNotes.length) lines.push(`Track running-style results: ${race.trackBias.styleNotes.join("; ")}.`);
   if (early.length >= 3) lines.push("The pace figures to be contested, which can help a runner that settles off the speed.");
@@ -498,7 +510,7 @@ export function historySection(runner: GroundRunner, history: RunnerHistory | nu
   const works = history?.workouts.slice(0, 4) ?? [];
   return cleanBriefingText(
     joinSentences([
-      runner.form ? `Recent form is ${explainFormFigures(runner.form)}. Each figure is a finish position` : "",
+      runner.form ? explainFormFigures(runner.form) : "",
       starts.length ? starts.map((start) => startLine(start)).filter(Boolean).join(". ") : "",
       works.length ? works.map((work) => `${work.workDate} ${spokenDistance(work.distance) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
     ]),

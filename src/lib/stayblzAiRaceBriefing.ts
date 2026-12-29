@@ -28,6 +28,7 @@ import {
   blackTypeFromHistory,
   breedingSection,
   cleanBriefingText,
+  explainFormFigures,
   formatMoneyAmounts,
   spokenBlackType,
   connectionsSection,
@@ -151,7 +152,7 @@ function fallbackOrder(race: GroundRace | null) {
     horseName: runner.horseName,
     role: roleFor(index + 1, order.length),
     why: runner.form || runner.tags.length || runner.sire
-      ? `${runner.form ? `Recent form is ${runner.form}. Each figure is a finish position.` : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
+      ? `${runner.form ? explainFormFigures(runner.form) : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
       : runner.morningLine
         ? `Morning line is ${runner.morningLine}.`
         : "",
@@ -257,8 +258,16 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
       const ticket = text(row?.ticket, 80);
       const rationale = text(row?.rationale ?? row?.why, 240);
       if (!type || !ticket || !rationale) continue;
+      const programs = ticket.match(/\b\d{1,2}\b/g) ?? [];
+      const boxed = /\bbox\b/i.test(`${type} ${ticket} ${rationale}`);
+      const labeled =
+        !boxed && /trifecta/i.test(type) && programs.length === 4
+          ? "Superfecta"
+          : !boxed && /superfecta/i.test(type) && programs.length === 3
+            ? "Trifecta"
+            : type;
       bets.push({
-        type,
+        type: labeled,
         riskLevel: text(row?.riskLevel, 20) ?? "moderate",
         ticket,
         rationale,
@@ -533,7 +542,15 @@ export async function buildRaceBriefing(user: User, input: {
       secondDamHistory: "Not on file",
     };
     const considerations = runnerConsiderations(storedRace, runner, history, connectionsRow, bloodstock);
-    const brief = runnerBriefFromFacts(considerations);
+    const modelBrief = Array.isArray(json.runners)
+      ? text(
+          (json.runners as unknown[])
+            .map((item) => asRecord(item))
+            .find((item) => foldHorseName(text(item?.horseName ?? item?.name, 80) ?? "") === foldHorseName(runner.horseName))?.brief,
+          800,
+        )
+      : null;
+    const brief = !fallback && modelBrief && !thinModelText(modelBrief) ? cleanBriefingText(modelBrief, storedRace) : runnerBriefFromFacts(considerations);
     const record = recordFromHistory(history);
     const starts = finishedStarts(history?.starts);
     return {
@@ -590,7 +607,10 @@ export async function buildRaceBriefing(user: User, input: {
   const considerationsByHorse = new Map(runners.map((runner) => [foldHorseName(runner.horseName), runner.considerations as Consideration[]]));
   const projectedOrder = projectedBase.map((row) => ({
     ...row,
-    why: orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
+    why:
+      !fallback && row.why && !thinModelText(row.why)
+        ? cleanBriefingText(row.why, storedRace)
+        : orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
   }));
   const betStructures = parseBets(fallback ? [] : json.betStructures, projectedOrder);
   const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber);
