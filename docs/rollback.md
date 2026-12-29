@@ -1,10 +1,17 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
+Pre-merge `main` is `e433daf6296e753ac1cd43b97057893b9619e856`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
 
-To roll this back, deploy `7492f1f920cd487d8611efca364ae88304709284` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+To roll this back, deploy `e433daf6296e753ac1cd43b97057893b9619e856` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `e433daf6296e753ac1cd43b97057893b9619e856`.
+
+# SB-123 Stayblz AI usage breakdown and outcomes
+
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. `GET /api/ai/status` now includes `usage.byFeature`, which is why the `/ai` meter can show the per-feature split. `GET /api/ai/usage` adds aggregate `outcomes`, and admin or superadmin also get `platform.outcomes`. Members see only their own counts. Notes and prompts are not stored. No migration. Existing AI routes stay. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
 # Horse-follow and care notification links
+
 
 Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
 
