@@ -106,6 +106,8 @@ async function startLightSchedulers() {
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
   if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
   if (startBillingSchedule()) console.log('Billing schedule on.');
+  const { startBarnSmsSchedule } = await import('./lib/barnSmsRegistration.js');
+  if (startBarnSmsSchedule()) console.log('Barn texting billing schedule on.');
   if (startEntriesAhead()) console.log('Entries ahead schedule on (every 30 minutes).');
   if (startResultsArchive()) console.log('Results archive schedule on (today every 4 minutes).');
   if (startChatSchedule()) console.log('Chat schedule on.');

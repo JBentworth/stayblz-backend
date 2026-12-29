@@ -11,6 +11,10 @@ import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
 import { assignOwnedNumber, barnCampaignState, listOwnedNumbers, numberCampaignAssignment, provisionBarnNumber } from "../lib/smsNumbers";
 import { optInLink } from "../lib/barnSmsConsent";
+import { cancelRegistration, readRegistration, refreshRegistration, saveRegistration, submitRegistration, verifyRegistrationOtp } from "../lib/barnSmsRegistration";
+import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "../lib/transactionalEmail";
+import { siteOrigin } from "../lib/site";
+import { supabase } from "../lib/supabase";
 import { BarnSmsError } from "../lib/barnSmsConsent";
 import { authLimit } from "../middleware/authLimits";
 
@@ -19,7 +23,7 @@ const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
 
 router.use((req, res, next) => {
-  const texting = req.path === "/sms/usage" || req.path === "/sms/number" || req.path === "/sms/number/provision" || req.path.endsWith("/sms");
+  const texting = req.path === "/sms/usage" || req.path.startsWith("/sms/") || req.path.endsWith("/sms") || req.path.endsWith("/sms-opt-in-link") || req.path.endsWith("/sms-opt-in-email");
   if (!texting) {
     next();
     return;
@@ -58,7 +62,7 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const usage = await smsUsage(st(req).id);
-      const campaign = await barnCampaignState().catch(() => ({ configured: false, approved: false, campaignStatus: "unavailable", campaignId: null }));
+      const campaign = await barnCampaignState(st(req).id).catch(() => ({ configured: false, approved: false, campaignStatus: "unavailable", campaignId: null }));
       const assignment = usage.from ? await numberCampaignAssignment(usage.from) : { active: false, assignmentStatus: "unassigned" };
       res.json({
         from: usage.from,
@@ -70,6 +74,85 @@ router.get(
         sendingReady: !!usage.from && assignment.active,
         pendingCarrierApproval: !!usage.from && !assignment.active,
       });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/sms/registration",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json({ registration: await readRegistration(st(req).id) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.put(
+  "/sms/registration",
+  asyncRoute(async (req, res) => {
+    try {
+      if (st(req).role !== "owner" && st(req).role !== "manager") {
+        res.status(403).json({ error: "Only this barn's owner or a manager can set up texting.", code: "billing_staff_only" });
+        return;
+      }
+      res.json({ registration: await saveRegistration(st(req).id, me(req).id, req.body ?? {}) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/registration/submit",
+  asyncRoute(async (req, res) => {
+    try {
+      if (st(req).role !== "owner" && st(req).role !== "manager") {
+        res.status(403).json({ error: "Only this barn's owner or a manager can submit texting registration.", code: "billing_staff_only" });
+        return;
+      }
+      await requireSmsReady({ id: me(req).id, role: me(req).role }, st(req).id);
+      res.json({ registration: await submitRegistration(st(req).id, me(req).id) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/registration/otp",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json({ registration: await verifyRegistrationOtp(st(req).id, String(req.body?.pin ?? "")) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/registration/refresh",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json({ registration: await refreshRegistration(st(req).id) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/registration/cancel",
+  asyncRoute(async (req, res) => {
+    try {
+      if (st(req).role !== "owner" && st(req).role !== "manager") {
+        res.status(403).json({ error: "Only this barn's owner or a manager can cancel texting.", code: "billing_staff_only" });
+        return;
+      }
+      res.json({ registration: await cancelRegistration(st(req).id) });
     } catch (error) {
       fail(res, error);
     }
@@ -89,6 +172,7 @@ router.post(
       }
       await requireSmsReady({ id: me(req).id, role: me(req).role }, st(req).id);
       const saved = await provisionBarnNumber({ stableId: st(req).id, accountId: me(req).id });
+      if (saved.sendingReady) await refreshRegistration(st(req).id);
       res.status(saved.reused && !saved.purchased ? 200 : 201).json(saved);
     } catch (error) {
       fail(res, error);
@@ -128,6 +212,42 @@ router.post(
       }
       const token = await optInLink(st(req).id, req.params.clientId);
       res.status(201).json({ token, path: `/barn-texting/${token}` });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/clients/:clientId/sms-opt-in-email",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!uuidOk(req.params.clientId)) {
+        res.status(404).json({ error: "That client wasn't found.", code: "not_found" });
+        return;
+      }
+      const { data: client } = await supabase.from("billing_clients").select("name,email").eq("id", req.params.clientId).eq("stable_id", st(req).id).maybeSingle();
+      if (!client?.email) {
+        res.status(409).json({ error: "Add the client's email before sending the opt-in link.", code: "email_required" });
+        return;
+      }
+      const token = await optInLink(st(req).id, req.params.clientId);
+      const link = `${siteOrigin()}/barn-texting/${token}`;
+      const sent = await sendTransactionalEmail({
+        to: client.email,
+        subject: "Agree to invoice texts",
+        text: `Open this link to agree to invoice texts. The box starts unchecked.\n${link}\nReply STOP to opt out. Reply HELP for help.`,
+        html: stayblzEmailHtml({
+          preview: "Agree to invoice texts",
+          kicker: "Barn texts",
+          title: "Agree to invoice texts",
+          bodyHtml: "<p>The consent box starts unchecked. Message frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help.</p>",
+          buttonLabel: "Review and agree",
+          buttonUrl: link,
+          footer: "Stayblz sends this link for the barn. Opting in is optional.",
+        }),
+      });
+      res.status(201).json({ token, path: `/barn-texting/${token}`, emailed: sent.sent });
     } catch (error) {
       fail(res, error);
     }

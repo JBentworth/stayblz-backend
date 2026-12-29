@@ -11,6 +11,8 @@ import { platformFeeConfig } from "../lib/billing/platformFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import * as input from "../lib/billing/input";
+import { BARN_SMS_CONSENT_TEXT, clientHasBarnSmsConsent, recordBarnSmsConsent } from "../lib/barnSmsConsent";
+import { BarnSmsError } from "../lib/barnSmsConsent";
 
 /**
  * Pay links: /api/pay/:token. A stable shares the link with a client (by text, chat or email of their own);
@@ -79,6 +81,7 @@ router.get(
       canPayOnline: await canPayOnline(invoice),
       processor: paymentProvider().publicConfig(),
       guestAch: guestAchOn(),
+      textOptIn: await payTextOptIn(token(req)),
       cardFee: {
         label: "Card processing fee",
         percentBps: fees.cardBps,
@@ -221,6 +224,50 @@ router.post(
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
+  }),
+);
+
+async function payInvoiceRow(payToken: string) {
+  const { data } = await supabase.from("billing_invoices").select("stable_id,client_id,bill_to").eq("pay_token", payToken).maybeSingle();
+  return data as { stable_id: string | null; client_id: string | null; bill_to: { phone?: string } | null } | null;
+}
+
+async function payTextOptIn(payToken: string) {
+  const invoice = await payInvoiceRow(payToken);
+  if (!invoice?.stable_id) return null;
+  let phone = invoice.bill_to?.phone ?? "";
+  if (!phone && invoice.client_id) {
+    const { data } = await supabase.from("billing_clients").select("phone").eq("id", invoice.client_id).maybeSingle();
+    phone = data?.phone ?? "";
+  }
+  const { data: stable } = await supabase.from("member_stables").select("name").eq("id", invoice.stable_id).maybeSingle();
+  let optedIn = false;
+  try {
+    optedIn = phone ? await clientHasBarnSmsConsent(invoice.stable_id, phone) : false;
+  } catch {
+    optedIn = false;
+  }
+  return { barn: stable?.name || "this barn", phone, optedIn, consentText: BARN_SMS_CONSENT_TEXT };
+}
+
+router.post(
+  "/:token/text-opt-in",
+  viewLimit,
+  handle(async (req, res) => {
+    const invoice = await payInvoiceRow(token(req));
+    if (!invoice?.stable_id) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    try {
+      const saved = await recordBarnSmsConsent({
+        stableId: invoice.stable_id,
+        clientId: invoice.client_id,
+        phone: String(req.body?.phone ?? invoice.bill_to?.phone ?? ""),
+        consentAccepted: req.body?.consentAccepted === true,
+      });
+      res.status(201).json(saved);
+    } catch (error) {
+      if (error instanceof BarnSmsError) throw new BillingError(error.status, error.code, error.message);
+      throw error;
+    }
   }),
 );
 

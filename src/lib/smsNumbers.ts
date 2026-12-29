@@ -12,8 +12,18 @@ function profileId() {
   return (process.env.TELNYX_MESSAGING_PROFILE_ID ?? "").trim();
 }
 
-function campaignId() {
-  return (process.env.TELNYX_BARN_10DLC_CAMPAIGN_ID ?? "").trim();
+async function barnCampaignId(stableId: string) {
+  const { data, error } = await supabase.from("barn_sms_registrations").select("campaign_id,status,cancelled_at").eq("stable_id", stableId).maybeSingle();
+  if (error) {
+    if (missingSchema(error) || /barn_sms_registrations/i.test(String(error.message ?? ""))) {
+      throw new SmsError(503, "schema_pending", "Barn texting registration isn't ready yet.");
+    }
+    throw new SmsError(503, "sms_unavailable", "Barn texting registration could not be read.");
+  }
+  if (!data?.campaign_id || data.cancelled_at || !["approved", "number_pending", "live", "past_due"].includes(String(data.status))) {
+    throw new SmsError(409, "campaign_pending", "This barn's texting campaign is not approved yet.");
+  }
+  return String(data.campaign_id);
 }
 
 function reservedPhones() {
@@ -29,14 +39,16 @@ function reservedPhones() {
 
 function missingSchema(error: { message?: string; code?: string } | null) {
   const message = String(error?.message ?? "");
-  return error?.code === "42P01" || error?.code === "PGRST205" || /sms_number_purchases|does not exist|schema cache/i.test(message);
+  return error?.code === "42P01" || error?.code === "PGRST205" || /sms_number_purchases|barn_sms_registrations|does not exist|schema cache/i.test(message);
 }
 
 const APPROVED_CAMPAIGN = new Set(["MNO_PROVISIONED", "MNO_ACCEPTED"]);
 
-export async function barnCampaignState() {
-  const id = campaignId();
-  if (!id) return { configured: false, approved: false, campaignStatus: "not_configured", campaignId: null as string | null };
+export async function barnCampaignState(stableId?: string) {
+  if (!stableId) return { configured: false, approved: false, campaignStatus: "not_configured", campaignId: null as string | null };
+  const { data } = await supabase.from("barn_sms_registrations").select("campaign_id,status").eq("stable_id", stableId).maybeSingle();
+  const id = data?.campaign_id ? String(data.campaign_id) : "";
+  if (!id) return { configured: false, approved: false, campaignStatus: String(data?.status ?? "not_configured"), campaignId: null as string | null };
   const body = await telnyxJson(`/10dlc/campaign/${encodeURIComponent(id)}`);
   const status = String((body as { campaignStatus?: string; data?: { campaignStatus?: string } }).campaignStatus
     ?? (body as { data?: { campaignStatus?: string } }).data?.campaignStatus
@@ -63,15 +75,13 @@ export async function numberCampaignAssignment(phone: string) {
   }
 }
 
-async function requireApprovedBarnCampaign() {
-  const state = await barnCampaignState();
-  if (!state.configured) {
-    throw new SmsError(409, "campaign_required", "Barn texting needs an approved 10DLC campaign for barn invoices before a number can be assigned.");
-  }
+async function requireApprovedBarnCampaign(stableId: string) {
+  const id = await barnCampaignId(stableId);
+  const state = await barnCampaignState(stableId);
   if (!state.approved) {
-    throw new SmsError(409, "campaign_pending", "The barn texting campaign is pending carrier approval. Numbers are not assigned until that campaign is approved.");
+    throw new SmsError(409, "campaign_pending", "This barn's texting campaign is pending carrier approval. A number is assigned only after approval.");
   }
-  return state;
+  return { ...state, campaignId: id };
 }
 
 function purchaseCap() {
@@ -112,11 +122,10 @@ async function ownedOnProfile(): Promise<OwnedNumber[]> {
 async function assignedPhones() {
   const { data, error } = await supabase.from("stable_sms_numbers").select("from_e164,stable_id,status");
   if (error) throw new SmsError(503, "sms_unavailable", "Texting numbers could not be read.");
-  return new Set((data ?? []).filter((row) => row.status === "active" && row.from_e164).map((row) => String(row.from_e164)));
+  return new Set((data ?? []).filter((row) => row.from_e164).map((row) => String(row.from_e164)));
 }
 
-async function attachCampaign(phone: string) {
-  const campaign = campaignId();
+async function attachCampaign(phone: string, campaign: string) {
   if (!campaign) return { campaignId: null as string | null, campaignStatus: "not_configured", sendingReady: false };
   try {
     await telnyxJson("/10dlc/phone_number_campaigns", {
@@ -173,9 +182,10 @@ async function buyNumber() {
   return { phone: bought, orderId: data.id ?? null, telnyxId: data.phone_numbers?.[0]?.id ?? null };
 }
 
-export async function provisionBarnNumber(input: { stableId: string; accountId: string }) {
+export async function provisionBarnNumber(input: { stableId: string; accountId: string; campaignId?: string }) {
   if (!smsAvailable()) throw new SmsError(404, "sms_off", "Texting is off.");
-  await requireApprovedBarnCampaign();
+  const approved = await requireApprovedBarnCampaign(input.stableId);
+  const campaignForBarn = input.campaignId || approved.campaignId;
   const existing = await assignedNumber(input.stableId);
   if (existing) {
     const assignment = await numberCampaignAssignment(existing.from_e164);
@@ -224,7 +234,7 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
       }).eq("id", pending.data.id);
     }
     const saved = await assignNumber(input.stableId, phone, telnyxId, profileId());
-    const campaign = await attachCampaign(phone);
+    const campaign = await attachCampaign(phone, String(campaignForBarn));
     await recordMeta(input.stableId, source, input.accountId, campaign);
     return {
       from: saved.from,
@@ -234,6 +244,10 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
       sendingReady: campaign.sendingReady === true,
       campaignError: "campaignError" in campaign ? campaign.campaignError : undefined,
     };
+    if (campaign.sendingReady) {
+      const { refreshRegistration } = await import("./barnSmsRegistration.js");
+      await refreshRegistration(input.stableId).catch(() => undefined);
+    }
   } catch (error) {
     await supabase.from("sms_number_purchases").update({
       status: "failed",
@@ -246,7 +260,7 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
 
 export async function assignOwnedNumber(stableId: string, from: string, accountId: string | null) {
   if (!smsAvailable()) throw new SmsError(404, "sms_off", "Texting is off.");
-  await requireApprovedBarnCampaign();
+  const approved = await requireApprovedBarnCampaign(stableId);
   const phone = normalizePhoneE164(from);
   if (!phone) throw new SmsError(400, "bad_phone", "Enter the barn's texting number in international form.");
   if (reservedPhones().has(phone)) throw new SmsError(409, "platform_number", "That number sends Stayblz account alerts and cannot be given to a barn.");
@@ -254,7 +268,7 @@ export async function assignOwnedNumber(stableId: string, from: string, accountI
   const match = owned.find((row) => row.phone === phone);
   if (!match) throw new SmsError(409, "number_not_owned", "That number is not on the Stayblz messaging profile.");
   const saved = await assignNumber(stableId, phone, match.id, profileId());
-  const campaign = await attachCampaign(phone);
+  const campaign = await attachCampaign(phone, String(approved.campaignId));
   await recordMeta(stableId, "admin", accountId ?? "", campaign);
   return { from: saved.from, campaignStatus: campaign.campaignStatus, sendingReady: campaign.sendingReady === true, campaignError: "campaignError" in campaign ? campaign.campaignError : undefined };
 }

@@ -6,6 +6,8 @@ import { hasActivePaymentMethod, requirePaymentMethodOnFile } from "./billing/en
 
 /** The wording a person approved. A price change uses a new version, so the old row stays as the record. */
 export const PAID_FEATURE_TERMS_VERSION = "2026-12-17";
+/** New Stayblz Texting price. An older $0.05-only approval does not cover setup or the monthly barn fee. */
+export const SMS_TERMS_VERSION = "2026-12-29";
 
 export type PaidFeatureKey = "sms" | "bank_link" | "ai_collections" | "postgrid_mail" | "horse_web_lookup" | "barn_assistant";
 
@@ -36,6 +38,8 @@ function usd(cents: number) {
 /** Stayblz prices. The words are Stayblz's price, not a third-party pass-through. */
 export function paidFeatureCatalog(): PaidFeatureOffer[] {
   const sms = centsFrom("SMS_PRICE_CENTS_PER_SEGMENT", 5);
+  const smsSetup = centsFrom("SMS_SETUP_PRICE_CENTS", 2900);
+  const smsMonthly = centsFrom("SMS_MONTHLY_PRICE_CENTS", 900);
   const bank = centsFrom("BANK_LINK_PRICE_CENTS_MONTHLY", 900);
   const collections = centsFrom("AI_COLLECTIONS_PRICE_CENTS_MONTHLY", 1900);
   const mail = centsFrom("POSTGRID_PRICE_CENTS_PER_ITEM", 250);
@@ -46,11 +50,11 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
     {
       featureKey: "sms",
       title: "Stayblz Texting",
-      description: "Text from the barn. Stayblz bills each text segment.",
-      priceSummary: `Stayblz Texting — ${usd(sms)} per text segment`,
+      description: "Text from the barn. Stayblz bills a one-time setup, a monthly barn fee, and each text segment.",
+      priceSummary: `Stayblz Texting — ${usd(smsSetup)} setup, ${usd(smsMonthly)} per month per barn, ${usd(sms)} per text segment`,
       priceCents: sms,
       billingUnit: "per_segment",
-      termsVersion,
+      termsVersion: SMS_TERMS_VERSION,
     },
     {
       featureKey: "bank_link",
@@ -98,6 +102,14 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
       termsVersion,
     },
   ];
+}
+
+export function smsSetupPriceCents() {
+  return centsFrom("SMS_SETUP_PRICE_CENTS", 2900);
+}
+
+export function smsMonthlyPriceCents() {
+  return centsFrom("SMS_MONTHLY_PRICE_CENTS", 900);
 }
 
 /** Anna prices Jason approved. Every figure still comes from env, with these defaults. */
@@ -166,7 +178,6 @@ async function rowsFor(stableId: string | null, userId: string | null): Promise<
   let query = supabase
     .from("paid_feature_consents")
     .select("id,stable_id,user_id,feature_key,price_summary,price_cents,billing_unit,terms_version,accepted_at")
-    .eq("terms_version", PAID_FEATURE_TERMS_VERSION)
     .is("revoked_at", null)
     .order("accepted_at", { ascending: false });
   if (stableId) query = query.eq("stable_id", stableId);
@@ -192,7 +203,7 @@ export async function listPaidFeatureConsents(userId: string, stableId: string) 
   return {
     hasPaymentMethod,
     features: paidFeatureCatalog().map((feature) => {
-      const row = saved.find((item) => item.feature_key === feature.featureKey);
+      const row = saved.find((item) => item.feature_key === feature.featureKey && item.terms_version === feature.termsVersion);
       return {
         ...feature,
         approved: !!row,
@@ -285,8 +296,8 @@ export async function requirePaidFeatureConsent(
     throw new BillingError(503, "consent_unavailable", "Paid feature records aren't ready yet.");
   }
   const row = stableId
-    ? rows.find((item) => item.feature_key === feature.featureKey)
-    : rows.find((item) => item.feature_key === feature.featureKey && item.user_id === user.id);
+    ? rows.find((item) => item.feature_key === feature.featureKey && item.terms_version === feature.termsVersion)
+    : rows.find((item) => item.feature_key === feature.featureKey && item.user_id === user.id && item.terms_version === feature.termsVersion);
   if (!row) {
     throw new BillingError(
       402,

@@ -7,7 +7,8 @@ const router = Router();
 
 function fail(res: { status: (code: number) => { json: (body: unknown) => void } }, error: unknown) {
   if (error instanceof BarnSmsError) {
-    res.status(error.status).json({ error: error.message, code: error.code });
+    const blocked = error;
+    res.status(blocked.status).json({ error: blocked.message, code: blocked.code });
     return;
   }
   res.status(500).json({ error: "Barn text opt-in is unavailable right now.", code: "sms_unavailable" });

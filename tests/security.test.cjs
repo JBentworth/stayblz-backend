@@ -164,6 +164,10 @@ const PUBLIC_ROUTES = [
   'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.
   // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
   'POST /api/pay/:token/payments/:id/check',
+  'POST /api/pay/:token/text-opt-in', // optional barn text consent on a pay link; the token is the permission.
+  'GET /api/public/barn-texting', // carrier review copy of the barn text opt-in.
+  'GET /api/public/barn-texting/:token', // a client's opt-in link; the token is the permission.
+  'POST /api/public/barn-texting/:token', // records that client's text consent.
   // Which card fields to show (processor name + publishable key): public config, never a secret.
   'GET /api/pay/processor',
   // Payment processor webhooks: the processor's signature over the raw body is the permission

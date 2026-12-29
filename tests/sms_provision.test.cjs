@@ -60,7 +60,7 @@ before(async () => {
   origin = "http://127.0.0.1:" + server.address().port;
   stableId = (await call("/api/workspaces", { as: owner, json: { name: "Supreme Q Racing" } })).data.stable.id;
   await db.query("insert into stable_memberships (stable_id,user_id,role,display_name) values ($1,$2,'manager','Morgan')", [stableId, manager]);
-  await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_test_card','4242',12,2030,'active')", [owner]);
+  await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','tok_visa','4242',12,2030,'active')", [owner]);
   const texting = paidFeature("sms");
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
@@ -69,6 +69,11 @@ before(async () => {
   );
   clientId = (await db.query("insert into billing_clients (stable_id,name,phone,email) values ($1,'Savannah Canales','5055550100','savannah@example.test') returning id", [stableId])).rows[0].id;
   await db.query("insert into barn_sms_consents (stable_id,client_id,phone_e164,consent_text) values ($1,$2,'+15055550100','agreed')", [stableId, clientId]);
+  await db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
+     values ($1, $2, 'approved', 'camp-test', 'none', 'Supreme Q Racing', 'Supreme Q Racing')`,
+    [stableId, owner],
+  );
   invoiceId = (await db.query(
     `insert into billing_invoices (issuer,stable_id,kind,status,number,client_id,total_cents,amount_paid_cents,due_on,bill_to,pay_token)
      values ('stable',$1,'stable','open','SQR-0006',$2,2500,0,'2026-12-29','{"name":"Savannah Canales","phone":"5055550100"}',$3) returning id`,
@@ -161,6 +166,11 @@ test("a barn with no owned number buys once, and a second barn hits the purchase
      values ($1, $2, 'sms', $3, $4, $5, $6)`,
     [otherStable, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
   );
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
+     values ($1, $2, 'approved', 'camp-other', 'none', 'Other Barn', 'Other Barn')`,
+    [otherStable, owner],
+  );
   await database.db.query("update stable_sms_numbers set status = 'released' where stable_id = $1", [stableId]);
   // The owned number is now free again only if we also clear the row's active status; purchase path needs no free owned number.
   sms.useSmsFetch(async (url, init) => {
@@ -184,6 +194,11 @@ test("a barn with no owned number buys once, and a second barn hits the purchase
      values ($1, $2, 'sms', $3, $4, $5, $6)`,
     [third, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
   );
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
+     values ($1, $2, 'approved', 'camp-third', 'none', 'Third Barn', 'Third Barn')`,
+    [third, owner],
+  );
   const capped = await call("/api/workspace/billing/sms/number/provision", { as: owner, stable: third, method: "POST", json: {} });
   assert.equal(capped.status, 409, JSON.stringify(capped.data));
   assert.equal(capped.data.code, "purchase_cap");
@@ -203,6 +218,11 @@ test("admin can list owned numbers and assign one to a barn", async () => {
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   assert.equal(listed.data.numbers[0].from, "+15055550888");
   const barn = (await call("/api/workspaces", { as: owner, json: { name: "Admin Barn" } })).data.stable.id;
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
+     values ($1, $2, 'approved', 'camp-admin', 'none', 'Admin Barn', 'Admin Barn')`,
+    [barn, owner],
+  );
   const assigned = await call(`/api/admin/sms/stables/${barn}`, { as: owner, method: "PUT", json: { from: "+15055550888" } });
   assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
   assert.equal(assigned.data.from, "+15055550888");

@@ -70,7 +70,7 @@ test("the catalog names Stayblz prices, and an approval is stored for the barn",
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   assert.equal(listed.data.hasPaymentMethod, false);
   const byKey = Object.fromEntries(listed.data.features.map((feature) => [feature.featureKey, feature]));
-  assert.equal(byKey.sms.priceSummary, "Stayblz Texting — $0.05 per text segment");
+  assert.equal(byKey.sms.priceSummary, "Stayblz Texting — $29.00 setup, $9.00 per month per barn, $0.05 per text segment");
   assert.equal(byKey.sms.priceCents, 5);
   assert.equal(byKey.sms.billingUnit, "per_segment");
   assert.equal(byKey.bank_link.priceSummary, "Stayblz Bank & Profit Linking — $9.00 per month per barn");
@@ -79,7 +79,7 @@ test("the catalog names Stayblz prices, and an approval is stored for the barn",
   assert.equal(byKey.postgrid_mail.priceSummary, "Stayblz Mailed Checks & Notices — $2.50 per mailed item");
   assert.equal(byKey.postgrid_mail.billingUnit, "per_piece");
   assert.equal(byKey.sms.approved, false);
-  assert.equal(byKey.sms.termsVersion, "2026-12-17");
+  assert.equal(byKey.sms.termsVersion, "2026-12-29");
 
   const refused = await call("/api/workspace/billing/feature-consents", {
     method: "POST",
@@ -168,7 +168,7 @@ test("a paid feature asks for a card first, then a stored approval, and a missin
     assert.equal(quiet.data.features.every((feature) => feature.approved === false), true);
     const unstored = await call("/api/workspace/billing/feature-consents", {
       method: "POST",
-      body: { featureKey: "sms", accepted: true, termsVersion: "2026-12-17" },
+      body: { featureKey: "sms", accepted: true, termsVersion: "2026-12-29" },
     });
     assert.equal(unstored.status, 503);
     assert.equal(unstored.data.code, "consent_unavailable");

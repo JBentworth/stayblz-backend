@@ -63,7 +63,7 @@ before(async () => {
   origin = "http://127.0.0.1:" + server.address().port;
   stableA = (await call("/api/workspaces", { as: owner, json: { name: "Barn A" } })).data.stable.id;
   stableB = (await call("/api/workspaces", { as: other, json: { name: "Barn B" } })).data.stable.id;
-  await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_test_card','4242',12,2030,'active')", [owner]);
+  await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','tok_visa','4242',12,2030,'active')", [owner]);
   const texting = paidFeature("sms");
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
@@ -72,6 +72,11 @@ before(async () => {
   );
   clientA = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableA])).rows[0].id;
   await db.query("insert into barn_sms_consents (stable_id,client_id,phone_e164,consent_text) values ($1,$2,'+15055550100','agreed')", [stableA, clientA]);
+  await db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
+     values ($1, $2, 'live', 'camp-a', 'active', 'Barn A', 'Barn A'), ($3, $4, 'live', 'camp-b', 'active', 'Barn B', 'Barn B')`,
+    [stableA, owner, stableB, other],
+  );
   invoiceA = (await db.query(
     `insert into billing_invoices (issuer,stable_id,kind,status,number,client_id,total_cents,amount_paid_cents,due_on,bill_to)
      values ('stable',$1,'stable','open','A-1',$2,2500,0,'2026-12-20','{"name":"Ada"}') returning id`,

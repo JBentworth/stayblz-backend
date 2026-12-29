@@ -10,6 +10,7 @@ import { requirePaidFeatureConsent } from "./paidFeatures";
 import { hasActivePaymentMethod } from "./billing/engine";
 import { clientHasBarnSmsConsent } from "./barnSmsConsent";
 import { numberCampaignAssignment } from "./smsNumbers";
+import { registrationAllowsSending } from "./barnSmsRegistration";
 
 export class SmsError extends Error {
   status: number;
@@ -84,6 +85,9 @@ export async function deliverText(input: {
   if (!number) throw new SmsError(409, "SMS_NUMBER_REQUIRED", "No dedicated texting number is assigned to this barn yet.");
   const campaign = await numberCampaignAssignment(number.from_e164);
   if (!campaign.active) throw new SmsError(409, "campaign_pending", "This barn's texting number is pending carrier approval.");
+  if (!(await registrationAllowsSending(input.stableId))) {
+    throw new SmsError(409, "texting_not_live", "Barn texting is not active. A failed monthly payment or a cancellation stops sending.");
+  }
   const to = normalizeUsPhoneE164(input.to);
   if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid US phone number.");
   if (await optedOut(input.stableId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
