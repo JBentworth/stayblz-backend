@@ -107,7 +107,9 @@ export function scoreInputFromPublicFacts(input: {
 }): ClaimPickScoreInput {
   const history = input.history ?? null;
   const claim = input.claim ?? null;
-  const claimEntry = claim?.entries[0] ?? null;
+  const claimEntry = (claim?.entries ?? []).find((entry) => entry.record || entry.earningsUsd != null || entry.ownBlackType.text || entry.salesHistory?.maxSalePriceUsd)
+    ?? claim?.entries[0]
+    ?? null;
   const tag = claimingTag(history, claim);
   const career = history ? startsFromHistory(history) : [];
   const starts = input.starts ?? history?.careerStats?.starts ?? null;
