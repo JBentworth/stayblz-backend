@@ -19,7 +19,7 @@ Added on `balance`:
 | Field | Meaning |
 | --- | --- |
 | `availableOn` | `YYYY-MM-DD` from Stripe pending `available_on`, or `null` |
-| `firstPayoutWaiting` | `true` if Stripe has no paid payout on this account, `false` if it has, `null` if unknown |
+| `firstPayoutWaiting` | `true` only while a first-payout wait is still plausible: Stripe has no paid payout, and either the first online payment is at most 14 days old or Stripe's pending date is at least 4 days away. `false` if a payout has already been paid or that wait is no longer plausible. `null` if unknown |
 | `processorBalanceKnown` | `false` when Stripe could not be read |
 | `breakdown` | See below |
 
@@ -63,4 +63,130 @@ Payout coverage is oldest remaining net first. If a paid payout cannot be matche
 
 ## Owner alert
 
-The existing in-app "Invoice paid" / "Payment received" alert to barn owner and managers adds when the money is expected to be available, and that the first payout usually takes about 7 days when `firstPayoutWaiting` is true. No date is added unless Stripe (or, in test mode, the ledger) provided one. The client's receipt is unchanged. No new email or SMS.
+The existing in-app "Invoice paid" / "Payment received" alert to barn owner and managers adds when the money is expected to be available, and that the first payout usually takes about 7 days when `firstPayoutWaiting` is true. No date is added unless Stripe (or, in test mode, the ledger) provided one. The client's receipt is unchanged. No new email or SMS. The payment response does not wait on Stripe. The receipt is sent before the Stripe timing lookup.
+
+## Reads and Stripe
+
+Invoice detail does not call Stripe when that invoice has no successful online payment. Overview, payments, and payouts reads may use a 15-second per-barn cache. `POST /payouts` always reads Stripe fresh. Read paths give Stripe 2 seconds and stop listing balance transactions once a page has no pending rows. A decoration failure leaves the original invoice, payments, or overview body in place.
+
+## Stripe key permissions
+
+Repo docs allow `STRIPE_SECRET_KEY` to be a secret key (`sk_…`) or a restricted key (`rk_…`). They do not say the live server is using a restricted key. `GET /api/pay/processor` reports `secretKeyKind` as `secret` or `restricted` without printing the key.
+
+A restricted key used for Barn Office payouts needs, on the connected account:
+
+- Balance: Read
+- Balance transactions: Read
+- Payouts: Read (first-payout check) and Write (the existing Pay out button)
+
+If the balance read is refused for permissions, Stayblz logs `[billing] Stripe balance read failed` with Stripe's type, code, status, and request id, never the key. Available becomes 0 and Pay out answers `payout_balance_unavailable` until the key can read the connected-account balance.
+
+## Example `GET /api/workspace/billing/payouts`
+
+```json
+{
+  "balance": {
+    "available": 0,
+    "pending": 960,
+    "gross": 1030,
+    "fees": 70,
+    "refunds": 0,
+    "disputes": 0,
+    "paidOut": 0,
+    "test": false,
+    "availableOn": "2027-01-02",
+    "firstPayoutWaiting": true,
+    "processorBalanceKnown": true,
+    "breakdown": {
+      "invoiceAmount": 1000,
+      "cardFeePaid": 30,
+      "processingFee": 60,
+      "stayblzFee": 10,
+      "combinedFee": null,
+      "barnKeeps": 960,
+      "refunded": 0,
+      "disputed": 0,
+      "remaining": 960,
+      "splitKnown": true
+    }
+  },
+  "payments": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "invoiceId": "22222222-2222-4222-8222-222222222222",
+      "invoiceNumber": "SQR-0005",
+      "client": "Ann Client",
+      "amount": 1030,
+      "fee": 70,
+      "net": 960,
+      "feeCents": 70,
+      "netCents": 960,
+      "cardFee": 30,
+      "platformFee": 10,
+      "invoiceAmount": 1000,
+      "refunded": 0,
+      "status": "succeeded",
+      "channel": "card",
+      "payoutStatus": "pending",
+      "availableOn": "2027-01-02",
+      "breakdown": {
+        "invoiceAmount": 1000,
+        "cardFeePaid": 30,
+        "processingFee": 60,
+        "stayblzFee": 10,
+        "combinedFee": null,
+        "barnKeeps": 960,
+        "refunded": 0,
+        "disputed": 0,
+        "remaining": 960,
+        "splitKnown": true
+      }
+    }
+  ],
+  "payouts": [
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "amount": 960,
+      "status": "paid",
+      "destination": { "bankName": "JPMORGAN CHASE BANK, NA", "last4": "0202" },
+      "arrivesOn": "2027-01-04",
+      "failureMessage": null,
+      "createdAt": "2027-01-02T22:25:00.000Z",
+      "test": false,
+      "coveredKnown": true,
+      "netDeposit": 960,
+      "payments": [
+        {
+          "paymentId": "11111111-1111-4111-8111-111111111111",
+          "invoiceNumber": "SQR-0005",
+          "amount": 960,
+          "breakdown": {
+            "invoiceAmount": 1000,
+            "cardFeePaid": 30,
+            "processingFee": 60,
+            "stayblzFee": 10,
+            "combinedFee": null,
+            "barnKeeps": 960,
+            "refunded": 0,
+            "disputed": 0,
+            "remaining": 960,
+            "splitKnown": true
+          }
+        }
+      ],
+      "breakdown": {
+        "invoiceAmount": 1000,
+        "cardFeePaid": 30,
+        "processingFee": 60,
+        "stayblzFee": 10,
+        "combinedFee": null,
+        "barnKeeps": 960,
+        "refunded": 0,
+        "disputed": 0,
+        "remaining": 960,
+        "splitKnown": true
+      }
+    }
+  ]
+}
+```

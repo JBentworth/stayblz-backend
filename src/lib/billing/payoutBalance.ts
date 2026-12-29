@@ -1,10 +1,83 @@
 import { supabase } from "../supabase";
 import { BillingError, rpc } from "./errors";
 import { paymentProvider, providerFor, type ProcessorBalance } from "./provider";
+import { logStripeSetupFailure } from "./stripeSetupError";
 
 async function billingMode(): Promise<"test" | "live"> {
   const { data } = await supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle();
   return data?.mode === "live" ? "live" : "test";
+}
+
+const READ_CACHE_MS = 15_000;
+const READ_DEADLINE_MS = 2_500;
+const FIRST_PAYOUT_PLAUSIBLE_DAYS = 14;
+type ProcessorRead = { known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean };
+const readCache = new Map<string, { at: number; value: ProcessorRead }>();
+
+export function clearPayoutBalanceCache(stableId?: string) {
+  if (stableId) readCache.delete(stableId);
+  else readCache.clear();
+}
+
+async function withReadDeadline<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("payout_read_timeout")), READ_DEADLINE_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function firstPaymentAt(payments: { channel?: string; createdAt?: string }[]): string | null {
+  const times = payments.filter((payment) => payment.channel !== "offline" && payment.createdAt).map((payment) => String(payment.createdAt)).sort();
+  return times[0] ?? null;
+}
+
+/** First-payout copy is only honest while that wait is still plausible. */
+export function plausibleFirstPayoutWaiting(noPaidPayout: boolean | null, firstPaidAt: string | null, availableOn: string | null, now = Date.now()): boolean | null {
+  if (noPaidPayout === null) return null;
+  if (!noPaidPayout) return false;
+  if (firstPaidAt) {
+    const ageDays = (now - Date.parse(firstPaidAt)) / 86_400_000;
+    if (Number.isFinite(ageDays) && ageDays <= FIRST_PAYOUT_PLAUSIBLE_DAYS) return true;
+  }
+  if (availableOn) {
+    const daysUntil = (Date.parse(`${availableOn}T00:00:00Z`) - now) / 86_400_000;
+    if (Number.isFinite(daysUntil) && daysUntil >= 4) return true;
+  }
+  return false;
+}
+
+export function addPaymentPayoutFields<T extends Record<string, unknown>>(
+  original: T,
+  extra?: { breakdown?: FeeBreakdown; payoutStatus?: PayoutStatus; availableOn?: string | null; fee?: number; net?: number } | null,
+): T & { breakdown?: FeeBreakdown; payoutStatus?: PayoutStatus; availableOn?: string | null; feeCents?: number; netCents?: number } {
+  if (!extra) return original;
+  return {
+    ...original,
+    ...(original.feeCents === undefined && extra.fee != null ? { feeCents: extra.fee } : {}),
+    ...(original.netCents === undefined && extra.net != null ? { netCents: extra.net } : {}),
+    breakdown: extra.breakdown,
+    payoutStatus: extra.payoutStatus,
+    availableOn: extra.availableOn ?? null,
+  };
+}
+
+export function mergeOverviewBalance(original: LedgerBalance, presented: PresentedBalance): PresentedBalance {
+  return {
+    ...original,
+    available: presented.available,
+    pending: presented.pending,
+    availableOn: presented.availableOn,
+    firstPayoutWaiting: presented.firstPayoutWaiting,
+    processorBalanceKnown: presented.processorBalanceKnown,
+    breakdown: presented.breakdown,
+  };
 }
 
 /**
@@ -177,27 +250,37 @@ function matchAvailableOn(remaining: number, pending: ProcessorBalance["pending"
   return hits[0].txn.availableOn;
 }
 
-export async function readProcessorBalance(stableId: string): Promise<{ known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean }> {
+export async function readProcessorBalance(stableId: string, opts: { fresh?: boolean } = {}): Promise<ProcessorRead> {
+  if (!opts.fresh) {
+    const hit = readCache.get(stableId);
+    if (hit && Date.now() - hit.at < READ_CACHE_MS) return hit.value;
+  }
   const mode = await billingMode();
   const merchant = await merchantFor(stableId);
   const provider = merchant ? providerFor(merchant.provider, mode === "live") : paymentProvider();
   if (!provider?.readBalance) return { known: true, balance: null, needsProcessor: false };
   if (!merchant?.account_ref) return { known: false, balance: null, needsProcessor: true };
   try {
-    const balance = await provider.readBalance({ merchantRef: merchant.account_ref });
-    return { known: true, balance, needsProcessor: true };
-  } catch {
+    const read = provider.readBalance({ merchantRef: merchant.account_ref, fresh: opts.fresh === true });
+    const balance = opts.fresh ? await read : await withReadDeadline(read);
+    const value = { known: true, balance, needsProcessor: true };
+    if (!opts.fresh) readCache.set(stableId, { at: Date.now(), value });
+    return value;
+  } catch (error) {
+    logStripeSetupFailure("balance read", error);
     return { known: false, balance: null, needsProcessor: true };
   }
 }
 
-export async function presentStableBalance(stableId: string): Promise<PresentedBalance> {
+export async function presentStableBalance(stableId: string, opts: { fresh?: boolean; skipProcessor?: boolean } = {}): Promise<PresentedBalance> {
   const ledger = await rpc<LedgerBalance>(supabase, "billing_balance", { p_stable: stableId });
   const testMode = (await billingMode()) === "test";
   const payments = await loadPayments(stableId, testMode);
   const online = payments.filter((payment) => payment.channel !== "offline");
   const breakdown = sumBreakdown(online.map(paymentBreakdown));
-  const processor = await readProcessorBalance(stableId);
+  const processor = opts.skipProcessor || online.length === 0
+    ? { known: true, balance: null, needsProcessor: false }
+    : await readProcessorBalance(stableId, { fresh: opts.fresh });
   const held = n(ledger.available) + n(ledger.pending);
   let available = n(ledger.available);
   let pending = n(ledger.pending);
@@ -210,7 +293,7 @@ export async function presentStableBalance(stableId: string): Promise<PresentedB
     available = Math.min(n(ledger.available), processor.balance.availableCents);
     pending = Math.max(0, held - available);
     availableOn = pending > 0 ? processor.balance.availableOn : null;
-    firstPayoutWaiting = processor.balance.firstPayoutWaiting;
+    firstPayoutWaiting = plausibleFirstPayoutWaiting(processor.balance.firstPayoutWaiting, firstPaymentAt(online), availableOn);
   } else if (pending > 0) {
     const times = [...(await ledgerAvailableAt(stableId)).values()].filter((at) => new Date(at).getTime() > Date.now()).sort();
     availableOn = times[0] ? times[0].slice(0, 10) : null;
@@ -227,8 +310,8 @@ export async function presentStableBalance(stableId: string): Promise<PresentedB
 }
 
 export async function requireProcessorAvailable(stableId: string, amountCents: number) {
-  const presented = await presentStableBalance(stableId);
-  const processor = await readProcessorBalance(stableId);
+  const presented = await presentStableBalance(stableId, { fresh: true });
+  const processor = await readProcessorBalance(stableId, { fresh: true });
   if (processor.needsProcessor && !processor.known) {
     throw new BillingError(503, "payout_balance_unavailable", "We couldn't check the barn's Stripe balance. Try again in a minute. Nothing was paid out.");
   }
@@ -246,12 +329,14 @@ export async function requireProcessorAvailable(stableId: string, amountCents: n
 
 type Covered = { paymentId: string; invoiceNumber: string | null; amount: number };
 
-export async function presentPayoutsPage(stableId: string) {
-  const balance = await presentStableBalance(stableId);
-  const payments = await loadPayments(stableId, (await billingMode()) === "test");
-  const payouts = await loadPayouts(stableId);
-  const availableAt = await ledgerAvailableAt(stableId);
-  const processor = await readProcessorBalance(stableId);
+export async function presentPayoutsPage(stableId: string, opts: { skipProcessor?: boolean } = {}) {
+  const [balance, payments, payouts, availableAt, processor] = await Promise.all([
+    presentStableBalance(stableId, { skipProcessor: opts.skipProcessor }),
+    loadPayments(stableId, (await billingMode()) === "test"),
+    loadPayouts(stableId),
+    ledgerAvailableAt(stableId),
+    opts.skipProcessor ? Promise.resolve({ known: true, balance: null, needsProcessor: false }) : readProcessorBalance(stableId),
+  ]);
   const decorated = decoratePayments(payments, payouts, availableAt, processor, balance);
   const payoutViews = decoratePayouts(payouts, decorated);
   return { balance, payments: decorated, payouts: payoutViews };

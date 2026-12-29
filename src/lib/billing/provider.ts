@@ -211,8 +211,9 @@ export interface PaymentProvider {
   /** Where the owner finishes the processor's onboarding (identity, bank). null = nothing to do (test processor). */
   onboardingLink(input: { merchantRef: string; returnUrl: string; refreshUrl: string }): Promise<string | null>;
   merchantStatus(merchantRef: string): Promise<MerchantState>;
-  /** Live available vs pending funds on the stable's processor account. Throw when the processor cannot be reached. */
-  readBalance?(input: { merchantRef: string }): Promise<ProcessorBalance>;
+  /** Live available vs pending funds on the stable's processor account. Throw when the processor cannot be reached.
+   *  `fresh` is the payout check: longer timeout, never served from a read cache. */
+  readBalance?(input: { merchantRef: string; fresh?: boolean }): Promise<ProcessorBalance>;
   /** Pay a stable's available balance to its bank. destinationRef = the bank typed into Stayblz (test processor);
    *  merchantRef = the stable's processor account (real processors pay out from it). */
   payout(input: { merchantRef: string | null; destinationRef: string | null; amountCents: number; idempotencyKey: string }): Promise<PayoutOutcome>;

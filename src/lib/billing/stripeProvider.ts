@@ -4,6 +4,7 @@ import { WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
 import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProcessorBalance, ProviderEvent, RefundOutcome } from "./provider";
 import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
+import { logStripeSetupFailure } from "./stripeSetupError";
 
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
@@ -769,12 +770,25 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       return merchantState(account);
     },
 
-    async readBalance({ merchantRef }) {
+    async readBalance({ merchantRef, fresh }) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
-      const request = { stripeAccount: merchantRef, timeout: 8_000, maxNetworkRetries: 1 };
-      const bal = await stripe.balance.retrieve({}, request);
+      const request = { stripeAccount: merchantRef, timeout: fresh ? 8_000 : 2_000, maxNetworkRetries: fresh ? 1 : 0 };
       const usd = (rows: { amount?: number; currency?: string }[] | undefined) =>
         (rows ?? []).filter((row) => row.currency === "usd").reduce((sum, row) => sum + (Number.isInteger(row.amount) ? Number(row.amount) : 0), 0);
+      let bal;
+      let paidList: { data?: unknown[] } | null = null;
+      try {
+        [bal, paidList] = await Promise.all([
+          stripe.balance.retrieve({}, request),
+          stripe.payouts.list({ limit: 1, status: "paid" }, request).catch((error) => {
+            logStripeSetupFailure("payout list", error);
+            return null;
+          }),
+        ]);
+      } catch (error) {
+        logStripeSetupFailure("balance read", error);
+        throw error;
+      }
       const pending: ProcessorBalance["pending"] = [];
       let availableOn: string | null = null;
       try {
@@ -785,8 +799,10 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
             { limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) },
             request,
           );
+          let sawPending = false;
           for (const txn of list.data ?? []) {
             if (txn.currency !== "usd" || txn.status !== "pending") continue;
+            sawPending = true;
             const on = Number.isInteger(txn.available_on) ? day(txn.available_on) : null;
             pending.push({
               amountCents: Number.isInteger(txn.amount) ? txn.amount : 0,
@@ -795,7 +811,8 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
             });
             if (on && (!availableOn || on < availableOn)) availableOn = on;
           }
-          if (!list.has_more) {
+          // Newest first: once a page has no pending rows, later pages are already available.
+          if (!sawPending || !list.has_more) {
             complete = true;
             break;
           }
@@ -805,17 +822,12 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
           startingAfter = last.id;
         }
         if (!complete) availableOn = null;
-      } catch {
+      } catch (error) {
+        logStripeSetupFailure("balance transactions", error);
         pending.length = 0;
         availableOn = null;
       }
-      let firstPayoutWaiting: boolean | null = null;
-      try {
-        const paid = await stripe.payouts.list({ limit: 1, status: "paid" }, request);
-        firstPayoutWaiting = (paid.data ?? []).length === 0;
-      } catch {
-        firstPayoutWaiting = null;
-      }
+      const firstPayoutWaiting = paidList ? (paidList.data ?? []).length === 0 : null;
       return {
         availableCents: Math.max(0, usd(bal.available)),
         pendingCents: Math.max(0, usd(bal.pending)),

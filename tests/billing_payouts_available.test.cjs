@@ -16,6 +16,7 @@ const { supabase } = require("../dist/lib/supabase");
 const { billingAlertsSettled } = require("../dist/lib/billing/alerts");
 const provider = require("../dist/lib/billing/provider");
 const { testProvider } = require("../dist/lib/billing/testProcessor");
+const { clearPayoutBalanceCache } = require("../dist/lib/billing/payoutBalance");
 const { quoteBarnPayment } = require("../dist/lib/billing/platformFee");
 
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -46,6 +47,7 @@ before(async () => {
 });
 afterEach(() => {
   provider.setPaymentProviderForTests(null);
+  clearPayoutBalanceCache();
   stripeDown = false;
   payoutsStarted = 0;
 });
@@ -135,6 +137,19 @@ test("Available follows Stripe, not the ledger, and a pending Saturday payment i
   const invoice = await sb(`/invoices/${paid.invoice.id}`);
   assert.equal(invoice.data.invoice.total, 1000, "the invoice stays paid at the invoice amount");
   assert.equal(invoice.data.invoice.payments[0].breakdown.cardFeePaid, quote.cardFeeCents);
+  const nested = invoice.data.invoice.payments[0];
+  for (const field of ["id", "invoiceId", "amount", "fee", "net", "refunded", "cardFee", "platformFee", "invoiceAmount", "receipt", "status", "method", "channel", "createdAt"]) {
+    assert.notEqual(nested[field], undefined, `invoice payment keeps ${field}`);
+  }
+  assert.equal(nested.amount, paid.payment.amount);
+  assert.equal(nested.fee, paid.payment.fee);
+  assert.equal(nested.invoiceAmount, 1000);
+  const listed = (await sb("/payments")).data.payments.find((p) => p.id === paid.payment.id);
+  for (const field of ["id", "invoiceNumber", "client", "amount", "fee", "net", "feeCents", "netCents", "cardFee", "platformFee", "invoiceAmount", "receipt", "status"]) {
+    assert.notEqual(listed[field], undefined, `payments list keeps ${field}`);
+  }
+  assert.equal(listed.amount, paid.payment.amount);
+  assert.equal(listed.feeCents, paid.payment.fee);
   const before = await db.query("select count(*)::int n from billing_payouts where stable_id=$1", [stable]);
   const refused = await sb("/payouts", { body: { key: key() } });
   assert.equal(refused.status, 409, JSON.stringify(refused.data));
@@ -146,6 +161,11 @@ test("Available follows Stripe, not the ledger, and a pending Saturday payment i
   assert.equal(after.rows[0].n, before.rows[0].n, "no failed payout is recorded");
   const overview = await sb("/overview");
   assert.equal(overview.data.balance.available, 0);
+  assert.equal(overview.data.balance.gross, paid.payment.amount);
+  assert.equal(overview.data.balance.fees, paid.payment.fee);
+  assert.equal(overview.data.balance.refunds, 0);
+  assert.equal(overview.data.balance.paidOut, 0);
+  assert.equal(typeof overview.data.balance.test, "boolean");
   const alert = (await db.query("select body from chat_alerts where user_id=$1 and chat_title='Invoice paid' order by created_at desc limit 1", [ben])).rows[0];
   assert.match(alert.body, /2027-01-02/);
   assert.match(alert.body, /7 days/);
@@ -175,6 +195,7 @@ test("a payout covers the oldest remaining payment, and a replay does not pay tw
     pending: [],
     firstPayoutWaiting: true,
   };
+  clearPayoutBalanceCache();
   const page = await sb("/payouts");
   assert.ok(page.data.balance.available >= paid.payment.net);
   const k = key();
@@ -183,6 +204,10 @@ test("a payout covers the oldest remaining payment, and a replay does not pay tw
   assert.equal(out.data.payout.status, "paid");
   const again = await sb("/payouts", { body: { key: k } });
   assert.equal(again.data.payout.status, "paid");
+  const replayNull = await sb("/payouts", { body: { amountCents: null, key: k } });
+  assert.equal(replayNull.status, 200, JSON.stringify(replayNull.data));
+  assert.equal(replayNull.data.payout.id, out.data.payout.id);
+  assert.equal(replayNull.data.payout.status, "paid");
   assert.equal((await db.query("select count(*)::int n from billing_payouts where idempotency_key=$1", [k])).rows[0].n, 1);
   const detail = await sb(`/payouts/${out.data.payout.id}`);
   assert.equal(detail.status, 200, JSON.stringify(detail.data));
@@ -204,4 +229,41 @@ test("an older payment without a stored fee split uses one combined fee line", a
   assert.equal(payment.data.payment.breakdown.processingFee, null);
   assert.equal(payment.data.payment.breakdown.stayblzFee, null);
   assert.equal(payment.data.payment.breakdown.barnKeeps, paid.payment.amount - paid.payment.fee);
+});
+
+test("firstPayoutWaiting is not set when the first live payment is older than the usual wait", async () => {
+  const paid = await paidInvoice(1100);
+  await db.query("update billing_payments set created_at = now() - interval '20 days' where id=$1", [paid.payment.id]);
+  fakeProcessor();
+  stripeBalance = {
+    availableCents: paid.payment.net,
+    pendingCents: 0,
+    availableOn: null,
+    pending: [],
+    firstPayoutWaiting: true,
+  };
+  clearPayoutBalanceCache();
+  const page = await sb("/payouts");
+  assert.equal(page.data.balance.firstPayoutWaiting, false);
+});
+
+test("a cash-only invoice does not need a Stripe balance read", async () => {
+  let reads = 0;
+  provider.setPaymentProviderForTests({
+    ...testProvider,
+    async readBalance() {
+      reads += 1;
+      return stripeBalance;
+    },
+  });
+  const client = await sb("/clients", { body: { name: "Cash Client " + key().slice(0, 6) } });
+  const draft = await sb("/invoices", { body: { clientId: client.data.client.id, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 2500 }] } });
+  const sent = await sb(`/invoices/${draft.data.invoice.id}/send`, { body: {} });
+  const cash = await sb(`/invoices/${sent.data.invoice.id}/payments`, { body: { channel: "offline", offlineKind: "cash", reference: "", amountCents: 2500, key: key() } });
+  assert.equal(cash.status, 200, JSON.stringify(cash.data));
+  reads = 0;
+  const invoice = await sb(`/invoices/${sent.data.invoice.id}`);
+  assert.equal(invoice.status, 200, JSON.stringify(invoice.data));
+  assert.equal(reads, 0);
+  assert.equal(invoice.data.invoice.payments[0].amount, 2500);
 });

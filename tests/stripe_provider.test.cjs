@@ -532,7 +532,15 @@ test("a connected account's available balance, pending date, and first-payout wa
     pending: [{ amountCents: 1030, netCents: 960, availableOn: "2027-01-02" }],
     firstPayoutWaiting: true,
   });
-  assert.deepEqual(called("balance.retrieve")[0].args[1], { stripeAccount: ACCT, timeout: 8_000, maxNetworkRetries: 1 });
+  assert.deepEqual(called("balance.retrieve")[0].args[1], { stripeAccount: ACCT, timeout: 2_000, maxNetworkRetries: 0 });
+  assert.equal(called("payouts.list").length, 1);
+  const fresh = make({
+    "balance.retrieve": async () => ({ available: [{ amount: 0, currency: "usd" }], pending: [{ amount: 960, currency: "usd" }] }),
+    "balanceTransactions.list": async () => ({ data: [], has_more: false }),
+    "payouts.list": async () => ({ data: [], has_more: false }),
+  });
+  await fresh.stripe.readBalance({ merchantRef: ACCT, fresh: true });
+  assert.deepEqual(fresh.called("balance.retrieve")[0].args[1], { stripeAccount: ACCT, timeout: 8_000, maxNetworkRetries: 1 });
   const paid = make({
     "balance.retrieve": async () => ({ available: [{ amount: 960, currency: "usd" }], pending: [{ amount: 0, currency: "usd" }] }),
     "balanceTransactions.list": async () => ({ data: [], has_more: false }),

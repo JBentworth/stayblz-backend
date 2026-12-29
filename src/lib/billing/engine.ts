@@ -5,7 +5,7 @@ import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
 import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
-import { presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
+import { clearPayoutBalanceCache, presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -742,6 +742,7 @@ export async function payout(opts: { stableId: string; amountCents: number | nul
     p_message: result.ok ? null : result.message,
     p_arrives: result.ok ? result.arrivesOn : null,
   });
+  clearPayoutBalanceCache(opts.stableId);
   if (done.payout.status === "paid") {
     const staff = await stableStaff(opts.stableId);
     billingAlert(

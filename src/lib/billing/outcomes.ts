@@ -25,6 +25,7 @@ async function announcePaidNow(result: PayResult) {
   if (invoice.issuer === "stable" && invoice.stableId) {
     const staff = await stableStaff(invoice.stableId);
     const who = invoice.billTo?.name || "A client";
+    void deliverInvoiceReceipt(result).catch(() => undefined);
     let timing = "";
     if (payment.channel !== "offline") {
       try {
@@ -48,7 +49,6 @@ async function announcePaidNow(result: PayResult) {
         `/billing/invoices/${invoice.id}`,
         invoice.id,
       );
-    void deliverInvoiceReceipt(result).catch(() => undefined);
   }
 }
 

@@ -7,7 +7,7 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
 import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
-import { paymentDetail, payoutDetail, presentPayoutsPage, presentStableBalance } from "../lib/billing/payoutBalance";
+import { addPaymentPayoutFields, mergeOverviewBalance, paymentDetail, payoutDetail, presentPayoutsPage, presentStableBalance } from "../lib/billing/payoutBalance";
 import { MERCHANT_TERMS_VERSION, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
@@ -111,7 +111,13 @@ router.get(
       rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
       stableName(st(req).id),
     ]);
-    const balance = await presentStableBalance(st(req).id);
+    const original = (data.balance ?? {}) as Record<string, unknown>;
+    let balance: Record<string, unknown> = original;
+    try {
+      balance = mergeOverviewBalance(original as never, await presentStableBalance(st(req).id)) as unknown as Record<string, unknown>;
+    } catch {
+      balance = original;
+    }
     res.json({ ...data, balance, role: st(req).role, stableName: name });
   }),
 );
@@ -810,11 +816,18 @@ router.get(
       ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
-    const page = await presentPayoutsPage(st(req).id);
-    const decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
-    const invoicePayments = Array.isArray((invoice as { payments?: { id?: string; status?: string; dispute?: { status?: string } | null }[] }).payments)
-      ? ((invoice as { payments: { id?: string; status?: string; dispute?: { status?: string } | null }[] }).payments).map((payment) => decorated.get(String(payment.id)) ?? payment)
+    const originalPayments = Array.isArray((invoice as { payments?: { id?: string; channel?: string; status?: string; dispute?: { status?: string } | null }[] }).payments)
+      ? ((invoice as { payments: { id?: string; channel?: string; status?: string; dispute?: { status?: string } | null }[] }).payments)
       : [];
+    let invoicePayments: typeof originalPayments = originalPayments;
+    try {
+      const online = originalPayments.some((payment) => payment.channel !== "offline" && payment.status === "succeeded");
+      const page = await presentPayoutsPage(st(req).id, { skipProcessor: !online });
+      const decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
+      invoicePayments = originalPayments.map((payment) => addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(String(payment.id)))) as typeof originalPayments;
+    } catch {
+      invoicePayments = originalPayments;
+    }
     const view = {
       ...invoice,
       payments: invoicePayments,
@@ -1017,10 +1030,15 @@ router.get(
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
     const payments = await rpc<{ id: string; fee: number; net: number; createdAt?: string }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
-    const page = await presentPayoutsPage(st(req).id);
-    const decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
+    let decorated = new Map<string, { breakdown?: import("../lib/billing/payoutBalance").FeeBreakdown; payoutStatus?: import("../lib/billing/payoutBalance").PayoutStatus; availableOn?: string | null; fee?: number; net?: number }>();
+    try {
+      const page = await presentPayoutsPage(st(req).id);
+      decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
+    } catch {
+      decorated = new Map();
+    }
     res.json({
-      payments: payments.map((payment) => withFeeFields({ ...payment, ...(decorated.get(payment.id) ?? {}) })),
+      payments: payments.map((payment) => withFeeFields({ ...payment, ...addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id)), fee: payment.fee, net: payment.net })),
     });
   }),
 );
