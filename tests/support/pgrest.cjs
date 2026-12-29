@@ -393,7 +393,7 @@ const MIGRATIONS = [
   // Not applied to production. Monthly Claim Game trainer snapshots. The route still answers without it.
   "202612280010_claim_game_track_trainer_snapshots.sql",
   // Not applied to production. Stall rental ledger for landlords and renters.
-  "202612280010_stall_rentals.sql",
+  "202701030006_stall_rentals.sql",
   // Not applied to production. Entries ahead of FormFav. Reads no-op without it.
   "202612280011_entries_ahead.sql",
   // Not applied to production. Stayblz Data Results archive. Reads no-op without it.

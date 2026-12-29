@@ -10,7 +10,7 @@ Stayblz does not move money and does not create Stripe charges. A payment is a r
 
 Barn billing tables (`billing_invoices`, `billing_payments`, `billing_clients`, `billing_ledger`) are not used. Those belong to a stable's Barn Office, processor invoices, and stable payouts.
 
-Migration `migrations/202612280010_stall_rentals.sql` is **not** applied by deploy. If the flag is on and the tables are missing, the routes answer **503** `stall_rentals_unavailable`. They do not answer 500.
+Migration `migrations/202701030006_stall_rentals.sql` is **not** applied by deploy. If the flag is on and the tables are missing, the routes answer **503** `stall_rentals_unavailable`. They do not answer 500.
 
 ## Who can see a rental
 

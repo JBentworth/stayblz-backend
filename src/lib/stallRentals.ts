@@ -263,6 +263,39 @@ async function paymentsFor(rentalId: string) {
   return (data ?? []) as Row[];
 }
 
+async function chargesForMany(rentalIds: string[]) {
+  const grouped = new Map<string, Row[]>();
+  for (const id of rentalIds) grouped.set(id, []);
+  if (!rentalIds.length) return grouped;
+  const { data, error } = await supabase.from("stall_rental_charges").select("*").in("rental_id", rentalIds).order("period_start", { ascending: true });
+  failQuery(error);
+  for (const row of (data ?? []) as Row[]) {
+    const list = grouped.get(row.rental_id) ?? [];
+    list.push(row);
+    grouped.set(row.rental_id, list);
+  }
+  return grouped;
+}
+
+async function paymentsForMany(rentalIds: string[]) {
+  const grouped = new Map<string, Row[]>();
+  for (const id of rentalIds) grouped.set(id, []);
+  if (!rentalIds.length) return grouped;
+  const { data, error } = await supabase
+    .from("stall_rental_payments")
+    .select("*")
+    .in("rental_id", rentalIds)
+    .order("paid_on", { ascending: false })
+    .order("created_at", { ascending: false });
+  failQuery(error);
+  for (const row of (data ?? []) as Row[]) {
+    const list = grouped.get(row.rental_id) ?? [];
+    list.push(row);
+    grouped.set(row.rental_id, list);
+  }
+  return grouped;
+}
+
 function totals(charges: Row[], payments: Row[]) {
   const chargedCents = charges.reduce((sum, row) => sum + (cents(row.amount_cents) ?? 0), 0);
   let paidCents = 0;
@@ -378,12 +411,16 @@ export async function listRentals(userId: string) {
   const seen = new Set<string>();
   const unique = rows.filter((row) => (seen.has(row.id) ? false : (seen.add(row.id), true)));
   const names = await namesFor(unique.map((row) => row.landlord_user_id));
-  const rentals = [];
-  for (const row of unique) {
-    await ensureCharges(row);
-    const [charges, payments] = await Promise.all([chargesFor(row.id), paymentsFor(row.id)]);
-    rentals.push(publicRental(row, userId, { charges, payments, landlordName: names.get(row.landlord_user_id) || null }));
-  }
+  await Promise.all(unique.map((row) => ensureCharges(row)));
+  const ids = unique.map((row) => row.id);
+  const [chargesByRental, paymentsByRental] = await Promise.all([chargesForMany(ids), paymentsForMany(ids)]);
+  const rentals = unique.map((row) =>
+    publicRental(row, userId, {
+      charges: chargesByRental.get(row.id) ?? [],
+      payments: paymentsByRental.get(row.id) ?? [],
+      landlordName: names.get(row.landlord_user_id) || null,
+    }),
+  );
   return {
     rentals,
     asLandlord: rentals.filter((row) => row.role === "landlord"),
