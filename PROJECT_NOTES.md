@@ -12,7 +12,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-29: Merged main `1d65aeda154165085bef9b0ab7d3db901a7b5fe3` into the tune-in preview. QuickBooks Online CSV and XLSX export reading and the glass account emails from main stay, and `/api/features` still carries `raceTuneIn`.
+- 2026-12-29: Merged main `1d65aeda154165085bef9b0ab7d3db901a7b5fe3` into the tune-in preview. QuickBooks Online CSV and XLSX export reading and the glass account emails from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1997 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `3f46f5cbb35a6a912419da01e28afc9e7cb32de4` into the tune-in preview. Horse profiles reuse the cached Claim Game card score, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1990 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `598413ed747fd78e82ae3374a48d3e940afef931` into the tune-in preview. Stayblz AI tools stay off the Gemini chat model name, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1990 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `7ed16e6dc57db3ef557d4ef00b84ea201479fa11` into the tune-in preview. Horse profile Stayblz Score and stored-profile gap fills from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1989 with 1 skip. Flag not turned on. Migration not applied.
