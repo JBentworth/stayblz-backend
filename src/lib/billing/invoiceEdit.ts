@@ -27,7 +27,19 @@ const REASONS = {
 
 let editReady: boolean | null = null;
 
-/** True once billing_invoice_edit exists. A missing function is not cached, so applying the migration is enough. */
+function functionMissing(error: unknown) {
+  const message = String((error as { message?: string } | null)?.message ?? "");
+  const code = String((error as { code?: string } | null)?.code ?? "");
+  return ["PGRST202", "PGRST205", "42883"].includes(code) || (/billing_invoice_edit/.test(message) && /does not exist|Could not find/i.test(message));
+}
+
+function functionPresent(error: unknown) {
+  if (!error) return true;
+  const message = String((error as { message?: string } | null)?.message ?? "");
+  return /invoice_not_found|invalid_lines|updated_at_required|invoice_changed/.test(message);
+}
+
+/** True once billing_invoice_edit exists. A missing function is not cached, so applying the migration is enough without a restart. */
 export async function invoiceEditReady(): Promise<boolean> {
   if (editReady === true) return true;
   const { error } = await supabase.rpc("billing_invoice_edit", {
@@ -39,10 +51,7 @@ export async function invoiceEditReady(): Promise<boolean> {
     p_due_on: null,
     p_updated_at: null,
   });
-  const message = String((error as { message?: string } | null)?.message ?? "");
-  const code = String((error as { code?: string } | null)?.code ?? "");
-  const missing = ["PGRST202", "PGRST205", "42883"].includes(code) || /billing_invoice_edit/.test(message) && /does not exist|Could not find/i.test(message);
-  if (!error || !missing) {
+  if (functionPresent(error) && !functionMissing(error)) {
     editReady = true;
     return true;
   }

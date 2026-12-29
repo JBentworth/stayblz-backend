@@ -1,8 +1,8 @@
 # Barn Office invoice edit
 
-Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701040001_billing_invoice_edit.sql` is additive and is not applied by deploy. Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run `migrations/202701040001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
 
 # Race briefing punctuation, bias wording, and weight unit
 

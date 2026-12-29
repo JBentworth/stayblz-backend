@@ -1,6 +1,6 @@
 -- Edit an open, unpaid Barn Office invoice after it was sent.
 -- Additive. Does not replace billing_invoice_save or billing_pay_start.
--- Not applied by deploy. Undo: migrations/202701040001_billing_invoice_edit.down.sql
+-- Not applied by deploy. Undo: migrations/202701060001_billing_invoice_edit.down.sql
 -- The API keeps working before this file is applied: draft save stays on billing_invoice_save,
 -- and payments stay on billing_pay_start until billing_pay_start_checked exists.
 

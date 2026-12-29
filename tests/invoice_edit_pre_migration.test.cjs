@@ -109,4 +109,23 @@ test("before the migration, drafts still save, sent invoices stay readable, and 
     body: { channel: "offline", offlineKind: "cash", amountCents: 5500, key: key() },
   });
   assert.equal(pay.status, 200, JSON.stringify(pay.data));
+
+  const open = await sb("/invoices", { body: { clientId: client.data.client.id, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 3000 }] } });
+  const sentOpen = await sb(`/invoices/${open.data.invoice.id}/send`, { body: { email: false } });
+  assert.equal(sentOpen.status, 200, JSON.stringify(sentOpen.data));
+  await db.exec(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "migrations/202701060001_billing_invoice_edit.sql"), "utf8"));
+  const ready = await sb(`/invoices/${open.data.invoice.id}`);
+  assert.equal(ready.data.invoice.canEdit, true, JSON.stringify(ready.data));
+  const edited = await sb(`/invoices/${open.data.invoice.id}`, {
+    method: "PUT",
+    body: {
+      confirm: true,
+      updatedAt: ready.data.invoice.updatedAt,
+      lines: [{ category: "board", description: "Board after apply", quantity: 1, unitCents: 3100 }],
+      memo: "Applied without restart",
+      dueOn: "2027-01-02",
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.invoice.lines[0].description, "Board after apply");
 });

@@ -4,7 +4,7 @@ import { visitorAddress } from "../clientAddress";
 import { BillingError } from "./errors";
 import { quoteBarnPayment } from "./platformFee";
 import { cardSurchargeReady, passCardFeesFor, savedMethod, type Channel } from "./engine";
-import { currentInvoiceDue } from "./invoiceEdit";
+import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
 import { paymentProvider } from "./provider";
 import { CARD_SURCHARGE_TERMS_VERSION, recordUserBillingConsent } from "./consents";
 import * as input from "./input";
@@ -105,16 +105,19 @@ export async function requireFeeAcceptance(opts: {
   body: FeeAcceptance;
   auto?: boolean;
 }) {
-  const freshDue = await currentInvoiceDue(opts.invoiceId);
-  const quote = await quoteInvoiceFee({ ...opts, due: freshDue ?? opts.due });
-  if (typeof opts.body.acceptedTotalCents === "number" && opts.body.acceptedTotalCents !== quote.totalCents) {
-    throw new BillingError(409, "invoice_changed", "This invoice changed. Refresh and confirm the new total before paying.", {
-      invoiceCents: quote.invoiceCents,
-      cardFeeCents: quote.cardFeeCents,
-      totalCents: quote.totalCents,
-      feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
-    });
+  // Keep the caller's due for quoting. Only refuse when this barn invoice's unpaid balance
+  // changed after the route loaded it, so a stale quote cannot pay a different total.
+  // Unchanged invoices, zero-fee cards, bank, autopay, and non-stable bills stay on the old path.
+  if (!opts.auto && opts.issuer === "stable" && (await invoiceEditReady())) {
+    const freshDue = await currentInvoiceDue(opts.invoiceId);
+    if (freshDue != null && freshDue !== opts.due) {
+      throw new BillingError(409, "invoice_changed", "This invoice changed. Refresh and confirm the new total before paying.", {
+        invoiceCents: freshDue,
+        feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
+      });
+    }
   }
+  const quote = await quoteInvoiceFee(opts);
   if (opts.auto || quote.cardFeeCents <= 0) return quote;
   const total = opts.body.acceptedTotalCents;
   const surcharge = opts.body.acceptedSurchargeCents;

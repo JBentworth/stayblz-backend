@@ -1,4 +1,4 @@
--- Undo 202701040001. Drops only the invoice-edit functions. billing_invoice_save and billing_pay_start stay.
+-- Undo 202701060001. Drops only the invoice-edit functions. billing_invoice_save and billing_pay_start stay.
 -- Safe to re-run.
 
 begin;

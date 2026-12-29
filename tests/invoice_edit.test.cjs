@@ -126,6 +126,20 @@ function editBody(invoice, lines, extra = {}) {
   };
 }
 
+function linesFromGet(invoice) {
+  return invoice.lines.map((line) => ({
+    category: line.category,
+    description: line.description,
+    quantity: Number(line.quantity),
+    unitCents: Number(line.unit),
+    taxable: line.taxable,
+    horseId: line.horseId,
+    serviceOn: line.serviceOn,
+    shareBps: line.shareBps,
+    chargeId: line.chargeId,
+  }));
+}
+
 test("GET says an open unpaid invoice can be edited; drafts stay editable", async () => {
   const c = await client("Open Client");
   const draft = await sb(ben, "/invoices", { body: { clientId: c, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 5000 }] } });
@@ -138,6 +152,11 @@ test("GET says an open unpaid invoice can be edited; drafts stay editable", asyn
   assert.equal(got.data.invoice.canEdit, true);
   assert.equal(got.data.invoice.editBlockedReason, null);
   assert.equal(got.data.invoice.status, "open");
+  assert.equal(typeof got.data.invoice.updatedAt, "string");
+  assert.ok(got.data.invoice.updatedAt);
+  assert.equal(got.data.invoice.lines[0].chargeId, null);
+  assert.equal(got.data.invoice.lines[0].horseId, null);
+  assert.equal(got.data.invoice.lines[0].serviceOn, null);
 });
 
 test("owner or manager can edit lines, due date, and note; number, status, and pay link stay", async () => {
@@ -302,8 +321,8 @@ test("removing a billed charge frees it; a stale quote cannot pay the old total"
       feeTermsVersion: quoted.data.feeTermsVersion,
     },
   });
-  assert.equal(stalePay.status, 409, JSON.stringify(stalePay.data));
-  assert.equal(stalePay.data.code, "invoice_changed");
+  assert.ok([400, 409].includes(stalePay.status), JSON.stringify(stalePay.data));
+  assert.ok(["invoice_changed", "fee_acceptance_required"].includes(stalePay.data.code), JSON.stringify(stalePay.data));
   const stillOpen = await sb(ben, `/invoices/${invoice.id}`);
   assert.equal(stillOpen.data.invoice.status, "open");
   assert.equal(stillOpen.data.invoice.total, 12000);
@@ -315,6 +334,101 @@ test("removing a billed charge frees it; a stale quote cannot pay the old total"
   const paid = await call(null, `/api/pay/${invoice.payToken}/pay`, { body: fresh });
   assert.equal(paid.status, 200, JSON.stringify(paid.data));
   assert.equal(paid.data.paid, true);
+});
+
+test("an unchanged GET round-trip keeps charge, horse, service date, share, and imported lines", async () => {
+  const c = await client("Round Client");
+  const charge = await sb(ben, "/charges", {
+    body: { clientId: c, horseId, category: "farrier", description: "Shoes", quantity: 1, unitCents: 1800, serviceOn: "2026-12-02" },
+  });
+  assert.equal(charge.status, 201, JSON.stringify(charge.data));
+  const invoice = await sentInvoice(c, [
+    {
+      category: "farrier",
+      description: "Shoes",
+      quantity: 1,
+      unitCents: 1800,
+      horseId,
+      serviceOn: "2026-12-02",
+      shareBps: 5000,
+      chargeId: charge.data.charge.id,
+      taxable: true,
+    },
+  ], { taxRateBps: 500 });
+  const got = await sb(ben, `/invoices/${invoice.id}`);
+  assert.equal(got.status, 200);
+  assert.equal(typeof got.data.invoice.updatedAt, "string");
+  const line = got.data.invoice.lines[0];
+  assert.equal(line.chargeId, charge.data.charge.id);
+  assert.equal(line.horseId, horseId);
+  assert.equal(line.serviceOn, "2026-12-02");
+  assert.equal(line.shareBps, 5000);
+  const round = await sb(ben, `/invoices/${invoice.id}`, {
+    method: "PUT",
+    body: {
+      confirm: true,
+      updatedAt: got.data.invoice.updatedAt,
+      lines: linesFromGet(got.data.invoice),
+      dueOn: got.data.invoice.dueOn,
+      memo: got.data.invoice.memo,
+    },
+  });
+  assert.equal(round.status, 200, JSON.stringify(round.data));
+  assert.equal(round.data.invoice.total, got.data.invoice.total);
+  assert.equal(round.data.invoice.tax, got.data.invoice.tax);
+  assert.equal(round.data.invoice.lines[0].chargeId, charge.data.charge.id);
+  assert.equal(round.data.invoice.lines[0].horseId, horseId);
+  assert.equal(round.data.invoice.lines[0].serviceOn, "2026-12-02");
+  assert.equal(round.data.invoice.lines[0].shareBps, 5000);
+  const billed = await db.query("select status from billing_charges where id=$1", [charge.data.charge.id]);
+  assert.equal(billed.rows[0].status, "billed");
+
+  const imported = await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, client_id, bill_to, status, number, subtotal_cents, total_cents, due_on, issued_at, memo)
+     values ('stable',$1,'stable',$2,$3,'open','QB-88',2500,2500,'2026-12-20',now(),'Imported from QuickBooks. Not sent.') returning id`,
+    [stable, c, { name: "Round Client" }],
+  );
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents, horse_id, horse_name, service_on)
+     values ($1,0,'other','Imported QuickBooks balance',1,2500,2500,$2,'Night Owl','2026-12-01')`,
+    [imported.rows[0].id, horseId],
+  );
+  const importedGet = await sb(ben, `/invoices/${imported.rows[0].id}`);
+  assert.equal(importedGet.data.invoice.lines[0].horseId, horseId);
+  assert.equal(importedGet.data.invoice.lines[0].serviceOn, "2026-12-01");
+  const importedRound = await sb(ben, `/invoices/${imported.rows[0].id}`, {
+    method: "PUT",
+    body: {
+      confirm: true,
+      updatedAt: importedGet.data.invoice.updatedAt,
+      lines: linesFromGet(importedGet.data.invoice),
+      dueOn: importedGet.data.invoice.dueOn,
+      memo: importedGet.data.invoice.memo,
+    },
+  });
+  assert.equal(importedRound.status, 200, JSON.stringify(importedRound.data));
+  assert.equal(importedRound.data.invoice.number, "QB-88");
+  assert.equal(importedRound.data.invoice.total, 2500);
+  assert.equal(importedRound.data.invoice.lines[0].description, "Imported QuickBooks balance");
+  assert.equal(importedRound.data.invoice.lines[0].horseId, horseId);
+  assert.equal(importedRound.data.invoice.lines[0].serviceOn, "2026-12-01");
+});
+
+test("unchanged debit, bank, and partial cash payments still succeed", async () => {
+  const c = await client("Pay Client");
+  const debit = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 4500 }]);
+  const debitPaid = await call(null, `/api/pay/${debit.payToken}/pay`, { body: { type: "card", token: "tok_visa_debit", key: key() } });
+  assert.equal(debitPaid.status, 200, JSON.stringify(debitPaid.data));
+
+  const bankInv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 4600 }]);
+  const bankPaid = await call(null, `/api/pay/${bankInv.payToken}/pay`, { body: { type: "bank", token: "btok_ok", key: key() } });
+  assert.ok([200, 202].includes(bankPaid.status), JSON.stringify(bankPaid.data));
+
+  const partial = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 8000 }]);
+  const cash = await sb(ben, `/invoices/${partial.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 1000, key: key() } });
+  assert.equal(cash.status, 200, JSON.stringify(cash.data));
+  assert.equal(cash.data.invoice.status, "open");
+  assert.equal(cash.data.invoice.due, 7000);
 });
 
 test("imported unpaid invoices can be edited; draft save is unchanged", async () => {

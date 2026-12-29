@@ -4,7 +4,7 @@ Owners and managers can change an open, unpaid invoice after it was sent. The in
 
 Draft invoices still use the existing save path and do not need `confirm`.
 
-Migration `migrations/202701040001_billing_invoice_edit.sql` is additive and is not applied by deploy. Until it is applied, `GET /api/workspace/billing/invoices/:id` still answers, draft `PUT` still saves, payments still start, and an edit of a sent invoice answers `503 schema_pending`.
+Migration `migrations/202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply it by hand with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, `GET /api/workspace/billing/invoices/:id` still answers, draft `PUT` still saves, payments still start, and an edit of a sent invoice answers `503 schema_pending`.
 
 Auth: `Authorization` + `X-Stayblz-Stable`. Owner or manager only. Every read and write is scoped to that barn.
 
@@ -32,6 +32,10 @@ When the invoice cannot be edited, `canEdit` is `false` and `editBlockedReason` 
 - `Editing a sent invoice isn't available until the database update is applied.`
 
 Drafts return `canEdit: true`.
+
+`GET` already returns `updatedAt` on the invoice. Each line already returns `chargeId`, `horseId`, `serviceOn`, `shareBps`, `taxable`, and `unit` (cents). Those field names are unchanged.
+
+To keep linked charges, horses, service dates, and shares, send those line fields back on `PUT`. `PUT` lines use `unitCents`, the same as draft save. Map GET `unit` to `unitCents`.
 
 ## Edit a draft
 
@@ -96,7 +100,7 @@ Rules:
 
 Quote responses (`POST /api/pay/:token/quote`, `POST /api/billing/invoices/:id/quote`, `POST /api/workspace/billing/invoices/:id/quote`) still return the fee fields and now also include `due` and `updatedAt`.
 
-A pay request that still carries the old `acceptedTotalCents` is refused with `409 invoice_changed`. After the migration, payment start locks the invoice and refuses a quoted balance that no longer matches. Fee calculation is unchanged.
+Unchanged invoices keep the previous payment rules: zero-fee card and bank payments do not need `acceptedTotalCents`, partial cash payments still work, and autopay does not go through this check. After the migration, if a barn invoice's unpaid balance changed after the pay route loaded it, the pay answers `409 invoice_changed`. A credit-card payment that still carries the old accepted total is refused by the existing fee check. After the migration, payment start also locks the invoice and refuses a quoted balance that no longer matches. Fee calculation is unchanged.
 
 ## Errors
 
