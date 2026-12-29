@@ -85,7 +85,13 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    accountDeletion: accountDeletionOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Signed-in account deletion stays hidden otherwise. */
+export function accountDeletionOn() {
+  return (process.env.FEATURE_ACCOUNT_DELETION ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */

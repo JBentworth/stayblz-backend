@@ -1,3 +1,9 @@
+# Signed-in account deletion
+
+Pre-merge `main` is `89b30d725afad8d1faab6420e04e28acf2d30cc9`. A signed-in member can preview and delete their own account at `GET`/`POST /api/me/deletion`. Hidden unless `FEATURE_ACCOUNT_DELETION` is exactly `on`. Migration `migrations/202701050001_account_deletion.sql` adds `close_own_account` and is not applied by deploy. Pair: `migrations/202701050001_account_deletion.down.sql`. Apply with Actions → "Apply account deletion migration". Turn the flag on or off with Actions → "Turn on account deletion" / "Turn off account deletion". Until the migration is applied, POST answers 503 `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To turn deletion off without reverting code, set `FEATURE_ACCOUNT_DELETION` off (or unset) and reload. Closed accounts stay closed. To roll the code back, revert the squash-merge, or deploy `89b30d725afad8d1faab6420e04e28acf2d30cc9`. Drop the function only with the down file, and only with approval. Rollback SHA: `89b30d725afad8d1faab6420e04e28acf2d30cc9`.
+
 # Claim Game valuation V2 flag
 
 Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.

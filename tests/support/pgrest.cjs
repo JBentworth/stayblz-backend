@@ -506,6 +506,8 @@ const MIGRATIONS = [
   "202612310011_repro_client_foaling_shares.sql",
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
+  // Not applied to production. Signed-in account deletion. The routes answer 503 until this is applied.
+  "202701050001_account_deletion.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -5,6 +5,7 @@ import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
+import accountDeletionRoutes from "./routes/accountDeletion";
 import racingRoutes from "./routes/racing";
 import publicRacingRoutes from "./routes/publicRacing";
 import workspaceRoutes from "./routes/workspaces";
@@ -322,6 +323,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/me", accountDeletionRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
