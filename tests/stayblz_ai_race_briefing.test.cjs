@@ -161,7 +161,12 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           { rank: 2, programNumber: "9", horseName: "Invented Horse", role: "Primary Threat", why: "Should be dropped." },
         ],
         runners: [{ horseName: "Papered Mare", brief: "Stored mare with a 5-2 morning line." }],
-        betStructures: [{ type: "Win / Place Key", riskLevel: "moderate", ticket: "4 Papered Mare", rationale: "Top projected horse." }],
+        betStructures: [
+          { type: "Win / Place Key", riskLevel: "moderate", ticket: "4 Papered Mare", rationale: "Top projected horse." },
+          { type: "Trifecta", riskLevel: "higher", ticket: "6-1-3-2", rationale: "Straight order from the projected finish." },
+          { type: "Trifecta Box", riskLevel: "higher", ticket: "6-1-3-2", rationale: "Boxed order." },
+          { type: "Trifecta", riskLevel: "higher", ticket: "6,1,3,2", rationale: "Comma ticket stays labeled." },
+        ],
         keyContenders: [{ horseName: "Papered Mare", note: "Post 4 on file." }],
         paceScenario: "A made-up pace.",
         notChecked: [],
@@ -189,11 +194,15 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
     assert.equal(race.data.fallback, false);
     assert.match(papered.brief, /1 start/);
-    assert.match(papered.brief, /has won 100% and finished in the money 100% of 1 start/);
+    assert.match(papered.brief, /has a 100% win rate and a 100% in-the-money rate from 1 start/);
     assert.match(papered.brief, /Post position 4/);
     assert.match(papered.brief, /Dirt surface/);
     assert.equal((papered.brief.match(/Dirt surface/g) || []).length, 1);
+    assert.equal(/Stored mare with a 5-2 morning line/.test(papered.brief), false);
     assert.equal(/surface dirt|post 4|weight \d/i.test(papered.brief), false);
+    const whySentences = String(race.data.projectedOrder[0].why).split(/(?<=\.)\s+/).filter(Boolean);
+    assert.equal(whySentences.length >= 1 && whySentences.length <= 3, true, race.data.projectedOrder[0].why);
+    assert.equal(/Morning line 5-2 is on file/.test(race.data.projectedOrder[0].why), false);
     assert.match(race.data.raceOverview, /6 furlongs/);
     assert.match(race.data.raceOverview, /\$25,000/);
     assert.equal(/Running styles are not on file/.test(race.data.raceOverview), false);
@@ -217,7 +226,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(/on file/i.test(papered.brief), false);
     assert.equal(/\$2500|\$18000|\$22000/.test(papered.brief + papered.bloodstock.sireStudFee + papered.bloodstock.salesData), false);
     assert.equal(/Trainer Ann Trainer|Real Sire x Real Dam|Winter Mixed Sale/.test(race.data.projectedOrder[0].why), false);
-    assert.match(race.data.projectedOrder[0].why, /Finished first|Morning line/);
+    assert.match(race.data.projectedOrder[0].why, /Finished first|Morning line|Recent finishes/);
     assert.match(papered.bloodstock.highEarningFamily, /\$22,000/);
     assert.match(papered.bloodstock.firstDamHistory, /8-2-1-1/);
     assert.match(papered.bloodstock.secondDamHistory, /Second Dam/);
@@ -226,6 +235,11 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(second.bloodstock.salesData, "Not on file");
     assert.equal(second.bloodstock.firstDamHistory, "Not on file");
     assert.equal(race.data.betStructures[0].type, "Win / Place Key");
+    assert.equal(race.data.betStructures[1].type, "Superfecta");
+    assert.equal(race.data.betStructures[1].ticket, "6-1-3-2");
+    assert.equal(race.data.betStructures[2].type, "Trifecta Box");
+    assert.equal(race.data.betStructures[3].type, "Trifecta");
+    assert.equal(race.data.betStructures[3].ticket, "6,1,3,2");
     assert.ok(Array.isArray(race.data.sections) && race.data.sections.length >= 4);
     assert.match(race.data.markdown, /Papered Mare/);
     assert.equal(race.data.modelTrackRecord, null);
@@ -404,13 +418,16 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(jo.dam, "Cr Sugar N Spice");
     assert.equal(jo.form, "7331X");
     assert.equal(jo.weight, 57);
-    assert.match(jo.brief, /7331X/);
+    assert.match(jo.brief, /Recent finishes \(oldest first\)/);
+    assert.match(jo.brief, /7th, 3rd, 3rd, 1st, break/);
+    assert.equal(/Each figure is a finish position/.test(jo.brief), false);
     assert.match(jo.brief, /Last Start Winner/);
     assert.match(jo.brief, /Valiant Hero/);
     assert.equal(/stored sample/i.test(jo.brief), false);
     assert.equal(jo.considerations.some((item) => item.name === "Recent form" && item.applied), true);
     assert.equal(jo.considerations.some((item) => item.name === "Pace" && item.applied), true);
-    assert.match(race.data.projectedOrder[0].why, /form|Last Start Winner|Course/);
+    assert.match(race.data.projectedOrder[0].why, /Recent finishes|Last Start Winner|on-pace presser/);
+    assert.equal(String(race.data.projectedOrder[0].why).split(/(?<=\.)\s+/).filter(Boolean).length <= 3, true);
     assert.equal(/stored sample/i.test(race.data.projectedOrder[0].why), false);
     assert.match(race.data.raceOverview, /pace|early speed|on-pace/i);
     assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal ?? "", /MST|MDT/);
@@ -454,8 +471,11 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.usage.creditsUsedThisRun, 0);
     const paperedBrief = String(papered.brief ?? "");
     assert.equal(/Recent form is 703\. The last 20 starts are 703/.test(paperedBrief), false);
+    assert.equal(/Each figure is a finish position/.test(paperedBrief), false);
     assert.equal((paperedBrief.match(/claiming price/gi) || []).length, 0);
     assert.equal(/and,\s+finished/.test(paperedBrief), false);
+    assert.equal(/and finished/.test(paperedBrief), false);
+    assert.match(paperedBrief, /in-the-money rate/);
   });
 
   test("an empty model briefing falls back to stored facts and is not metered", async () => {
