@@ -4,6 +4,12 @@ Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is 
 
 To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
 
+# Stayblz AI Gemini model name sent to xAI or OpenAI
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
 # Horse profile Stayblz Score and stored-profile gaps
 
 Pre-merge `main` is `e433daf6296e753ac1cd43b97057893b9619e856`. Public horse history and share score a horse with the same stored Claim Game inputs, including the upcoming claiming tag and career facts carried from an earlier claim row. Empty stored-profile fields are filled on the response from those facts when the match is confident. Owner-entered profile values stay. Claim Game endpoints, `FEATURE_CLAIM_GAME_VALUATION_V2`, and stored rows are unchanged. No migration.

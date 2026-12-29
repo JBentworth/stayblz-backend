@@ -413,7 +413,9 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.match(race.data.projectedOrder[0].why, /form|Last Start Winner|Course/);
     assert.equal(/stored sample/i.test(race.data.projectedOrder[0].why), false);
     assert.match(race.data.raceOverview, /pace|early speed|on-pace/i);
-    assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal, /PST|PDT|PT/);
+    assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal ?? "", /MST|MDT/);
+    assert.match(race.data.raceOverview, /MST|MDT/);
+    assert.equal(/EST|EDT|PST|PDT/.test(race.data.raceOverview), false);
     assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
     assert.equal(race.data.sections.some((section) => section.label === "Breeding and family"), true);
     assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
@@ -450,6 +452,21 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
     assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
     assert.equal(race.data.usage.creditsUsedThisRun, 0);
+    const paperedBrief = String(papered.brief ?? "");
+    assert.equal(/Recent form is 703\. The last 20 starts are 703/.test(paperedBrief), false);
+    assert.equal((paperedBrief.match(/claiming price/gi) || []).length, 0);
+    assert.equal(/and,\s+finished/.test(paperedBrief), false);
+  });
+
+  test("an empty model briefing falls back to stored facts and is not metered", async () => {
+    scripted = { json: { headline: "", briefing: "", summary: "" } };
+    const before = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where feature = 'race_briefing'");
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race" });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.fallback, true);
+    assert.equal(race.data.usage.creditsUsedThisRun, 0);
+    const after = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where feature = 'race_briefing'");
+    assert.equal(after.rows[0].n, before.rows[0].n);
   });
 
   test("a card with stored form skips public search, and a repeat briefing can reuse the recent answer", async () => {
@@ -556,8 +573,8 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.match(race.data.raceOverview, /6\.5 furlongs/);
     assert.match(race.data.raceOverview, /\$18,000/);
     assert.match(race.data.raceOverview, /\$5,000/);
-    assert.match(race.data.raceOverview, /12:05 PM/);
-    assert.match(race.data.raceOverview, /EST/);
+    assert.match(race.data.raceOverview, /10:05 AM/);
+    assert.match(race.data.raceOverview, /MST/);
     assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.raceOverview), false);
     assert.equal(/\bmeters\b/i.test(race.data.raceOverview), false);
     assert.equal(/\b17:05\b/.test(race.data.raceOverview), false);
