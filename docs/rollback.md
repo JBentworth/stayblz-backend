@@ -10,6 +10,12 @@ Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `
 
 To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. Leave the new table in place, or drop it later with `migrations/202701010006_horse_catalog_pages.down.sql` after this code is no longer deployed.
 
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
+
 # Claim Game valuation V2 flag
 
 Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
@@ -1591,7 +1597,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 
