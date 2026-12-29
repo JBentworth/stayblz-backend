@@ -106,8 +106,11 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const data = await rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id });
-    res.json({ ...data, role: st(req).role, stableName: await stableName(st(req).id) });
+    const [data, name] = await Promise.all([
+      rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
+      stableName(st(req).id),
+    ]);
+    res.json({ ...data, role: st(req).role, stableName: name });
   }),
 );
 
