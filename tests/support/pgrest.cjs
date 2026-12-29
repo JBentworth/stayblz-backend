@@ -508,6 +508,8 @@ const MIGRATIONS = [
   "202612310011_repro_client_foaling_shares.sql",
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
