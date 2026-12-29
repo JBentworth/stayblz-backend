@@ -290,6 +290,8 @@ function seasonBoard(track: HubTrack, catalog: Catalog, today: string) {
       year: race.year,
       race_date_start: race.race_date_start,
       race_date_end: race.race_date_end,
+      trials_text: race.trials_text,
+      finals_text: race.finals_text,
       form_url: race.form_url,
       purse_added_cents: race.purse_added_cents,
       purse_estimated_cents: race.purse_estimated_cents,

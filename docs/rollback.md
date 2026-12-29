@@ -1,8 +1,14 @@
 # Barn Office bad-debt invoice write-off
 
-Pre-merge `main` is `89b30d725afad8d1faab6420e04e28acf2d30cc9`. Owners and managers can write off an open Barn Office invoice with an unpaid balance. Status becomes `uncollectible`, open AR and Collections Autopilot skip it, and the invoice CSV lists `Written off` with the date and reason. Migration `migrations/202701030001_billing_invoice_write_off.sql` is additive and is not applied by deploy. Pair: `migrations/202701030001_billing_invoice_write_off.down.sql`. Apply by hand with Actions → "Apply invoice write-off migration". Until then, write-off answers 503 and invoice reads still work.
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Owners and managers can write off an open Barn Office invoice with an unpaid balance. Status becomes `uncollectible`, open AR and Collections Autopilot skip it, and the invoice CSV lists `Written off` with the date and reason. Migration `migrations/202701030001_billing_invoice_write_off.sql` is additive and is not applied by deploy. Pair: `migrations/202701030001_billing_invoice_write_off.down.sql`. Apply by hand with Actions → "Apply invoice write-off migration". Until then, write-off answers 503 and invoice reads still work.
 
-To roll this back, revert the squash-merge, or deploy `89b30d725afad8d1faab6420e04e28acf2d30cc9`. If the migration was applied, run Actions → "Apply invoice write-off migration" with `direction=rollback` after the code is no longer deployed. Rollback SHA: `89b30d725afad8d1faab6420e04e28acf2d30cc9`.
+To roll this back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. If the migration was applied, run Actions → "Apply invoice write-off migration" with `direction=rollback` after the code is no longer deployed. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
 
 # Claim Game valuation V2 flag
 
@@ -1585,7 +1591,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 
