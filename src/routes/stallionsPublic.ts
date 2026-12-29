@@ -4,8 +4,7 @@ import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { dropFreshPrefix, remember } from "../lib/freshCache";
-import { clearStallionDirectoryTables } from "../lib/stallionDirectoryLoad";
-import { loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
+import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -64,18 +63,25 @@ export function dropStallionDirectoryCache() {
   clearStallionDirectoryTables();
 }
 
+const DIRECTORY_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 12_000, keepLast: true };
+
+function directoryQueryKey(q: ReturnType<typeof searchInput>) {
+  return JSON.stringify(q);
+}
+
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
-  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true }, async () => {
+  const queryKey = directoryQueryKey(q);
+  const loadFor = (viewer: string) => async () => {
     try {
-      const page = await loadStallionDirectoryFast(who, q);
+      const page = await loadStallionDirectoryFast(viewer, q);
       return {
         ...page,
         stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
       };
     } catch {
       const [found, facets] = await Promise.all([
-        rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+        rpc<any>("stallions_search", { p_viewer: viewer || null, p_q: q }),
         q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
       ]);
       if (found.error) throw found.error;
@@ -86,7 +92,23 @@ export async function stallionDirectory(who: string, q: ReturnType<typeof search
         facets: facets.data ?? undefined,
       };
     }
-  });
+  };
+  // The saved-only filter is per viewer. Other queries reuse the guest page, then
+  // overlay this viewer's saved/mine flags from the shared tables.
+  if (who && q.saved) {
+    return remember(`stallions:${who}:${queryKey}`, DIRECTORY_CACHE, loadFor(who));
+  }
+  const shared = await remember(`stallions::${queryKey}`, DIRECTORY_CACHE, loadFor(""));
+  if (!who) return shared;
+  const flags = await directoryViewerFlags(who);
+  return {
+    ...shared,
+    stallions: (shared.stallions as Array<Record<string, unknown>>).map((card) => ({
+      ...card,
+      saved: flags.savedIds.has(String(card.id)),
+      mine: flags.mineIds.has(String(card.id)),
+    })),
+  };
 }
 
 /* ---------- Directory ---------- */

@@ -2680,8 +2680,11 @@ let careerAttachHold: Promise<void> | null = null;
 export function holdClaimCareerAttach(hold: Promise<void> | null) {
   careerAttachHold = hold;
 }
-const BOARD_TTL_MS = 60_000;
-const BOARD_STALE_MS = 10 * 60_000;
+/** Shared board stays fresh for 10 minutes. Rebuilds used to run every 60s and stall the 903 MB host. */
+export const CLAIM_BOARD_TTL_MS = 10 * 60_000;
+const BOARD_TTL_MS = CLAIM_BOARD_TTL_MS;
+const BOARD_STALE_MS = 30 * 60_000;
+export const CLAIM_BOARD_WARM_MS = 10 * 60_000;
 const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
 const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
 const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
@@ -3041,7 +3044,9 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
   }
   await settleBoardEntries(entries);
   await applyDamBlackTypeFromCacheAsync(entries);
+  await yieldLoop();
   propagateDamBlackType(entries);
+  await yieldLoop();
   void warmDamBlackTypeCache().catch(() => undefined);
   if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) {
     await enrichClaimPickCards(entries);
@@ -3430,7 +3435,7 @@ export function startClaimBoardWarm() {
   // racing, and Challenge warm-ups are not stuck behind a 4-minute Claim Game pass.
   const first = setTimeout(run, 22_000);
   if (typeof first.unref === "function") first.unref();
-  const timer = setInterval(run, 60_000);
+  const timer = setInterval(run, CLAIM_BOARD_WARM_MS);
   if (typeof timer.unref === "function") timer.unref();
   return true;
 }
@@ -3925,7 +3930,9 @@ async function buildSharedBoard(
   await fillMissingBlackTypeText(all);
   await new Promise<void>((resolve) => setImmediate(resolve));
   await applyDamBlackTypeFromCacheAsync(all);
+  await yieldLoop();
   propagateDamBlackType(all);
+  await yieldLoop();
   await settleBoardEntries(all);
   await enrichClaimPickCards(all);
   await stampBoardScores(all);
@@ -3955,7 +3962,9 @@ function entryNeedsCareerCards(entry: BoardEntry) {
 
 async function stampBoardScores(entries: BoardEntry[]) {
   if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) await enrichClaimPickCards(entries);
+  let stamped = 0;
   for (const entry of entries) {
+    await yieldEvery(++stamped);
     const card = entry.pickCard;
     if (card && typeof card.stayblzScore === "number") {
       entry.stayblzScore = card.stayblzScore;

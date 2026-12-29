@@ -19,9 +19,13 @@ type DirectoryTables = {
 };
 let directoryTables: DirectoryTables | null = null;
 let directoryTablesLoad: Promise<DirectoryTables> | null = null;
-const DIRECTORY_TABLE_TTL_MS = 30_000;
+let directoryGeneration = 0;
+/** User-independent directory tables. Fresh for 5 minutes, then served stale while a refresh runs. */
+export const DIRECTORY_TABLE_TTL_MS = 5 * 60_000;
+export const DIRECTORY_TABLE_STALE_MS = 30 * 60_000;
 
 export function clearStallionDirectoryTables() {
+  directoryGeneration += 1;
   directoryTables = null;
   directoryTablesLoad = null;
 }
@@ -29,14 +33,17 @@ export function clearStallionDirectoryTables() {
 /** Warm published Stallion Directory rows, or null when the cache is cold. */
 export function peekPublishedStallionRows() {
   if (!directoryTables) return null;
-  if (Date.now() - directoryTables.at >= DIRECTORY_TABLE_TTL_MS) return null;
   return directoryTables.stallions;
 }
 
-async function loadDirectoryTables(): Promise<DirectoryTables> {
-  const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
-  if (cacheOn && directoryTables && Date.now() - directoryTables.at < DIRECTORY_TABLE_TTL_MS) return directoryTables;
-  if (cacheOn && directoryTablesLoad) return directoryTablesLoad;
+function directoryCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+function refreshDirectoryTables() {
+  if (directoryTablesLoad) return directoryTablesLoad;
+  const gen = directoryGeneration;
+  const cacheOn = directoryCacheOn();
   const work = (async () => {
     const [stallions, saves, views, files, claims] = await Promise.all([
       fetchAll<Row>(() => supabase.from("stallions").select(STALLION_CARD_COLUMNS).eq("status", "published")),
@@ -47,14 +54,28 @@ async function loadDirectoryTables(): Promise<DirectoryTables> {
     ]);
     await yieldLoop();
     const next = { at: Date.now(), stallions, saves, views, files, claims };
-    if (cacheOn) directoryTables = next;
+    if (cacheOn && gen === directoryGeneration) directoryTables = next;
     return next;
   })();
   if (!cacheOn) return work;
   directoryTablesLoad = work.finally(() => {
-    directoryTablesLoad = null;
+    if (directoryTablesLoad === work) directoryTablesLoad = null;
   });
   return directoryTablesLoad;
+}
+
+async function loadDirectoryTables(): Promise<DirectoryTables> {
+  const cacheOn = directoryCacheOn();
+  if (cacheOn && directoryTables) {
+    const age = Date.now() - directoryTables.at;
+    if (age < DIRECTORY_TABLE_TTL_MS) return directoryTables;
+    void refreshDirectoryTables().catch(() => undefined);
+    return directoryTables;
+  }
+  if (cacheOn && directoryTablesLoad) return directoryTablesLoad;
+  const work = refreshDirectoryTables();
+  if (!cacheOn) return work;
+  return work;
 }
 
 type Row = Record<string, unknown>;
@@ -69,7 +90,9 @@ const num = (value: unknown) => {
 
 let runnerCache: { at: number; counts: Map<string, number> } | null = null;
 let runnerLoad: Promise<Map<string, number>> | null = null;
-const RUNNER_TTL_MS = 5 * 60_000;
+let runnerGeneration = 0;
+export const RUNNER_TTL_MS = 15 * 60_000;
+export const RUNNER_STALE_MS = 60 * 60_000;
 
 function likeMatch(hay: string, needle: string) {
   return hay.toLowerCase().includes(needle.toLowerCase());
@@ -125,10 +148,10 @@ function externalPhoto(stallion: Row, files: Row[]) {
   };
 }
 
-async function publicRunnerCounts() {
+function refreshRunnerCounts() {
+  if (runnerLoad) return runnerLoad;
+  const gen = runnerGeneration;
   const cacheOn = process.env.NODE_ENV !== "test";
-  if (cacheOn && runnerCache && Date.now() - runnerCache.at < RUNNER_TTL_MS) return runnerCache.counts;
-  if (cacheOn && runnerLoad) return runnerLoad;
   const work = (async () => {
     const now = new Date().toISOString();
     const days = await fetchAll<Row>(() =>
@@ -159,14 +182,26 @@ async function publicRunnerCounts() {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     await yieldLoop();
-    if (cacheOn) runnerCache = { at: Date.now(), counts };
+    if (cacheOn && gen === runnerGeneration) runnerCache = { at: Date.now(), counts };
     return counts;
   })();
   if (!cacheOn) return work;
   runnerLoad = work.finally(() => {
-    runnerLoad = null;
+    if (runnerLoad === work) runnerLoad = null;
   });
   return runnerLoad;
+}
+
+async function publicRunnerCounts() {
+  const cacheOn = process.env.NODE_ENV !== "test";
+  if (cacheOn && runnerCache) {
+    const age = Date.now() - runnerCache.at;
+    if (age < RUNNER_TTL_MS) return runnerCache.counts;
+    void refreshRunnerCounts().catch(() => undefined);
+    return runnerCache.counts;
+  }
+  if (cacheOn && runnerLoad) return runnerLoad;
+  return refreshRunnerCounts();
 }
 
 function matches(stallion: Row, q: Query, savedIds: Set<string>, videoIds: Set<string>, runners: number) {
@@ -373,8 +408,31 @@ function countBy(rows: Row[], keyOf: (row: Row) => string) {
   return [...map.entries()].map(([value, count]) => ({ value, count }));
 }
 
+/** Saved and owned stallion ids for one viewer, from the shared directory tables. */
+export async function directoryViewerFlags(who: string) {
+  const savedIds = new Set<string>();
+  const mineIds = new Set<string>();
+  if (!who) return { savedIds, mineIds };
+  const { stallions, saves } = await loadDirectoryTables();
+  for (const row of saves) {
+    if (row.account_id === who) savedIds.add(text(row.stallion_id));
+  }
+  for (const stallion of stallions) {
+    if (stallion.claimed !== false && stallion.owner_id === who) mineIds.add(text(stallion.id));
+  }
+  return { savedIds, mineIds };
+}
+
 export function clearStallionRunnerCache() {
+  runnerGeneration += 1;
   runnerCache = null;
   runnerLoad = null;
   clearStallionDirectoryTables();
+}
+
+/** Tests: age directory tables and runner counts so stale-while-revalidate can be checked. */
+export function ageStallionDirectoryForTest(ms: number) {
+  if (!(ms > 0)) return;
+  if (directoryTables) directoryTables.at -= ms;
+  if (runnerCache) runnerCache.at -= ms;
 }

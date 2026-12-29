@@ -831,11 +831,13 @@ export async function selectClaimPicksAsync(
   limit: number,
   rules: ScoutRules = DEFAULT_SCOUT_RULES,
   window: PicksWindow = "week",
+  scoredRows?: ScoredRow[],
+  uniqueRows?: BoardEntry[],
 ) {
   await yieldLoop();
-  const unique = dedupeClaimEntries(entries);
+  const unique = uniqueRows ?? dedupeClaimEntries(entries);
   await yieldLoop();
-  const scored = await scoreEligiblePool(unique, briefs, today);
+  const scored = scoredRows ?? await scoreEligiblePool(unique, briefs, today);
   await yieldLoop();
   const { pool, scored: allScored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit, scored);
   const rankingScores = pool.map((row) => row.scored.score);
@@ -912,13 +914,18 @@ type PicksBody = {
 };
 
 const picksMemo = new Map<string, { at: number; body: PicksBody }>();
-const PICKS_MEMO_MS = 60_000;
+const PICKS_MEMO_MS = 10 * 60_000;
 const picksFast = new Map<string, { at: number; body: PicksBody }>();
-const PICKS_FAST_MS = 20_000;
-const PICKS_STALE_MS = 60_000;
+const PICKS_FAST_MS = 60_000;
+export const PICKS_STALE_MS = 10 * 60_000;
 const PICKS_FAST_MAX = 200;
 const picksRefresh = new Map<string, Promise<PicksBody>>();
+const picksCompute = new Map<string, Promise<PicksBody>>();
 const picksEpoch = new Map<string, number>();
+type SharedScoredPool = { key: string; unique: BoardEntry[]; scored: ScoredRow[] };
+let sharedScoredPool: SharedScoredPool | null = null;
+let sharedScoredInflight: { key: string; promise: Promise<SharedScoredPool> } | null = null;
+let sharedScoredBuilds = 0;
 
 function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number, window: PicksWindow) {
   return `${userId}|${claimGameValuationCacheTag()}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
@@ -954,6 +961,41 @@ export function ageClaimPicksForTest(ms: number) {
   for (const slot of picksMemo.values()) slot.at -= ms;
 }
 
+function briefsFingerprint(briefs: Row[]) {
+  return briefs.map((row) => `${row.id ?? ""}|${row.published ?? ""}|${row.review_status ?? ""}|${String(row.summary_notes ?? "").length}`).join(";");
+}
+
+async function loadSharedScoredPool(entries: BoardEntry[], briefs: Row[], today: string, builtAt: number, generation: number) {
+  const key = `${builtAt}|${generation}|${today}|${claimGameValuationCacheTag()}|${briefsFingerprint(briefs)}`;
+  if (sharedScoredPool && sharedScoredPool.key === key) return sharedScoredPool;
+  if (sharedScoredInflight && sharedScoredInflight.key === key) return sharedScoredInflight.promise;
+  const promise = (async () => {
+    await yieldLoop();
+    const unique = dedupeClaimEntries(entries);
+    const scored = await scoreEligiblePool(unique, briefs, today);
+    sharedScoredBuilds += 1;
+    const next = { key, unique, scored };
+    sharedScoredPool = next;
+    return next;
+  })();
+  sharedScoredInflight = { key, promise };
+  try {
+    return await promise;
+  } finally {
+    if (sharedScoredInflight?.promise === promise) sharedScoredInflight = null;
+  }
+}
+
+/** Tests: how many times the shared scored pool was built for the current process. */
+export function claimPicksSharedScoredBuilds() {
+  return sharedScoredBuilds;
+}
+export function resetClaimPicksSharedScoredPool() {
+  sharedScoredPool = null;
+  sharedScoredInflight = null;
+  sharedScoredBuilds = 0;
+}
+
 /** Drop this member's short picks answers after a watchlist, review, or scout-rule write. */
 export function forgetClaimPicks(userId: string) {
   if (!userId) return;
@@ -962,6 +1004,7 @@ export function forgetClaimPicks(userId: string) {
   for (const key of [...picksFast.keys()]) if (key.startsWith(prefix)) picksFast.delete(key);
   for (const key of [...picksMemo.keys()]) if (key.startsWith(prefix)) picksMemo.delete(key);
   for (const key of [...picksRefresh.keys()]) if (key.startsWith(prefix)) picksRefresh.delete(key);
+  for (const key of [...picksCompute.keys()]) if (key.startsWith(prefix)) picksCompute.delete(key);
 }
 
 onClaimPicksForget(forgetClaimPicks);
@@ -1037,8 +1080,29 @@ async function computeClaimPicks(userId: string, limit: number, rulesOverride: S
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
+  const running = picksCompute.get(memoKey);
+  if (running) return running;
+  const job = computeClaimPicksUncached(userId, limit, rules, window, started, epoch, board, fastKey, memoKey).finally(() => {
+    if (picksCompute.get(memoKey) === job) picksCompute.delete(memoKey);
+  });
+  picksCompute.set(memoKey, job);
+  return job;
+}
+
+async function computeClaimPicksUncached(
+  userId: string,
+  limit: number,
+  rules: ScoutRules,
+  window: PicksWindow,
+  started: number,
+  epoch: number,
+  board: Awaited<ReturnType<typeof loadPicksBoard>>,
+  fastKey: string,
+  memoKey: string,
+) {
   await yieldLoop();
-  const selected = await selectClaimPicksAsync(board.entries, board.briefs, board.today, limit, rules, window);
+  const shared = await loadSharedScoredPool(board.entries, board.briefs, board.today, board.builtAt, board.generation);
+  const selected = await selectClaimPicksAsync(shared.unique, board.briefs, board.today, limit, rules, window, shared.scored, shared.unique);
   const wantedKeys = new Set([...selected.picks, ...selected.nearMisses].map((pick) => pick.horseKey));
   const photoEntries = board.entries.filter((entry) => wantedKeys.has(entry.horseKey));
   if (photoEntries.some((entry) => entry.verifiedPhoto === undefined)) {
