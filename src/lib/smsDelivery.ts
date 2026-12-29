@@ -7,6 +7,7 @@ import { supabase } from "./supabase";
 import { siteOrigin } from "./site";
 import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
+import { hasActivePaymentMethod } from "./billing/engine";
 
 export class SmsError extends Error {
   status: number;
@@ -53,9 +54,18 @@ async function optedOut(stableId: string, phone: string) {
   return data?.opted_out === true;
 }
 
-async function hasPaymentMethod(accountId: string) {
-  const { data } = await supabase.from("billing_methods").select("id").eq("account_id", accountId).eq("status", "active").limit(1);
-  return (data ?? []).length > 0;
+/** Same active card or bank lookup that /billing/methods saves and GET /api/billing/overview returns. */
+export async function requireSmsPaymentMethod(accountId: string) {
+  const status = await hasActivePaymentMethod(accountId);
+  if (!status.hasPaymentMethodOnFile) {
+    throw new SmsError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to send text messages.");
+  }
+}
+
+export async function requireSmsReady(user: { id: string; role: string }, stableId: string) {
+  await requireSmsPaymentMethod(user.id);
+  // Consent stays required for every sender, including staff. The stored row must match the current Stayblz price.
+  await requirePaidFeatureConsent({ id: user.id, role: "member" }, "sms", stableId);
 }
 
 async function sentBefore(stableId: string, phone: string) {
@@ -66,6 +76,7 @@ async function sentBefore(stableId: string, phone: string) {
 export async function deliverText(input: {
   stableId: string;
   accountId: string;
+  role?: string;
   clientId?: string | null;
   invoiceId?: string | null;
   to: string;
@@ -77,10 +88,8 @@ export async function deliverText(input: {
   const to = normalizeUsPhoneE164(input.to);
   if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid US phone number.");
   if (await optedOut(input.stableId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
-  if (!(await hasPaymentMethod(input.accountId))) {
-    throw new SmsError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to send text messages.");
-  }
-  await requirePaidFeatureConsent({ id: input.accountId, role: "member" }, "sms", input.stableId);
+  // Payment method and the stored Stayblz Texting approval stay required. Staff use the same rule here.
+  await requireSmsReady({ id: input.accountId, role: "member" }, input.stableId);
   const text = (await sentBefore(input.stableId, to)) || input.text.includes("Reply STOP") ? input.text : `${input.text} Reply STOP to opt out.`;
   const sent = await sendSms({ to, from: number.from_e164, text, profileId: number.messaging_profile_id });
   if (!sent.sent) throw new SmsError(502, "sms_failed", "The text could not be sent.");
@@ -159,16 +168,18 @@ export async function clientThread(stableId: string, clientId: string) {
   return { phone, optedOut, from: usage.from, priceCentsPerSegment: usage.priceCentsPerSegment, month: usage.month, messages: messages ?? [] };
 }
 
-export async function textClient(input: { stableId: string; accountId: string; clientId: string; text: string; invoiceId?: string | null }) {
+export async function textClient(input: { stableId: string; accountId: string; role?: string; clientId: string; text: string; invoiceId?: string | null }) {
   const { data } = await supabase.from("billing_clients").select("phone").eq("id", input.clientId).eq("stable_id", input.stableId).maybeSingle();
   if (!data) throw new SmsError(404, "not_found", "That client is not in this barn.");
-  return deliverText({ stableId: input.stableId, accountId: input.accountId, clientId: input.clientId, invoiceId: input.invoiceId, to: data.phone, text: input.text });
+  return deliverText({ stableId: input.stableId, accountId: input.accountId, role: input.role, clientId: input.clientId, invoiceId: input.invoiceId, to: data.phone, text: input.text });
 }
 
-export async function textInvoice(input: { stableId: string; accountId: string; invoiceId: string }) {
+export async function textInvoice(input: { stableId: string; accountId: string; role?: string; invoiceId: string }) {
   const { data: invoice, error } = await supabase.from("billing_invoices").select("id,stable_id,client_id,number,status,total_cents,amount_paid_cents,due_on,pay_token,bill_to").eq("id", input.invoiceId).eq("stable_id", input.stableId).maybeSingle();
   if (error || !invoice) throw new SmsError(404, "not_found", "That invoice wasn't found.");
-  if (invoice.status !== "open") throw new SmsError(409, "invoice_not_open", "Send the invoice before texting it.");
+  // A $0 invoice is marked paid as soon as it is sent. It can still be texted.
+  const sentAlready = invoice.status === "open" || (invoice.status === "paid" && Number(invoice.total_cents) === 0);
+  if (!sentAlready) throw new SmsError(409, "invoice_not_open", "Send the invoice before texting it.");
   const { data: stable } = await supabase.from("member_stables").select("name").eq("id", input.stableId).maybeSingle();
   let phone = "";
   if (invoice.client_id) {
@@ -195,6 +206,7 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
   return deliverText({
     stableId: input.stableId,
     accountId: input.accountId,
+    role: input.role,
     clientId: invoice.client_id,
     invoiceId: invoice.id,
     to: phone,

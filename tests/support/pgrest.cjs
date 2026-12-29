@@ -506,6 +506,8 @@ const MIGRATIONS = [
   "202612310011_repro_client_foaling_shares.sql",
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
+  // Not applied to production. Barn texting number reuse, purchase log, and 10DLC status.
+  "202701010006_sms_number_provision.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

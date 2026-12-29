@@ -806,7 +806,7 @@ router.post(
     let sms: { delivered: boolean; deliveryNote: string } | undefined;
     if (req.body?.sms === true) {
       try {
-        await textInvoice({ stableId: st(req).id, accountId: me(req).id, invoiceId: result.invoice.id });
+        await textInvoice({ stableId: st(req).id, accountId: me(req).id, role: me(req).role, invoiceId: result.invoice.id });
         sms = { delivered: true, deliveryNote: "Invoice texted to the client." };
       } catch (error) {
         const note = error instanceof SmsError ? error.message : "The text could not be sent. Share the pay link instead.";

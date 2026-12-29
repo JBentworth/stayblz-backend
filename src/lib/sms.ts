@@ -16,6 +16,18 @@ export function useSmsFetch(next: typeof fetch | null) {
   fetchImpl = next ?? globalThis.fetch.bind(globalThis);
 }
 
+/** Shared Telnyx HTTP. Tests replace this with useSmsFetch. */
+export function telnyxFetch(input: string, init?: RequestInit) {
+  return fetchImpl(input, init);
+}
+
+export function telnyxAuthHeaders() {
+  return {
+    Authorization: `Bearer ${(process.env.TELNYX_API_KEY ?? "").trim()}`,
+    "Content-Type": "application/json",
+  };
+}
+
 /** US 10-digit numbers become +1. Anything else must already look like E.164. */
 export function normalizePhoneE164(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -113,7 +125,7 @@ export async function sendSms(input: { to: string; from: string; text: string; p
   const profile = (input.profileId || process.env.TELNYX_MESSAGING_PROFILE_ID || "").trim();
   if (!smsAvailable() || !input.from || !profile) return { sent: false, id: null, segments, billedCents: 0, reason: "off" };
   try {
-    const response = await fetchImpl("https://api.telnyx.com/v2/messages", {
+    const response = await telnyxFetch("https://api.telnyx.com/v2/messages", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.TELNYX_API_KEY!.trim()}`,

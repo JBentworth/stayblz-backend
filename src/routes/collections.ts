@@ -96,7 +96,7 @@ router.post(
       }
       if (req.body?.channel === "sms") {
         try {
-          await textClient({ stableId: st(req).id, accountId: me(req).id, clientId, invoiceId: invoices[0]?.id ?? null, text: body });
+          await textClient({ stableId: st(req).id, accountId: me(req).id, role: me(req).role, clientId, invoiceId: invoices[0]?.id ?? null, text: body });
         } catch (error) {
           if (error instanceof SmsError) {
             const blocked = error;

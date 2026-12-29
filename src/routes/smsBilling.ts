@@ -6,16 +6,18 @@ import { Router, type Request, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
-import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
+import { clientThread, deliverText, requireSmsReady, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
+import { assignOwnedNumber, listOwnedNumbers, provisionBarnNumber } from "../lib/smsNumbers";
+import { authLimit } from "../middleware/authLimits";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
 
 router.use((req, res, next) => {
-  const texting = req.path === "/sms/usage" || req.path === "/sms/number" || req.path.endsWith("/sms");
+  const texting = req.path === "/sms/usage" || req.path === "/sms/number" || req.path === "/sms/number/provision" || req.path.endsWith("/sms");
   if (!texting) {
     next();
     return;
@@ -61,6 +63,26 @@ router.get(
   }),
 );
 
+const provisionLimit = authLimit("sms-number-provision", 8, 60 * 60_000, (req) => (req as StableRequest).user?.id ?? null);
+
+router.post(
+  "/sms/number/provision",
+  provisionLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      if (st(req).role !== "owner" && st(req).role !== "manager") {
+        res.status(403).json({ error: "Only this barn's owner or a manager can turn on texting.", code: "billing_staff_only" });
+        return;
+      }
+      await requireSmsReady({ id: me(req).id, role: me(req).role }, st(req).id);
+      const saved = await provisionBarnNumber({ stableId: st(req).id, accountId: me(req).id });
+      res.status(saved.reused && !saved.purchased && saved.campaignStatus == null ? 200 : 201).json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
 router.put(
   "/sms/number",
   asyncRoute(async (req, res) => {
@@ -75,7 +97,7 @@ router.put(
         res.status(403).json({ error: "Stayblz sets up each barn's texting number. Contact Stayblz support to get one.", code: "staff_assigns_numbers" });
         return;
       }
-      const saved = await assignNumber(st(req).id, String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
+      const saved = await assignOwnedNumber(st(req).id, String(req.body?.from ?? ""), me(req).id);
       res.json(saved);
     } catch (error) {
       fail(res, error);
@@ -121,7 +143,7 @@ router.post(
         res.status(400).json({ error: "Write the text first.", code: "body_required" });
         return;
       }
-      const sent = await deliverText({ stableId: st(req).id, accountId: me(req).id, clientId: req.params.clientId, to: thread.phone ?? "", text: body });
+      const sent = await deliverText({ stableId: st(req).id, accountId: me(req).id, role: me(req).role, clientId: req.params.clientId, to: thread.phone ?? "", text: body });
       res.status(201).json(sent);
     } catch (error) {
       fail(res, error);
@@ -137,7 +159,7 @@ router.post(
         res.status(404).json({ error: "That invoice wasn't found.", code: "not_found" });
         return;
       }
-      const sent = await textInvoice({ stableId: st(req).id, accountId: me(req).id, invoiceId: req.params.invoiceId });
+      const sent = await textInvoice({ stableId: st(req).id, accountId: me(req).id, role: me(req).role, invoiceId: req.params.invoiceId });
       res.status(201).json(sent);
     } catch (error) {
       fail(res, error);
@@ -160,8 +182,22 @@ adminSmsRouter.put(
         res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
         return;
       }
-      const saved = await assignNumber(req.params.stableId, String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
+      const saved = await assignOwnedNumber(req.params.stableId, String(req.body?.from ?? ""), null);
       res.json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+adminSmsRouter.get(
+  "/numbers",
+  asyncRoute(async (_req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      res.json({ numbers: await listOwnedNumbers() });
     } catch (error) {
       fail(res, error);
     }

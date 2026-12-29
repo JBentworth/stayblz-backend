@@ -34,7 +34,22 @@ before(async () => {
     // Olive is Stayblz staff (only staff assign texting numbers); Otto starts as a regular member.
     tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role: id === owner ? "admin" : "member", email });
   }
-  sms.useSmsFetch(async () => ({ ok: true, json: async () => ({ data: { id: "msg_1" } }) }));
+  sms.useSmsFetch(async (url) => {
+    const href = String(url);
+    if (href.includes("/phone_numbers")) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [
+            { id: "pn_a", phone_number: "+15055550199", messaging_profile_id: "profile-test" },
+            { id: "pn_b", phone_number: "+15055550200", messaging_profile_id: "profile-test" },
+            { id: "pn_free", phone_number: "+16072289032", messaging_profile_id: "profile-test" },
+          ],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ data: { id: "msg_1" } }) };
+  });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
