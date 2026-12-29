@@ -12,7 +12,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-29: Merged main `30d0103df44e2e9fe324a84b635bdba7edc98d88` into the tune-in preview. Briefing sentence periods and carried weight units from main stay, and `/api/features` still carries `raceTuneIn`.
+- 2026-12-29: Merged main `30d0103df44e2e9fe324a84b635bdba7edc98d88` into the tune-in preview. Briefing sentence periods and carried weight units from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1998 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `98501a0b5b32a51a84522e875f1288ad49e0fbc1` into the tune-in preview. Grounded race briefing copy and stallion search while counts refresh from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1997 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `1d65aeda154165085bef9b0ab7d3db901a7b5fe3` into the tune-in preview. QuickBooks Online CSV and XLSX export reading and the glass account emails from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1997 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `3f46f5cbb35a6a912419da01e28afc9e7cb32de4` into the tune-in preview. Horse profiles reuse the cached Claim Game card score, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1990 with 1 skip. Flag not turned on. Migration not applied.
