@@ -686,7 +686,7 @@ export async function attachLocalPickCards(entries: EnrichableEntry[]) {
   }
 }
 
-function confirmOwnBlackTypeFromStarts(entry: EnrichableEntry, starts: CareerStartFact[]) {
+export function confirmOwnBlackTypeFromStarts(entry: EnrichableEntry, starts: CareerStartFact[]) {
   if (entry.ownBlackType === true || entry.ownBlackTypeText) return;
   if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) {
     entry.ownBlackType = false;
@@ -738,4 +738,33 @@ export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
 
 export function boardNeedsPickCards(entries: EnrichableEntry[]) {
   return entries.some((entry) => !cardIsCurrent(entry.pickCard) || !cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard));
+}
+
+/**
+ * Score one horse with the same stored inputs Claim Game uses for a pick card.
+ * Loads career starts, workouts, and a stored profile for this horse only.
+ * Does not rebuild the Claim Game board or load the full stallion-fee table.
+ */
+export async function scoreHorseLikeClaimGame(entry: EnrichableEntry): Promise<ClaimPickCard> {
+  const [startsByName, workoutsByName, profiles] = await Promise.all([
+    loadCareerStarts([entry]),
+    loadWorkouts([entry]),
+    loadHorseProfiles([entry]),
+  ]);
+  const career = startsByName.get(nameKey(entry.horseName)) ?? [];
+  const works = workoutsByName.get(nameKey(entry.horseName)) ?? [];
+  const profile = profileForEntry(entry, profiles.byKey, profiles.byName);
+  entry.profileCareer = profile?.career ?? entry.profileCareer ?? null;
+  confirmOwnBlackTypeFromStarts(entry, career);
+  const studFee = entry.sire
+    ? await loadStudFeeForSire(entry.sire, entry.formfavCode === "harness")
+    : emptyStudFee();
+  const card = buildClaimPickCard(scoreInputFor(entry, {
+    starts: career,
+    studFee,
+    workouts: works.length ? works : null,
+    profile: entry.profileCareer,
+  }));
+  applyCard(entry, card);
+  return card;
 }
