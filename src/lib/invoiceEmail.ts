@@ -5,6 +5,7 @@
 import { money } from "./billing/alerts";
 import type { InvoiceJson, PayResult } from "./billing/engine";
 import { siteOrigin } from "./site";
+import { isPayToken } from "./billing/payToken";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
 
 export type DeliveryResult = { delivered: boolean; deliveryNote: string };
@@ -118,7 +119,7 @@ export function receiptEmailContent(invoice: InvoiceMail, amountCents: number) {
 export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<DeliveryResult> {
   const to = clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
-  const token = typeof invoice.payToken === "string" && /^[0-9a-f]{64}$/.test(invoice.payToken) ? invoice.payToken : "";
+  const token = isPayToken(invoice.payToken) ? invoice.payToken : "";
   if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Send it first, then share the link." };
   const content = invoiceEmailContent(invoice, token);
   const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
