@@ -1594,7 +1594,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 

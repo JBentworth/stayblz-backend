@@ -89,6 +89,70 @@ test("the track page lists every Wyoming Downs stake in both seasons, and three 
   }
 });
 
+test("Louisiana Downs 2027 Mardi Gras Futurity stays in 2027 after its nomination deadlines close", () => {
+  const today = "2026-12-28";
+  const futurity = seed.races.find((race) => race.id === "e9f5b9e2-e2ad-37e4-500c-c274802fe2f8");
+  assert.ok(futurity);
+  const timing = raceTiming({ ...futurity, deadlines: futurity.deadlines }, futurity.deadlines, today);
+  assert.equal(timing.seasonYear, 2027);
+  assert.equal(timing.nominationsClosed, true);
+  assert.equal(timing.payable, false);
+  assert.equal(timing.closedLabel, "Nominations closed");
+
+  process.env.NOMINATION_STAKES_SEED = "on";
+  const catalog = applyNominationSeed({
+    races: [],
+    deadlines: [],
+    deadlinesByRace: new Map(),
+    tracks: new Map(),
+    regions: new Map(),
+    regionIds: new Map(),
+    payees: new Map(),
+  });
+  const track = hubTrackDetail("louisiana-downs", catalog, [], today);
+  assert.equal(track.defaultSeason, 2027);
+  const next = track.seasons.find((season) => season.year === 2027);
+  const past = track.seasons.find((season) => season.year === 2026);
+  assert.ok(next);
+  assert.ok(past);
+  const card = next.stakes.find((stake) => stake.name === "Mardi Gras Futurity");
+  assert.ok(card, JSON.stringify(next.stakes.map((stake) => stake.name)));
+  assert.equal(card.placeholder, false);
+  assert.equal(card.sourceRaceId, "e9f5b9e2-e2ad-37e4-500c-c274802fe2f8");
+  assert.equal(card.notice, "");
+  assert.equal(card.closedLabel, "Nominations closed");
+  assert.equal(card.payable, false);
+  assert.equal(card.trialsText, "Trials: March 6-7, 2027");
+  assert.equal(card.finalsText, "Finals: March 27, 2027");
+  assert.equal(card.estimate, null);
+  assert.equal(next.stakes.some((stake) => stake.name === "Mardi Gras Futurity" && stake.placeholder), false);
+
+  for (const [name, id, trials, finals] of [
+    ["Mardi Gras Derby", "9ef5ba01-28f0-2247-4550-e9a5bf650e58", "Trials: March 4, 2027", "Finals: March 26, 2027"],
+    ["Mardi Gras Oaks", "63874514-9626-ece2-c7cb-d9255b36c594", "Trials: March 4, 2027", "Finals: March 26, 2027"],
+    ["Louisiana Downs Open Futurity (G3)", "b751b5e9-6e1d-ac8a-b4f6-a6f03783eb97", "Trials: March 5, 2027", "Finals: March 27, 2027"],
+  ]) {
+    const stake = next.stakes.find((row) => row.name === name);
+    assert.ok(stake, name);
+    assert.equal(stake.placeholder, false, name);
+    assert.equal(stake.sourceRaceId, id, name);
+    assert.equal(stake.trialsText, trials, name);
+    assert.equal(stake.finalsText, finals, name);
+    assert.equal(stake.payable, true, name);
+  }
+
+  const prior = past.stakes.find((stake) => stake.name === "Mardi Gras Futurity");
+  assert.ok(prior);
+  assert.equal(prior.placeholder, false);
+  assert.equal(prior.sourceRaceId, "5e2a990a-4ff3-21ca-21ac-607ef1654f78");
+  assert.equal(track.seasons.some((season) => season.year === 2025), false);
+
+  const wyoming = hubTrackDetail("wyoming-downs", catalog, [], today);
+  const wyomingNext = wyoming.seasons.find((season) => season.year === wyoming.defaultSeason);
+  assert.equal(wyoming.defaultSeason, 2027);
+  assert.ok(wyomingNext.stakes.every((stake) => stake.placeholder && stake.notice === "2027 dates not announced yet" && stake.trialsText == null && stake.finalsText == null));
+});
+
 test("tracks whose every deadline is already past are the ones the shop's first page used to hide", () => {
   const hidden = [];
   const slugs = [...new Set(seed.races.map((race) => race.track_slug))];
