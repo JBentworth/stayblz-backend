@@ -4,6 +4,13 @@ Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Followers of a h
 
 To roll this back, turn `FEATURE_RACE_TUNE_IN` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, run the down file only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
+
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
 Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.
