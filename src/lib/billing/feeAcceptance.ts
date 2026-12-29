@@ -4,6 +4,7 @@ import { visitorAddress } from "../clientAddress";
 import { BillingError } from "./errors";
 import { quoteBarnPayment } from "./platformFee";
 import { cardSurchargeReady, passCardFeesFor, savedMethod, type Channel } from "./engine";
+import { currentInvoiceDue } from "./invoiceEdit";
 import { paymentProvider } from "./provider";
 import { CARD_SURCHARGE_TERMS_VERSION, recordUserBillingConsent } from "./consents";
 import * as input from "./input";
@@ -39,6 +40,7 @@ export async function quoteInvoiceFee(opts: {
     billingState: opts.billingState ?? null,
     passCardFees: ready && opts.issuer === "stable" && (await passCardFeesFor(opts.stableId)),
   });
+  const { data: inv } = await supabase.from("billing_invoices").select("updated_at").eq("id", opts.invoiceId).maybeSingle();
   return {
     label: "Card processing fee",
     invoiceCents: quote.invoiceCents,
@@ -49,6 +51,8 @@ export async function quoteInvoiceFee(opts: {
     collecting: ready,
     feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
     termsVersion: CARD_SURCHARGE_TERMS_VERSION,
+    due: quote.invoiceCents,
+    updatedAt: (inv?.updated_at as string | undefined) ?? null,
   };
 }
 
@@ -101,7 +105,16 @@ export async function requireFeeAcceptance(opts: {
   body: FeeAcceptance;
   auto?: boolean;
 }) {
-  const quote = await quoteInvoiceFee(opts);
+  const freshDue = await currentInvoiceDue(opts.invoiceId);
+  const quote = await quoteInvoiceFee({ ...opts, due: freshDue ?? opts.due });
+  if (typeof opts.body.acceptedTotalCents === "number" && opts.body.acceptedTotalCents !== quote.totalCents) {
+    throw new BillingError(409, "invoice_changed", "This invoice changed. Refresh and confirm the new total before paying.", {
+      invoiceCents: quote.invoiceCents,
+      cardFeeCents: quote.cardFeeCents,
+      totalCents: quote.totalCents,
+      feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
+    });
+  }
   if (opts.auto || quote.cardFeeCents <= 0) return quote;
   const total = opts.body.acceptedTotalCents;
   const surcharge = opts.body.acceptedSurchargeCents;
