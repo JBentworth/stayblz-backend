@@ -206,6 +206,7 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
   ]);
   clearFreshCache();
   const matched = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(matched.status, 200, JSON.stringify(matched.data));
   assert.equal(matched.data.stayblzScore, 64);
 
   seedClaimGameBoardCacheForTest([
@@ -215,6 +216,49 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
   clearFreshCache();
   const ambiguous = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
   assert.equal(ambiguous.data.stayblzScore, history.data.stayblzScore);
+
+  clearClaimBoardCache();
+});
+
+test("a profile name with a trailing country code reuses the unsuffixed Claim Game card", async () => {
+  await seedHorse();
+  await db.query(
+    `insert into formfav_horses (horse_key, code, horse_name, last_date)
+     values ('gallops|hit that review', 'gallops', 'Hit That Review', $1)
+     on conflict (horse_key) do update set horse_name = excluded.horse_name, last_date = excluded.last_date`,
+    [recent],
+  );
+  await db.query(
+    `insert into formfav_horse_profiles (horse_key, code, horse_name, sex, sire, dam, details)
+     values ('gallops|hit that review', 'gallops', 'Hit That Review', 'horse', 'No Nay Never', 'Tamazug', '{}'::jsonb)
+     on conflict (horse_key) do update set horse_name = excluded.horse_name, sire = excluded.sire, dam = excluded.dam`,
+  );
+  clearClaimBoardCache();
+  clearFreshCache();
+  const bare = await call("/api/public/racing-horses/history?code=gallops&name=Hit%20That%20Review");
+  assert.equal(bare.status, 200, JSON.stringify(bare.data));
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Hit That Review",
+    formfavCode: "gallops",
+    sire: "No Nay Never",
+    dam: "Tamazug",
+    pickCard: {
+      stayblzScore: 68,
+      overallScore: 68,
+      overallGrade: "solid",
+      scoreTrack: "intact_males",
+      dataConfidence: "high",
+      dataCoveragePct: 80,
+      valueTier: 3,
+      valueTierLabel: "Solid",
+      valueTierPhrase: "Stayblz Score 68 · Solid",
+      scoreBreakdown: bare.data.scoreBreakdown,
+    },
+  }]);
+  clearFreshCache();
+  const suffixed = await call("/api/public/racing-horses/history?code=gallops&name=Hit%20That%20Review%20(IRE)");
+  assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
+  assert.equal(suffixed.data.stayblzScore, 68);
   clearClaimBoardCache();
 });
 
