@@ -12,6 +12,7 @@ const ai = require("../dist/lib/collectionsAi");
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const mail = require("../dist/lib/transactionalEmail");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -45,10 +46,11 @@ before(async () => {
   stableB = (await db.query("insert into member_stables(name, owner_id) values ('Barn B', $1) returning id", [ben])).rows[0].id;
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner')", [stableA, ann]);
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ben Bishop', 'owner'), ($3, $2, 'Ben Bishop', 'member')", [stableB, ben, stableA]);
+  await db.query("insert into billing_clients(id, stable_id, name, email) values ($1, $2, 'Ada', 'ada@example.test'), ($3, $4, 'Bea', 'bea@example.test')", [clientA, stableA, clientB, stableB]);
   await db.query(
     `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
-     values ('stable', $1, 'stable', 'open', 'A-1', $2, 50000, 0, '2026-11-01', '{"name":"Ada"}'),
-            ('stable', $3, 'stable', 'open', 'B-1', $4, 900000, 0, '2026-10-01', '{"name":"Bea"}')`,
+     values ('stable', $1, 'stable', 'open', 'A-1', $2, 50000, 0, '2026-11-01', '{"name":"Ada","email":"ada@example.test"}'),
+            ('stable', $3, 'stable', 'open', 'B-1', $4, 900000, 0, '2026-10-01', '{"name":"Bea","email":"bea@example.test"}')`,
     [stableA, clientA, stableB, clientB],
   );
   token = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
@@ -59,6 +61,11 @@ before(async () => {
 });
 
 after(async () => {
+  mail.useTransactionalEmailFetch(null);
+  delete process.env.EMAIL_PROVIDER;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.TRANSACTIONAL_EMAIL_LIVE;
   auth.destroySession(token);
   auth.destroySession(other);
   await new Promise((resolve) => server.close(resolve));
@@ -156,10 +163,49 @@ test("collections stays hidden until the flag is exactly on, and a manager only 
   assert.equal(draft.status, 200, JSON.stringify(draft.data));
   assert.match(draft.data.body, /\$500\.00/);
   assert.equal(draft.data.body.includes("@"), false);
-  const sent = await call("/api/workspace/billing/collections/send", { method: "POST", stable: stableA, body: { clientId: clientA, body: draft.data.body } });
-  assert.equal(sent.status, 200);
+  const unconfirmed = await call("/api/workspace/billing/collections/send", { method: "POST", stable: stableA, body: { clientId: clientA, body: draft.data.body } });
+  assert.equal(unconfirmed.status, 400);
+  assert.equal(unconfirmed.data.code, "confirm_required");
+  process.env.EMAIL_PROVIDER = "resend";
+  process.env.RESEND_API_KEY = "re_test_not_a_real_key";
+  process.env.EMAIL_FROM = "Stayblz <no-reply@stayblz-app.com>";
+  process.env.TRANSACTIONAL_EMAIL_LIVE = "on";
+  const mailed = [];
+  mail.useTransactionalEmailFetch(async (url, init) => {
+    mailed.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    return { ok: true, status: 200, json: async () => ({ id: "email_1" }) };
+  });
+  const sent = await call("/api/workspace/billing/collections/send", { method: "POST", stable: stableA, body: { clientId: clientA, body: draft.data.body, confirm: true } });
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
   assert.equal(sent.data.sent, true);
-  assert.equal(sent.data.channel, "email");
+  assert.equal(sent.data.delivered, true);
+  assert.equal(mailed.length, 1);
+  assert.deepEqual(mailed[0].body.to, ["ada@example.test"]);
+  const again = await call("/api/workspace/billing/collections/send", { method: "POST", stable: stableA, body: { clientId: clientA, body: draft.data.body, confirm: true } });
+  assert.equal(again.status, 409);
+  assert.equal(again.data.code, "already_sent");
+  assert.equal(mailed.length, 1);
+  mail.useTransactionalEmailFetch(null);
+  delete process.env.EMAIL_PROVIDER;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.TRANSACTIONAL_EMAIL_LIVE;
+  await db.query("insert into billing_clients(id, stable_id, name, email) values ($1, $2, 'Cara', 'cara@example.test')", ["e5555555-5555-4555-8555-555555555555", stableA]);
+  await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
+     values ('stable', $1, 'stable', 'open', 'A-2', $2, 12000, 0, '2026-11-15', '{"name":"Cara","email":"cara@example.test"}')`,
+    [stableA, "e5555555-5555-4555-8555-555555555555"],
+  );
+  const undelivered = await call("/api/workspace/billing/collections/send", {
+    method: "POST",
+    stable: stableA,
+    body: { clientId: "e5555555-5555-4555-8555-555555555555", body: "Please pay A-2.", confirm: true },
+  });
+  assert.equal(undelivered.status, 503, JSON.stringify(undelivered.data));
+  assert.equal(undelivered.data.code, "email_unavailable");
+  assert.notEqual(undelivered.data.sent, true);
+  const fakeSent = await db.query("select count(*)::int as n from billing_collection_events where stable_id=$1 and client_id=$2 and kind='sent'", [stableA, "e5555555-5555-4555-8555-555555555555"]);
+  assert.equal(fakeSent.rows[0].n, 0);
   const settings = await call("/api/workspace/billing/collections/settings", {
     method: "PUT",
     stable: stableA,

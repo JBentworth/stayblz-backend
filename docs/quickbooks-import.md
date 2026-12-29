@@ -57,7 +57,7 @@ The preview response includes the existing `batchId`, `summary`, and `preview`, 
 
 ## Import
 
-Anna maps customers to clients, sub-customers or jobs to horses, open invoices to open Barn Office invoices, and items to charge names. The review card is shown before import. Imported invoices keep their numbers, dates, and balances. Invoice-only uploads create or match `billing_clients` and barn horses in the same `stable_id` by normalized name. They are not sent unless the owner later approves a send. Paid rows are stored as paid history. Insert clashes, including an existing invoice number, are returned in `conflicts` or `skipped` and kept on the batch summary.
+Anna maps customers to clients, sub-customers or jobs to horses, open invoices to open Barn Office invoices, and items to charge names. The review card is shown before import. Imported invoices keep their numbers, dates, and balances. Invoice-only uploads create or match `billing_clients` and barn horses in the same `stable_id` by normalized name. They are not sent on import. An owner or manager can later email an open imported invoice with `POST /invoices/:id/email` and `{ "confirm": true }`; the number and status stay the same. Paid rows are stored as paid history. Insert clashes, including an existing invoice number, are returned in `conflicts` or `skipped` and kept on the batch summary.
 
 Confirming an import that would create nothing is refused. A second import of the same external ids does not create a second copy. Undo removes the rows that batch created. Each barn sees only its own batches.
 

@@ -89,6 +89,10 @@ router.post(
         res.status(400).json({ error: "Write the note before sending.", code: "body_required" });
         return;
       }
+      if (req.body?.confirm !== true) {
+        res.status(400).json({ error: "Confirm this message before it is sent.", code: "confirm_required" });
+        return;
+      }
       const invoices = (await store.loadStableInvoices(st(req).id)).filter((invoice) => invoice.clientId === clientId);
       if (!invoices.length) {
         res.status(404).json({ error: "That client is not in this barn.", code: "not_found" });
@@ -100,22 +104,30 @@ router.post(
         } catch (error) {
           if (error instanceof SmsError) {
             const blocked = error;
-            res.status(blocked.status).json({ error: blocked.message, message: blocked.message, code: blocked.code });
+            res.status(blocked.status).json({ error: blocked.message, message: blocked.message, code: blocked.code, delivered: false });
             return;
           }
           throw error;
         }
+        await store.addEvent({
+          stableId: st(req).id,
+          clientId,
+          invoiceId: invoices[0]?.id ?? null,
+          kind: "sent",
+          channel: "sms",
+          body,
+          actorId: me(req).id,
+        });
+        res.json({ sent: true, delivered: true, channel: "sms", deliveryNote: "Reminder texted to the client.", sms: smsAvailable() });
+        return;
       }
-      await store.addEvent({
+      const emailed = await store.sendManualCollectionEmail({
         stableId: st(req).id,
-        clientId,
-        invoiceId: invoices[0]?.id ?? null,
-        kind: "sent",
-        channel: req.body?.channel === "sms" ? "sms" : "email",
-        body,
         actorId: me(req).id,
+        clientId,
+        body,
       });
-      res.json({ sent: true, channel: req.body?.channel === "sms" ? "sms" : "email", sms: smsAvailable() });
+      res.json(emailed);
     } catch (error) {
       fail(res, error);
     }

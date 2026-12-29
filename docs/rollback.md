@@ -1,8 +1,8 @@
 # Collections autopilot email opt-in
 
-Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Manual Collections Send stays the record-only path on this branch; invoice-email backend #489 owns confirmed delivery. Autopilot emails only after `email_opt_in` is stored. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `e402493dac384557b8bbe91bced6f8425a51022d`. Manual Collections Send stays on #489's confirmed delivery. Autopilot emails only after `email_opt_in` is stored. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+To roll this back, revert the squash-merge, or deploy `e402493dac384557b8bbe91bced6f8425a51022d`. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback. Rollback SHA: `e402493dac384557b8bbe91bced6f8425a51022d`.
 
 # Client horse save with blank age or saddlecloth
 
@@ -73,6 +73,12 @@ Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billin
 To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
 
 Rollback is Actions → "Turn off Claim Game Valuation V2".
+
+# Barn Office invoice email
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `GET /invoices/:id` returns both `emailActions` and the invoice-edit fields `canEdit` and `editBlockedReason`. Pay-token checks and new tokens use main's `isPayToken` and `issuePayToken`. Stored 64-character hex and 22-character base64url pay tokens are reused. These rollback notes sit about 10 entries below the top. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
 
 # Anna live billing answers and assistant speech
 
