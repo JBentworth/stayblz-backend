@@ -107,8 +107,8 @@ test("saving a draft never emails; Send emails the client a pay link", async () 
   assert.deepEqual(sent[0].body.to, ["pat.client@example.test"]);
   assert.match(sent[0].body.subject, /BR-\d{4}/);
   assert.match(sent[0].body.html, /Pay this invoice/);
-  assert.match(sent[0].body.html, /\/pay\/[0-9a-f]{64}/);
-  assert.match(sent[0].body.text, /\/pay\/[0-9a-f]{64}/);
+  assert.match(sent[0].body.html, /\/pay\/[A-Za-z0-9_-]{22}/);
+  assert.match(sent[0].body.text, /\/pay\/[A-Za-z0-9_-]{22}/);
   assert.equal(send.data.invoice.status, "open");
   const skipClient = await sb("/clients", { body: { name: "Skip Mail", email: "skip.mail@example.test" } });
   const skipDraft = await sb("/invoices", {
@@ -133,7 +133,7 @@ test("a client with no email still gets a numbered invoice, and nothing is email
   assert.equal(send.data.delivered, false);
   assert.match(send.data.deliveryNote, /no email/i);
   assert.equal(sent.length, 0);
-  assert.match(send.data.invoice.payToken, /^[0-9a-f]{64}$/);
+  assert.match(send.data.invoice.payToken, /^[A-Za-z0-9_-]{22}$/);
 });
 
 test("a successful card payment emails a receipt once", async () => {

@@ -68,6 +68,7 @@ import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import marketplaceShareRoutes from "./routes/marketplaceShare";
+import payShareRoutes from "./routes/payShare";
 import publicPostRoutes from "./routes/publicPosts";
 import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseHistoryBackfill, racingHorseHistoryChart, racingHorseShare, sendBrand } from "./routes/publicHorses";
 import dashboardGrowthRoutes from "./routes/dashboardGrowth";
@@ -348,6 +349,7 @@ app.use("/api/public/stallions", publicStallionRoutes);
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
 // Facebook / social Open Graph HTML for a public listing. The marketplace itself still needs sign-in.
 app.use("/api/share", marketplaceShareRoutes);
+app.use("/api/share", payShareRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
 // Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.
