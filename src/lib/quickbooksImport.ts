@@ -16,6 +16,8 @@ import {
   parseQuickbooksGrid,
   parseQuickbooksIif,
   previewSummary,
+  enrichPreview,
+  previewCreatesSomething,
   STAYBLZ_INVOICE_TEMPLATE_CSV,
   type QbColumnMapping,
   type QbPreview,
@@ -219,7 +221,7 @@ export async function previewFromQuickbooks(stableId: string): Promise<QbPreview
       category: categoryForItem(name),
     });
   }
-  return preview;
+  return enrichPreview(preview);
 }
 
 export function previewFromUpload(filename: string, body: string, bodyBase64?: string, mapping?: QbColumnMapping) {
@@ -237,7 +239,8 @@ export function previewFromUpload(filename: string, body: string, bodyBase64?: s
 }
 
 export async function savePreview(stableId: string, userId: string, source: "qbo" | "desktop", preview: QbPreview) {
-  const summary = { ...preview, sentence: previewSummary(preview) };
+  const ready = enrichPreview(preview);
+  const summary = { ...ready, sentence: previewSummary(ready) };
   const { data, error } = await supabase
     .from("quickbooks_import_batches")
     .insert({ stable_id: stableId, source, status: "preview", summary, created_by: userId })
@@ -247,7 +250,13 @@ export async function savePreview(stableId: string, userId: string, source: "qbo
     if (missing(error)) throw new BillingError(503, "quickbooks_unavailable", "QuickBooks import isn't ready yet.");
     throw error;
   }
-  return { batchId: String(data.id), summary: previewSummary(preview), preview };
+  return {
+    batchId: String(data.id),
+    summary: previewSummary(ready),
+    preview: ready,
+    reconciliation: ready.reconciliation,
+    previewInvoices: ready.previewInvoices,
+  };
 }
 
 export async function applyImport(stableId: string, userId: string, batchId: string, confirmed: boolean) {
@@ -255,7 +264,10 @@ export async function applyImport(stableId: string, userId: string, batchId: str
   const { data: batch } = await supabase.from("quickbooks_import_batches").select("*").eq("id", batchId).eq("stable_id", stableId).maybeSingle();
   if (!batch) throw new BillingError(404, "not_found", "That import wasn't found.");
   if (batch.status === "imported") return { ok: true, alreadyImported: true };
-  const preview = batch.summary as QbPreview;
+  const preview = enrichPreview(batch.summary as QbPreview);
+  if (!previewCreatesSomething(preview)) {
+    throw new BillingError(400, "nothing_to_import", "This upload has nothing to import. Check the skipped rows and try another QuickBooks file.");
+  }
   const skipped: string[] = [...(preview.skipped ?? [])];
   const conflicts: string[] = [];
   const clientIds = new Map<string, string>();
