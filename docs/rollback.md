@@ -1,8 +1,14 @@
 # Short invoice pay links
 
-Pre-merge `main` is `598413ed`. New pay tokens are 22 base64url characters. Existing 64-character hex links still work. Preview routes return the barn name only. Migration `202701010006_short_pay_links` must be applied before this API is deployed. The down file restores 64-character generation; short tokens issued after the up migration stop resolving.
+Pre-merge `main` is `3f46f5cb`. New pay tokens are 22 base64url characters. Existing 64-character hex links still work. Preview routes return the barn name only. Migration `202701010006_short_pay_links` must be applied before this API is deployed. The down file restores 64-character generation; short tokens issued after the up migration stop resolving.
 
-To roll this back, revert the squash-merge, or deploy `598413ed`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `598413ed`.
+To roll this back, revert the squash-merge, or deploy `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`.
+
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
 
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
