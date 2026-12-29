@@ -114,6 +114,10 @@ watch STAYBLZ TV as before, and plans can still be bought and tested. On: `/api/
 feature (TV Pass or a free-access grant); staff can always watch. If billing can't be read, TV stays open (fails open
 so paying people are never locked out by an outage).
 
+## Barn Office invoice email
+
+Owners and managers can email an open invoice, send a payment reminder with the pay link, and resend a receipt. See `docs/barn-invoice-email.md` for the routes, bodies, and error codes. Draft Send is unchanged. Autopilot still does not email clients.
+
 ## Stable billing ("Barn office")
 
 Clients → owner shares per horse (basis points, up to 100%; the rest is the stable's) → charges (day rates, board,
