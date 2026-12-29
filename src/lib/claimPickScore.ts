@@ -93,12 +93,12 @@ export function claimGameValuationV2On() {
   return (process.env.FEATURE_CLAIM_GAME_VALUATION_V2 ?? "").trim() === "on";
 }
 
-/** Legacy card version. V2 valuation uses 5 so cached cards rebuild when the flag flips. */
-export const CLAIM_PICK_CARD_VERSION_LEGACY = 4;
-export const CLAIM_PICK_CARD_VERSION_V2 = 5;
+/** Legacy card version. V2 valuation uses 3 so cached cards rebuild when the flag flips. */
+export const CLAIM_PICK_CARD_VERSION_LEGACY = 2;
+export const CLAIM_PICK_CARD_VERSION_V2 = 3;
 
 /** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
-export const CLAIM_PICK_CARD_VERSION = 4;
+export const CLAIM_PICK_CARD_VERSION = 2;
 
 /** Current card version. Reads the valuation flag at call time so a reload can turn V2 on or off. */
 export function claimPickCardVersion() {

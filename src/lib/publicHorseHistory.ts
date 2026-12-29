@@ -35,6 +35,7 @@ import { remember } from "./freshCache";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
+import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
@@ -663,7 +664,7 @@ function mergedClaimHint(claims: Row[], body: { sire?: string | null; dam?: stri
       base.own_black_type_text = career.own_black_type_text;
       base.own_black_type_confirmed = career.own_black_type_confirmed;
     }
-    if (!firstDamHintPresent(base.first_dam) && career) base.first_dam = career.first_dam;
+    if (!base.first_dam && career) base.first_dam = career.first_dam;
     if (saleUsdFromClaim(base) == null && career) base.sales_history = career.sales_history;
     if (!base.layoff && career) base.layoff = career.layoff;
     if (!text(base.sire) && career) base.sire = career.sire;
@@ -890,7 +891,9 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
   const pageHistory = horsePageHistory1223On();
-  const scorePrefetch = prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
+  const scorePrefetch = peekCachedClaimPickCard({ name, code })
+    ? undefined
+    : prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
   const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
@@ -1158,34 +1161,20 @@ function attachPedigreeLinks(body: PublicHorseHistory) {
   });
 }
 
-function classDropForScore(body: PublicHorseHistory, claim: Row | null, tag: number | null) {
-  const upcoming = body.races.find((race) => race.status === "entered" && race.claimingPrice != null && race.claimingPrice === tag)
-    ?? body.races.find((race) => race.status === "entered");
-  const purse = upcoming?.purse ?? money(claim?.purse_amount);
-  if (purse != null && tag != null && tag > 0 && purse >= tag * 2) return true;
-  const conditions = `${upcoming?.raceClass ?? ""} ${upcoming?.raceType ?? ""} ${upcoming?.condition ?? ""} ${text(claim?.race_conditions, 500) ?? ""}`;
-  if (/\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i.test(conditions)) return true;
-  const finished = body.races.filter((race) => race.status === "finished");
-  const last = finished[0];
-  if (!last || tag == null) return false;
-  const lastClass = `${last.raceClass ?? ""} ${last.raceType ?? ""} ${last.race ?? ""}`;
-  if (/\b(allowance|stakes|starter)\b/i.test(lastClass) && tag > 0) return true;
-  if (last.claimingPrice != null && last.claimingPrice > tag) return true;
-  return false;
-}
-
-function firstDamHintPresent(value: unknown) {
-  if (!value || typeof value !== "object") return false;
-  const dam = value as Row;
-  return typeof dam.damBlackTypeConfirmed === "boolean"
-    || typeof dam.dam_black_type_confirmed === "boolean"
-    || !!text(dam.damBlackTypeText ?? dam.dam_black_type_text, 500);
-}
-
 async function attachStayblzScore(
   body: PublicHorseHistory,
   input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null }; prefetch?: ClaimScorePrefetch },
 ) {
+  const cached = peekCachedClaimPickCard({
+    name: input.name,
+    code: input.code,
+    sire: input.identity.sire ?? body.sire,
+    dam: input.identity.dam ?? body.dam,
+  });
+  if (cached) {
+    Object.assign(body, stayblzPublicPayload(cached));
+    return;
+  }
   const claimHint = mergedClaimHint(input.claims, input.identity);
   const dam = claimHint?.first_dam && typeof claimHint.first_dam === "object" ? claimHint.first_dam as Row : null;
   const layoff = claimHint?.layoff && typeof claimHint.layoff === "object" ? claimHint.layoff as Row : null;
@@ -1202,25 +1191,18 @@ async function attachStayblzScore(
     age: body.age ?? input.horseProfile?.age ?? int(claimHint?.age),
     claimingPrice: tag,
     raceDate: upcoming?.date ?? day(claimHint?.race_date),
-    classDrop: classDropForScore(body, claimHint, tag),
+    classDrop: entryClassDrop({
+      purse: upcoming?.purse ?? money(claimHint?.purse_amount),
+      claimingPrice: tag,
+      raceConditions: upcoming?.condition ?? text(claimHint?.race_conditions, 500),
+      raceType: upcoming?.raceType ?? upcoming?.raceClass ?? null,
+    }),
     ownBlackType: claimHint?.own_black_type_confirmed === true || !!ownText ? true : claimHint?.own_black_type_confirmed === false ? false : null,
     ownBlackTypeText: ownText,
     ownStakesWinner: claimHint?.own_black_type_confirmed === true ? (/\b(2nd|3rd|placed)\b/i.test(ownText ?? "") ? false : true) : claimHint?.own_black_type_confirmed === false ? false : null,
     ownStakesPlaced: claimHint?.own_black_type_confirmed === true ? true : claimHint?.own_black_type_confirmed === false ? false : null,
-    damStakesWinner: typeof dam?.damBlackTypeConfirmed === "boolean"
-      ? (dam.damBlackTypeConfirmed && !/\b(2nd|3rd|placed)\b/i.test(damText ?? "") ? true : false)
-      : typeof dam?.dam_black_type_confirmed === "boolean"
-        ? (dam.dam_black_type_confirmed && !/\b(2nd|3rd|placed)\b/i.test(damText ?? "") ? true : false)
-        : damText
-          ? /\b(2nd|3rd|placed)\b/i.test(damText) ? false : true
-          : null,
-    damStakesPlaced: typeof dam?.damBlackTypeConfirmed === "boolean"
-      ? dam.damBlackTypeConfirmed
-      : typeof dam?.dam_black_type_confirmed === "boolean"
-        ? dam.dam_black_type_confirmed
-        : damText
-          ? true
-          : null,
+    damStakesWinner: damText ? (/\b(2nd|3rd|placed)\b/i.test(damText) ? false : true) : null,
+    damStakesPlaced: damText ? true : null,
     damBlackTypeText: damText,
     firstDamText: damText,
     formfavCode: input.code,

@@ -13,7 +13,7 @@ process.env.FEATURE_CLAIM_GAME_VALUATION_V2 = "";
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { formfavShareId } = require("../dist/lib/horseShare");
-const { scoreHorseLikeClaimGame, scoreInputFor } = require("../dist/lib/claimPickEnrich");
+const { clearClaimBoardCache, seedClaimGameBoardCacheForTest } = require("../dist/lib/claimGame");
 const { utahToday } = require("../dist/lib/appTime");
 const { clearFreshCache } = require("../dist/lib/freshCache");
 
@@ -153,78 +153,69 @@ test("history fills empty stored-profile fields and keeps an owner-entered train
   assert.equal(upcoming?.claimingPrice, 10000);
 });
 
-test("horse profile Stayblz Score matches the Claim Game scoring inputs for the same horse", async () => {
+test("horse profile reuses the cached Claim Game card and does not treat an unchecked dam as checked", async () => {
   await seedHorse();
+  clearClaimBoardCache();
   const history = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
   assert.equal(history.status, 200, JSON.stringify(history.data));
-  const card = await scoreHorseLikeClaimGame({
-    horseName: "Score Gap Horse",
-    sire: "Gap Sire",
-    dam: "Gap Dam",
-    sex: "horse",
-    age: 8,
-    claimingPrice: 10000,
-    raceDate: soon,
-    classDrop: true,
-    ownBlackType: true,
-    ownBlackTypeText: "At 5: 1st Chocolate Town S.",
-    ownStakesWinner: true,
-    ownStakesPlaced: true,
-    damStakesWinner: false,
-    damStakesPlaced: false,
-    formfavCode: "gallops",
-    earningsUsd: 583142,
-    salesHistory: { maxSalePriceUsd: 400000 },
-    value: {
-      record: "55 sts: 6-7-8",
-      earningsUsd: 583142,
-      salesHistory: { maxSalePriceUsd: 400000 },
-      race: { claimingPrice: 10000, date: soon },
-      sex: "horse",
-      age: 8,
-      layoff: { daysSinceLastStart: 34, lastStartDate: recent },
-    },
-  });
-  assert.equal(history.data.stayblzScore, card.stayblzScore);
-  assert.equal(history.data.factorsAvailableCount, card.scoreBreakdown.factorsAvailableCount);
+  const family = history.data.scoreBreakdown.factors.find((factor) => factor.key === "female_family");
+  assert.equal(family.available, false);
+  assert.match(String(family.note), /Not on file/);
 
   const id = formfavShareId({ code: "gallops", name: "Score Gap Horse" });
-  const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
-  assert.equal(share.status, 200, JSON.stringify(share.data));
-  assert.equal(share.data.stayblzScore, history.data.stayblzScore);
-
   const claim = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(claim.status, 200, JSON.stringify(claim.data));
   assert.equal(claim.data.entries[0].record, null);
-  assert.equal(claim.data.stayblzScore, history.data.stayblzScore);
-  assert.equal(claim.data.scoreBreakdown.factors.find((factor) => factor.key === "female_family").note, "Dam checked with no black type");
-  assert.equal(claim.data.scoreBreakdown.factors.find((factor) => factor.key === "consistency_itm").available, true);
+  assert.equal(typeof claim.data.stayblzScore, "number");
 
-  const uncheckedCard = scoreInputFor({
-    horseName: "Score Gap Horse",
-    sex: "horse",
-    age: 8,
-    claimingPrice: 10000,
-    purse: 40000,
-    raceDate: soon,
-    classDrop: false,
-    ownBlackType: true,
-    ownBlackTypeText: "At 5: 1st Chocolate Town S.",
-    ownStakesWinner: true,
-    ownStakesPlaced: true,
-    earningsUsd: 583142,
-    salesHistory: { maxSalePriceUsd: 400000 },
-    value: {
-      record: "55 sts: 6-7-8",
-      earningsUsd: 583142,
-      salesHistory: { maxSalePriceUsd: 400000 },
-      race: { claimingPrice: 10000, date: soon, purseAmount: 40000 },
-      firstDam: { damBlackTypeConfirmed: false },
+  const boardCard = {
+    stayblzScore: 64,
+    overallScore: 64,
+    overallGrade: "solid",
+    scoreTrack: "intact_males",
+    dataConfidence: "high",
+    dataCoveragePct: 80,
+    valueTier: 3,
+    valueTierLabel: "Solid",
+    valueTierPhrase: "Stayblz Score 64 · Solid",
+    scoreBreakdown: {
+      factors: history.data.scoreBreakdown.factors,
+      factorsAvailableCount: 5,
+      factorsTotalCount: 7,
     },
-  });
-  assert.equal(uncheckedCard.damStakesWinner, false);
-  assert.equal(uncheckedCard.damStakesPlaced, false);
-  assert.equal(uncheckedCard.classDrop, true);
+  };
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Score Gap Horse",
+    formfavCode: "gallops",
+    sire: "Gap Sire",
+    dam: "Gap Dam",
+    pickCard: boardCard,
+  }]);
+  clearFreshCache();
+  const reused = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(reused.data.stayblzScore, 64);
+  const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
+  assert.equal(share.status, 200, JSON.stringify(share.data));
+  assert.equal(share.data.stayblzScore, 64);
+  const claimAgain = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
+  assert.equal(claimAgain.data.stayblzScore, 64);
+
+  seedClaimGameBoardCacheForTest([
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 64 } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Other Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 51 } },
+  ]);
+  clearFreshCache();
+  const matched = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(matched.data.stayblzScore, 64);
+
+  seedClaimGameBoardCacheForTest([
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 64 } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 51 } },
+  ]);
+  clearFreshCache();
+  const ambiguous = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(ambiguous.data.stayblzScore, history.data.stayblzScore);
+  clearClaimBoardCache();
 });
 
 test("valuation V2 flag stays readable and does not change the shared scoring path", async () => {
