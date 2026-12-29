@@ -30,6 +30,10 @@ export type AutopilotSettings = {
   cadenceDays: number[];
   quietStartHour: number;
   quietEndHour: number;
+  emailOptIn: boolean;
+  emailOptInBy: string | null;
+  emailOptInAt: string | null;
+  emailOptInReady: boolean;
 };
 
 export const DEFAULT_CADENCE = [-3, 0, 7, 14, 30];
@@ -41,6 +45,10 @@ export const DEFAULT_SETTINGS: AutopilotSettings = {
   cadenceDays: DEFAULT_CADENCE,
   quietStartHour: 20,
   quietEndHour: 8,
+  emailOptIn: false,
+  emailOptInBy: null,
+  emailOptInAt: null,
+  emailOptInReady: false,
 };
 
 export type AgingBucket = "current" | "d1_30" | "d31_60" | "d61_90" | "d90";

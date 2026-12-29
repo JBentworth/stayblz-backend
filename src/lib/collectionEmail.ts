@@ -1,6 +1,6 @@
 /**
- * Collections reminders go out only after the barn owner or a manager presses Send,
- * or after autopilot is on and a cadence day hits. Saving a draft never emails.
+ * Autopilot emails a client only after the barn stores a fresh opt-in.
+ * Manual Collections Send is owned by the invoice-email backend, not this helper.
  */
 import { supabase } from "./supabase";
 import { siteOrigin } from "./site";
@@ -13,7 +13,7 @@ function clientEmail(value: unknown) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 254 ? raw : "";
 }
 
-export async function deliverCollectionEmail(input: {
+export async function deliverAutopilotEmail(input: {
   stableId: string;
   clientId: string;
   subject: string;

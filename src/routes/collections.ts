@@ -13,7 +13,6 @@ import { smsAvailable } from "../lib/sms";
 import { textClient, SmsError } from "../lib/smsDelivery";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
-import { deliverCollectionEmail } from "../lib/collectionEmail";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -95,7 +94,6 @@ router.post(
         res.status(404).json({ error: "That client is not in this barn.", code: "not_found" });
         return;
       }
-      let delivery = { delivered: false, deliveryNote: "" };
       if (req.body?.channel === "sms") {
         try {
           await textClient({ stableId: st(req).id, accountId: me(req).id, clientId, invoiceId: invoices[0]?.id ?? null, text: body });
@@ -107,13 +105,6 @@ router.post(
           }
           throw error;
         }
-      } else {
-        delivery = await deliverCollectionEmail({
-          stableId: st(req).id,
-          clientId,
-          subject: "Payment reminder",
-          body,
-        });
       }
       await store.addEvent({
         stableId: st(req).id,
@@ -124,13 +115,7 @@ router.post(
         body,
         actorId: me(req).id,
       });
-      res.json({
-        sent: true,
-        channel: req.body?.channel === "sms" ? "sms" : "email",
-        sms: smsAvailable(),
-        delivered: req.body?.channel === "sms" ? true : delivery.delivered,
-        deliveryNote: req.body?.channel === "sms" ? "Reminder texted to the client." : delivery.deliveryNote,
-      });
+      res.json({ sent: true, channel: req.body?.channel === "sms" ? "sms" : "email", sms: smsAvailable() });
     } catch (error) {
       fail(res, error);
     }
@@ -234,9 +219,22 @@ router.put(
         cadenceDays: cadence.length ? cadence : [...DEFAULT_CADENCE],
         quietStartHour: Number.isInteger(req.body?.quietStartHour) ? Number(req.body.quietStartHour) : current.quietStartHour,
         quietEndHour: Number.isInteger(req.body?.quietEndHour) ? Number(req.body.quietEndHour) : current.quietEndHour,
+        emailOptIn: typeof req.body?.emailOptIn === "boolean" ? req.body.emailOptIn : current.emailOptIn,
+        emailOptInBy: current.emailOptInBy,
+        emailOptInAt: current.emailOptInAt,
+        emailOptInReady: current.emailOptInReady,
       };
-      await store.writeSettings(st(req).id, next);
-      res.json({ settings: { ...next, sms: smsAvailable() } });
+      if (req.body?.emailOptIn === true && !current.emailOptInReady) {
+        res.status(503).json({ error: "Automatic collection emails aren't ready yet.", code: "schema_pending" });
+        return;
+      }
+      if (req.body?.emailOptIn === true && !current.emailOptIn && req.body?.emailConfirm !== true) {
+        res.status(400).json({ error: "Confirm that clients will be emailed automatically.", code: "email_opt_in_required" });
+        return;
+      }
+      await store.writeSettings(st(req).id, next, me(req).id);
+      const saved = await store.readSettings(st(req).id);
+      res.json({ settings: { ...saved, sms: smsAvailable() } });
     } catch (error) {
       if (error instanceof BillingError) {
         console.error("[collections] settings refused", error.code);

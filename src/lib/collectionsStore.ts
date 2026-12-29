@@ -28,7 +28,7 @@ import { rewriteCollections } from "./collectionsAi";
 import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
-import { deliverCollectionEmail } from "./collectionEmail";
+import { deliverAutopilotEmail } from "./collectionEmail";
 
 type Row = Record<string, unknown>;
 
@@ -84,9 +84,14 @@ function historyFrom(invoices: CollectionInvoice[], today: string): ClientHistor
   return [...map.values()];
 }
 
+async function emailOptInColumnsReady() {
+  const { error } = await supabase.from("billing_collection_settings").select("email_opt_in").limit(1);
+  return !error;
+}
+
 export async function readSettings(stableId: string): Promise<AutopilotSettings> {
   const { data, error } = await supabase.from("billing_collection_settings").select("*").eq("stable_id", stableId).maybeSingle();
-  if (error || !data) return { ...DEFAULT_SETTINGS, cadenceDays: [...DEFAULT_SETTINGS.cadenceDays] };
+  if (error || !data) return { ...DEFAULT_SETTINGS, cadenceDays: [...DEFAULT_SETTINGS.cadenceDays], emailOptInReady: await emailOptInColumnsReady() };
   const row = data as Row;
   const cadence = Array.isArray(row.cadence_days) ? row.cadence_days.map(Number).filter((day) => Number.isInteger(day) && day >= -30 && day <= 90) : [];
   return {
@@ -96,11 +101,16 @@ export async function readSettings(stableId: string): Promise<AutopilotSettings>
     cadenceDays: cadence.length ? cadence : [...DEFAULT_SETTINGS.cadenceDays],
     quietStartHour: Number.isInteger(row.quiet_start_hour) ? Number(row.quiet_start_hour) : 20,
     quietEndHour: Number.isInteger(row.quiet_end_hour) ? Number(row.quiet_end_hour) : 8,
+    emailOptIn: row.email_opt_in === true,
+    emailOptInBy: typeof row.email_opt_in_by === "string" ? row.email_opt_in_by : null,
+    emailOptInAt: typeof row.email_opt_in_at === "string" ? row.email_opt_in_at : null,
+    emailOptInReady: Object.prototype.hasOwnProperty.call(row, "email_opt_in"),
   };
 }
 
-export async function writeSettings(stableId: string, settings: AutopilotSettings) {
-  const { error } = await supabase.from("billing_collection_settings").upsert({
+export async function writeSettings(stableId: string, settings: AutopilotSettings, actorId?: string | null) {
+  const current = await readSettings(stableId);
+  const row: Record<string, unknown> = {
     stable_id: stableId,
     autopilot: settings.enabled,
     include_imported: settings.includeImported,
@@ -109,8 +119,22 @@ export async function writeSettings(stableId: string, settings: AutopilotSetting
     quiet_start_hour: settings.quietStartHour,
     quiet_end_hour: settings.quietEndHour,
     updated_at: new Date().toISOString(),
-  }, { onConflict: "stable_id" });
-  if (error) throw error;
+  };
+  if (current.emailOptInReady) {
+    const turningOn = settings.emailOptIn && !current.emailOptIn;
+    row.email_opt_in = settings.emailOptIn === true;
+    row.email_opt_in_by = settings.emailOptIn ? (turningOn ? actorId || current.emailOptInBy : current.emailOptInBy) : null;
+    row.email_opt_in_at = settings.emailOptIn ? (turningOn ? new Date().toISOString() : current.emailOptInAt) : null;
+  } else if (settings.emailOptIn) {
+    throw new BillingError(503, "schema_pending", "Automatic collection emails aren't ready yet.");
+  }
+  const { error } = await supabase.from("billing_collection_settings").upsert(row, { onConflict: "stable_id" });
+  if (error) {
+    if (/email_opt_in/i.test(String(error.message ?? ""))) {
+      throw new BillingError(503, "schema_pending", "Automatic collection emails aren't ready yet.");
+    }
+    throw error;
+  }
 }
 
 async function priorOutstanding(stableId: string, today: string) {
@@ -289,27 +313,60 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
         }
       }
     }
-    if (channel === "email") {
-      await deliverCollectionEmail({
+    const todayKey = `${stableId}:${invoice.id}:${today}`;
+    if (autopilotInflight.has(todayKey)) {
+      skipped.push({ invoiceId: invoice.id, reason: "send_in_progress" });
+      continue;
+    }
+    if (await alreadySentToday(stableId, invoice.id, today)) {
+      skipped.push({ invoiceId: invoice.id, reason: "already_sent" });
+      continue;
+    }
+    autopilotInflight.add(todayKey);
+    try {
+      if (channel === "email" && settings.emailOptIn && settings.emailOptInReady) {
+        const delivery = await deliverAutopilotEmail({
+          stableId,
+          clientId: invoice.clientId,
+          subject: draft.subject,
+          body: draft.body,
+        });
+        if (!delivery.delivered) {
+          skipped.push({ invoiceId: invoice.id, reason: delivery.deliveryNote || "email_failed" });
+          continue;
+        }
+      }
+      await addEvent({
         stableId,
         clientId: invoice.clientId,
-        subject: draft.subject,
+        invoiceId: invoice.id,
+        kind: "sent",
+        channel,
+        amountCents: balanceCents(invoice),
         body: draft.body,
+        actorId,
       });
+      sent.push(invoice.id);
+    } finally {
+      autopilotInflight.delete(todayKey);
     }
-    await addEvent({
-      stableId,
-      clientId: invoice.clientId,
-      invoiceId: invoice.id,
-      kind: "sent",
-      channel,
-      amountCents: balanceCents(invoice),
-      body: draft.body,
-      actorId,
-    });
-    sent.push(invoice.id);
   }
   return { sent, skipped };
+}
+
+const autopilotInflight = new Set<string>();
+
+async function alreadySentToday(stableId: string, invoiceId: string, today: string) {
+  const start = `${today}T00:00:00.000Z`;
+  const { data } = await supabase
+    .from("billing_collection_events")
+    .select("id,created_at")
+    .eq("stable_id", stableId)
+    .eq("invoice_id", invoiceId)
+    .eq("kind", "sent")
+    .gte("created_at", start)
+    .limit(8);
+  return ((data ?? []) as Row[]).some((row) => denverToday(new Date(text(row.created_at))) === today);
 }
 
 async function clientPhone(stableId: string, clientId: string) {

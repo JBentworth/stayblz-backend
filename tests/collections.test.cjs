@@ -167,6 +167,22 @@ test("collections stays hidden until the flag is exactly on, and a manager only 
   });
   assert.equal(settings.status, 200, JSON.stringify(settings.data));
   assert.equal(settings.data.settings.enabled, false);
+  assert.equal(settings.data.settings.emailOptIn, false);
+  const refused = await call("/api/workspace/billing/collections/settings", {
+    method: "PUT",
+    stable: stableA,
+    body: { enabled: false, includeImported: false, includeHeld: false, cadenceDays: [-3, 0, 7, 14, 30], emailOptIn: true },
+  });
+  assert.equal(refused.status, 400, JSON.stringify(refused.data));
+  assert.equal(refused.data.code, "email_opt_in_required");
+  const opted = await call("/api/workspace/billing/collections/settings", {
+    method: "PUT",
+    stable: stableA,
+    body: { enabled: false, includeImported: false, includeHeld: false, cadenceDays: [-3, 0, 7, 14, 30], emailOptIn: true, emailConfirm: true },
+  });
+  assert.equal(opted.status, 200, JSON.stringify(opted.data));
+  assert.equal(opted.data.settings.emailOptIn, true);
+  assert.equal(typeof opted.data.settings.emailOptInAt, "string");
   const promised = await call("/api/workspace/billing/collections/promise", {
     method: "POST",
     stable: stableA,

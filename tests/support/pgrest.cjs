@@ -512,6 +512,8 @@ const MIGRATIONS = [
   "202701010007_pay_preview_message.sql",
   // Not applied to production. Lets owners and managers edit an open unpaid invoice.
   "202701060001_billing_invoice_edit.sql",
+  // Not applied to production. Autopilot emails only after a stored opt-in.
+  "202701070001_collections_autopilot_email.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
