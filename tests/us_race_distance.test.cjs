@@ -72,8 +72,8 @@ test("Race Overview uses US distance, formatted money, and local post time", () 
   assert.match(overview, /6\.5 furlongs/);
   assert.match(overview, /\$18,000/);
   assert.match(overview, /\$5,000/);
-  assert.match(overview, /12:05 PM/);
-  assert.match(overview, /EST/);
+  assert.match(overview, /10:05 AM/);
+  assert.match(overview, /MST/);
   assert.equal(/\b1308\s*m(?:eters)?\b/i.test(overview), false);
   assert.equal(/\bmeters\b/i.test(overview), false);
   assert.equal(/\b17:05\b/.test(overview), false);

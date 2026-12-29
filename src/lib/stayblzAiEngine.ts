@@ -180,7 +180,11 @@ export function aiConnection(): AiConnection | null {
   const modelDefault = xaiDefault ? XAI_MODEL : OPENAI_MODEL;
   const baseUrl = (envValue("STAYBLZ_AI_BASE_URL") ?? baseDefault).replace(/\/+$/, "");
   const host = hostOf(baseUrl);
-  const model = envValue("STAYBLZ_AI_MODEL") ?? (host === "api.x.ai" ? XAI_MODEL : host === "api.openai.com" ? OPENAI_MODEL : modelDefault);
+  const hostDefault = host === "api.x.ai" ? XAI_MODEL : host === "api.openai.com" ? OPENAI_MODEL : modelDefault;
+  const requested = envValue("STAYBLZ_AI_MODEL");
+  // Chat can be switched to Gemini with STAYBLZ_AI_MODEL=gemini-*. The OpenAI-compatible
+  // tool path must keep the xAI or OpenAI default instead of sending that name onward.
+  const model = requested && !(/^gemini-/i.test(requested) && host !== "generativelanguage.googleapis.com") ? requested : hostDefault;
   return { apiKey, baseUrl, model, source };
 }
 
@@ -702,9 +706,16 @@ function parseModelJson(content: string) {
   return scrubValue(parsed) as Record<string, unknown>;
 }
 
-async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000) {
+function logModelFailure(input: { host: string; model: string; status?: number | null; errorType: string; errorCode?: string | null; feature: string }) {
+  const status = input.status == null ? "none" : String(input.status);
+  const code = input.errorCode ? ` code=${input.errorCode}` : "";
+  console.warn(`[stayblz-ai] model call failed host=${input.host || "unknown"} model=${input.model} status=${status} error=${input.errorType}${code} feature=${input.feature}`);
+}
+
+async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000, feature = "stayblz_ai") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const host = hostOf(connection.baseUrl);
   try {
     const response = await fetch(`${connection.baseUrl}/chat/completions`, {
       method: "POST",
@@ -724,13 +735,19 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
         ],
       }),
     });
-    if (!response.ok) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    if (!response.ok) {
+      logModelFailure({ host, model: connection.model, status: response.status, errorType: "http", feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
     const body = (await response.json()) as {
       choices?: { message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const content = body.choices?.[0]?.message?.content;
-    if (!content) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    if (!content) {
+      logModelFailure({ host, model: connection.model, status: response.status, errorType: "empty", feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
     return {
       json: parseModelJson(content),
       inputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.prompt_tokens ?? 0) || 0)),
@@ -738,7 +755,19 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     };
   } catch (error) {
     if (error instanceof StayblzAiUnavailable) throw error;
-    if (error instanceof SyntaxError) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
+    const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
+    if (error instanceof SyntaxError) {
+      logModelFailure({ host, model: connection.model, errorType: "syntax", errorCode: code || null, feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+    logModelFailure({
+      host,
+      model: connection.model,
+      errorType: name === "AbortError" ? "timeout" : "exception",
+      errorCode: code || name || null,
+      feature,
+    });
     throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   } finally {
     clearTimeout(timer);
@@ -824,12 +853,40 @@ export async function meterStayblzAiRun(
 }
 
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
-export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options: { timeoutMs?: number; meter: false },
+): Promise<{ json: Record<string, unknown>; usage: null; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options?: { timeoutMs?: number; meter?: true },
+): Promise<{ json: Record<string, unknown>; usage: RunUsage; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options?: { timeoutMs?: number; meter?: boolean },
+) {
   const status = await loadStatus(user);
   assertAccess(status);
   const connection = aiConnection();
   if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
-  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000);
+  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000, feature);
+  if (options?.meter === false) {
+    return {
+      json: completed.json,
+      usage: null,
+      tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens },
+      model: connection.model,
+    };
+  }
   const usage = await meter(user, feature, completed, connection.model, status.complimentary || status.paywallsOff);
-  return { json: completed.json, usage };
+  return { json: completed.json, usage, tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens }, model: connection.model };
 }
