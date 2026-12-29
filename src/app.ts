@@ -82,6 +82,7 @@ import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import horseAiFillRoutes from "./routes/horseAiFill";
+import horseOnboardRoutes from "./routes/horseOnboard";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund, horseCatalogConfirm, horseCatalogDismiss, horseCatalogUnlink } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
@@ -172,6 +173,9 @@ app.use(markHttpRequest);
 const smallJson = express.json({ limit: "32kb" });
 // Barn invoice CSV, TSV, and Excel previews are larger than the 32 KB JSON cap.
 const quickbooksPreviewJson = express.json({ limit: "5mb" });
+// Papers photos and spreadsheet uploads for bulk horse onboarding.
+const horseOnboardPreviewJson = express.json({ limit: "12mb" });
+const horseOnboardSaveJson = express.json({ limit: "256kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
@@ -196,6 +200,8 @@ const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
   if (req.method === "POST" && req.path === "/api/workspace/billing/quickbooks/preview") return quickbooksPreviewJson(req, res, next);
+  if (req.method === "POST" && req.path === "/api/horses/onboard/preview") return horseOnboardPreviewJson(req, res, next);
+  if (req.method === "POST" && req.path === "/api/horses/onboard/save") return horseOnboardSaveJson(req, res, next);
   if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
   if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
@@ -420,6 +426,7 @@ app.post("/api/horses/:horseId/catalog-hips/:hipId/unlink", ...horseCatalogUnlin
 app.delete("/api/horses/:horseId/catalog-hips/:hipId", ...horseCatalogUnlink);
 app.use("/api/horses", horsePublicFactsRoutes);
 app.use("/api/horses", horseAiFillRoutes);
+app.use("/api/horses", horseOnboardRoutes);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
