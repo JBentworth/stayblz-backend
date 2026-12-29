@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
 import { BillingError, rpc } from "./billing/errors";
 import { utahToday } from "./appTime";
-import { horseInput as inventoryHorseInput, trackingInput } from "./workspace";
+import { horseInput as inventoryHorseInput, HorseInputError, trackingInput } from "./workspace";
 import { horseInput as ownerHorseInput, InputError } from "./communityInput";
 import { noteHorseAdded } from "./alertTriggers";
 import {
@@ -835,8 +835,8 @@ async function executePending(user: User, row: CustomerPending) {
     let inventory;
     try {
       inventory = inventoryHorseInput({ horseName: row.payload.horseName, breed: text(row.payload.breed, 80) || "Not recorded" });
-    } catch {
-      throw new BillingError(400, "invalid_horse", "Enter a horse name and valid horse details.");
+    } catch (error) {
+      throw new BillingError(400, "invalid_horse", error instanceof HorseInputError ? error.message : "Enter a horse name and valid horse details.");
     }
     const saved = await supabase
       .from("member_horses")
