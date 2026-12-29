@@ -34,7 +34,7 @@ import { loadStudFeeForSire } from "../lib/claimPickEnrich";
 import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
-import { peekCachedClaimPickCard } from "../lib/claimGame";
+import { peekDisplayedClaimPickCard } from "../lib/claimBoardScore";
 import { stayblzPublicPayload } from "../lib/claimPickScore";
 import { publicHorseTokenFacts, type PublicHorseTokenFacts } from "../lib/horseShare";
 import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
@@ -237,7 +237,7 @@ router.get(
     if (value?.stored) body.claimValue = value;
     const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
     const cached = shareCode && loaded.name
-      ? peekCachedClaimPickCard({
+      ? await peekDisplayedClaimPickCard({
         name: loaded.name,
         code: shareCode,
         sire: typeof body.sire === "string" ? body.sire : loaded.sire,
@@ -276,7 +276,7 @@ router.get(
     if (!value) return missing(res);
     const raceRef = publicHorseRaceRef(req.params.id);
     const cached = raceRef && value.horseName
-      ? peekCachedClaimPickCard({ name: value.horseName, code: raceRef.code, sire: value.sire, dam: value.dam })
+      ? await peekDisplayedClaimPickCard({ name: value.horseName, code: raceRef.code, sire: value.sire, dam: value.dam })
       : null;
     if (cached) applyStayblzScore(value as unknown as Record<string, unknown>, stayblzPublicPayload(cached));
     else {
@@ -391,7 +391,7 @@ export const racingHorseShare = [
     applyTokenAndPedigreeLinks(body, null, history);
     const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
     const cached = shareCode && loaded.name
-      ? peekCachedClaimPickCard({
+      ? await peekDisplayedClaimPickCard({
         name: loaded.name,
         code: shareCode,
         sire: typeof body.sire === "string" ? body.sire : loaded.sire,

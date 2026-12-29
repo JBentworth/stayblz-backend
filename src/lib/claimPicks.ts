@@ -175,6 +175,13 @@ export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "value
   missedRules: string[];
 };
 
+/** The Stayblz Score card /picks shows for this board entry, including a pickCardFor rebuild. */
+export function displayedClaimPickCard(entry: BoardEntry): ClaimPickCard {
+  const view = { ...entry };
+  const scored = scoreClaimPick(view, []);
+  return pickCardFor(view, scored.facts);
+}
+
 function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
   const salePriceUsd = facts.salePrice != null && facts.salePrice > 0 ? facts.salePrice : null;
   const cached = cardIsCurrent(entry.pickCard) ? entry.pickCard ?? null : null;

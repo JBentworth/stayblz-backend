@@ -9,6 +9,7 @@ process.env.NODE_ENV = "test";
 process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
 process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
 process.env.FEATURE_CLAIM_GAME_VALUATION_V2 = "";
+process.env.CLAIM_BOARD_CACHE = "on";
 
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
@@ -178,6 +179,8 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
     valueTier: 3,
     valueTierLabel: "Solid",
     valueTierPhrase: "Stayblz Score 64 · Solid",
+    commercialValueEstimate: { midpointUsd: 1 },
+    cardVersion: 2,
     scoreBreakdown: {
       factors: history.data.scoreBreakdown.factors,
       factorsAvailableCount: 5,
@@ -206,16 +209,66 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
   ]);
   clearFreshCache();
   const matched = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(matched.status, 200, JSON.stringify(matched.data));
   assert.equal(matched.data.stayblzScore, 64);
 
   seedClaimGameBoardCacheForTest([
-    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 64 } },
-    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 51 } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", raceDate: soon, trackName: "Belmont Park", raceNumber: 5, pickCard: { ...boardCard, stayblzScore: 64, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", raceDate: soon, trackName: "Belmont Park", raceNumber: 8, pickCard: { ...boardCard, stayblzScore: 51, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown } },
   ]);
   clearFreshCache();
-  const ambiguous = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
-  assert.equal(ambiguous.data.stayblzScore, history.data.stayblzScore);
+  const several = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(several.data.stayblzScore, 64);
+
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Score Gap Horse",
+    formfavCode: "gallops",
+    sire: "Gap Sire (IRE)",
+    dam: "Gap Dam",
+    raceDate: soon,
+    pickCard: { ...boardCard, stayblzScore: 64, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown },
+  }]);
+  clearFreshCache();
+  const suffixed = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse%20(IRE)");
+  assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
+  assert.equal(suffixed.data.stayblzScore, 64);
   clearClaimBoardCache();
+});
+
+test("a cold-board fallback score is not reused after the Claim Game board is warm", async () => {
+  process.env.FRESH_CACHE = "on";
+  await seedHorse();
+  clearClaimBoardCache();
+  clearFreshCache();
+  const cold = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(cold.status, 200, JSON.stringify(cold.data));
+  assert.notEqual(cold.data.stayblzScore, 64);
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Score Gap Horse",
+    formfavCode: "gallops",
+    sire: "Gap Sire",
+    dam: "Gap Dam",
+    raceDate: soon,
+    pickCard: {
+      stayblzScore: 64,
+      overallScore: 64,
+      overallGrade: "solid",
+      scoreTrack: "intact_males",
+      dataConfidence: "high",
+      dataCoveragePct: 80,
+      valueTier: 3,
+      valueTierLabel: "Solid",
+      valueTierPhrase: "Stayblz Score 64 · Solid",
+      commercialValueEstimate: { midpointUsd: 1 },
+      cardVersion: 2,
+      scoreBreakdown: cold.data.scoreBreakdown,
+    },
+  }]);
+  const warm = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(warm.data.stayblzScore, 64);
+  clearClaimBoardCache();
+  clearFreshCache();
+  process.env.FRESH_CACHE = "";
 });
 
 test("valuation V2 flag stays readable and does not change the shared scoring path", async () => {

@@ -3147,46 +3147,11 @@ async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: stri
   }
 }
 
-function foldClaimName(value: string | null | undefined) {
-  return (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-/**
- * Read a scored card already sitting on the in-memory Claim Game board.
- * Does not restore a snapshot, rebuild the board, or start a career-start load.
- * Name and code must match. A known sire or dam must agree. Two different scores are a miss.
- */
-export function peekCachedClaimPickCard(input: {
-  name: string;
-  code: "gallops" | "harness";
-  sire?: string | null;
-  dam?: string | null;
-}): import("./claimPickScore").ClaimPickCard | null {
-  const wantName = foldClaimName(input.name);
-  if (!wantName) return null;
-  const wantSire = foldClaimName(input.sire);
-  const wantDam = foldClaimName(input.dam);
-  const cards: import("./claimPickScore").ClaimPickCard[] = [];
-  for (const slot of boardCache.values()) {
-    for (const entry of slot.entries) {
-      if (foldClaimName(entry.horseName) !== wantName) continue;
-      const code = entry.formfavCode === "harness" ? "harness" : entry.formfavCode === "gallops" ? "gallops" : null;
-      if (code !== input.code) continue;
-      if (wantSire && entry.sire && foldClaimName(entry.sire) !== wantSire) continue;
-      if (wantDam && entry.dam && foldClaimName(entry.dam) !== wantDam) continue;
-      const card = entry.pickCard;
-      if (card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7) cards.push(card);
-    }
-  }
-  if (!cards.length) return null;
-  const scores = new Set(cards.map((card) => card.stayblzScore));
-  if (scores.size !== 1) return null;
-  return cards[0];
-}
-
-/** Tests seed the in-memory board. Production reads only fill it from a build or snapshot restore. */
+/** Tests seed the default shared board. Production reads only fill it from a build or snapshot restore. */
 export function seedClaimGameBoardCacheForTest(entries: BoardEntry[]) {
-  boardCache.set("test-claim-game-board", { at: Date.now(), generation: 0, entries, reportOnly: false });
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  boardCache.set(boardCacheKey(today, cacheThroughFor(today, through), null), { at: Date.now(), generation: 1, entries, reportOnly: false });
 }
 
 async function peekSharedBoard(today: string, through: string, reportId: string | null) {

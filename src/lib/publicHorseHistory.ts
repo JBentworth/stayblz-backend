@@ -35,7 +35,8 @@ import { remember } from "./freshCache";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
-import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
+import { entryClassDrop } from "./claimGame";
+import { claimBoardScoreCacheTag, peekClaimBoardEntry, peekDisplayedClaimPickCard } from "./claimBoardScore";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
@@ -891,7 +892,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
   const pageHistory = horsePageHistory1223On();
-  const scorePrefetch = peekCachedClaimPickCard({ name, code })
+  const scorePrefetch = (await peekClaimBoardEntry({ name, code }))
     ? undefined
     : prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
   const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
@@ -1165,7 +1166,7 @@ async function attachStayblzScore(
   body: PublicHorseHistory,
   input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null }; prefetch?: ClaimScorePrefetch },
 ) {
-  const cached = peekCachedClaimPickCard({
+  const cached = await peekDisplayedClaimPickCard({
     name: input.name,
     code: input.code,
     sire: input.identity.sire ?? body.sire,
@@ -1242,7 +1243,8 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
-  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  const boardTag = await claimBoardScoreCacheTag();
+  return remember(`horse-history:${code}:${name.toLowerCase()}${page}:${boardTag}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
 }
 
 function storedEquibaseEarnings(details: unknown): number | null {
