@@ -1,0 +1,12 @@
+Sample Test Barn
+Invoice List
+"January 1 - December 31, 2026"
+
+Date,Transaction type,Num,Name,Memo/Description,Due date,Amount,Open balance
+11/01/2026,Invoice,QB-300,Ada Archer,November board,11/15/2026,500.00,0.00
+11/10/2026,Invoice,QB-301,Bea Cole,Training rides,11/24/2026,200.00,200.00
+11/12/2026,Credit Memo,CM-2,Bea Cole,Returned shavings,,-40.00,-40.00
+11/18/2026,Payment,PMT-8,Ada Archer,Check 1042,,-500.00,0.00
+TOTAL,,,,,,,160.00
+
+"Tuesday, Dec 29, 2026 06:00:00 AM GMT-8",,,,,,,
