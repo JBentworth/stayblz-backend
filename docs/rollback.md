@@ -1,3 +1,15 @@
+# Barn Office invoice edit
+
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
 # Race briefing copy and model runner text
 
 Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
@@ -63,9 +75,9 @@ To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`
 
 # Comprehensive public horse profile and official replay channels
 
-Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. `GET /api/public/horses/:id/profile` answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. `/api/features` then sends `horseProfile: true`. The dossier reads stored Stayblz rows and leaves private care, documents, and owner contact off. History rows merge the same date, race number, and folded track name, and the public track name uses one label. A stored race can fill a missing distance, and a track condition stays separate from the surface. A past entry with no stored finish is not a start. A field size of 0 is unknown. Career starts count finished races only. A scratch stays in the race list and is not a start. A video is a single-race official upload or a chapter clip with start and end. A full-day broadcast is not returned. Horse-page replays are returned only when `FEATURE_HORSE_PROFILE` is exactly `on`. Migration `migrations/202701030003_single_race_replay_channels.sql` adds Belterra Park, Thistledown, Los Alamitos, Tampa Bay Downs, Gulfstream Park, Del Mar, and Maryland Racing. The down file deletes only those channel rows. Stored clips stay. Migration `migrations/202701030002_official_replay_channels.sql` inserts Los Alamitos, Thistledown, and Belterra Park into `youtube_channels`. The down file deletes only those three channel rows. Stored clips stay. Apply by hand with Actions → "Apply horse profile replay channels migration". This change does not run a YouTube backfill. Flag stays off by default.
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. `GET /api/public/horses/:id/profile` answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. `/api/features` then sends `horseProfile: true`. The dossier reads stored Stayblz rows and leaves private care, documents, and owner contact off. History rows merge the same date, race number, and folded track name, and the public track name uses one label. A stored race can fill a missing distance, and a track condition stays separate from the surface. A past entry with no stored finish is not a start. A field size of 0 is unknown. Career starts count finished races only. A scratch stays in the race list and is not a start. A video is a single-race official upload or a chapter clip with start and end. A full-day broadcast is not returned. Horse-page replays are returned only when `FEATURE_HORSE_PROFILE` is exactly `on`. Migration `migrations/202701030003_single_race_replay_channels.sql` adds Belterra Park, Thistledown, Los Alamitos, Tampa Bay Downs, Gulfstream Park, Del Mar, and Maryland Racing. The down file deletes only those channel rows. Stored clips stay. Migration `migrations/202701030002_official_replay_channels.sql` inserts Los Alamitos, Thistledown, and Belterra Park into `youtube_channels`. The down file deletes only those three channel rows. Stored clips stay. Apply by hand with Actions → "Apply horse profile replay channels migration". This change does not run a YouTube backfill. Flag stays off by default.
 
-To roll this back, turn `FEATURE_HORSE_PROFILE` off with Actions → "Turn off horse profile", deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`, and apply the down files only with approval. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+To roll this back, turn `FEATURE_HORSE_PROFILE` off with Actions → "Turn off horse profile", deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`, and apply the down files only with approval. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
 
 # Older /messages redaction target fix
 

@@ -510,6 +510,8 @@ const MIGRATIONS = [
   "202701030002_official_replay_channels.sql",
   // Not applied to production. Single-race replay channels for the flagged horse page.
   "202701030003_single_race_replay_channels.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
