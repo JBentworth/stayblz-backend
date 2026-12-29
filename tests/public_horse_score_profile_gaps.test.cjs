@@ -13,7 +13,7 @@ process.env.FEATURE_CLAIM_GAME_VALUATION_V2 = "";
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { formfavShareId } = require("../dist/lib/horseShare");
-const { scoreHorseLikeClaimGame } = require("../dist/lib/claimPickEnrich");
+const { scoreHorseLikeClaimGame, scoreInputFor } = require("../dist/lib/claimPickEnrich");
 const { utahToday } = require("../dist/lib/appTime");
 const { clearFreshCache } = require("../dist/lib/freshCache");
 
@@ -196,8 +196,35 @@ test("horse profile Stayblz Score matches the Claim Game scoring inputs for the 
   const claim = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(claim.status, 200, JSON.stringify(claim.data));
   assert.equal(claim.data.entries[0].record, null);
-  assert.equal(typeof claim.data.stayblzScore, "number");
+  assert.equal(claim.data.stayblzScore, history.data.stayblzScore);
+  assert.equal(claim.data.scoreBreakdown.factors.find((factor) => factor.key === "female_family").note, "Dam checked with no black type");
   assert.equal(claim.data.scoreBreakdown.factors.find((factor) => factor.key === "consistency_itm").available, true);
+
+  const uncheckedCard = scoreInputFor({
+    horseName: "Score Gap Horse",
+    sex: "horse",
+    age: 8,
+    claimingPrice: 10000,
+    purse: 40000,
+    raceDate: soon,
+    classDrop: false,
+    ownBlackType: true,
+    ownBlackTypeText: "At 5: 1st Chocolate Town S.",
+    ownStakesWinner: true,
+    ownStakesPlaced: true,
+    earningsUsd: 583142,
+    salesHistory: { maxSalePriceUsd: 400000 },
+    value: {
+      record: "55 sts: 6-7-8",
+      earningsUsd: 583142,
+      salesHistory: { maxSalePriceUsd: 400000 },
+      race: { claimingPrice: 10000, date: soon, purseAmount: 40000 },
+      firstDam: { damBlackTypeConfirmed: false },
+    },
+  });
+  assert.equal(uncheckedCard.damStakesWinner, false);
+  assert.equal(uncheckedCard.damStakesPlaced, false);
+  assert.equal(uncheckedCard.classDrop, true);
 });
 
 test("valuation V2 flag stays readable and does not change the shared scoring path", async () => {

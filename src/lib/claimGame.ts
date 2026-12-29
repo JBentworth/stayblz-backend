@@ -3828,6 +3828,9 @@ async function buildSharedBoard(
     if (value.firstDam.damBlackTypeConfirmed || value.firstDam.damBlackTypeText) {
       target.damBlackType = true;
       if (!target.damBlackTypeText) target.damBlackTypeText = value.firstDam.damBlackTypeText;
+    } else if (value.firstDam.damBlackTypeConfirmed === false) {
+      if (target.damStakesWinner == null) target.damStakesWinner = false;
+      if (target.damStakesPlaced == null) target.damStakesPlaced = false;
     }
     if (target.age == null) target.age = value.age;
     if (!target.trackName) target.trackName = shownTrackName(value.race.track, value.race.trackSlug);
@@ -3973,6 +3976,11 @@ function careerRaceFor(entry: BoardEntry, carried: ClaimValue) {
   return carried;
 }
 
+function firstDamFactPresent(dam: ClaimValue["firstDam"] | null | undefined) {
+  if (!dam || typeof dam !== "object") return false;
+  return typeof dam.damBlackTypeConfirmed === "boolean" || !!(typeof dam.damBlackTypeText === "string" && dam.damBlackTypeText.trim());
+}
+
 function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
   if (!entry.value) {
     entry.value = careerRaceFor(entry, carried);
@@ -3992,7 +4000,7 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
     }
     if (!entry.value.pedigree?.sire && carried.pedigree.sire) entry.value.pedigree = { ...entry.value.pedigree, ...carried.pedigree };
     if (!entry.value.ownBlackType) entry.value.ownBlackType = carried.ownBlackType;
-    if (!entry.value.firstDam) entry.value.firstDam = carried.firstDam;
+    if (!firstDamFactPresent(entry.value.firstDam) && firstDamFactPresent(carried.firstDam)) entry.value.firstDam = carried.firstDam;
     if (!entry.value.sex && carried.sex) entry.value.sex = carried.sex;
     if (entry.value.age == null && carried.age != null) entry.value.age = carried.age;
     if (entry.value.saleToTag == null && carried.salesHistory?.maxSalePriceUsd != null) {
@@ -4017,6 +4025,9 @@ function mergeCarriedCareerFacts(entry: BoardEntry, carried: ClaimValue) {
   if (carried.firstDam.damBlackTypeConfirmed || carried.firstDam.damBlackTypeText) {
     entry.damBlackType = true;
     if (!entry.damBlackTypeText) entry.damBlackTypeText = carried.firstDam.damBlackTypeText;
+  } else if (carried.firstDam.damBlackTypeConfirmed === false) {
+    if (entry.damStakesWinner == null) entry.damStakesWinner = false;
+    if (entry.damStakesPlaced == null) entry.damStakesPlaced = false;
   }
   if (!entry.summaryNotes && carried.whyValue) {
     const price = entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0;

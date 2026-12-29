@@ -171,13 +171,13 @@ test("FEATURE_CLAIM_GAME_VALUATION_V2 is on only for the exact string on", () =>
     assert.equal(score.claimGameValuationV2On(), false);
     assert.equal(features.claimGameValuationV2On(), false);
     assert.equal(features.featureFlags().claimGameValuationV2, false);
-    assert.equal(score.claimPickCardVersion(), 2);
+    assert.equal(score.claimPickCardVersion(), 4);
   });
   withFlag("ON", () => assert.equal(score.claimGameValuationV2On(), false));
   withFlag("true", () => assert.equal(score.claimGameValuationV2On(), false));
   withFlag("on", () => {
     assert.equal(score.claimGameValuationV2On(), true);
-    assert.equal(score.claimPickCardVersion(), 3);
+    assert.equal(score.claimPickCardVersion(), 5);
     assert.equal(score.claimGameValuationCacheTag(), "val2");
   });
 });
@@ -191,7 +191,7 @@ test("flag off keeps the legacy stacked commercial estimate", () => {
     assert.equal(legacy.midpointUsd, 100124);
     assert.match(legacy.basis.join(" "), /Sire progeny sale \$210,000/);
     const card = score.buildClaimPickCard(SCENARIOS.maximus);
-    assert.equal(card.cardVersion, 2);
+    assert.equal(card.cardVersion, 4);
     assert.equal(card.ageAndRunway, undefined);
     assert.equal(card.scoreBreakdown.factors.length, 7);
     assert.equal(card.scoreBreakdown.factors.some((factor) => factor.key === "age_runway"), false);

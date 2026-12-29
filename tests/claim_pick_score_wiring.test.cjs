@@ -214,7 +214,7 @@ test("stale cached pick cards without the current cardVersion are rebuilt", () =
     scoreBreakdown: { factors: [], factorsAvailableCount: 0, factorsTotalCount: 7 },
   };
   assert.equal(enrich.cardIsCurrent(stale), false);
-  const entry = baseEntry({ pickCard: stale, profileCareer: { record: "11 sts: 3-2-1", earningsUsd: 84200, salePriceUsd: 45000 } });
+  const entry = baseEntry({ pickCard: stale, purse: 40000, profileCareer: { record: "11 sts: 3-2-1", earningsUsd: 84200, salePriceUsd: 45000 } });
   assert.equal(enrich.boardNeedsPickCards([entry]), true);
   const rebuilt = enrich.cardFromEntry(entry);
   assert.equal(rebuilt.cardVersion, score.CLAIM_PICK_CARD_VERSION);

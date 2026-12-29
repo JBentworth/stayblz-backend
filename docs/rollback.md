@@ -1,3 +1,9 @@
+# Claim Game and horse profile share one Stayblz Score
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Claim Game cards, horse history, share, and claim-value use the same stored scoring inputs, including a checked first dam with no black type and a class drop from the purse. Cached Claim Game pick cards rebuild when `cardVersion` is stale. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
 # Horse profile Stayblz Score and stored-profile gaps
 
 Pre-merge `main` is `e433daf6296e753ac1cd43b97057893b9619e856`. Public horse history and share score a horse with the same stored Claim Game inputs, including the upcoming claiming tag and career facts carried from an earlier claim row. Empty stored-profile fields are filled on the response from those facts when the match is confident. Owner-entered profile values stay. Claim Game endpoints, `FEATURE_CLAIM_GAME_VALUATION_V2`, and stored rows are unchanged. No migration.
@@ -19,7 +25,7 @@ To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload.
 
 # Claim Game valuation V2 flag
 
-Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
+Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 5 while the flag is on and 4 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
 
 To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
 

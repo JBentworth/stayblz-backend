@@ -42,6 +42,9 @@ export type EnrichableEntry = {
   isOptionalClaiming?: boolean;
   raceDate?: string | null;
   classDrop?: boolean;
+  purse?: number | null;
+  raceConditions?: string | null;
+  raceType?: string | null;
   ownBlackType?: boolean | null;
   ownBlackTypeText?: string | null;
   ownStakesWinner?: boolean | null;
@@ -59,10 +62,10 @@ export type EnrichableEntry = {
     earningsUsd?: number | null;
     salesHistory?: { maxSalePriceUsd?: number | string | null; salesPq?: string | null; catalogSales?: string | null } | null;
     whyValue?: string | null;
-    race?: { optionalClaiming?: boolean; claimingPrice?: number | null; date?: string | null } | null;
+    race?: { optionalClaiming?: boolean; claimingPrice?: number | null; date?: string | null; purseAmount?: number | null; conditions?: string | null } | null;
     sex?: string | null;
     age?: number | null;
-    firstDam?: { damBlackTypeText?: string | null } | null;
+    firstDam?: { damBlackTypeText?: string | null; damBlackTypeConfirmed?: boolean | null } | null;
     layoff?: {
       daysSinceLastStart?: number | null;
       daysSinceLastStartForEntry?: number | null;
@@ -592,6 +595,33 @@ function entrySaleInput(entry: EnrichableEntry) {
   return saleInputFromHistory(entry.value?.salesHistory ?? entry.salesHistory, entry.value?.whyValue);
 }
 
+function damFamilyFor(entry: EnrichableEntry) {
+  const damText = entry.damBlackTypeText ?? entry.firstDamText ?? entry.value?.firstDam?.damBlackTypeText ?? null;
+  const confirmed = typeof entry.value?.firstDam?.damBlackTypeConfirmed === "boolean"
+    ? entry.value.firstDam.damBlackTypeConfirmed
+    : null;
+  let winner = entry.damStakesWinner ?? null;
+  let placed = entry.damStakesPlaced ?? null;
+  if (winner == null && placed == null && confirmed === false) {
+    winner = false;
+    placed = false;
+  } else if (winner == null && placed == null && confirmed === true) {
+    placed = true;
+    winner = damText && /\b(2nd|3rd|placed)\b/i.test(damText) ? false : true;
+  }
+  return { winner, placed, damText };
+}
+
+function classDropFor(entry: EnrichableEntry) {
+  if (entry.classDrop === true) return true;
+  const purse = entry.purse ?? entry.value?.race?.purseAmount ?? null;
+  const price = entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null;
+  if (purse != null && price != null && price > 0 && purse >= price * 2) return true;
+  const conditions = `${entry.raceConditions ?? ""} ${entry.raceType ?? ""} ${entry.value?.race?.conditions ?? ""}`;
+  if (/\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i.test(conditions)) return true;
+  return entry.classDrop === false ? false : null;
+}
+
 export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: WorkoutFact[] | null; profile?: ProfileCareerFact | null }): ClaimPickScoreInput {
   const sale = maxClaimSaleUsd(entrySaleInput(entry));
   const sireSale = (entry.sireSaleComps ?? []).find((comp) => comp.priceUsd > 0)?.priceUsd ?? null;
@@ -599,6 +629,7 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
   const earnings = parseClaimMoney(entry.value?.earningsUsd ?? entry.earningsUsd)
     ?? (typeof (entry.value?.earningsUsd ?? entry.earningsUsd) === "number" ? (entry.value?.earningsUsd ?? entry.earningsUsd) as number : null);
   const salePriceUsd = sale != null && sale > 0 ? sale : profile.salePriceUsd;
+  const dam = damFamilyFor(entry);
   return {
     horseName: entry.horseName,
     sex: entry.sex ?? entry.value?.sex ?? null,
@@ -613,15 +644,15 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
     ownBlackTypeText: entry.ownBlackTypeText ?? null,
     ownStakesWinner: entry.ownStakesWinner ?? null,
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
-    damStakesWinner: entry.damStakesWinner ?? null,
-    damStakesPlaced: entry.damStakesPlaced ?? null,
-    damBlackTypeText: entry.damBlackTypeText ?? entry.firstDamText ?? entry.value?.firstDam?.damBlackTypeText ?? null,
+    damStakesWinner: dam.winner,
+    damStakesPlaced: dam.placed,
+    damBlackTypeText: dam.damText,
     careerStarts: extras?.starts ?? null,
     studFee: extras?.studFee ?? entry.pickCard ?? emptyStudFee(),
     entryDate: entry.raceDate ?? entry.value?.race?.date ?? null,
     layoffDays: layoffDaysFor(entry),
     lastStartDate: entry.value?.layoff?.lastStartDate ?? null,
-    classDrop: entry.classDrop === true ? true : entry.classDrop === false ? false : null,
+    classDrop: classDropFor(entry),
     workouts: extras?.workouts ?? null,
     notableSiblingCount: null,
   };
@@ -727,6 +758,10 @@ export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
     const profile = profileForEntry(entry, profiles.byKey, profiles.byName);
     entry.profileCareer = profile?.career ?? entry.profileCareer ?? null;
     confirmOwnBlackTypeFromStarts(entry, career);
+    if (entry.damStakesWinner == null && entry.damStakesPlaced == null && entry.value?.firstDam?.damBlackTypeConfirmed === false) {
+      entry.damStakesWinner = false;
+      entry.damStakesPlaced = false;
+    }
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry, {
       starts: career,
       studFee,
@@ -740,16 +775,32 @@ export function boardNeedsPickCards(entries: EnrichableEntry[]) {
   return entries.some((entry) => !cardIsCurrent(entry.pickCard) || !cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard));
 }
 
+export type ClaimScorePrefetch = {
+  starts: Promise<Map<string, CareerStartFact[]>>;
+  workouts: Promise<Map<string, WorkoutFact[]>>;
+  profiles: Promise<{ byKey: Map<string, ProfileRow>; byName: Map<string, ProfileRow[]> }>;
+};
+
+/** Start the stored Claim Game score reads for one horse. Safe to overlap with other history work. */
+export function prefetchClaimScoreInputs(entry: EnrichableEntry): ClaimScorePrefetch {
+  return {
+    starts: loadCareerStarts([entry]),
+    workouts: loadWorkouts([entry]),
+    profiles: loadHorseProfiles([entry]),
+  };
+}
+
 /**
  * Score one horse with the same stored inputs Claim Game uses for a pick card.
  * Loads career starts, workouts, and a stored profile for this horse only.
  * Does not rebuild the Claim Game board or load the full stallion-fee table.
  */
-export async function scoreHorseLikeClaimGame(entry: EnrichableEntry): Promise<ClaimPickCard> {
+export async function scoreHorseLikeClaimGame(entry: EnrichableEntry, prefetch?: ClaimScorePrefetch): Promise<ClaimPickCard> {
+  const pending = prefetch ?? prefetchClaimScoreInputs(entry);
   const [startsByName, workoutsByName, profiles] = await Promise.all([
-    loadCareerStarts([entry]),
-    loadWorkouts([entry]),
-    loadHorseProfiles([entry]),
+    pending.starts,
+    pending.workouts,
+    pending.profiles,
   ]);
   const career = startsByName.get(nameKey(entry.horseName)) ?? [];
   const works = workoutsByName.get(nameKey(entry.horseName)) ?? [];

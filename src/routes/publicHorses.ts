@@ -263,14 +263,24 @@ router.get(
   asyncRoute(async (req, res) => {
     const value = await loadClaimValueProfile({ horseId: req.params.id });
     if (!value) return missing(res);
-    const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
-    applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
-      horseName: value.horseName ?? "",
-      sex: value.sex,
-      age: value.age,
-      claim: claimValueForScore(value),
-      studFee,
-    }));
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const history = raceRef
+      ? await loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
+      : value.horseName
+        ? await loadPublicHorseHistory("gallops", value.horseName).catch(() => null)
+        : null;
+    const fromHistory = stayblzFromHistory(history);
+    if (fromHistory) applyStayblzScore(value as unknown as Record<string, unknown>, fromHistory);
+    else {
+      const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
+      applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
+        horseName: value.horseName ?? "",
+        sex: value.sex,
+        age: value.age,
+        claim: claimValueForScore(value),
+        studFee,
+      }));
+    }
     res.set("Cache-Control", "public, max-age=60");
     res.json(value);
   }),

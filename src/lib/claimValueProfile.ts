@@ -11,12 +11,18 @@ export function claimValueForScore(value: ClaimValueProfile): ClaimValueProfile 
   const today = utahToday();
   const upcoming = value.entries.find((entry) => (entry.raceDate ?? "") >= today && entry.claimingPrice != null && entry.claimingPrice > 0) ?? value.entries[0];
   const career = value.entries.find((entry) => entry.record || entry.earningsUsd != null || entry.ownBlackType.text || entry.salesHistory?.maxSalePriceUsd) ?? upcoming;
+  const upcomingDam = upcoming.firstDamBlackType;
+  const careerDam = career.firstDamBlackType;
+  const firstDamBlackType = (upcomingDam?.confirmed != null || upcomingDam?.text)
+    ? upcomingDam
+    : careerDam;
   const merged = {
     ...career,
     raceDate: upcoming.raceDate ?? career.raceDate,
     trackName: upcoming.trackName ?? career.trackName,
     raceNumber: upcoming.raceNumber ?? career.raceNumber,
     claimingPrice: upcoming.claimingPrice ?? career.claimingPrice,
+    firstDamBlackType,
   };
   return { ...value, entries: [merged] };
 }

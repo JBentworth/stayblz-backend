@@ -34,7 +34,7 @@ import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, t
 import { remember } from "./freshCache";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
-import { scoreHorseLikeClaimGame, type EnrichableEntry } from "./claimPickEnrich";
+import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
@@ -663,7 +663,7 @@ function mergedClaimHint(claims: Row[], body: { sire?: string | null; dam?: stri
       base.own_black_type_text = career.own_black_type_text;
       base.own_black_type_confirmed = career.own_black_type_confirmed;
     }
-    if (!base.first_dam && career) base.first_dam = career.first_dam;
+    if (!firstDamHintPresent(base.first_dam) && career) base.first_dam = career.first_dam;
     if (saleUsdFromClaim(base) == null && career) base.sales_history = career.sales_history;
     if (!base.layoff && career) base.layoff = career.layoff;
     if (!text(base.sire) && career) base.sire = career.sire;
@@ -890,6 +890,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
   const pageHistory = horsePageHistory1223On();
+  const scorePrefetch = prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
   const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
@@ -1037,7 +1038,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     fillProfileGaps(body, claims, horseProfile, racingIdentity);
     alignProfileCareer(body);
     attachPedigreeLinks(body);
-    await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity });
+    await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
     return body;
   }
   if (horseProfile) {
@@ -1086,7 +1087,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   fillProfileGaps(body, claims, horseProfile, racingIdentity);
   alignProfileCareer(body);
   attachPedigreeLinks(body);
-  await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity });
+  await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
   return body;
 }
 
@@ -1173,9 +1174,17 @@ function classDropForScore(body: PublicHorseHistory, claim: Row | null, tag: num
   return false;
 }
 
+function firstDamHintPresent(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const dam = value as Row;
+  return typeof dam.damBlackTypeConfirmed === "boolean"
+    || typeof dam.dam_black_type_confirmed === "boolean"
+    || !!text(dam.damBlackTypeText ?? dam.dam_black_type_text, 500);
+}
+
 async function attachStayblzScore(
   body: PublicHorseHistory,
-  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null } },
+  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null }; prefetch?: ClaimScorePrefetch },
 ) {
   const claimHint = mergedClaimHint(input.claims, input.identity);
   const dam = claimHint?.first_dam && typeof claimHint.first_dam === "object" ? claimHint.first_dam as Row : null;
@@ -1233,7 +1242,7 @@ async function attachStayblzScore(
     },
   };
   try {
-    const card = await scoreHorseLikeClaimGame(entry);
+    const card = await scoreHorseLikeClaimGame(entry, input.prefetch);
     Object.assign(body, stayblzPublicPayload(card));
   } catch {
     Object.assign(body, stayblzScoreFromPublicFacts({

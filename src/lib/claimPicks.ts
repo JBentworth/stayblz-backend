@@ -180,12 +180,13 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
   const cached = cardIsCurrent(entry.pickCard) ? entry.pickCard ?? null : null;
   if (cached?.commercialValueEstimate) return cached;
   if (cached?.commercialResolved && !(salePriceUsd || facts.earningsUsd)) return cached;
+  const input = scoreInputFor(entry);
   const card = buildClaimPickCard({
-    ...scoreInputFor(entry),
+    ...input,
     record: facts.record,
     earningsUsd: facts.earningsUsd,
     salePriceUsd,
-    sireSalePriceUsd: salePriceUsd ? null : (scoreInputFor(entry).sireSalePriceUsd ?? null),
+    sireSalePriceUsd: salePriceUsd ? null : (input.sireSalePriceUsd ?? null),
     ownBlackType: facts.ownConfirmed || entry.ownBlackType === true
       ? true
       : entry.ownBlackType === false
@@ -194,10 +195,10 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     ownBlackTypeText: facts.ownBlackTypeText,
     ownStakesWinner: entry.ownStakesWinner ?? null,
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
-    damStakesWinner: entry.damStakesWinner ?? null,
-    damStakesPlaced: entry.damStakesPlaced ?? null,
-    damBlackTypeText: facts.firstDamText,
-    studFee: cached ?? scoreInputFor(entry).studFee,
+    damStakesWinner: input.damStakesWinner,
+    damStakesPlaced: input.damStakesPlaced,
+    damBlackTypeText: facts.firstDamText ?? input.damBlackTypeText,
+    studFee: cached ?? input.studFee,
   });
   const resolved = { ...card, commercialResolved: true };
   if (cached && !resolved.commercialValueEstimate) {
