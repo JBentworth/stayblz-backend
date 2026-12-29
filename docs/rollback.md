@@ -1,8 +1,8 @@
 # SB-130 Equibase reader switch
 
-Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. The background Equibase reader stays on unless `FEATURE_EQUIBASE_READER` is exactly `off`. While it is off, profiles are not rebuilt hourly just because Equibase is missing from `sources`. Fill version stays 5. Stored rows are not rewritten by deploy. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. The background Equibase reader stays on unless `FEATURE_EQUIBASE_READER` is exactly `off`. While it is off, profiles are not rebuilt hourly just because Equibase is missing from `sources`. Fill version stays 5. Stored rows are not rewritten by deploy. No migration. pm2 stays fork mode, 1 instance.
 
-To keep today's reader, leave `FEATURE_EQUIBASE_READER` unset. To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+To keep today's reader, leave `FEATURE_EQUIBASE_READER` unset. To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Client horse save with blank age or saddlecloth
 
