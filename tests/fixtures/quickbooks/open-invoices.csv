@@ -1,0 +1,15 @@
+Sample Test Barn,,,,
+Open Invoices Report,,,,
+"As of December 29, 2026",,,,
+,,,,
+,Date,Transaction type,Num,Due date,Open balance
+ZZ Test Client One,,,,,
+,11/01/2026,Invoice,TEST-9001,12/01/2026,"1,250.00"
+,12/01/2026,Invoice,TEST-9002,12/31/2026,800.00
+Total for ZZ Test Client One,,,,,"$2,050.00"
+ZZ Test Client Two,,,,,
+,11/15/2026,Invoice,TEST-9003,12/15/2026,450.50
+Total for ZZ Test Client Two,,,,,$450.50
+TOTAL,,,,,"$2,500.50"
+,,,,,
+"Tuesday, Dec 29, 2026 06:00:00 AM GMT-8",,,,,
