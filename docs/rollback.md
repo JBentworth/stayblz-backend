@@ -1,8 +1,14 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` is `598413ed747fd78e82ae3374a48d3e940afef931`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
+Pre-merge `main` is `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
 
-To roll this back, deploy `598413ed747fd78e82ae3374a48d3e940afef931` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `598413ed747fd78e82ae3374a48d3e940afef931`.
+To roll this back, deploy `3f46f5cbb35a6a912419da01e28afc9e7cb32de4` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`.
+
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
 
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
