@@ -10,7 +10,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-29: Merged main `33d89d4aab637938d2f50c348ccbd758ef491054` into the tune-in preview. The horse-follow notification links and QuickBooks/Plaid env passthrough from main stay, and `/api/features` still carries `raceTuneIn`.
+- 2026-12-29: Merged main `33d89d4aab637938d2f50c348ccbd758ef491054` into the tune-in preview. The horse-follow notification links and QuickBooks/Plaid env passthrough from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1980 with 1 skip. Flag not turned on. No real notification sent.
 - 2026-12-29: Merged main `7f9bedf0c90d492341f67f8809335ee0d1c32b7a` into the tune-in preview. The Claim Game Valuation V2 on and off workflows from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1979 with 1 skip. Flag not turned on. No real notification sent.
 - 2026-12-28: Merged main `77ed3c129d5606957dd7e0011264054abd616cb2` into the tune-in preview. The Dec 28 stakes nomination seed from main stays, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1979 with 1 skip. Flag not turned on. No real notification sent.
 - 2026-12-28: Merged main `ca006703ca4c7c92b8ee44a10b743541f648bdc6` into the tune-in preview. Claim Game valuation V2 from main stays, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 1978 with 1 skip. Flag not turned on. No real notification sent.
@@ -352,6 +352,7 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
+2026-12-29: Merged main `33d89d4` into the tune-in preview. The horse-follow notification links and QuickBooks/Plaid env passthrough from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1980 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-29: Merged main `7f9bedf` into the tune-in preview. The Claim Game Valuation V2 on and off workflows from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1979 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-28: Merged main `77ed3c1` into the tune-in preview. The Dec 28 stakes nomination seed from main stays, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1979 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-28: Merged main `ca00670` into the tune-in preview. Claim Game valuation V2 from main stays, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1978 with 1 skip. Flag not turned on. No real notification sent.
