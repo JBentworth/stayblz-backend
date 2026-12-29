@@ -1,6 +1,6 @@
 # Race briefing copy and model runner text
 
-Pre-merge `main` is `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. A successful race briefing keeps the model's runner brief and projected-order reason when those lines are present. Stored-fact form copy is shorter, FormFav `X` is a spell, and a four-leg Trifecta label becomes Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. Rollback SHA: `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`.
 

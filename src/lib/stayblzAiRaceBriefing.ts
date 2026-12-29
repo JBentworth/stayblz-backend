@@ -258,12 +258,12 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
       const ticket = text(row?.ticket, 80);
       const rationale = text(row?.rationale ?? row?.why, 240);
       if (!type || !ticket || !rationale) continue;
-      const programs = ticket.match(/\b\d{1,2}\b/g) ?? [];
-      const boxed = /\bbox\b/i.test(`${type} ${ticket} ${rationale}`);
+      const straight = /^\d{1,2}(?:-\d{1,2})+$/.test(ticket.trim()) ? ticket.trim().split("-") : null;
+      const plain = /^(trifecta|superfecta)$/i.test(type.trim());
       const labeled =
-        !boxed && /trifecta/i.test(type) && programs.length === 4
+        plain && straight?.length === 4 && /^trifecta$/i.test(type.trim())
           ? "Superfecta"
-          : !boxed && /superfecta/i.test(type) && programs.length === 3
+          : plain && straight?.length === 3 && /^superfecta$/i.test(type.trim())
             ? "Trifecta"
             : type;
       bets.push({
@@ -542,15 +542,7 @@ export async function buildRaceBriefing(user: User, input: {
       secondDamHistory: "Not on file",
     };
     const considerations = runnerConsiderations(storedRace, runner, history, connectionsRow, bloodstock);
-    const modelBrief = Array.isArray(json.runners)
-      ? text(
-          (json.runners as unknown[])
-            .map((item) => asRecord(item))
-            .find((item) => foldHorseName(text(item?.horseName ?? item?.name, 80) ?? "") === foldHorseName(runner.horseName))?.brief,
-          800,
-        )
-      : null;
-    const brief = !fallback && modelBrief && !thinModelText(modelBrief) ? cleanBriefingText(modelBrief, storedRace) : runnerBriefFromFacts(considerations);
+    const brief = runnerBriefFromFacts(considerations);
     const record = recordFromHistory(history);
     const starts = finishedStarts(history?.starts);
     return {
@@ -607,10 +599,7 @@ export async function buildRaceBriefing(user: User, input: {
   const considerationsByHorse = new Map(runners.map((runner) => [foldHorseName(runner.horseName), runner.considerations as Consideration[]]));
   const projectedOrder = projectedBase.map((row) => ({
     ...row,
-    why:
-      !fallback && row.why && !thinModelText(row.why)
-        ? cleanBriefingText(row.why, storedRace)
-        : orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
+    why: orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
   }));
   const betStructures = parseBets(fallback ? [] : json.betStructures, projectedOrder);
   const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber);
