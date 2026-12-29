@@ -36,6 +36,7 @@ import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
 import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, providerInvites } from "./routes/care";
 import clientInviteRoutes from "./routes/clientInvitesPublic";
+import horseHandoffRoutes, { publicHandoffRoutes } from "./routes/horseHandoffs";
 import invitePreviewRoutes from "./routes/invitePreview";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
@@ -168,6 +169,8 @@ app.use(markHttpRequest);
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
+// Barn invoice CSV, TSV, and Excel previews are larger than the 32 KB JSON cap.
+const quickbooksPreviewJson = express.json({ limit: "5mb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
@@ -191,6 +194,7 @@ const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
 const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && req.path === "/api/workspace/billing/quickbooks/preview") return quickbooksPreviewJson(req, res, next);
   if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
   if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
@@ -356,6 +360,8 @@ app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public/client-invites", clientInviteRoutes);
+app.use("/api/public/handoffs", publicHandoffRoutes);
+app.use("/api/horse-handoffs", horseHandoffRoutes);
 // Member invite preview for /join?ref=<member id>: display name, role label, and up to 4 member-visible horses.
 app.use("/api/public", invitePreviewRoutes);
 app.use("/api/public", publicRacingRoutes);

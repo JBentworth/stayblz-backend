@@ -1,4 +1,4 @@
--- Undoes 202701010003_billing_invoice_write_off. Apply only after this API no longer writes those columns,
+-- Undoes 202701030001_billing_invoice_write_off. Apply only after this API no longer writes those columns,
 -- and only with approval. Restores billing_invoice_json to the 202612030001 shape. Leaves invoice rows in place.
 begin;
 

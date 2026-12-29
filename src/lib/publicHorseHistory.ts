@@ -36,6 +36,8 @@ import { careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, typ
 import { usdCareerPrize } from "./horseProfileSources";
 import { loadStudFeeForSire } from "./claimPickEnrich";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
+import { inferPublicBreed, namedBreed } from "./publicHorseBreed";
+import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex, type PedigreeLinks } from "./stallionNameIndex";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -133,6 +135,8 @@ export type PublicHorseHistory = {
   valueTierLabel?: string;
   valueTierPhrase?: string;
   scoreBreakdown?: unknown;
+  /** Stored-first links for Sire, Dam, and Dam Sire. */
+  pedigreeLinks?: PedigreeLinks;
   factorsAvailableCount?: number;
   factorsTotalCount?: number;
 };
@@ -751,7 +755,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     if (!extra) continue;
     if (!stored.some((row) => row.date === extra.date)) stored.push(extra);
   }
-  const breed = text(racing.horse?.breed) ?? (code === "harness" ? "Standardbred" : "Thoroughbred");
+  const breed = text(racing.horse?.breed) ?? inferPublicBreed({ code, distances: stored.map((row) => row.distance), raceTexts: stored.flatMap((row) => [row.race, row.raceClass, row.raceType]) }) ?? (code === "harness" ? "Standardbred" : "Thoroughbred");
   const hints: CareerLookupHints = {
     name,
     trainer: stored.find((row) => row.trainer)?.trainer ?? text(claims[0]?.trainer),
@@ -844,6 +848,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     webBackfillPriceCents: webPrice,
   };
   applyStoredPublicFacts(body, facts);
+  applyInferredBreed(body, code, facts, racing.horse?.breed, horseProfile);
   if (horseProfile) {
     const figures = careerFromMergedStarts(
       races
@@ -874,6 +879,8 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     body.profileRefreshing = horseProfile.refreshing;
   }
   if (!pageHistory) {
+    alignProfileCareer(body);
+    attachPedigreeLinks(body);
     await attachStayblzScore(body, { code, name, claims, horseProfile });
     return body;
   }
@@ -919,8 +926,77 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     race.chart = chartFromHistoryRace(code, name, race);
     race.chartPath = chartPath(code, name, race);
   }
+  alignProfileCareer(body);
+  attachPedigreeLinks(body);
   await attachStayblzScore(body, { code, name, claims, horseProfile });
   return body;
+}
+
+/**
+ * gallops holds Thoroughbreds and Quarter Horses. Replace the gallops default
+ * with Quarter Horse only when stored evidence says so.
+ */
+function applyInferredBreed(
+  body: PublicHorseHistory,
+  code: "gallops" | "harness",
+  facts: StoredPublicHorseFacts,
+  racingBreed: unknown,
+  horseProfile: PublicHorseProfile | null,
+) {
+  if (code === "harness") return;
+  const directory = peekStallionNameIndex();
+  const sire = body.sire || horseProfile?.sire || null;
+  const damSire = body.damSire || horseProfile?.damSire || null;
+  const storedBreed = namedBreed(racingBreed) ? text(racingBreed) : facts.breed && namedBreed(facts.breed) !== "Thoroughbred" ? facts.breed : null;
+  const inferred = inferPublicBreed({
+    code,
+    storedBreed,
+    raceTexts: body.races.flatMap((race) => [race.race, race.raceClass, race.raceType, race.condition]),
+    distances: body.races.map((race) => race.distance),
+    sireStallionBreed: directoryBreedForParent(sire, directory),
+    damSireStallionBreed: directoryBreedForParent(damSire, directory),
+  });
+  if (!inferred) return;
+  body.breed = inferred;
+  if (body.facts) body.facts = { ...body.facts, breed: inferred };
+  if (horseProfile && horseProfile.breed !== inferred) horseProfile.breed = inferred;
+}
+
+/**
+ * profile.career is rebuilt from the finished rows in the merged race log.
+ * When the stored career record (FormFav career, claim record) has more starts,
+ * keep profile.career on that fuller record. yearStats stay counted from the
+ * stored race rows only; no race rows are added.
+ */
+function alignProfileCareer(body: PublicHorseHistory) {
+  const profile = body.profile;
+  const stats = body.careerStats;
+  if (!profile || !stats || !stats.starts) return;
+  const current = profile.career;
+  if (current?.starts != null && current.starts >= stats.starts) return;
+  profile.career = {
+    year: "career",
+    starts: stats.starts,
+    wins: stats.wins,
+    places: stats.places,
+    shows: stats.shows ?? 0,
+    earnings: stats.earnings ?? current?.earnings ?? null,
+    bestFigure: current?.bestFigure ?? null,
+  };
+}
+
+function attachPedigreeLinks(body: PublicHorseHistory) {
+  const profile = body.profile ?? null;
+  body.sire = body.sire || profile?.sire || null;
+  body.dam = body.dam || profile?.dam || null;
+  body.damSire = body.damSire || profile?.damSire || null;
+  body.pedigreeLinks = pedigreeLinksFor({
+    code: body.code,
+    breed: body.breed,
+    sire: body.sire,
+    dam: body.dam,
+    damSire: body.damSire,
+  });
 }
 
 async function attachStayblzScore(
@@ -1081,7 +1157,8 @@ function applyStoredPublicFacts(body: PublicHorseHistory, facts: StoredPublicHor
   body.color = facts.color;
   body.sire = facts.sire;
   body.dam = facts.dam;
-  body.damSire = facts.damSire;
+  // An empty stored dam sire does not erase one already on the response.
+  body.damSire = facts.damSire ?? body.damSire ?? null;
   body.trainer = facts.trainer ?? body.races.find((race) => race.trainer)?.trainer ?? null;
   body.about = facts.about;
   const rates = ratesFromRecord(body.careerStats?.starts, body.careerStats?.wins, body.careerStats?.places, body.careerStats?.shows);
