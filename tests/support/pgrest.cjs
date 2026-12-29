@@ -508,6 +508,8 @@ const MIGRATIONS = [
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Member mobile numbers, Stayblz alert texts, and the Stayblz sending number.
   "202701030004_member_sms_alerts.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

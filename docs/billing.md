@@ -119,7 +119,7 @@ so paying people are never locked out by an outage).
 Clients → owner shares per horse (basis points, up to 100%; the rest is the stable's) → charges (day rates, board,
 vet, farrier, shipping, entry fees, jockey, supplies, breeding/stud fees, sales, credits) → **Bill owners** (one draft
 per owner, each horse charge split by share, rounded per line) → send (number `PREFIX-0001`, pay link, the client's
-Stayblz account sees it when the email matches) → paid by link (card, no account; guest ACH only while
+Stayblz account sees it when the email matches) → an open unpaid invoice can be edited without changing that number or pay link (`docs/barn-invoice-edit.md`) → paid by link (card, no account; guest ACH only while
 `FEATURE_GUEST_ACH` is exactly `on`), saved card or bank, autopay, card by phone (keyed), card reader (simulated in
 test), or recorded cash/cheque (part payments allowed) → payout to the stable's bank (owner only). CSV exports of
 payments and invoices for an accountant / QuickBooks.
