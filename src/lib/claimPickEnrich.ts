@@ -740,16 +740,32 @@ export function boardNeedsPickCards(entries: EnrichableEntry[]) {
   return entries.some((entry) => !cardIsCurrent(entry.pickCard) || !cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard));
 }
 
+export type ClaimScorePrefetch = {
+  starts: Promise<Map<string, CareerStartFact[]>>;
+  workouts: Promise<Map<string, WorkoutFact[]>>;
+  profiles: Promise<{ byKey: Map<string, ProfileRow>; byName: Map<string, ProfileRow[]> }>;
+};
+
+/** Start the stored score reads for one horse. Rejections resolve to empty results. */
+export function prefetchClaimScoreInputs(entry: EnrichableEntry): ClaimScorePrefetch {
+  return {
+    starts: loadCareerStarts([entry]).catch(() => new Map()),
+    workouts: loadWorkouts([entry]).catch(() => new Map()),
+    profiles: loadHorseProfiles([entry]).catch(() => ({ byKey: new Map(), byName: new Map() })),
+  };
+}
+
 /**
  * Score one horse with the same stored inputs Claim Game uses for a pick card.
  * Loads career starts, workouts, and a stored profile for this horse only.
  * Does not rebuild the Claim Game board or load the full stallion-fee table.
  */
-export async function scoreHorseLikeClaimGame(entry: EnrichableEntry): Promise<ClaimPickCard> {
+export async function scoreHorseLikeClaimGame(entry: EnrichableEntry, prefetch?: ClaimScorePrefetch): Promise<ClaimPickCard> {
+  const pending = prefetch ?? prefetchClaimScoreInputs(entry);
   const [startsByName, workoutsByName, profiles] = await Promise.all([
-    loadCareerStarts([entry]),
-    loadWorkouts([entry]),
-    loadHorseProfiles([entry]),
+    pending.starts,
+    pending.workouts,
+    pending.profiles,
   ]);
   const career = startsByName.get(nameKey(entry.horseName)) ?? [];
   const works = workoutsByName.get(nameKey(entry.horseName)) ?? [];
