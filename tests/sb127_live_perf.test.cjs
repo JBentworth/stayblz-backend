@@ -95,14 +95,17 @@ async function call(user, url, { body, method } = {}) {
 
 async function ticksDuring(work) {
   let ticks = 0;
-  const timer = setInterval(() => {
+  let stop = false;
+  const tick = () => {
+    if (stop) return;
     ticks += 1;
-  }, 15);
-  const started = Date.now();
+    setImmediate(tick);
+  };
+  setImmediate(tick);
   await work();
-  const elapsed = Date.now() - started;
-  clearInterval(timer);
-  return { ticks, elapsed };
+  stop = true;
+  await new Promise((resolve) => setImmediate(resolve));
+  return { ticks };
 }
 
 function claimer(index, raceDate) {
@@ -181,12 +184,12 @@ test("claim board warm-up and TTL are about 10 minutes, and snapshot writes yiel
     reportOnly: false,
     entries,
   };
-  const { ticks, elapsed } = await ticksDuring(() => snapshot.stringifyClaimBoardSnapshot(body));
+  const { ticks } = await ticksDuring(() => snapshot.stringifyClaimBoardSnapshot(body));
   const parsed = JSON.parse(await snapshot.stringifyClaimBoardSnapshot(body));
   assert.equal(parsed.entries.length, 800);
   assert.equal(parsed.today, today);
   assert.equal(parsed.entries[0].horseName, "Snap 0");
-  assert.equal(ticks >= 1, true, "snapshot stringify blocked the event loop for " + elapsed + "ms");
+  assert.equal(ticks >= 1, true, "snapshot stringify did not yield to the event loop");
 });
 
 test("Sporting Life NEXT_DATA parse still reads a profile payload", () => {
