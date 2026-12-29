@@ -58,9 +58,11 @@ export async function preferShortPayToken(invoiceId: string, current: string | n
   const token = typeof current === "string" ? current : "";
   if (!token || SHORT_PAY_TOKEN.test(token) || !(await shortPayLinksReady())) return token;
   const next = newPayToken();
+  // Keep updated_at unchanged. Invoice edit treats that timestamp as the
+  // concurrency token, and this swap is part of send, not a barn edit.
   const { data, error } = await supabase
     .from("billing_invoices")
-    .update({ pay_token: next, updated_at: new Date().toISOString() })
+    .update({ pay_token: next })
     .eq("id", invoiceId)
     .eq("pay_token", token)
     .select("id")
