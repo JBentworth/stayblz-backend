@@ -1,8 +1,8 @@
 # Race tune-in alerts
 
-Pre-merge `main` on 2026-12-21 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. Followers of a horse get one tune-in alert 10 minutes before post when `FEATURE_RACE_TUNE_IN` is exactly `on`. The flag stays off otherwise. Tapping opens Stayblz TV when that track is live, otherwise the race entries with the followed horse highlighted. Migration `migrations/202701010006_race_tune_in.sql` is not applied. It adds notification kind `race_tune_in` and `race_tune_in_audience`. The job does not start while the flag is off. This change does not apply the migration and does not turn the flag on.
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Followers of a horse get one tune-in alert 10 minutes before post when `FEATURE_RACE_TUNE_IN` is exactly `on`. The flag stays off otherwise. Tapping opens Stayblz TV when that track is live, otherwise the race entries with the followed horse highlighted. Migration `migrations/202701030005_race_tune_in.sql` is additive and is not applied by deploy. It adds notification kind `race_tune_in` and `race_tune_in_audience`. Pair: `migrations/202701030005_race_tune_in.down.sql`. Apply by hand with Actions → "Apply race tune-in migration". The job does not start while the flag is off. Hand-run flag workflows: Actions → "Turn on race tune-in" / "Turn off race tune-in". This change does not apply the migration and does not turn the flag on. Alerts use the bell and push, not Resend.
 
-To roll this back, deploy the previous main and reload. If the migration was applied, run `migrations/202701010006_race_tune_in.down.sql` only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay.
+To roll this back, turn `FEATURE_RACE_TUNE_IN` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, run the down file only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
 # Horse-follow and care notification links
 
@@ -1594,7 +1594,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 

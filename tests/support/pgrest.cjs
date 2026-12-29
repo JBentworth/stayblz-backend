@@ -507,7 +507,7 @@ const MIGRATIONS = [
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Tune-in kind and follower audience. The job stays off until the flag is on.
-  "202701010006_race_tune_in.sql",
+  "202701030005_race_tune_in.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

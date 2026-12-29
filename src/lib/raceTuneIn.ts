@@ -195,12 +195,20 @@ export async function runRaceTuneIn(deps: TuneInDeps = {}) {
   const live = deps.live ?? (await liveTracks());
   const audience = deps.audience ?? audienceFor;
   const send = deps.send ?? notify;
+  const audienceCache = new Map<string, string[]>();
+  const peopleFor = async (key: string, name: string) => {
+    const cached = audienceCache.get(key);
+    if (cached) return cached;
+    const people = await audience(key, name);
+    audienceCache.set(key, people);
+    return people;
+  };
   let sent = 0;
   for (const start of starts) {
     if (!followSet.has(start.key)) continue;
     if (start.scratched || start.abandoned) continue;
     if (!start.startUtc || !dueWindow(start.startUtc, now)) continue;
-    const people = await audience(start.key, start.horse);
+    const people = await peopleFor(start.key, start.horse);
     if (!people.length) continue;
     const watch = liveBroadcastFor(start.track, live) ?? liveBroadcastFor(start.slug.replace(/-/g, " "), live);
     const when = new Intl.DateTimeFormat("en-US", {
@@ -228,14 +236,25 @@ export async function tuneInForUser(userId: string, deps: TuneInDeps = {}) {
   if (!raceTuneInOn()) return { enabled: false, items: [] as unknown[] };
   const now = deps.now ?? Date.now();
   const starts = deps.starts ?? startsFromIndex(now);
+  const followed = deps.followed ?? (deps.starts ? null : await followedKeys());
+  const followSet = followed ? new Set(followed.map((row) => row.key)) : null;
   const live = deps.live ?? (await liveTracks());
   const audience = deps.audience ?? audienceFor;
+  const audienceCache = new Map<string, string[]>();
+  const peopleFor = async (key: string, name: string) => {
+    const cached = audienceCache.get(key);
+    if (cached) return cached;
+    const people = await audience(key, name);
+    audienceCache.set(key, people);
+    return people;
+  };
   const items = [];
   for (const start of starts) {
+    if (followSet && !followSet.has(start.key)) continue;
     if (start.scratched || start.abandoned || !start.startUtc) continue;
     const startMs = Date.parse(start.startUtc);
     if (!Number.isFinite(startMs) || startMs <= now) continue;
-    const people = await audience(start.key, start.horse);
+    const people = await peopleFor(start.key, start.horse);
     if (!people.includes(userId)) continue;
     const watch = liveBroadcastFor(start.track, live) ?? liveBroadcastFor(start.slug.replace(/-/g, " "), live);
     items.push({
