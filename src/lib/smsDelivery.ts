@@ -3,9 +3,8 @@
  * A missing number, an opt-out, or no card on file stops the send. Nothing is shared across barns.
  */
 import { supabase } from "./supabase";
-import { issuePayToken } from "./billing/payToken";
-import { siteOrigin } from "./site";
-import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
+import { issuePayToken, preferShortPayToken } from "./billing/payToken";
+import { HELP_REPLY, invoiceSmsPayUrl, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
 
 export class SmsError extends Error {
@@ -33,7 +32,7 @@ export async function assignedNumber(stableId: string): Promise<NumberRow | null
 export async function assignNumber(stableId: string, from: string, telnyxPhoneNumberId: string | null, messagingProfileId: string | null) {
   const phone = normalizePhoneE164(from);
   if (!phone) throw new SmsError(400, "bad_phone", "Enter the barn's texting number in international form.");
-  const { data: taken } = await supabase.from("stable_sms_numbers").select("stable_id").eq("from_e164", phone).maybeSingle();
+  const { data: taken } = await supabase.from("stable_sms_numbers").select("stable_id,status").eq("from_e164", phone).eq("status", "active").maybeSingle();
   if (taken && taken.stable_id !== stableId) throw new SmsError(409, "number_taken", "That texting number is already assigned to another barn.");
   const row = {
     stable_id: stableId,
@@ -180,6 +179,8 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
   if (!token) {
     token = await issuePayToken();
     await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", invoice.id).eq("stable_id", input.stableId);
+  } else {
+    token = await preferShortPayToken(invoice.id, token);
   }
   const dueCents = Math.max(0, Number(invoice.total_cents) - Number(invoice.amount_paid_cents));
   const amount = (dueCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -189,7 +190,7 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
     number: invoice.number || "Invoice",
     amount,
     due,
-    payUrl: `${siteOrigin()}/pay/${token}`,
+    payUrl: invoiceSmsPayUrl(token),
     includeStop: false,
   });
   return deliverText({

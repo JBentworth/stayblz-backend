@@ -7,7 +7,9 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
 import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
+import { provisionBarnNumber, releaseBarnNumber, smsNumberStatus, smsSelfServeNumbersOn } from "../lib/smsNumbers";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
+import { consentRequestMeta } from "../lib/paidFeatures";
 import { roleRank } from "../lib/accounts";
 
 const router = Router();
@@ -15,7 +17,11 @@ const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
 
 router.use((req, res, next) => {
-  const texting = req.path === "/sms/usage" || req.path === "/sms/number" || req.path.endsWith("/sms");
+  const texting =
+    req.path === "/sms/usage" ||
+    req.path === "/sms/number" ||
+    req.path === "/sms/number/status" ||
+    req.path.endsWith("/sms");
   if (!texting) {
     next();
     return;
@@ -55,6 +61,70 @@ router.get(
     try {
       const usage = await smsUsage(st(req).id);
       res.json({ from: usage.from, priceCentsPerSegment: usage.priceCentsPerSegment });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/sms/number/status",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!smsSelfServeNumbersOn()) {
+        res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+        return;
+      }
+      res.json(await smsNumberStatus(st(req).id, me(req).id, st(req).role));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/number",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!smsSelfServeNumbersOn()) {
+        res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+        return;
+      }
+      if (st(req).role !== "owner") {
+        res.status(403).json({ error: "Only the barn's owner can turn on its texting number.", code: "owner_only" });
+        return;
+      }
+      const meta = consentRequestMeta(req);
+      const saved = await provisionBarnNumber({
+        stableId: st(req).id,
+        accountId: me(req).id,
+        role: me(req).role,
+        areaCode: req.body?.areaCode,
+        accepted: req.body?.accepted,
+        termsVersion: req.body?.termsVersion,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+      });
+      res.status(saved.alreadyAssigned ? 200 : 201).json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.delete(
+  "/sms/number",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!smsSelfServeNumbersOn()) {
+        res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+        return;
+      }
+      if (st(req).role !== "owner") {
+        res.status(403).json({ error: "Only the barn's owner can turn off its texting number.", code: "owner_only" });
+        return;
+      }
+      res.json(await releaseBarnNumber(st(req).id));
     } catch (error) {
       fail(res, error);
     }

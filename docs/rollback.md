@@ -10,6 +10,16 @@ Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Avai
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
 
+<<<<<<< HEAD
+=======
+# Barn self-serve texting numbers
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Barn owners can order and release their own Telnyx texting number only when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both exactly `on`. Unset, `off`, `ON`, or `true` keep today's staff-assigned numbers. `GET /api/features` then reports `smsSelfServeNumbers`. Invoice texts now read `Barn: Invoice NUMBER for $X is due Mon D. View and pay: https://stayblz-app.com/pay/<token>`. Migration `migrations/202701070001_sms_self_serve_numbers.sql` is additive and is not applied by deploy. Pair: `migrations/202701070001_sms_self_serve_numbers.down.sql`. The monthly number fee is recorded in `sms_number_monthly_charges` and is not charged by this change. This change does not flip the flag, apply the migration, or send a text.
+
+To roll the new routes back without reverting code, set `FEATURE_SMS_SELF_SERVE_NUMBERS` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. If the migration was applied, run `migrations/202701070001_sms_self_serve_numbers.down.sql` after the code rollback. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
+Rollback of the flag is Actions → "Turn off SMS self-serve numbers".
+>>>>>>> 016f7dbd (Let barn owners order and release their own texting numbers)
 
 # Client horse save with blank age or saddlecloth
 

@@ -16,6 +16,11 @@ export function useSmsFetch(next: typeof fetch | null) {
   fetchImpl = next ?? globalThis.fetch.bind(globalThis);
 }
 
+/** Shared Telnyx HTTP so tests can mock sends and number orders together. */
+export function smsFetch(input: string, init?: RequestInit) {
+  return fetchImpl(input, init);
+}
+
 /** US 10-digit numbers become +1. Anything else must already look like E.164. */
 export function normalizePhoneE164(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -138,9 +143,25 @@ export async function sendSms(input: { to: string; from: string; text: string; p
   }
 }
 
+/** Short public pay link for a text: https://stayblz-app.com/pay/<token>. */
+export function invoiceSmsPayUrl(token: string) {
+  return `https://stayblz-app.com/pay/${token}`;
+}
+
+/** "2026-12-29" becomes "Dec 29". Anything else is left as written. */
+export function invoiceSmsDueLabel(due: string) {
+  const day = due.trim().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return due;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(date.getTime())) return due;
+  return date.toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
 export function invoiceSmsText(input: { barn: string; number: string; amount: string; due: string; payUrl: string | null; includeStop: boolean }) {
-  const lines = [`${input.barn}: invoice ${input.number} for ${input.amount} is due ${input.due}.`];
-  if (input.payUrl) lines.push(`Pay: ${input.payUrl}`);
+  const due = invoiceSmsDueLabel(input.due);
+  const lines = [`${input.barn}: Invoice ${input.number} for ${input.amount} is due ${due}.`];
+  if (input.payUrl) lines.push(`View and pay: ${input.payUrl}`);
   if (input.includeStop) lines.push("Reply STOP to opt out.");
   return lines.join(" ");
 }
