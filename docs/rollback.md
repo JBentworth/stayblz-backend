@@ -1,8 +1,14 @@
 # Paper-ticket coaching and Racing Fan
 
-Pre-merge `main` is `89b30d725afad8d1faab6420e04e28acf2d30cc9`. Paper-ticket coaching stays off unless `FEATURE_PAPER_TICKET_COACH` is exactly `on`. Simulated tickets only. Migrations `migrations/202701040001_paper_ticket_coach.sql` and `migrations/202701040002_racing_fan_persona.sql` are not applied by deploy. Apply them by hand with Actions → "Apply paper ticket coach migration". Until then, paper-ticket routes answer 503 `schema_pending` after the flag is on, and Racing Fan persona writes answer 503 `schema_pending`. `GET /api/health` stays healthy. Flag workflows: "Turn on paper ticket coach" and "Turn off paper ticket coach". Live `TERMS_VERSION` is unchanged. Proposed Terms wording is in `docs/paper-ticket-coach-tos-draft.md`. Contract: `docs/paper-ticket-coach-api.md`. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Paper-ticket coaching stays off unless `FEATURE_PAPER_TICKET_COACH` is exactly `on`. Simulated tickets only. Migrations `migrations/202701040001_paper_ticket_coach.sql` and `migrations/202701040002_racing_fan_persona.sql` are not applied by deploy. Apply them by hand with Actions → "Apply paper ticket coach migration". Until then, paper-ticket routes answer 503 `schema_pending` after the flag is on, and Racing Fan persona writes answer 503 `schema_pending`. `GET /api/health` stays healthy. Flag workflows: "Turn on paper ticket coach" and "Turn off paper ticket coach". Live `TERMS_VERSION` is unchanged. Proposed Terms wording is in `docs/paper-ticket-coach-tos-draft.md`. Contract: `docs/paper-ticket-coach-api.md`. pm2 stays fork mode, 1 instance.
 
-To roll the flag back without reverting code, set `FEATURE_PAPER_TICKET_COACH` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `89b30d725afad8d1faab6420e04e28acf2d30cc9`. If the migrations were applied, the tables can stay unused, or drop only them with the `.down.sql` files in reverse order (with approval). Rollback SHA: `89b30d725afad8d1faab6420e04e28acf2d30cc9`.
+To roll the flag back without reverting code, set `FEATURE_PAPER_TICKET_COACH` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. If the migrations were applied, the tables can stay unused, or drop only them with the `.down.sql` files in reverse order (with approval). Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
 
 # Claim Game valuation V2 flag
 
@@ -1586,7 +1592,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 
