@@ -9,9 +9,7 @@
 import { Router, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { supabase } from "../lib/supabase";
-import { rpc } from "../lib/billing/errors";
-import { isPayToken } from "../lib/billing/payToken";
+import { isPayToken, readPayPreview } from "../lib/billing/payToken";
 import { isPayShareCrawler, payPageUrl, payShareHtml } from "../lib/payShare";
 
 const router = Router();
@@ -35,7 +33,15 @@ router.get(
       res.setHeader("Cache-Control", "private, no-store");
       return res.redirect(302, payPageUrl(token));
     }
-    const preview = await rpc<{ barnName?: string } | null>(supabase, "billing_pay_preview", { p_token: token });
+    let preview: { barnName: string } | null = null;
+    try {
+      preview = await readPayPreview(token);
+    } catch {
+      // A lookup failure still gives crawlers a generic card, not a 503.
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.status(200).send(payShareHtml({ token, barnName: null }));
+    }
     if (!preview?.barnName) return missing(res);
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "private, max-age=60");

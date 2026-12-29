@@ -178,6 +178,20 @@ test("preview and crawler fetches do not change the invoice or write events", as
   assert.equal(eventsAfter.rows[0].n, eventsBefore.rows[0].n);
 });
 
+test("Save and send issues a short token after the migration, while SQL send still writes a 64-character token", async () => {
+  const invoice = await sentInvoice();
+  assert.match(invoice.payToken, /^[A-Za-z0-9_-]{22}$/);
+  const client = await sb("/clients", { body: { name: "Sql Send", email: "sql.send@example.test" } });
+  const draft = await sb("/invoices", {
+    body: { clientId: client.data.client.id, lines: [{ category: "other", description: "SQL send", quantity: 1, unitCents: 4000 }] },
+  });
+  const sql = await db.query("select public.billing_invoice_send($1::uuid, $2::uuid, $3::uuid) as sent", [stable, draft.data.invoice.id, ben]);
+  const sent = sql.rows[0].sent;
+  const payload = typeof sent === "string" ? JSON.parse(sent) : sent;
+  assert.match(payload.invoice.payToken, /^[0-9a-f]{64}$/, "the migration itself still writes a token the current API accepts");
+  assert.equal((await guest(`/api/pay/${payload.invoice.payToken}`)).status, 200);
+});
+
 test("a new pay link is short, and the previous token stops working", async () => {
   const invoice = await sentInvoice();
   const fresh = await sb(`/invoices/${invoice.id}/link`, { body: {} });

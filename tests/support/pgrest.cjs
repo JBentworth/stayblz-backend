@@ -511,7 +511,7 @@ const MIGRATIONS = [
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
-async function installDatabase(supabase) {
+async function installDatabase(supabase, options = {}) {
   db = new PGlite();
   columnTypes.clear();
   await db.exec(
@@ -520,8 +520,11 @@ async function installDatabase(supabase) {
       // Stand-in for Supabase Storage's bucket list (202611150001_community.sql adds its bucket unconditionally).
       "create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);",
   );
-  for (const file of MIGRATIONS)
+  const skip = new Set(options.skip ?? []);
+  for (const file of MIGRATIONS) {
+    if (skip.has(file)) continue;
     await db.exec(fs.readFileSync("migrations/" + file, "utf8"));
+  }
   const originalFrom = supabase.from;
   const originalRpc = supabase.rpc;
   supabase.from = (table) => new Query(table);

@@ -1,6 +1,8 @@
--- Short pay links: new invoices get a 22-character token (128 bits). Existing
--- 64-character hex links keep working. Preview reads return the barn name only
--- and do not change the invoice.
+-- Short pay links: lookup accepts 22-character tokens (128 bits) and existing
+-- 64-character hex links. Send still writes a 64-character token so the
+-- currently deployed API keeps working if this migration lands first. The new
+-- API swaps in a short token after send, once this migration is present.
+-- Preview reads return the barn name only and do not change the invoice.
 -- Additive. Not applied by deploy. Undo: migrations/202701010006_short_pay_links.down.sql
 
 begin;
@@ -79,7 +81,7 @@ begin
     issued_at = now(),
     due_on = coalesce(due_on, (now() + make_interval(days => m.terms_days))::date),
     account_id = payer,
-    pay_token = public.billing_new_pay_token(),
+    pay_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
     allow_card = allow_card and m.accept_card,
     allow_bank = allow_bank and m.accept_bank,
     auto_collect = auto and total_cents > 0,
@@ -108,7 +110,7 @@ do $$
 declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'public' and p.proname in ('billing_pay_token_ok', 'billing_new_pay_token', 'billing_by_token', 'billing_pay_preview', 'billing_invoice_send') loop
+            where n.nspname = 'public' and p.proname in ('billing_pay_token_ok', 'billing_new_pay_token', 'billing_by_token', 'billing_pay_preview') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     execute format('grant execute on function %s to service_role', f.sig);
   end loop;

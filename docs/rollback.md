@@ -1,6 +1,6 @@
 # Short invoice pay links
 
-Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters. Existing 64-character hex links still work. Preview routes return the barn name only. Migration `202701010006_short_pay_links` must be applied before this API is deployed. The down file restores 64-character generation; short tokens issued after the up migration stop resolving.
+Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters after the migration. Existing 64-character hex links still work. Until the migration is present, this API keeps issuing 64-character tokens and previews fall back. The migration itself still writes 64-character tokens on send, so the currently deployed API keeps working if the migration lands first. Rolling this API back after short links have been sent breaks those short links: the previous API accepts only 64-character tokens. The down file restores 64-character-only lookup; short tokens already stored stop resolving.
 
 To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
 

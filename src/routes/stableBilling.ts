@@ -13,7 +13,7 @@ import { consentRequestMeta } from "../lib/paidFeatures";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
-import { newPayToken } from "../lib/billing/payToken";
+import { issuePayToken, preferShortPayToken } from "../lib/billing/payToken";
 import collectionsRoutes from "./collections";
 import barnAssistantRoutes from "./barnAssistant";
 import quickbooksImportRoutes from "./quickbooksImport";
@@ -796,6 +796,7 @@ router.post(
   sendLimit,
   handle(async (req, res) => {
     const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
+    result.invoice.payToken = await preferShortPayToken(result.invoice.id, result.invoice.payToken);
     billingPushSaved(result.notify as never);
     // Email only on this explicit Send. Saving a draft never emails. `{ email: false }` skips mail so the owner can text instead.
     const wantsEmail = req.body?.email !== false;
@@ -828,7 +829,7 @@ router.post(
 router.post(
   "/invoices/:id/link",
   handle(async (req, res) => {
-    const token = newPayToken();
+    const token = await issuePayToken();
     const { data, error } = await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "open").select("id").maybeSingle();
     if (error) throw error;
     if (!data) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");

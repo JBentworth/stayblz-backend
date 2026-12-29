@@ -3,7 +3,7 @@
  * A missing number, an opt-out, or no card on file stops the send. Nothing is shared across barns.
  */
 import { supabase } from "./supabase";
-import { newPayToken } from "./billing/payToken";
+import { issuePayToken } from "./billing/payToken";
 import { siteOrigin } from "./site";
 import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
@@ -178,7 +178,7 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
   if (!phone && invoice.bill_to && typeof invoice.bill_to === "object") phone = String((invoice.bill_to as { phone?: string }).phone ?? "");
   let token = typeof invoice.pay_token === "string" ? invoice.pay_token : "";
   if (!token) {
-    token = newPayToken();
+    token = await issuePayToken();
     await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", invoice.id).eq("stable_id", input.stableId);
   }
   const dueCents = Math.max(0, Number(invoice.total_cents) - Number(invoice.amount_paid_cents));

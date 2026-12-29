@@ -10,7 +10,7 @@ import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
-import { isPayToken } from "../lib/billing/payToken";
+import { isPayToken, readPayPreview } from "../lib/billing/payToken";
 import * as input from "../lib/billing/input";
 
 /**
@@ -76,7 +76,7 @@ router.get(
   previewLimit,
   previewLimitLink,
   handle(async (req, res) => {
-    const preview = await rpc<{ barnName?: string } | null>(supabase, "billing_pay_preview", { p_token: token(req) });
+    const preview = await readPayPreview(token(req));
     if (!preview?.barnName) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     res.setHeader("Cache-Control", "private, max-age=60");
     res.json({ barnName: preview.barnName });
