@@ -164,9 +164,9 @@ function claimer(index, raceDate) {
   };
 }
 
-test("claim board warm-up and TTL are about 10 minutes, and snapshot writes yield", async () => {
-  assert.equal(game.CLAIM_BOARD_TTL_MS, 10 * 60_000);
-  assert.equal(game.CLAIM_BOARD_WARM_MS, 10 * 60_000);
+test("claim board warm-up and TTL are about 5 minutes, and snapshot writes yield", async () => {
+  assert.equal(game.CLAIM_BOARD_TTL_MS, 5 * 60_000);
+  assert.equal(game.CLAIM_BOARD_WARM_MS, 5 * 60_000);
   const source = fs.readFileSync(path.join(root, "src/lib/claimGame.ts"), "utf8");
   assert.match(source, /setInterval\(run, CLAIM_BOARD_WARM_MS\)/);
   assert.doesNotMatch(source, /setInterval\(run, 60_000\)/);
@@ -252,6 +252,37 @@ test("picks reuse one scored pool across limits and keep per-user filters", asyn
   picks.ageClaimPicksForTest(70_000);
   const stale = await picks.loadClaimPicks(jay, 20);
   assert.equal(stale.picks.some((row) => row.horseName === "Pool Filly"), true);
+});
+
+test("a started race drops out of fresh and stale picks without a board rebuild", async () => {
+  picks.resetClaimPicksSharedScoredPool();
+  picks.forgetClaimPicks(jay);
+  game.clearClaimBoardCache();
+  game.setClaimGameNow(new Date(today + "T19:00:00Z"));
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_class, claiming, country, status, start_time, timezone)
+     values ('gallops', $1, 'gulfstream', 7, 'Gulfstream Park', 'Claiming $12,000', '$12,000', 'us', 'open', $2, 'America/New_York')
+     on conflict do nothing`,
+    [today, today + "T20:00:00Z"],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, age, sire, dam, scratched, details)
+     values ('gallops', $1, 'gulfstream', 7, 'gallops|post-filly', 'Post Filly', 'filly', 4, 'Speed Sire', 'Post Dam', false, '{}'::jsonb)`,
+    [today],
+  );
+  await game.warmSharedBoard();
+  const first = await picks.loadClaimPicks(jay, 20);
+  assert.equal(first.picks.some((row) => row.horseName === "Post Filly"), true, JSON.stringify(first.picks.map((row) => row.horseName)));
+
+  picks.ageClaimPicksForTest(70_000);
+  game.setClaimGameNow(new Date(today + "T21:00:00Z"));
+  const stale = await picks.loadClaimPicks(jay, 20);
+  assert.equal(stale.picks.some((row) => row.horseName === "Post Filly"), false);
+
+  picks.forgetClaimPicks(jay);
+  const fresh = await picks.loadClaimPicks(jay, 20);
+  assert.equal(fresh.picks.some((row) => row.horseName === "Post Filly"), false);
+  game.setClaimGameNow(new Date(today + "T19:00:00Z"));
 });
 
 test("stallion directory shares public rows and never leaks saved flags", async () => {

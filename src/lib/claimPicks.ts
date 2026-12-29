@@ -7,6 +7,7 @@ import {
   loadPicksBoard,
   onClaimPicksForget,
   overlayClaimEntries,
+  startStillUpcoming,
   type BoardEntry,
 } from "./claimGame";
 import { horseNameKey } from "./entriesEnrich";
@@ -489,6 +490,10 @@ function eligible(entry: BoardEntry, today: string, through: string) {
   return true;
 }
 
+function entryStartKey(entry: Pick<BoardEntry, "horseKey" | "raceDate" | "raceNumber">) {
+  return `${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`;
+}
+
 function moneyLabel(amount: number) {
   if (amount >= 1000 && amount % 1000 === 0) return `$${amount / 1000}k`;
   return `$${Math.round(amount).toLocaleString("en-US")}`;
@@ -967,8 +972,11 @@ function briefsFingerprint(briefs: Row[]) {
 
 async function loadSharedScoredPool(entries: BoardEntry[], briefs: Row[], today: string, builtAt: number, generation: number) {
   const key = `${builtAt}|${generation}|${today}|${claimGameValuationCacheTag()}|${briefsFingerprint(briefs)}`;
-  if (sharedScoredPool && sharedScoredPool.key === key) return sharedScoredPool;
-  if (sharedScoredInflight && sharedScoredInflight.key === key) return sharedScoredInflight.promise;
+  if (sharedScoredInflight && sharedScoredInflight.key === key) await sharedScoredInflight.promise;
+  if (sharedScoredPool && sharedScoredPool.key === key) {
+    await coverSharedScoredPool(sharedScoredPool, entries, briefs, today);
+    return sharedScoredPool;
+  }
   const promise = (async () => {
     await yieldLoop();
     const unique = dedupeClaimEntries(entries);
@@ -984,6 +992,46 @@ async function loadSharedScoredPool(entries: BoardEntry[], briefs: Row[], today:
   } finally {
     if (sharedScoredInflight?.promise === promise) sharedScoredInflight = null;
   }
+}
+
+/** Score only horses a later caller can see that the first pool missed. Do not rescore the rest. */
+async function coverSharedScoredPool(pool: SharedScoredPool, entries: BoardEntry[], briefs: Row[], today: string) {
+  const have = new Set(pool.scored.map((row) => entryStartKey(row.entry)));
+  const missing = dedupeClaimEntries(entries).filter((entry) => !have.has(entryStartKey(entry)) && startStillUpcoming(entry));
+  if (!missing.length) return;
+  const extra = await scoreEligiblePool(missing, briefs, today);
+  if (!extra.length) return;
+  pool.unique = [...pool.unique, ...missing];
+  pool.scored = [...pool.scored, ...extra];
+}
+
+function restrictScoredPool(pool: SharedScoredPool, current: BoardEntry[], today: string, through: string) {
+  const allowed = new Set(
+    current.filter((entry) => eligible(entry, today, through) && startStillUpcoming(entry)).map((entry) => entryStartKey(entry)),
+  );
+  return {
+    unique: pool.unique.filter((entry) => allowed.has(entryStartKey(entry))),
+    scored: pool.scored.filter((row) => allowed.has(entryStartKey(row.entry))),
+  };
+}
+
+function pickStillUpcoming(pick: Pick<ClaimPick, "raceDate" | "postTime" | "trackName" | "raceNumber" | "formfavCode">) {
+  return startStillUpcoming({
+    raceDate: pick.raceDate,
+    postTime: pick.postTime,
+    trackName: pick.trackName,
+    trackSlug: null,
+    raceNumber: pick.raceNumber,
+    formfavCode: pick.formfavCode,
+    postTimeZone: null,
+  } as BoardEntry);
+}
+
+function currentPicksBody(body: PicksBody): PicksBody {
+  const picks = body.picks.filter(pickStillUpcoming).map((pick, index) => ({ ...pick, rank: index + 1 }));
+  const nearMisses = body.nearMisses.filter(pickStillUpcoming).map((pick, index) => ({ ...pick, rank: index + 1 }));
+  if (picks.length === body.picks.length && nearMisses.length === body.nearMisses.length) return body;
+  return { ...body, picks, nearMisses, count: picks.length };
 }
 
 /** Tests: how many times the shared scored pool was built for the current process. */
@@ -1029,10 +1077,10 @@ function presentSelectedPicks(
     presented.set(`${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`, entry);
     if (!presented.has(entry.horseKey)) presented.set(entry.horseKey, entry);
   }
-  const rebuild = (pick: AnnotatedPick): AnnotatedPick => {
+  const rebuild = (pick: AnnotatedPick, rank: number): AnnotatedPick | null => {
     const entry = presented.get(`${pick.horseKey}|${pick.raceDate}|${pick.raceNumber ?? ""}`) ?? presented.get(pick.horseKey);
-    if (!entry) return pick;
-    const rebuilt = buildClaimPick(entry, briefs, pick.rank);
+    if (!entry || !startStillUpcoming(entry)) return null;
+    const rebuilt = buildClaimPick(entry, briefs, rank);
     return {
       ...rebuilt,
       relativeValueScore: pick.relativeValueScore,
@@ -1042,9 +1090,12 @@ function presentSelectedPicks(
       missedRules: [...pick.missedRules],
     };
   };
+  const keep = (rows: AnnotatedPick[]) =>
+    rows.map((pick, index) => rebuild(pick, index + 1)).filter((pick): pick is AnnotatedPick => !!pick)
+      .map((pick, index) => ({ ...pick, rank: index + 1 }));
   return {
-    picks: selected.picks.map(rebuild),
-    nearMisses: selected.nearMisses.map(rebuild),
+    picks: keep(selected.picks),
+    nearMisses: keep(selected.nearMisses),
   };
 }
 
@@ -1069,16 +1120,18 @@ async function computeClaimPicks(userId: string, limit: number, rulesOverride: S
   if (picksFastOn()) {
     const fast = readFastPicks(fastKey, PICKS_FAST_MS);
     if (fast) {
-      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${fast.body.count}`);
-      return fast.body;
+      const body = currentPicksBody(fast.body);
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${body.count}`);
+      return body;
     }
   }
   const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration, window);
   const cached = picksMemo.get(memoKey);
   if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
-    if (picksFastOn() && claimPicksEpoch(userId) === epoch) rememberFastPicks(fastKey, cached.body);
-    console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
-    return cached.body;
+    const body = currentPicksBody(cached.body);
+    if (picksFastOn() && claimPicksEpoch(userId) === epoch) rememberFastPicks(fastKey, body);
+    console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${body.count}`);
+    return body;
   }
   const running = picksCompute.get(memoKey);
   if (running) return running;
@@ -1101,8 +1154,9 @@ async function computeClaimPicksUncached(
   memoKey: string,
 ) {
   await yieldLoop();
-  const shared = await loadSharedScoredPool(board.entries, board.briefs, board.today, board.builtAt, board.generation);
-  const selected = await selectClaimPicksAsync(shared.unique, board.briefs, board.today, limit, rules, window, shared.scored, shared.unique);
+  const shared = await loadSharedScoredPool(board.sharedEntries ?? board.entries, board.briefs, board.today, board.builtAt, board.generation);
+  const current = restrictScoredPool(shared, board.entries, board.today, board.through);
+  const selected = await selectClaimPicksAsync(current.unique, board.briefs, board.today, limit, rules, window, current.scored, current.unique);
   const wantedKeys = new Set([...selected.picks, ...selected.nearMisses].map((pick) => pick.horseKey));
   const photoEntries = board.entries.filter((entry) => wantedKeys.has(entry.horseKey));
   if (photoEntries.some((entry) => entry.verifiedPhoto === undefined)) {
@@ -1172,14 +1226,16 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     const fastKey = picksFastKey(userId, limit, peekedRules, window);
     const peekedFast = readFastPicks(fastKey, PICKS_FAST_MS);
     if (peekedFast) {
-      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${peekedFast.body.count}`);
-      return peekedFast.body;
+      const body = currentPicksBody(peekedFast.body);
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${body.count}`);
+      return body;
     }
     const stale = readFastPicks(fastKey, PICKS_STALE_MS);
     if (stale) {
       refreshClaimPicks(userId, limit, rulesOverride, window, fastKey);
-      console.log(`[claim-game] picks cache=stale ${Date.now() - started}ms count=${stale.body.count}`);
-      return stale.body;
+      const body = currentPicksBody(stale.body);
+      console.log(`[claim-game] picks cache=stale ${Date.now() - started}ms count=${body.count}`);
+      return body;
     }
   }
   return computeClaimPicks(userId, limit, rulesOverride, window, started);

@@ -2680,11 +2680,11 @@ let careerAttachHold: Promise<void> | null = null;
 export function holdClaimCareerAttach(hold: Promise<void> | null) {
   careerAttachHold = hold;
 }
-/** Shared board stays fresh for 10 minutes. Rebuilds used to run every 60s and stall the 903 MB host. */
-export const CLAIM_BOARD_TTL_MS = 10 * 60_000;
+/** Shared board stays fresh for 5 minutes. Rebuilds used to run every 60s and stall the 903 MB host. */
+export const CLAIM_BOARD_TTL_MS = 5 * 60_000;
 const BOARD_TTL_MS = CLAIM_BOARD_TTL_MS;
 const BOARD_STALE_MS = 30 * 60_000;
-export const CLAIM_BOARD_WARM_MS = 10 * 60_000;
+export const CLAIM_BOARD_WARM_MS = 5 * 60_000;
 const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
 const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
 const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
@@ -3362,11 +3362,14 @@ export async function loadPicksBoard(userId: string) {
       entries,
       generation: shared.generation,
     });
+  } else {
+    entries = entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
   }
   return {
     today,
     through,
     entries,
+    sharedEntries: shared.entries,
     briefs: overlay.briefsResult.rows,
     overlay,
     builtAt: shared.at,
