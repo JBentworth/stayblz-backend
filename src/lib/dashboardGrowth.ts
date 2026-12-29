@@ -10,6 +10,7 @@ import { PRODUCTION_SITE } from "./site";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { racingFanChecklist } from "./racingFanPersona";
 
 export interface SinceItem {
   id: string;
@@ -35,6 +36,9 @@ export interface GrowthPayload {
     completedCount: number;
     totalCount: number;
     steps: { id: "profile" | "follow_horse" | "enable_alerts" | "share_or_invite"; label: string; completed: boolean; href: string }[];
+    persona?: "racing_fan" | null;
+    needsHorseSetup?: boolean;
+    needsBarn?: boolean;
   };
   referral: { code: string; inviteUrl: string; joinedCount: number; recentSignupsCount: number };
 }
@@ -336,12 +340,19 @@ export async function checklistFor(userId: string, dismissed: boolean) {
     alertsOn(userId).catch(() => false),
     sharedOrInvited(userId).catch(() => false),
   ]);
-  const steps = [
-    { id: "profile" as const, label: "Finish your profile", completed: profile, href: "/account" },
-    { id: "follow_horse" as const, label: "Follow a horse", completed: follow, href: "/my-racing" },
-    { id: "enable_alerts" as const, label: "Turn on alerts", completed: alerts, href: "/account/notifications" },
-    { id: "share_or_invite" as const, label: "Share a horse or invite someone", completed: share, href: "/dashboard" },
-  ];
+  const racingFan = await racingFanChecklist(userId).catch(() => false);
+  const steps = racingFan
+    ? [
+        { id: "profile" as const, label: "Finish your profile", completed: profile, href: "/account" },
+        { id: "enable_alerts" as const, label: "Turn on alerts", completed: alerts, href: "/account/notifications" },
+        { id: "share_or_invite" as const, label: "Share a race or invite someone", completed: share, href: "/dashboard" },
+      ]
+    : [
+        { id: "profile" as const, label: "Finish your profile", completed: profile, href: "/account" },
+        { id: "follow_horse" as const, label: "Follow a horse", completed: follow, href: "/my-racing" },
+        { id: "enable_alerts" as const, label: "Turn on alerts", completed: alerts, href: "/account/notifications" },
+        { id: "share_or_invite" as const, label: "Share a horse or invite someone", completed: share, href: "/dashboard" },
+      ];
   return { dismissed, completedCount: steps.filter((step) => step.completed).length, totalCount: steps.length, steps };
 }
 

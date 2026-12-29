@@ -729,6 +729,13 @@ router.patch(
         });
         return;
       }
+      if (details.racing_role === "racing_fan") {
+        res.status(503).json({
+          error: "Racing Fan is not on this database yet.",
+          code: "schema_pending",
+        });
+        return;
+      }
       res
         .status(503)
         .json({ error: "Profile could not be saved. Try again later." });

@@ -133,6 +133,10 @@ async function startLightSchedulers() {
     const { startHorseHandoffReminders } = await import('./lib/horseHandoffs.js');
     if (startHorseHandoffReminders()) console.log('Horse handoff follow-ups on (24h, 72h, 7d until accepted).');
   }
+  {
+    const { startPaperTicketGrading } = await import('./lib/paperTicketCoach.js');
+    if (startPaperTicketGrading()) console.log('Paper-ticket grading on (official results, scratches refunded).');
+  }
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');

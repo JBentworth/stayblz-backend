@@ -1,4 +1,11 @@
+# Paper-ticket coaching and Racing Fan
+
+Pre-merge `main` is `89b30d725afad8d1faab6420e04e28acf2d30cc9`. Paper-ticket coaching stays off unless `FEATURE_PAPER_TICKET_COACH` is exactly `on`. Simulated tickets only. Migrations `migrations/202701040001_paper_ticket_coach.sql` and `migrations/202701040002_racing_fan_persona.sql` are not applied by deploy. Apply them by hand with Actions → "Apply paper ticket coach migration". Until then, paper-ticket routes answer 503 `schema_pending` after the flag is on, and Racing Fan persona writes answer 503 `schema_pending`. `GET /api/health` stays healthy. Flag workflows: "Turn on paper ticket coach" and "Turn off paper ticket coach". Live `TERMS_VERSION` is unchanged. Proposed Terms wording is in `docs/paper-ticket-coach-tos-draft.md`. Contract: `docs/paper-ticket-coach-api.md`. pm2 stays fork mode, 1 instance.
+
+To roll the flag back without reverting code, set `FEATURE_PAPER_TICKET_COACH` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `89b30d725afad8d1faab6420e04e28acf2d30cc9`. If the migrations were applied, the tables can stay unused, or drop only them with the `.down.sql` files in reverse order (with approval). Rollback SHA: `89b30d725afad8d1faab6420e04e28acf2d30cc9`.
+
 # Claim Game valuation V2 flag
+
 
 Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
 

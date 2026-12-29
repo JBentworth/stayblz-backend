@@ -77,6 +77,8 @@ import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortl
 import claimGameRoutes from "./routes/claimGame";
 import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import paperTicketRoutes from "./routes/paperTickets";
+import onboardingPersonaRoutes from "./routes/onboardingPersona";
 import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
@@ -333,6 +335,8 @@ app.use("/api", hipAiPaywallRoutes);
 // Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
 app.use("/api/ai/assistant", globalAssistantRoutes);
 app.use("/api/ai", stayblzAiRoutes);
+app.use("/api/paper-tickets", paperTicketRoutes);
+app.use("/api/onboarding", onboardingPersonaRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);

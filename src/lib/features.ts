@@ -85,7 +85,13 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    paperTicketCoach: paperTicketCoachOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Paper-ticket coaching stays hidden otherwise. */
+export function paperTicketCoachOn() {
+  return (process.env.FEATURE_PAPER_TICKET_COACH ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */

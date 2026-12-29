@@ -8,7 +8,7 @@ export const COMMUNITY_ROLES = [
   "staff", "farrier", "vet", "equine_therapist",
   "official", "track_staff",
   "handicapper", "media",
-  "fan", "newcomer",
+  "fan", "racing_fan", "newcomer",
   "other",
 ] as const;
 

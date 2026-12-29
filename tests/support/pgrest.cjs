@@ -506,6 +506,10 @@ const MIGRATIONS = [
   "202612310011_repro_client_foaling_shares.sql",
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
+  // Not applied to production. Paper-ticket coaching tables.
+  "202701040001_paper_ticket_coach.sql",
+  // Not applied to production. Racing Fan community role and onboarding persona.
+  "202701040002_racing_fan_persona.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
