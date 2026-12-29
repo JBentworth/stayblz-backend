@@ -8,6 +8,8 @@ import { siteOrigin } from "./site";
 import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
 import { hasActivePaymentMethod } from "./billing/engine";
+import { clientHasBarnSmsConsent } from "./barnSmsConsent";
+import { numberCampaignAssignment } from "./smsNumbers";
 
 export class SmsError extends Error {
   status: number;
@@ -68,11 +70,6 @@ export async function requireSmsReady(user: { id: string; role: string }, stable
   await requirePaidFeatureConsent({ id: user.id, role: "member" }, "sms", stableId);
 }
 
-async function sentBefore(stableId: string, phone: string) {
-  const { data } = await supabase.from("sms_messages").select("id").eq("stable_id", stableId).eq("to_e164", phone).eq("direction", "outbound").limit(1);
-  return (data ?? []).length > 0;
-}
-
 export async function deliverText(input: {
   stableId: string;
   accountId: string;
@@ -85,12 +82,20 @@ export async function deliverText(input: {
   if (!smsAvailable()) throw new SmsError(404, "sms_off", "Texting is off.");
   const number = await assignedNumber(input.stableId);
   if (!number) throw new SmsError(409, "SMS_NUMBER_REQUIRED", "No dedicated texting number is assigned to this barn yet.");
+  const campaign = await numberCampaignAssignment(number.from_e164);
+  if (!campaign.active) throw new SmsError(409, "campaign_pending", "This barn's texting number is pending carrier approval.");
   const to = normalizeUsPhoneE164(input.to);
   if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid US phone number.");
   if (await optedOut(input.stableId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
+  if (!(await clientHasBarnSmsConsent(input.stableId, to))) {
+    throw new SmsError(409, "client_consent_required", "This client has not agreed to barn texts yet.");
+  }
   // Payment method and the stored Stayblz Texting approval stay required. Staff use the same rule here.
   await requireSmsReady({ id: input.accountId, role: "member" }, input.stableId);
-  const text = (await sentBefore(input.stableId, to)) || input.text.includes("Reply STOP") ? input.text : `${input.text} Reply STOP to opt out.`;
+  const { data: stable } = await supabase.from("member_stables").select("name").eq("id", input.stableId).maybeSingle();
+  const barn = stable?.name || "Your barn";
+  const named = input.text.startsWith(`${barn}:`) ? input.text : `${barn}: ${input.text}`;
+  const text = named.includes("Reply STOP") ? named : `${named} Reply STOP to opt out. Reply HELP for help.`;
   const sent = await sendSms({ to, from: number.from_e164, text, profileId: number.messaging_profile_id });
   if (!sent.sent) throw new SmsError(502, "sms_failed", "The text could not be sent.");
   const message = {

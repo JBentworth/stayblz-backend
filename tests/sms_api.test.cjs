@@ -9,6 +9,8 @@ process.env.ENABLE_PUBLIC_DEMO = "true";
 process.env.FEATURE_SMS = "on";
 process.env.TELNYX_API_KEY = "test-key";
 process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+process.env.TELNYX_BARN_10DLC_CAMPAIGN_ID = "barn-camp";
+process.env.TELNYX_FROM_NUMBER = "+15055550000";
 process.env.SMS_PRICE_CENTS_PER_SEGMENT = "5";
 const pair = generateKeyPairSync("ed25519");
 const der = pair.publicKey.export({ format: "der", type: "spki" });
@@ -36,6 +38,12 @@ before(async () => {
   }
   sms.useSmsFetch(async (url) => {
     const href = String(url);
+    if (href.includes("/10dlc/campaign/")) {
+      return { ok: true, json: async () => ({ campaignStatus: "MNO_PROVISIONED" }) };
+    }
+    if (href.includes("/10dlc/phone_number_campaigns")) {
+      return { ok: true, json: async () => ({ assignmentStatus: "ASSIGNED", tmobileNumberMappingStatus: "ADDED", attNumberMappingStatus: "ADDED" }) };
+    }
     if (href.includes("/phone_numbers")) {
       return {
         ok: true,
@@ -63,6 +71,7 @@ before(async () => {
     [stableA, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
   );
   clientA = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableA])).rows[0].id;
+  await db.query("insert into barn_sms_consents (stable_id,client_id,phone_e164,consent_text) values ($1,$2,'+15055550100','agreed')", [stableA, clientA]);
   invoiceA = (await db.query(
     `insert into billing_invoices (issuer,stable_id,kind,status,number,client_id,total_cents,amount_paid_cents,due_on,bill_to)
      values ('stable',$1,'stable','open','A-1',$2,2500,0,'2026-12-20','{"name":"Ada"}') returning id`,
@@ -169,6 +178,7 @@ test("Send with sms true texts the invoice; Send without sms does not", async ()
   assert.equal(setup.status, 200, JSON.stringify(setup.data));
   const client = await call("/api/workspace/billing/clients", { as: owner, stable: stableA, method: "POST", json: { name: "Text Client", phone: "5055550111" } });
   assert.equal(client.status, 201, JSON.stringify(client.data));
+  await database.db.query("insert into barn_sms_consents (stable_id,client_id,phone_e164,consent_text) values ($1,$2,'+15055550111','agreed')", [stableA, client.data.client.id]);
   const draft = await call("/api/workspace/billing/invoices", {
     as: owner,
     stable: stableA,

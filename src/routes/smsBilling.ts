@@ -9,7 +9,9 @@ import type { StableRequest } from "../middleware/stable";
 import { clientThread, deliverText, requireSmsReady, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
-import { assignOwnedNumber, listOwnedNumbers, provisionBarnNumber } from "../lib/smsNumbers";
+import { assignOwnedNumber, barnCampaignState, listOwnedNumbers, numberCampaignAssignment, provisionBarnNumber } from "../lib/smsNumbers";
+import { optInLink } from "../lib/barnSmsConsent";
+import { BarnSmsError } from "../lib/barnSmsConsent";
 import { authLimit } from "../middleware/authLimits";
 
 const router = Router();
@@ -31,7 +33,7 @@ router.use((req, res, next) => {
 
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
-  if (error instanceof SmsError) {
+  if (error instanceof SmsError || error instanceof BarnSmsError) {
     const blocked = error;
     res.status(blocked.status).json({ error: blocked.message, message: blocked.message, code: blocked.code });
     return;
@@ -56,7 +58,18 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const usage = await smsUsage(st(req).id);
-      res.json({ from: usage.from, priceCentsPerSegment: usage.priceCentsPerSegment });
+      const campaign = await barnCampaignState().catch(() => ({ configured: false, approved: false, campaignStatus: "unavailable", campaignId: null }));
+      const assignment = usage.from ? await numberCampaignAssignment(usage.from) : { active: false, assignmentStatus: "unassigned" };
+      res.json({
+        from: usage.from,
+        priceCentsPerSegment: usage.priceCentsPerSegment,
+        campaignConfigured: campaign.configured,
+        campaignApproved: campaign.approved,
+        campaignStatus: campaign.campaignStatus,
+        assignmentStatus: assignment.assignmentStatus,
+        sendingReady: !!usage.from && assignment.active,
+        pendingCarrierApproval: !!usage.from && !assignment.active,
+      });
     } catch (error) {
       fail(res, error);
     }
@@ -76,7 +89,7 @@ router.post(
       }
       await requireSmsReady({ id: me(req).id, role: me(req).role }, st(req).id);
       const saved = await provisionBarnNumber({ stableId: st(req).id, accountId: me(req).id });
-      res.status(saved.reused && !saved.purchased && saved.campaignStatus == null ? 200 : 201).json(saved);
+      res.status(saved.reused && !saved.purchased ? 200 : 201).json(saved);
     } catch (error) {
       fail(res, error);
     }
@@ -99,6 +112,22 @@ router.put(
       }
       const saved = await assignOwnedNumber(st(req).id, String(req.body?.from ?? ""), me(req).id);
       res.json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/clients/:clientId/sms-opt-in-link",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!uuidOk(req.params.clientId)) {
+        res.status(404).json({ error: "That client wasn't found.", code: "not_found" });
+        return;
+      }
+      const token = await optInLink(st(req).id, req.params.clientId);
+      res.status(201).json({ token, path: `/barn-texting/${token}` });
     } catch (error) {
       fail(res, error);
     }

@@ -1,3 +1,6 @@
+drop table if exists public.barn_sms_opt_in_links;
+drop index if exists public.barn_sms_consents_active;
+drop table if exists public.barn_sms_consents;
 drop index if exists public.sms_number_purchases_created;
 drop index if exists public.sms_number_purchases_pending_stable;
 drop table if exists public.sms_number_purchases;

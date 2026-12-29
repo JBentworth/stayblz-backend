@@ -153,6 +153,6 @@ export async function sendSms(input: { to: string; from: string; text: string; p
 export function invoiceSmsText(input: { barn: string; number: string; amount: string; due: string; payUrl: string | null; includeStop: boolean }) {
   const lines = [`${input.barn}: invoice ${input.number} for ${input.amount} is due ${input.due}.`];
   if (input.payUrl) lines.push(`Pay: ${input.payUrl}`);
-  if (input.includeStop) lines.push("Reply STOP to opt out.");
+  if (input.includeStop) lines.push("Reply STOP to opt out. Reply HELP for help.");
   return lines.join(" ");
 }
