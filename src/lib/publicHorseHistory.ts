@@ -35,8 +35,7 @@ import { remember } from "./freshCache";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
-import { entryClassDrop } from "./claimGame";
-import { claimBoardScoreCacheTag, peekClaimBoardEntry, peekDisplayedClaimPickCard } from "./claimBoardScore";
+import { claimBoardScoreCacheTag, entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
@@ -892,9 +891,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
   const pageHistory = horsePageHistory1223On();
-  const scorePrefetch = (await peekClaimBoardEntry({ name, code }))
-    ? undefined
-    : prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
+  const scorePrefetch = prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
   const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
@@ -1166,7 +1163,7 @@ async function attachStayblzScore(
   body: PublicHorseHistory,
   input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null }; prefetch?: ClaimScorePrefetch },
 ) {
-  const cached = await peekDisplayedClaimPickCard({
+  const cached = peekCachedClaimPickCard({
     name: input.name,
     code: input.code,
     sire: input.identity.sire ?? body.sire,
@@ -1243,7 +1240,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
-  const boardTag = await claimBoardScoreCacheTag();
+  const boardTag = claimBoardScoreCacheTag();
   return remember(`horse-history:${code}:${name.toLowerCase()}${page}:${boardTag}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
 }
 

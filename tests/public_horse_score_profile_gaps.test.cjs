@@ -9,7 +9,6 @@ process.env.NODE_ENV = "test";
 process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
 process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
 process.env.FEATURE_CLAIM_GAME_VALUATION_V2 = "";
-process.env.CLAIM_BOARD_CACHE = "on";
 
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
@@ -179,8 +178,6 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
     valueTier: 3,
     valueTierLabel: "Solid",
     valueTierPhrase: "Stayblz Score 64 · Solid",
-    commercialValueEstimate: { midpointUsd: 1 },
-    cardVersion: 2,
     scoreBreakdown: {
       factors: history.data.scoreBreakdown.factors,
       factorsAvailableCount: 5,
@@ -213,25 +210,47 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
   assert.equal(matched.data.stayblzScore, 64);
 
   seedClaimGameBoardCacheForTest([
-    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", raceDate: soon, trackName: "Belmont Park", raceNumber: 5, pickCard: { ...boardCard, stayblzScore: 64, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown } },
-    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", raceDate: soon, trackName: "Belmont Park", raceNumber: 8, pickCard: { ...boardCard, stayblzScore: 51, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 64 } },
+    { horseName: "Score Gap Horse", formfavCode: "gallops", sire: "Gap Sire", dam: "Gap Dam", pickCard: { ...boardCard, stayblzScore: 51 } },
   ]);
   clearFreshCache();
-  const several = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
-  assert.equal(several.data.stayblzScore, 64);
+  const ambiguous = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(ambiguous.data.stayblzScore, history.data.stayblzScore);
 
   seedClaimGameBoardCacheForTest([{
     horseName: "Score Gap Horse",
     formfavCode: "gallops",
     sire: "Gap Sire (IRE)",
     dam: "Gap Dam",
-    raceDate: soon,
-    pickCard: { ...boardCard, stayblzScore: 64, commercialValueEstimate: { midpointUsd: 1 }, cardVersion: 2, scoreBreakdown: boardCard.scoreBreakdown },
+    pickCard: { ...boardCard, stayblzScore: 64 },
   }]);
   clearFreshCache();
   const suffixed = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse%20(IRE)");
   assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
   assert.equal(suffixed.data.stayblzScore, 64);
+
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Score Gap Horse (GB)",
+    formfavCode: "gallops",
+    sire: "Gap Sire",
+    dam: "Gap Dam",
+    pickCard: { ...boardCard, stayblzScore: 64 },
+  }]);
+  clearFreshCache();
+  const otherCountry = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse%20(IRE)");
+  assert.equal(otherCountry.status, 200, JSON.stringify(otherCountry.data));
+  assert.notEqual(otherCountry.data.stayblzScore, 64);
+
+  seedClaimGameBoardCacheForTest([{
+    horseName: "Score Gap Horse",
+    formfavCode: "gallops",
+    sire: "Gap Sire",
+    dam: "Gap Dam (Candy Ride)",
+    pickCard: { ...boardCard, stayblzScore: 64 },
+  }]);
+  clearFreshCache();
+  const sireTag = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
+  assert.equal(sireTag.data.stayblzScore, history.data.stayblzScore);
   clearClaimBoardCache();
 });
 
@@ -259,8 +278,6 @@ test("a cold-board fallback score is not reused after the Claim Game board is wa
       valueTier: 3,
       valueTierLabel: "Solid",
       valueTierPhrase: "Stayblz Score 64 · Solid",
-      commercialValueEstimate: { midpointUsd: 1 },
-      cardVersion: 2,
       scoreBreakdown: cold.data.scoreBreakdown,
     },
   }]);

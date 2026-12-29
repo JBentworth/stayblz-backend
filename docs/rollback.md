@@ -1,6 +1,12 @@
-# Horse profile matches the Claim Game board card
+# Horse profile matches a Claim Game card across a country suffix
 
-Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Profile, share, and claim-value match a board horse after stripping country suffixes, read the default shared board (including a bounded snapshot restore), and reuse the score `/picks` shows. A cold-board fallback score is not kept in the history cache after the board is warm. No migration.
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. The in-memory Claim Game card peek ignores a trailing country code and punctuation. It does not restore a snapshot or rebuild a card. A cold-board fallback score is not kept in the history cache after the board generation changes. No migration.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
 

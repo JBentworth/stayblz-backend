@@ -3147,11 +3147,80 @@ async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: stri
   }
 }
 
-/** Tests seed the default shared board. Production reads only fill it from a build or snapshot restore. */
+const CLAIM_COUNTRY_CODE = /\s*\((IRE|GB|USA|UAE|AUS|NZ|JPN|ARG|BRZ|CHI|SAF|GER|ITY|CAN|FR|KY|NY|PA|MD|FL|CA|LA|ON)\)$/i;
+
+function claimCountryCode(value: string | null | undefined) {
+  const match = (value ?? "").trim().match(CLAIM_COUNTRY_CODE);
+  return match ? match[1]!.toUpperCase() : null;
+}
+
+function foldClaimIdentity(value: string | null | undefined) {
+  return (value ?? "")
+    .trim()
+    .replace(CLAIM_COUNTRY_CODE, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function claimCountryCodesConflict(left: string | null | undefined, right: string | null | undefined) {
+  const leftCode = claimCountryCode(left);
+  const rightCode = claimCountryCode(right);
+  return !!leftCode && !!rightCode && leftCode !== rightCode;
+}
+
+/** In-memory board generation for the history cache. Does not scan entries or restore a snapshot. */
+export function claimBoardScoreCacheTag() {
+  if (!boardCache.size) return "cold";
+  let generation = 0;
+  let at = 0;
+  for (const slot of boardCache.values()) {
+    if (slot.generation > generation) generation = slot.generation;
+    if (slot.at > at) at = slot.at;
+  }
+  return `${generation}:${at}`;
+}
+
+/**
+ * Read a scored card already sitting on the in-memory Claim Game board.
+ * Does not restore a snapshot, rebuild the board, or start a career-start load.
+ * Name and code must match. A known sire or dam must agree. Two different scores are a miss.
+ * A trailing country code and punctuation are ignored. Other parentheticals stay.
+ * Two explicit country codes that differ do not match.
+ */
+export function peekCachedClaimPickCard(input: {
+  name: string;
+  code: "gallops" | "harness";
+  sire?: string | null;
+  dam?: string | null;
+}): import("./claimPickScore").ClaimPickCard | null {
+  const wantName = foldClaimIdentity(input.name);
+  if (!wantName) return null;
+  const wantSire = foldClaimIdentity(input.sire);
+  const wantDam = foldClaimIdentity(input.dam);
+  const cards: import("./claimPickScore").ClaimPickCard[] = [];
+  for (const slot of boardCache.values()) {
+    for (const entry of slot.entries) {
+      if (foldClaimIdentity(entry.horseName) !== wantName) continue;
+      if (claimCountryCodesConflict(input.name, entry.horseName)) continue;
+      const code = entry.formfavCode === "harness" ? "harness" : entry.formfavCode === "gallops" ? "gallops" : null;
+      if (code !== input.code) continue;
+      if (wantSire && entry.sire && (foldClaimIdentity(entry.sire) !== wantSire || claimCountryCodesConflict(input.sire, entry.sire))) continue;
+      if (wantDam && entry.dam && (foldClaimIdentity(entry.dam) !== wantDam || claimCountryCodesConflict(input.dam, entry.dam))) continue;
+      const card = entry.pickCard;
+      if (card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7) cards.push(card);
+    }
+  }
+  if (!cards.length) return null;
+  const scores = new Set(cards.map((card) => card.stayblzScore));
+  if (scores.size !== 1) return null;
+  return cards[0];
+}
+
+/** Tests seed the in-memory board. Production reads only fill it from a build or snapshot restore. */
 export function seedClaimGameBoardCacheForTest(entries: BoardEntry[]) {
-  const today = utahToday();
-  const through = addDays(today, DEFAULT_DAYS);
-  boardCache.set(boardCacheKey(today, cacheThroughFor(today, through), null), { at: Date.now(), generation: 1, entries, reportOnly: false });
+  boardCache.set("test-claim-game-board", { at: Date.now(), generation: 0, entries, reportOnly: false });
 }
 
 async function peekSharedBoard(today: string, through: string, reportId: string | null) {
