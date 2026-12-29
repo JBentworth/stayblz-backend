@@ -29,6 +29,11 @@ function payUrl(token: string) {
   return `${siteOrigin()}/pay/${token}`;
 }
 
+/** Existing 64-character hex links, and the 22-character base64url links from short pay links. */
+export function isPayToken(value: unknown): value is string {
+  return typeof value === "string" && (/^[0-9a-f]{64}$/.test(value) || /^[A-Za-z0-9_-]{22}$/.test(value));
+}
+
 function dueLabel(invoice: InvoiceMail) {
   return invoice.dueOn ? String(invoice.dueOn).slice(0, 10) : "on receipt";
 }
@@ -174,7 +179,7 @@ function mailFailure(kind: "invoice" | "reminder" | "receipt", reason?: string):
 export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<DeliveryResult> {
   const to = clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
-  const token = typeof invoice.payToken === "string" && /^[0-9a-f]{64}$/.test(invoice.payToken) ? invoice.payToken : "";
+  const token = isPayToken(invoice.payToken) ? invoice.payToken : "";
   if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Send it first, then share the link." };
   const content = invoiceEmailContent(invoice, token);
   const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
@@ -185,7 +190,7 @@ export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<Deliver
 export async function deliverInvoiceReminder(invoice: InvoiceMail): Promise<DeliveryResult> {
   const to = clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
-  const token = typeof invoice.payToken === "string" && /^[0-9a-f]{64}$/.test(invoice.payToken) ? invoice.payToken : "";
+  const token = isPayToken(invoice.payToken) ? invoice.payToken : "";
   if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Email the invoice first, then send a reminder." };
   const content = reminderEmailContent(invoice, token);
   const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });

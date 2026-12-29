@@ -11,6 +11,7 @@ import {
   deliverInvoiceEmail,
   deliverInvoiceReminder,
   deliverReceiptEmail,
+  isPayToken,
   type DeliveryResult,
 } from "./invoiceEmail";
 
@@ -54,7 +55,7 @@ function validEmail(value: unknown) {
 }
 
 function validToken(value: unknown) {
-  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : "";
+  return isPayToken(value) ? value : "";
 }
 
 export async function resolveClientEmail(stableId: string, invoice: { billTo?: { email?: string }; clientId?: string | null }) {

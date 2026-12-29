@@ -269,6 +269,42 @@ test("a barn without payment setup can email an imported invoice and the minted 
   assert.equal(payBody.canPayOnline, false);
 });
 
+test("an existing short pay token is reused in the invoice email and the reminder", async () => {
+  enableMail();
+  const client = await sb("/clients", { body: { name: "Short Token Owner", email: "short.token@example.test" } });
+  assert.equal(client.status, 201, JSON.stringify(client.data));
+  const shortToken = "k7Qm2nX9pL4vR8wY3tZ1uA";
+  const invoiceId = (
+    await db.query(
+      `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, bill_to, total_cents, subtotal_cents, amount_paid_cents, due_on, pay_token, memo)
+       values ('stable', $1, 'stable', 'open', 'QB-SHORT', $2, '{"name":"Short Token Owner"}', 11000, 11000, 0, '2026-12-20', $3, 'Imported from QuickBooks. Not sent.')
+       returning id`,
+      [stable, client.data.client.id, shortToken],
+    )
+  ).rows[0].id;
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents)
+     values ($1, 0, 'other', 'Imported QuickBooks balance', 1, 11000, 11000)`,
+    [invoiceId],
+  );
+  const emailed = await sb(`/invoices/${invoiceId}/email`, { body: { confirm: true } });
+  assert.equal(emailed.status, 200, JSON.stringify(emailed.data));
+  assert.equal(emailed.data.invoice.payToken, shortToken);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /\/pay\/k7Qm2nX9pL4vR8wY3tZ1uA/);
+  assert.match(sent[0].body.html, /\/pay\/k7Qm2nX9pL4vR8wY3tZ1uA/);
+  const stored = await db.query("select pay_token from billing_invoices where id=$1", [invoiceId]);
+  assert.equal(stored.rows[0].pay_token, shortToken);
+
+  sent.length = 0;
+  const reminded = await sb(`/invoices/${invoiceId}/remind`, { body: { confirm: true } });
+  assert.equal(reminded.status, 200, JSON.stringify(reminded.data));
+  assert.equal(reminded.data.invoice.payToken, shortToken);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /\/pay\/k7Qm2nX9pL4vR8wY3tZ1uA/);
+  assert.match(sent[0].body.html, /\/pay\/k7Qm2nX9pL4vR8wY3tZ1uA/);
+});
+
 test("a history write failure after mail leaves still reports success", async () => {
   enableMail();
   const { invoiceId } = await importedOpenInvoice("300");

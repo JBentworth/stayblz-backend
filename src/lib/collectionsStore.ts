@@ -29,6 +29,7 @@ import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "./transactionalEmail";
+import { isPayToken } from "./invoiceEmail";
 import { siteOrigin } from "./site";
 import { randomBytes } from "node:crypto";
 
@@ -55,7 +56,7 @@ function invoiceFrom(row: Row): CollectionInvoice {
     dueOn: text(row.due_on) || null,
     source: text(row.source) || null,
     held: row.held === true || text(row.status) === "held",
-    payPath: token ? `/pay/${token}` : null,
+    payPath: isPayToken(token) ? `/pay/${token}` : null,
   };
 }
 
@@ -336,12 +337,12 @@ async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice
       .is("pay_token", null)
       .select("pay_token")
       .maybeSingle();
-    if (typeof data?.pay_token === "string" && /^[0-9a-f]{64}$/.test(data.pay_token)) {
+    if (isPayToken(data?.pay_token)) {
       invoice.payPath = `/pay/${data.pay_token}`;
       continue;
     }
     const { data: stored } = await supabase.from("billing_invoices").select("pay_token").eq("id", invoice.id).eq("stable_id", stableId).maybeSingle();
-    if (typeof stored?.pay_token === "string" && /^[0-9a-f]{64}$/.test(stored.pay_token)) invoice.payPath = `/pay/${stored.pay_token}`;
+    if (isPayToken(stored?.pay_token)) invoice.payPath = `/pay/${stored.pay_token}`;
   }
 }
 

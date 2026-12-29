@@ -39,14 +39,14 @@ Success `200`:
 
 ```json
 {
-  "invoice": { "id": "...", "number": "QB-100", "status": "open", "payToken": "<64 hex>", "emailActions": {} },
+  "invoice": { "id": "...", "number": "QB-100", "status": "open", "payToken": "<stored token>", "emailActions": {} },
   "delivered": true,
   "deliveryNote": "Invoice emailed to the client.",
   "emailActions": { "sendDraft": false, "emailInvoice": true, "sendReminder": true, "resendReceipt": false, "emailOnFile": true, "recipient": "owner@example.test" }
 }
 ```
 
-The invoice number and status stay the same. An imported invoice with no pay link gets one. A stored pay token is reused. A barn without payment setup can still email the invoice and open the pay page; online card pay stays off until payments are set up. If history cannot be saved after the mail left, the response is still success.
+The invoice number and status stay the same. An imported invoice with no pay link gets a 64-character token, which the current pay page accepts. A stored pay token is reused as-is, including a 22-character base64url token. Invoice and reminder emails put that same token in the pay link. A barn without payment setup can still email the invoice and open the pay page; online card pay stays off until payments are set up. If history cannot be saved after the mail left, the response is still success.
 
 ## Payment reminder
 
