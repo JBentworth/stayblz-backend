@@ -7,6 +7,7 @@
  * and never the same horse twice (horse_discovery_receipts). A restart sees the claim and does not send again.
  * The follow request does not wait on this, and a missing migration is logged once.
  */
+import { formfavShareId } from "./horseShare";
 import { notify, notifySettled } from "./notify";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
@@ -52,10 +53,8 @@ function horseRef(target: DiscoveryTarget): string | null {
 
 function followLink(target: DiscoveryTarget): string {
   if (target.racingId && isUuid(target.racingId)) return `/racing/horses/${target.racingId}?promptFollow=1`;
-  if (target.formfavName && target.formfavCode) {
-    const name = encodeURIComponent(target.formfavName);
-    const code = encodeURIComponent(target.formfavCode);
-    return `/formfav/horse?name=${name}&code=${code}&promptFollow=1`;
+  if (target.formfavName && (target.formfavCode === "gallops" || target.formfavCode === "harness")) {
+    return `/h/${formfavShareId({ code: target.formfavCode, name: target.formfavName })}?promptFollow=1`;
   }
   if (target.communityId && isUuid(target.communityId)) return `/community/horses/${target.communityId}?promptFollow=1`;
   return "";

@@ -1,14 +1,22 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+Pre-merge `main` on 2026-12-29 was `33d89d4aab637938d2f50c348ccbd758ef491054`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202701010006_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
 
-To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+To roll this back, deploy `33d89d4aab637938d2f50c348ccbd758ef491054` and reload. Leave the new tables in place, or drop them later with `migrations/202701010006_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
 
 # Claim Game valuation V2 flag
 
 Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
 
 To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
+
+Rollback is Actions → "Turn off Claim Game Valuation V2".
 
 # Anna live billing answers and assistant speech
 
