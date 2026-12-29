@@ -216,11 +216,10 @@ test("a monthly board schedule is saved only after the owner confirms", async ()
 test("a due schedule with send_invoices does not email or bill until the owner confirms", async () => {
   process.env.FEATURE_BARN_ASSISTANT = "on";
   const schedules = require("../dist/lib/barnAssistantSchedules");
-  // Schedule days only run on 1 through 28, so pin the due day instead of using today's date.
-  const dueAt = new Date("2026-12-15T19:00:00Z");
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(dueAt);
+  const now = new Date("2026-12-15T19:00:00.000Z");
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(now);
   const day = Number(today.slice(8, 10));
-  assert.equal(day, 15);
+  assert.ok(day >= 1 && day <= 28, "schedule days only run on 1 through 28");
   await db.query("insert into member_horses(stable_id,inventory,tracking,created_by) values($1,$2,'{}',$3)", [
     stableA,
     JSON.stringify({ horseName: "Schedule Horse" }),
@@ -237,7 +236,7 @@ test("a due schedule with send_invoices does not email or bill until the owner c
   const chargesBefore = await db.query("select count(*)::int as n from billing_charges where stable_id=$1", [stableA]);
   const sentBefore = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1 and status in ('open','paid') and issued_at is not null", [stableA]);
 
-  const due = await schedules.runDueSchedules(dueAt);
+  const due = await schedules.runDueSchedules(now);
   assert.ok(due.ran >= 1, JSON.stringify(due));
 
   const chargesAfterJob = await db.query("select count(*)::int as n from billing_charges where stable_id=$1", [stableA]);

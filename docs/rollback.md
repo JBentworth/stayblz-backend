@@ -1,14 +1,21 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-29 was `7492f1f920cd487d8611efca364ae88304709284`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-29 was `e433daf6296e753ac1cd43b97057893b9619e856`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202701030006_stall_rentals.sql` is additive and is not applied by deploy. Pair: `migrations/202701030006_stall_rentals.down.sql`. Apply by hand with Actions → "Apply stall rentals migration". If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`. Flag stays off by default. Hand-run: Actions → "Turn on stall rentals" / "Turn off stall rentals".
 
-To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `e433daf6296e753ac1cd43b97057893b9619e856`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `e433daf6296e753ac1cd43b97057893b9619e856`.
+
+# SB-123 Stayblz AI usage breakdown and outcomes
+
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. `GET /api/ai/status` now includes `usage.byFeature`, which is why the `/ai` meter can show the per-feature split. `GET /api/ai/usage` adds aggregate `outcomes`, and admin or superadmin also get `platform.outcomes`. Members see only their own counts. Notes and prompts are not stored. No migration. Existing AI routes stay. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
 # Horse-follow and care notification links
+
 
 Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
 
