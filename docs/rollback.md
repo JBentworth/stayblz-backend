@@ -1,12 +1,18 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-29 was `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-29 was `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202701030006_stall_rentals.sql` is additive and is not applied by deploy. Pair: `migrations/202701030006_stall_rentals.down.sql`. Apply by hand with Actions → "Apply stall rentals migration". If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`. Flag stays off by default. Hand-run: Actions → "Turn on stall rentals" / "Turn off stall rentals".
 
-To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
+To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+# SB-127, SB-128, SB-129 live performance
+
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
 
 # Barn Office invoice edit
 

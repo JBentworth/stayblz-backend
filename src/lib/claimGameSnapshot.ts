@@ -109,6 +109,23 @@ export async function loadClaimBoardSnapshot(): Promise<ClaimBoardSnapshot | nul
   return loadInflight;
 }
 
+/** Serialize the snapshot in entry batches so a 4,000-horse board cannot freeze the event loop. */
+export async function stringifyClaimBoardSnapshot(
+  snapshot: Omit<ClaimBoardSnapshot, "version"> & { version: typeof CLAIM_BOARD_SNAPSHOT_VERSION },
+) {
+  const { entries, ...meta } = snapshot;
+  const head = JSON.stringify(meta);
+  const parts = [head.slice(0, -1), ',"entries":['];
+  for (let index = 0; index < entries.length; index += 1) {
+    if (index > 0) parts.push(",");
+    parts.push(JSON.stringify(entries[index]));
+    if (index > 0 && index % 40 === 0) await yieldLoop();
+  }
+  parts.push("]}");
+  await yieldLoop();
+  return parts.join("");
+}
+
 export async function writeClaimBoardSnapshot(snapshot: Omit<ClaimBoardSnapshot, "version"> & { version: typeof CLAIM_BOARD_SNAPSHOT_VERSION }) {
   if (!claimBoardSnapshotOn() || snapshot.entries.length === 0) return;
   try {
@@ -116,7 +133,7 @@ export async function writeClaimBoardSnapshot(snapshot: Omit<ClaimBoardSnapshot,
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
     await yieldLoop();
-    const body = JSON.stringify(snapshot);
+    const body = await stringifyClaimBoardSnapshot(snapshot);
     await yieldLoop();
     await writeFile(tmp, body);
     await rename(tmp, path);
