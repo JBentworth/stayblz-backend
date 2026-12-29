@@ -25,7 +25,7 @@ FROM (
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = 'public'
-    AND p.proname IN ('billing_by_token', 'billing_pay_preview', 'billing_pay_token_ok', 'billing_new_pay_token')
+    AND p.proname IN ('billing_by_token', 'billing_invoice_send', 'billing_pay_preview', 'billing_pay_token_ok', 'billing_new_pay_token')
 ) checks
 ORDER BY item, detail
 `.trim();
@@ -51,8 +51,9 @@ function assertChecks(direction, rows) {
   const columns = rows.filter((row) => row.item === "column").map((row) => String(row.detail)).sort();
   const functions = [...new Set(rows.filter((row) => row.item === "function").map((row) => String(row.detail)))].sort();
   if (!functions.includes("billing_by_token")) throw new Error("Expected billing_by_token.");
+  if (!functions.includes("billing_invoice_send")) throw new Error("Expected billing_invoice_send to stay in place.");
   if (direction === "apply") {
-    const wantFunctions = ["billing_by_token", "billing_new_pay_token", "billing_pay_preview", "billing_pay_token_ok"];
+    const wantFunctions = ["billing_by_token", "billing_invoice_send", "billing_new_pay_token", "billing_pay_preview", "billing_pay_token_ok"];
     if (functions.join(",") !== wantFunctions.join(",")) throw new Error("Expected the short pay-link functions.");
     if (columns.join(",") !== "billing_merchants.pay_preview_message") throw new Error("Expected the preview message column.");
   } else {
