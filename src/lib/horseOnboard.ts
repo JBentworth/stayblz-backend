@@ -27,11 +27,12 @@ export const HORSE_ONBOARD_MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 export const HORSE_ONBOARD_OWNERSHIP_NOTE =
   "Adding a horse to Stayblz is not proof of ownership.";
 
-const IMAGE_TYPES: Record<string, (file: Buffer) => boolean> = {
-  "image/jpeg": (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-  "image/png": (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
-  "image/webp": (b) => b.length > 12 && b.subarray(0, 4).toString("ascii") === "RIFF" && b.subarray(8, 12).toString("ascii") === "WEBP",
-};
+function papersImageLooksRight(mime: string, file: Buffer) {
+  if (mime === "image/jpeg") return file.length > 3 && file[0] === 0xff && file[1] === 0xd8 && file[2] === 0xff;
+  if (mime === "image/png") return file.length > 8 && file.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (mime === "image/webp") return file.length > 12 && file.subarray(0, 4).toString("ascii") === "RIFF" && file.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+}
 
 const HEADER_ALIASES: Record<string, string> = {
   name: "name",
@@ -265,7 +266,9 @@ function decodeImage(raw: { mimeType?: unknown; dataBase64?: unknown; dataUrl?: 
     data = (match[2] ?? "").replace(/\s+/g, "");
   }
   if (mime === "image/jpg") mime = "image/jpeg";
-  if (!IMAGE_TYPES[mime] || !data) throw new InputError("Each papers photo must be a JPEG, PNG, or WebP image.");
+  if ((mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/webp") || !data) {
+    throw new InputError("Each papers photo must be a JPEG, PNG, or WebP image.");
+  }
   let body: Buffer;
   try {
     body = Buffer.from(data, "base64");
@@ -273,7 +276,7 @@ function decodeImage(raw: { mimeType?: unknown; dataBase64?: unknown; dataUrl?: 
     throw new InputError("Each papers photo must be a JPEG, PNG, or WebP image.");
   }
   if (!body.length || body.length > HORSE_ONBOARD_MAX_IMAGE_BYTES) throw new InputError("Each papers photo can be up to 6 MB.");
-  if (!IMAGE_TYPES[mime]!(body)) throw new InputError("Each papers photo must be a JPEG, PNG, or WebP image.");
+  if (!papersImageLooksRight(mime, body)) throw new InputError("Each papers photo must be a JPEG, PNG, or WebP image.");
   return { mimeType: mime, body, dataBase64: body.toString("base64") };
 }
 
