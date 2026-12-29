@@ -32,9 +32,11 @@ import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFa
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
-import { careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
+import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
-import { loadStudFeeForSire } from "./claimPickEnrich";
+import { scoreHorseLikeClaimGame, type EnrichableEntry } from "./claimPickEnrich";
+import { stayblzPublicPayload } from "./claimPickScore";
+import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
 import { inferPublicBreed, namedBreed } from "./publicHorseBreed";
 import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex, type PedigreeLinks } from "./stallionNameIndex";
@@ -513,9 +515,17 @@ async function entriesAheadHistory(code: string, name: string): Promise<HistoryR
             date,
             track: text(card.track_name),
             raceNumber: int(raceRow.number) ?? int(raceRow.raceNumber),
+            race: text(raceRow.name, 80) ?? text(raceRow.raceClass, 80) ?? text(raceRow.race_class, 80),
             status,
             trainer: text(horse.trainer),
             postPosition: int(horse.barrier) ?? int(horse.number),
+            distance: text(raceRow.distance, 40),
+            surface: text(raceRow.surface, 40),
+            raceClass: text(raceRow.raceClass, 80) ?? text(raceRow.race_class, 80) ?? text(raceRow.name, 80),
+            raceType: text(raceRow.raceClass, 80) ?? text(raceRow.race_class, 80),
+            condition: text(raceRow.conditions, 160) ?? text(raceRow.condition, 160),
+            purse: money(raceRow.purse),
+            claimingPrice: money(horse.claimingPrice) ?? money(horse.claiming_price) ?? money(raceRow.claimingPrice) ?? money(raceRow.claiming_price),
             source: "entries_ahead",
           }),
         );
@@ -581,15 +591,158 @@ function parseRecord(value: string | null): CareerStats | null {
 
 async function claimRows(name: string): Promise<Row[]> {
   const key = horseNameKey(name);
-  const columns = "horse_name,record_text,earnings_usd,layoff,race_date,track_name,race_number,jockey,trainer,claiming_price,purse_amount,distance_surface,sex,age,sire,own_black_type_confirmed,own_black_type_text,first_dam,sales_history";
+  const columns = "horse_name,record_text,earnings_usd,layoff,race_date,track_name,race_number,jockey,trainer,claiming_price,purse_amount,distance_surface,race_conditions,sex,age,sire,dam,dam_sire,own_black_type_confirmed,own_black_type_text,first_dam,sales_history";
   const keyed = await quiet<Row[]>(() =>
-    supabase.from("claim_game_value_entries").select(columns).eq("name_key", key).limit(20),
+    supabase.from("claim_game_value_entries").select(columns).eq("name_key", key).order("race_date", { ascending: false }).limit(20),
   );
-  if (keyed) return keyed.filter((row) => fold(String(row.horse_name ?? "")) === fold(name));
+  if (keyed) {
+    return keyed
+      .filter((row) => fold(String(row.horse_name ?? "")) === fold(name))
+      .sort((left, right) => String(right.race_date ?? "").localeCompare(String(left.race_date ?? "")));
+  }
   const all = await quiet<Row[]>(() =>
     supabase.from("claim_game_value_entries").select(columns).limit(2000),
   );
-  return (all ?? []).filter((row) => horseNameKey(String(row.horse_name ?? "")) === key);
+  return (all ?? [])
+    .filter((row) => horseNameKey(String(row.horse_name ?? "")) === key)
+    .sort((left, right) => String(right.race_date ?? "").localeCompare(String(left.race_date ?? "")));
+}
+
+function namesAgree(left: unknown, right: unknown) {
+  const a = text(left);
+  const b = text(right);
+  if (!a || !b) return true;
+  return fold(a) === fold(b);
+}
+
+function claimCompatible(row: Row, identity: { sire?: string | null; dam?: string | null }) {
+  // Name-key rows are already the same horse. A stored racing sire/dam blocks a different horse with the same name.
+  return namesAgree(row.sire, identity.sire) && namesAgree(row.dam, identity.dam);
+}
+
+function careerClaimRow(claims: Row[]) {
+  return claims.find((row) => text(row.record_text, 200) || money(row.earnings_usd) != null || text(row.own_black_type_text, 500) || saleUsdFromClaim(row) != null) ?? claims[0] ?? null;
+}
+
+function upcomingClaimRow(claims: Row[], today: string) {
+  return claims.find((row) => {
+    const date = day(row.race_date);
+    return !!date && date >= today && money(row.claiming_price) != null;
+  }) ?? null;
+}
+
+function saleUsdFromClaim(row: Row | null | undefined) {
+  const saleRaw = row?.sales_history && typeof row.sales_history === "object"
+    ? (row.sales_history as { maxSalePriceUsd?: unknown; max_sale_price_usd?: unknown })
+    : null;
+  return typeof saleRaw?.maxSalePriceUsd === "number"
+    ? saleRaw.maxSalePriceUsd
+    : typeof saleRaw?.max_sale_price_usd === "number"
+      ? saleRaw.max_sale_price_usd
+      : null;
+}
+
+/** Upcoming tag from the current claim row, career facts from the newest row that actually has them. */
+function mergedClaimHint(claims: Row[], body: { sire?: string | null; dam?: string | null; sex?: string | null }) {
+  const compatible = claims.filter((row) => claimCompatible(row, body));
+  if (!compatible.length) return null;
+  const today = utahToday();
+  const upcoming = upcomingClaimRow(compatible, today);
+  const career = careerClaimRow(compatible);
+  const base = { ...(career ?? compatible[0]) };
+  if (upcoming) {
+    base.claiming_price = upcoming.claiming_price;
+    base.race_date = upcoming.race_date;
+    base.track_name = upcoming.track_name ?? base.track_name;
+    base.race_number = upcoming.race_number ?? base.race_number;
+    base.purse_amount = upcoming.purse_amount ?? base.purse_amount;
+    base.race_conditions = upcoming.race_conditions ?? base.race_conditions;
+    if (!text(base.record_text, 200) && career) base.record_text = career.record_text;
+    if (money(base.earnings_usd) == null && career) base.earnings_usd = career.earnings_usd;
+    if (!text(base.own_black_type_text, 500) && career) {
+      base.own_black_type_text = career.own_black_type_text;
+      base.own_black_type_confirmed = career.own_black_type_confirmed;
+    }
+    if (!base.first_dam && career) base.first_dam = career.first_dam;
+    if (saleUsdFromClaim(base) == null && career) base.sales_history = career.sales_history;
+    if (!base.layoff && career) base.layoff = career.layoff;
+    if (!text(base.sire) && career) base.sire = career.sire;
+    if (!text(base.dam) && career) base.dam = career.dam;
+    if (!text(base.dam_sire) && career) base.dam_sire = career.dam_sire;
+    if (!text(base.sex, 20) && career) base.sex = career.sex;
+    if (int(base.age) == null && career) base.age = career.age;
+  }
+  return base;
+}
+
+function fillUpcomingRaceFacts(body: PublicHorseHistory, claims: Row[], identity: { sire?: string | null; dam?: string | null }) {
+  const today = utahToday();
+  for (const race of body.races) {
+    if (race.status !== "entered" || race.date < today) continue;
+    const match = claims.find((row) => {
+      if (day(row.race_date) !== race.date) return false;
+      if (race.raceNumber != null && int(row.race_number) != null && int(row.race_number) !== race.raceNumber) return false;
+      const track = text(row.track_name);
+      if (track && race.track && fold(track) !== fold(race.track) && !fold(race.track).includes(fold(track)) && !fold(track).includes(fold(race.track))) return false;
+      return claimCompatible(row, identity);
+    });
+    if (!match) continue;
+    if (race.claimingPrice == null) race.claimingPrice = money(match.claiming_price);
+    if (race.purse == null) race.purse = money(match.purse_amount);
+    if (!race.raceClass) race.raceClass = text(match.race_conditions, 80);
+  }
+}
+
+function fillIfEmpty<T>(current: T | null | undefined, next: T | null | undefined): T | null {
+  if (current != null && current !== "") return current;
+  return next ?? null;
+}
+
+function fillProfileGaps(
+  body: PublicHorseHistory,
+  claims: Row[],
+  horseProfile: PublicHorseProfile | null,
+  identity: { sire?: string | null; dam?: string | null },
+) {
+  const claim = mergedClaimHint(claims, identity);
+  if (!body.profile && (body.sire || body.dam || body.sex || body.age != null || body.careerStats || claim)) {
+    body.profile = horseProfile ?? blankPublicHorseProfile(body.code, body.name);
+  }
+  const profile = body.profile;
+  if (!profile) return;
+  profile.breed = fillIfEmpty(profile.breed, body.breed ?? null);
+  profile.sex = fillIfEmpty(profile.sex, body.sex ?? text(claim?.sex, 40));
+  profile.color = fillIfEmpty(profile.color, body.color ?? null);
+  profile.age = fillIfEmpty(profile.age, body.age ?? int(claim?.age));
+  profile.foalYear = fillIfEmpty(profile.foalYear, body.foalYear ?? null);
+  profile.sire = fillIfEmpty(profile.sire, body.sire ?? text(claim?.sire));
+  profile.dam = fillIfEmpty(profile.dam, body.dam ?? text(claim?.dam));
+  profile.damSire = fillIfEmpty(profile.damSire, body.damSire ?? text(claim?.dam_sire));
+  profile.trainer = fillIfEmpty(profile.trainer, body.trainer ?? text(claim?.trainer));
+  if (!profile.sales) {
+    const sale = saleUsdFromClaim(claim);
+    const salesText = claim?.sales_history && typeof claim.sales_history === "object"
+      ? text((claim.sales_history as { salesPq?: unknown; sales_pq?: unknown }).salesPq ?? (claim.sales_history as { sales_pq?: unknown }).sales_pq, 200)
+      : null;
+    profile.sales = salesText ?? (sale != null ? `$${Math.round(sale).toLocaleString("en-US")}` : null);
+  }
+  if (body.careerStats?.starts && (profile.career?.starts == null || profile.career.starts < body.careerStats.starts)) {
+    profile.career = {
+      year: "career",
+      starts: body.careerStats.starts,
+      wins: body.careerStats.wins,
+      places: body.careerStats.places,
+      shows: body.careerStats.shows ?? 0,
+      earnings: body.careerStats.earnings ?? profile.career?.earnings ?? null,
+      bestFigure: profile.career?.bestFigure ?? null,
+    };
+  }
+  body.sire = body.sire || profile.sire;
+  body.dam = body.dam || profile.dam;
+  body.damSire = body.damSire || profile.damSire;
+  if (horsePageHistory1223On()) body.sex = body.sex ?? horsePageSex(profile.sex);
+  body.age = body.age ?? profile.age;
+  body.trainer = body.trainer || profile.trainer;
 }
 
 function hrnRace(row: Row): HistoryRace | null {
@@ -848,6 +1001,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     webBackfillPriceCents: webPrice,
   };
   applyStoredPublicFacts(body, facts);
+  const racingIdentity = { sire: facts.sire ?? text(racing.horse?.sire) ?? text(profile?.sire), dam: facts.dam ?? text(racing.horse?.dam) ?? text(profile?.dam) };
   applyInferredBreed(body, code, facts, racing.horse?.breed, horseProfile);
   if (horseProfile) {
     const figures = careerFromMergedStarts(
@@ -879,9 +1033,11 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     body.profileRefreshing = horseProfile.refreshing;
   }
   if (!pageHistory) {
+    fillUpcomingRaceFacts(body, claims, racingIdentity);
+    fillProfileGaps(body, claims, horseProfile, racingIdentity);
     alignProfileCareer(body);
     attachPedigreeLinks(body);
-    await attachStayblzScore(body, { code, name, claims, horseProfile });
+    await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity });
     return body;
   }
   if (horseProfile) {
@@ -926,9 +1082,11 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     race.chart = chartFromHistoryRace(code, name, race);
     race.chartPath = chartPath(code, name, race);
   }
+  fillUpcomingRaceFacts(body, claims, racingIdentity);
+  fillProfileGaps(body, claims, horseProfile, racingIdentity);
   alignProfileCareer(body);
   attachPedigreeLinks(body);
-  await attachStayblzScore(body, { code, name, claims, horseProfile });
+  await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity });
   return body;
 }
 
@@ -999,91 +1157,93 @@ function attachPedigreeLinks(body: PublicHorseHistory) {
   });
 }
 
+function classDropForScore(body: PublicHorseHistory, claim: Row | null, tag: number | null) {
+  const upcoming = body.races.find((race) => race.status === "entered" && race.claimingPrice != null && race.claimingPrice === tag)
+    ?? body.races.find((race) => race.status === "entered");
+  const purse = upcoming?.purse ?? money(claim?.purse_amount);
+  if (purse != null && tag != null && tag > 0 && purse >= tag * 2) return true;
+  const conditions = `${upcoming?.raceClass ?? ""} ${upcoming?.raceType ?? ""} ${upcoming?.condition ?? ""} ${text(claim?.race_conditions, 500) ?? ""}`;
+  if (/\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i.test(conditions)) return true;
+  const finished = body.races.filter((race) => race.status === "finished");
+  const last = finished[0];
+  if (!last || tag == null) return false;
+  const lastClass = `${last.raceClass ?? ""} ${last.raceType ?? ""} ${last.race ?? ""}`;
+  if (/\b(allowance|stakes|starter)\b/i.test(lastClass) && tag > 0) return true;
+  if (last.claimingPrice != null && last.claimingPrice > tag) return true;
+  return false;
+}
+
 async function attachStayblzScore(
   body: PublicHorseHistory,
-  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null },
+  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null } },
 ) {
-  const claimHint = input.claims[0] ?? null;
-  const saleRaw = claimHint?.sales_history && typeof claimHint.sales_history === "object"
-    ? (claimHint.sales_history as { maxSalePriceUsd?: unknown; max_sale_price_usd?: unknown })
-    : null;
-  const saleUsd = typeof saleRaw?.maxSalePriceUsd === "number"
-    ? saleRaw.maxSalePriceUsd
-    : typeof saleRaw?.max_sale_price_usd === "number"
-      ? saleRaw.max_sale_price_usd
-      : null;
+  const claimHint = mergedClaimHint(input.claims, input.identity);
   const dam = claimHint?.first_dam && typeof claimHint.first_dam === "object" ? claimHint.first_dam as Row : null;
   const layoff = claimHint?.layoff && typeof claimHint.layoff === "object" ? claimHint.layoff as Row : null;
-  const studFee = await loadStudFeeForSire(body.sire ?? text(claimHint?.sire) ?? input.horseProfile?.sire ?? null, input.code === "harness").catch(() => null);
-  Object.assign(body, stayblzScoreFromPublicFacts({
+  const upcoming = body.races.find((race) => race.status === "entered" && race.date >= utahToday()) ?? null;
+  const tag = upcoming?.claimingPrice ?? money(claimHint?.claiming_price);
+  const saleUsd = saleUsdFromClaim(claimHint) ?? null;
+  const ownText = text(claimHint?.own_black_type_text, 500);
+  const damText = text(dam?.damBlackTypeText ?? dam?.dam_black_type_text, 500);
+  const entry: EnrichableEntry = {
     horseName: input.name,
+    sire: body.sire ?? text(claimHint?.sire) ?? input.horseProfile?.sire ?? null,
+    dam: body.dam ?? text(claimHint?.dam) ?? input.horseProfile?.dam ?? null,
     sex: body.sex ?? input.horseProfile?.sex ?? text(claimHint?.sex, 20),
     age: body.age ?? input.horseProfile?.age ?? int(claimHint?.age),
-    history: body,
-    claim: claimHint ? {
-      stored: true,
-      unavailable: false,
-      horseName: input.name,
-      nameLine: input.name,
-      pedigree: null,
-      sire: body.sire ?? text(claimHint.sire),
-      dam: body.dam ?? null,
-      damSire: body.damSire ?? null,
-      sex: text(claimHint.sex, 20),
-      sexLine: null,
-      breedingFutureCategory: null,
-      breedingFutureLabel: "",
-      gelding: null,
-      age: int(claimHint.age),
-      followPath: null,
-      profilePath: null,
-      updatedAt: null,
-      reportGenerated: null,
-      notChecked: [],
-      entries: [{
-        id: "history",
-        raceDate: day(claimHint.race_date),
-        trackName: text(claimHint.track_name),
-        raceNumber: int(claimHint.race_number),
-        claimingPrice: money(claimHint.claiming_price),
-        tier: null,
-        standout: false,
-        age: int(claimHint.age),
-        ownBlackType: {
-          confirmed: typeof claimHint.own_black_type_confirmed === "boolean" ? claimHint.own_black_type_confirmed : null,
-          text: text(claimHint.own_black_type_text, 500),
-          source: null,
-          status: text(claimHint.own_black_type_text, 500) ?? "Not checked",
-        },
-        firstDamBlackType: {
-          confirmed: typeof dam?.damBlackTypeConfirmed === "boolean" ? dam.damBlackTypeConfirmed as boolean : typeof dam?.dam_black_type_confirmed === "boolean" ? dam.dam_black_type_confirmed as boolean : null,
-          text: text(dam?.damBlackTypeText ?? dam?.dam_black_type_text, 500),
-          damName: text(dam?.damName ?? dam?.dam_name),
-          source: null,
-          status: text(dam?.damBlackTypeText ?? dam?.dam_black_type_text, 500) ?? "Not checked",
-        },
-        record: text(claimHint.record_text, 200),
-        earningsUsd: money(claimHint.earnings_usd),
-        earningsToTag: null,
-        earningsComparedWithTag: null,
-        salesHistory: { salesPq: null, catalogSales: null, maxSalePriceUsd: saleUsd, sources: [], lastCheckedMt: null },
-        saleToTag: null,
-        saleComparedWithTag: null,
-        whyValue: null,
-        riskFlags: [],
-        scratched: false,
-        alsoEligible: false,
-        longLayoff: "Not checked",
-        layoffDays: int(layoff?.daysSinceLastStartForEntry ?? layoff?.days_since_last_start_for_entry ?? layoff?.daysSinceLastStart ?? layoff?.days_since_last_start),
+    claimingPrice: tag,
+    raceDate: upcoming?.date ?? day(claimHint?.race_date),
+    classDrop: classDropForScore(body, claimHint, tag),
+    ownBlackType: claimHint?.own_black_type_confirmed === true || !!ownText ? true : claimHint?.own_black_type_confirmed === false ? false : null,
+    ownBlackTypeText: ownText,
+    ownStakesWinner: claimHint?.own_black_type_confirmed === true ? (/\b(2nd|3rd|placed)\b/i.test(ownText ?? "") ? false : true) : claimHint?.own_black_type_confirmed === false ? false : null,
+    ownStakesPlaced: claimHint?.own_black_type_confirmed === true ? true : claimHint?.own_black_type_confirmed === false ? false : null,
+    damStakesWinner: typeof dam?.damBlackTypeConfirmed === "boolean"
+      ? (dam.damBlackTypeConfirmed && !/\b(2nd|3rd|placed)\b/i.test(damText ?? "") ? true : false)
+      : typeof dam?.dam_black_type_confirmed === "boolean"
+        ? (dam.dam_black_type_confirmed && !/\b(2nd|3rd|placed)\b/i.test(damText ?? "") ? true : false)
+        : damText
+          ? /\b(2nd|3rd|placed)\b/i.test(damText) ? false : true
+          : null,
+    damStakesPlaced: typeof dam?.damBlackTypeConfirmed === "boolean"
+      ? dam.damBlackTypeConfirmed
+      : typeof dam?.dam_black_type_confirmed === "boolean"
+        ? dam.dam_black_type_confirmed
+        : damText
+          ? true
+          : null,
+    damBlackTypeText: damText,
+    firstDamText: damText,
+    formfavCode: input.code,
+    salesHistory: saleUsd != null ? { maxSalePriceUsd: saleUsd } : null,
+    earningsUsd: money(claimHint?.earnings_usd) ?? body.careerStats?.earnings ?? null,
+    value: {
+      record: text(claimHint?.record_text, 200) ?? (body.careerStats ? `${body.careerStats.starts} sts: ${body.careerStats.wins}-${body.careerStats.places}-${body.careerStats.shows}` : null),
+      earningsUsd: money(claimHint?.earnings_usd) ?? body.careerStats?.earnings ?? null,
+      salesHistory: saleUsd != null ? { maxSalePriceUsd: saleUsd } : null,
+      race: { claimingPrice: tag, date: upcoming?.date ?? day(claimHint?.race_date) },
+      sex: text(claimHint?.sex, 20),
+      age: int(claimHint?.age),
+      firstDam: { damBlackTypeText: damText },
+      layoff: {
+        daysSinceLastStart: int(layoff?.daysSinceLastStart ?? layoff?.days_since_last_start),
+        daysSinceLastStartForEntry: int(layoff?.daysSinceLastStartForEntry ?? layoff?.days_since_last_start_for_entry),
         lastStartDate: day(layoff?.lastStartDate ?? layoff?.last_start_date),
-        vetsList: { checked: null, onList: null, status: "Not checked", statusNote: null },
-        sources: [],
-        checkedAt: null,
-        notChecked: [],
-      }],
-    } : null,
-    studFee,
-  }));
+      },
+    },
+  };
+  try {
+    const card = await scoreHorseLikeClaimGame(entry);
+    Object.assign(body, stayblzPublicPayload(card));
+  } catch {
+    Object.assign(body, stayblzScoreFromPublicFacts({
+      horseName: input.name,
+      sex: entry.sex,
+      age: entry.age,
+      history: body,
+      earningsUsd: entry.earningsUsd,
+    }));
+  }
 }
 
 export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {
