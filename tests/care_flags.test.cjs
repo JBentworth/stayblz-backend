@@ -94,6 +94,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     hipAiPaywall: false,
     paywallWinback: false,
     horseAiFill: false,
+    horseLookup: false,
     horsePageHistory1223: false,
     searchUpcomingEntries1223: false,
     communityHorseProfile1223: "off",

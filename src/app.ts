@@ -82,6 +82,7 @@ import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import horseAiFillRoutes from "./routes/horseAiFill";
+import horseLookupRoutes from "./routes/horseLookup";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund, horseCatalogConfirm, horseCatalogDismiss, horseCatalogUnlink } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
@@ -420,6 +421,7 @@ app.post("/api/horses/:horseId/catalog-hips/:hipId/unlink", ...horseCatalogUnlin
 app.delete("/api/horses/:horseId/catalog-hips/:hipId", ...horseCatalogUnlink);
 app.use("/api/horses", horsePublicFactsRoutes);
 app.use("/api/horses", horseAiFillRoutes);
+app.use("/api/horses", horseLookupRoutes);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);

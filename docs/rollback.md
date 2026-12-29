@@ -1,3 +1,9 @@
+# SB-130 private Look up my horse
+
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Private Look up my horse stays hidden unless `FEATURE_HORSE_LOOKUP` is exactly `on`. The signed-in lookup returns unmodified grounded text, Google Search Suggestions HTML, and the original source URLs to the requesting user only. Grounded content is not stored. Usage counts only that a lookup happened and its estimated cost. Existing AI Fill is unchanged. No migration. The flag stays off. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. To hide the route without reverting code, leave `FEATURE_HORSE_LOOKUP` unset or off and reload. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

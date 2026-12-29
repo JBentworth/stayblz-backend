@@ -78,6 +78,7 @@ export function featureFlags() {
     hipAiPaywall: hipAiPaywallOn(),
     paywallWinback: paywallWinbackOn(),
     horseAiFill: horseAiFillOn(),
+    horseLookup: horseLookupOn(),
     horsePageHistory1223: horsePageHistory1223On(),
     searchUpcomingEntries1223: searchUpcomingEntries1223On(),
     communityHorseProfile1223: communityHorseProfile1223Flag(),
@@ -111,6 +112,11 @@ export function guestAchOn() {
 /** Off unless the value is exactly "on". Add Horse AI Fill stays hidden otherwise. */
 export function horseAiFillOn() {
   return (process.env.FEATURE_HORSE_AI_FILL ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Private Look up my horse stays hidden otherwise. */
+export function horseLookupOn() {
+  return (process.env.FEATURE_HORSE_LOOKUP ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Horse-page career, sex, and in-app charts stay on the current answers otherwise. */
