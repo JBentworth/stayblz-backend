@@ -28,6 +28,6 @@ test("the member SMS alerts apply workflow is manual and does not run on push", 
   const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-member-sms-alerts-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
-  for (const name of APPLY.concat(ROLLBACK)) assert.match(text, new RegExp(name.replace(/\./g, "\\.")));
+  for (const name of APPLY.concat(ROLLBACK)) assert.equal(text.includes(name), true);
   assert.match(text, /sxeienenawvnysnrtgyd/);
 });
