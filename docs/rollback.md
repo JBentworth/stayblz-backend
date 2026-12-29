@@ -1,3 +1,9 @@
+# Barn Office payouts Available vs Stripe
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 # SB-127, SB-128, SB-129 live performance
 
 Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.

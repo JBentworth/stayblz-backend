@@ -5,6 +5,7 @@ import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
 import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
+import { presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -706,10 +707,24 @@ export async function refundPayment(opts: {
 /** Pays out (all of) a stable's available balance to its payout bank account. */
 export async function payout(opts: { stableId: string; amountCents: number | null; key: string; actorId: string }) {
   const s = await billingSettings();
+  const existing = await supabase.from("billing_payouts").select("id,stable_id,status").eq("idempotency_key", opts.key).maybeSingle();
+  if (existing.data && existing.data.stable_id !== opts.stableId) throw new BillingError(409, "idempotency_conflict", "This request was already used for something else. Refresh and try again.");
+  let amountCents = opts.amountCents;
+  if (!existing.data) {
+    const merchant = await supabase.from("billing_merchants").select("payouts_enabled").eq("stable_id", opts.stableId).maybeSingle();
+    if (merchant.data?.payouts_enabled === true) {
+      const presented = await presentStableBalance(opts.stableId);
+      amountCents = opts.amountCents ?? presented.available;
+      if (amountCents < 100 && (presented.pending > 0 || !presented.processorBalanceKnown || presented.available < 100)) {
+        await requireProcessorAvailable(opts.stableId, Math.max(amountCents, 100));
+      }
+      await requireProcessorAvailable(opts.stableId, amountCents);
+    }
+  }
   const start = await rpc<{ payout: { id: string; status: string; amount_cents: number }; replayed: boolean; destinationRef?: string | null; merchantRef?: string | null; provider?: string }>(
     supabase,
     "billing_payout_start",
-    { p_stable: opts.stableId, p_amount: opts.amountCents, p_key: opts.key, p_actor: opts.actorId },
+    { p_stable: opts.stableId, p_amount: amountCents, p_key: opts.key, p_actor: opts.actorId },
   );
   if (start.replayed && start.payout.status !== "pending") return { payout: start.payout };
   const provider = providerFor(start.provider ?? (start.payout as { provider?: string }).provider, s.mode === "live");

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import Stripe from "stripe";
 import { WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
-import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
+import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProcessorBalance, ProviderEvent, RefundOutcome } from "./provider";
 import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 
 /**
@@ -35,7 +35,7 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balance" | "balanceTransactions" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -767,6 +767,62 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       const account = await stripe.accounts.retrieve(merchantRef, {}, request);
       await held;
       return merchantState(account);
+    },
+
+    async readBalance({ merchantRef }) {
+      if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
+      const request = { stripeAccount: merchantRef, timeout: 8_000, maxNetworkRetries: 1 };
+      const bal = await stripe.balance.retrieve({}, request);
+      const usd = (rows: { amount?: number; currency?: string }[] | undefined) =>
+        (rows ?? []).filter((row) => row.currency === "usd").reduce((sum, row) => sum + (Number.isInteger(row.amount) ? Number(row.amount) : 0), 0);
+      const pending: ProcessorBalance["pending"] = [];
+      let availableOn: string | null = null;
+      try {
+        let complete = true;
+        let startingAfter: string | undefined;
+        for (let page = 0; page < 5; page++) {
+          const list = await stripe.balanceTransactions.list(
+            { limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) },
+            request,
+          );
+          for (const txn of list.data ?? []) {
+            if (txn.currency !== "usd" || txn.status !== "pending") continue;
+            const on = Number.isInteger(txn.available_on) ? day(txn.available_on) : null;
+            pending.push({
+              amountCents: Number.isInteger(txn.amount) ? txn.amount : 0,
+              netCents: Number.isInteger(txn.net) ? txn.net : Number.isInteger(txn.amount) ? txn.amount : 0,
+              availableOn: on,
+            });
+            if (on && (!availableOn || on < availableOn)) availableOn = on;
+          }
+          if (!list.has_more) {
+            complete = true;
+            break;
+          }
+          complete = false;
+          const last = list.data?.[list.data.length - 1];
+          if (!last?.id) break;
+          startingAfter = last.id;
+        }
+        if (!complete) availableOn = null;
+      } catch {
+        pending.length = 0;
+        availableOn = null;
+      }
+      let firstPayoutWaiting: boolean | null = null;
+      try {
+        const paid = await stripe.payouts.list({ limit: 1, status: "paid" }, request);
+        firstPayoutWaiting = (paid.data ?? []).length === 0;
+      } catch {
+        firstPayoutWaiting = null;
+      }
+      return {
+        availableCents: Math.max(0, usd(bal.available)),
+        pendingCents: Math.max(0, usd(bal.pending)),
+        availableOn,
+        pending,
+        firstPayoutWaiting,
+      };
     },
 
     async payout({ merchantRef, amountCents, idempotencyKey }) {
