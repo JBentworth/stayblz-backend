@@ -9,6 +9,7 @@ import { BillingError, rpc } from "./billing/errors";
 import { denverToday } from "./collectionsMath";
 import { barnAssistantOn } from "./features";
 import { deliverInvoiceEmail } from "./invoiceEmail";
+import { preferShortPayToken } from "./billing/payToken";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 
@@ -170,6 +171,7 @@ export async function executeScheduleRun(stableId: string, userId: string, sched
         p_invoice: invoice.id,
         p_actor: userId,
       });
+      delivered.invoice.payToken = await preferShortPayToken(delivered.invoice.id, delivered.invoice.payToken);
       billingPushSaved(delivered.notify as never);
       await deliverInvoiceEmail(delivered.invoice);
       sent += 1;
