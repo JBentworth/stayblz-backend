@@ -1,3 +1,9 @@
+# SB-130 stored racing-record matches
+
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Lead owners can ask `GET /api/community/horses/:id/racing-matches` for stored racing-record candidates. Hidden unless `FEATURE_HORSE_RACING_MATCH` is exactly `on`. Linking stays on the existing formfav confirm path. Career prize is omitted when the stored race list is shorter than the start count, and that record is labeled partial. No migration. pm2 stays fork mode, 1 instance.
+
+To turn the suggestions off, leave `FEATURE_HORSE_RACING_MATCH` unset or set it to `off` and reload. To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

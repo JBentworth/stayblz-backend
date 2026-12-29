@@ -829,7 +829,7 @@ export async function fillBlankHorseFields(horse: Row, found: PublicFactsResult)
       found.foalingDate ? `Foaling date: ${found.foalingDate}` : null,
       found.owner ? `Owner: ${found.owner}` : null,
       found.jockey ? `Jockey: ${found.jockey}` : null,
-      found.careerRecord ? `Career: ${found.careerRecord}` : null,
+      found.careerRecord ? `Stored record: ${found.careerRecord}` : null,
       found.careerEarnings ? `Earnings: ${found.careerEarnings}` : null,
       found.peakSpeedFigure ? `Peak speed figure: ${found.peakSpeedFigure}` : null,
       found.referenceLinks.length ? `References: ${found.referenceLinks.map((link) => `${link.label} ${link.url}`).join("; ")}` : null,

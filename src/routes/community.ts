@@ -45,7 +45,8 @@ import { isEarningsSummary, presentPost } from "../lib/earningsRecord";
 import { preserveEnteredParentage } from "../lib/parentage";
 import { fillOwnerHorsePedigree, pedigreeOf } from "../lib/horsePedigree";
 import { horseAlert } from "../lib/horseAlerts";
-import { featureOn } from "../lib/features";
+import { featureOn, horseRacingMatchOn } from "../lib/features";
+import { suggestRacingMatches } from "../lib/horseRacingMatch";
 import { rememberAuctionMatch } from "../lib/auction/match";
 import { fillBlankHorseFields, horseNeedsEnrichment, loadEnrichedHorseFacts, loadPublicHorseFacts } from "../lib/stayblzAiPublicFacts";
 import { notifySearchAlerts, searchCatalog } from "../lib/auction/catalogSearch";
@@ -949,6 +950,37 @@ router.post(
 );
 
 /* ----- Race data (lib/formFavLink.ts): link an owned horse to a race-data horse ----- */
+
+/**
+ * GET /horses/:id/racing-matches — stored racing-record candidates for this horse.
+ * Hidden unless FEATURE_HORSE_RACING_MATCH is exactly on. Read-only: linking stays
+ * on POST /horses/:id/formfav after the lead owner confirms. Owner fields are not written.
+ */
+router.get(
+  "/horses/:id/racing-matches",
+  asyncRoute(async (req, res) => {
+    if (!horseRacingMatchOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const horse = await leadOnly(req, res, "look up racing-record matches");
+    if (!horse) return;
+    try {
+      const matches = await suggestRacingMatches({
+        name: String(horse.name ?? ""),
+        sire: horse.sire,
+        dam: horse.dam,
+        formfav_key: horse.formfav_key,
+      });
+      res.json({
+        horseId: horse.id,
+        linked: matches.linked,
+        formfavKey: matches.formfavKey,
+        link: { method: "POST", path: `/api/community/horses/${horse.id}/formfav`, body: ["name", "code"] },
+        candidates: matches.candidates,
+      });
+    } catch (err) {
+      return unavailable(res, err as DbError);
+    }
+  }),
+);
 
 /** POST /horses/:id/formfav {name, code} — one owner per race-data horse (409 formfav_claimed). */
 router.post(

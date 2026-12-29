@@ -32,8 +32,9 @@ import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFa
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
-import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
+import { blankPublicHorseProfile, careerFromMergedStarts, groundedFamilySummary, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
+import { presentStoredCareer } from "./storedCareer";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
 import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
 import { stayblzPublicPayload } from "./claimPickScore";
@@ -99,6 +100,7 @@ export type CareerStats = {
   shows: number;
   earnings: number | null;
   source: string;
+  partial?: boolean;
 };
 
 export type PublicHorseHistory = {
@@ -1031,7 +1033,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
         bestFigure: figures.career.bestFigure ?? horseProfile.career?.bestFigure ?? null,
       };
       if (figures.yearStats.length) horseProfile.yearStats = figures.yearStats;
-      horseProfile.family.summary = horseProfile.family.summary;
+      if (horseProfile.family) horseProfile.family.summary = horseProfile.family.summary;
     }
     body.profile = horseProfile;
     body.profileRefreshing = horseProfile.refreshing;
@@ -1040,6 +1042,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     fillUpcomingRaceFacts(body, claims, racingIdentity);
     fillProfileGaps(body, claims, horseProfile, racingIdentity);
     alignProfileCareer(body);
+    finalizeCareerStats(body);
     attachPedigreeLinks(body);
     await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
     return body;
@@ -1089,6 +1092,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   fillUpcomingRaceFacts(body, claims, racingIdentity);
   fillProfileGaps(body, claims, horseProfile, racingIdentity);
   alignProfileCareer(body);
+  finalizeCareerStats(body);
   attachPedigreeLinks(body);
   await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
   return body;
@@ -1144,7 +1148,56 @@ function alignProfileCareer(body: PublicHorseHistory) {
     shows: stats.shows ?? 0,
     earnings: stats.earnings ?? current?.earnings ?? null,
     bestFigure: current?.bestFigure ?? null,
+    partial: stats.partial,
   };
+}
+
+/**
+ * Keep career counts that pass the stored-start checks. Drop a career-prize
+ * figure when the race list is shorter than those starts, and label the row partial.
+ */
+function finalizeCareerStats(body: PublicHorseHistory) {
+  const stats = body.careerStats;
+  if (!stats) return;
+  const storedStarts = body.races.filter((race) => race.status === "finished" && race.finishPosition).length;
+  const summed = sumStoredHorseEarnings(body.races);
+  const earningsFromPrize = stats.earnings != null && stats.earnings !== summed;
+  const checked = presentStoredCareer({
+    starts: stats.starts,
+    wins: stats.wins,
+    places: stats.places,
+    shows: stats.shows ?? 0,
+    earnings: stats.earnings,
+    storedStarts,
+    earningsFromPrize,
+    equibaseDerived: false,
+  });
+  if (!checked) {
+    const fromStarts = statsFromRaces(body.races);
+    body.careerStats = fromStarts;
+    return;
+  }
+  body.careerStats = {
+    ...stats,
+    starts: checked.starts,
+    wins: checked.wins,
+    places: checked.places,
+    shows: checked.shows,
+    earnings: checked.earnings,
+    partial: checked.partial,
+  };
+  if (body.profile?.career) {
+    body.profile.career = {
+      ...body.profile.career,
+      starts: checked.starts,
+      wins: checked.wins,
+      places: checked.places,
+      shows: checked.shows,
+      earnings: checked.earnings,
+      partial: checked.partial,
+    };
+    if (body.profile.family) body.profile.family.summary = groundedFamilySummary(body.profile);
+  }
 }
 
 function attachPedigreeLinks(body: PublicHorseHistory) {

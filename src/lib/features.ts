@@ -85,7 +85,13 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    horseRacingMatch: horseRacingMatchOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Stored racing-record match suggestions stay hidden otherwise. */
+export function horseRacingMatchOn() {
+  return (process.env.FEATURE_HORSE_RACING_MATCH ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */

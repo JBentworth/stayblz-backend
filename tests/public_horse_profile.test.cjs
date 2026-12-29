@@ -188,6 +188,7 @@ test("career prize keeps a US dollar figure and drops another currency", () => {
   assert.equal(usdCareerPrize("$487,357.00"), 487357);
   assert.equal(usdCareerPrize("A$680,276"), null);
   assert.equal(usdCareerPrize("C$12,000"), null);
+  assert.equal(usdCareerPrize("5 starts, $499,876"), null);
   assert.equal(abrHorseUrl("Classic Legacy"), "https://www.americasbestracing.net/horses/classic-legacy");
   assert.equal(abrHorseUrl("Classic Legacy/../../etc"), null);
   assert.deepEqual(

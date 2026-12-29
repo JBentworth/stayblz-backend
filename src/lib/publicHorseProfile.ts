@@ -37,6 +37,7 @@ export type ProfileYearStat = {
   shows: number | null;
   earnings: number | null;
   bestFigure: number | null;
+  partial?: boolean;
 };
 
 export type ProfileSplit = {
@@ -288,14 +289,15 @@ export function groundedFamilySummary(profile: PublicHorseProfile) {
       `${profile.name} is by ${profile.sire} out of ${profile.dam}${profile.damSire ? `, by ${profile.damSire}` : ""}.`,
     );
   }
-  if (profile.family.sire?.record) bits.push(`${profile.sire} raced ${profile.family.sire.record}.`);
-  if (profile.family.dam?.record) bits.push(`${profile.dam} raced ${profile.family.dam.record}.`);
-  if (profile.family.siblings.length) bits.push(`Related horses on the dam page: ${profile.family.siblings.join(", ")}.`);
-  if (profile.family.inbreeding) bits.push(`PedigreeQuery dosage/inbreeding figures: ${profile.family.inbreeding}.`);
-  if (profile.family.aptitude) bits.push(profile.family.aptitude);
+  if (profile.family?.sire?.record) bits.push(`${profile.sire} raced ${profile.family.sire.record}.`);
+  if (profile.family?.dam?.record) bits.push(`${profile.dam} raced ${profile.family.dam.record}.`);
+  if (profile.family?.siblings?.length) bits.push(`Related horses on the dam page: ${profile.family.siblings.join(", ")}.`);
+  if (profile.family?.inbreeding) bits.push(`PedigreeQuery dosage/inbreeding figures: ${profile.family.inbreeding}.`);
+  if (profile.family?.aptitude) bits.push(profile.family.aptitude);
   if (profile.career?.starts != null) {
+    const label = profile.career.partial ? "Partial stored record" : "Stored career";
     bits.push(
-      `Stored career: ${profile.career.starts} starts, ${profile.career.wins ?? 0}-${profile.career.places ?? 0}-${profile.career.shows ?? 0}${
+      `${label}: ${profile.career.starts} starts, ${profile.career.wins ?? 0}-${profile.career.places ?? 0}-${profile.career.shows ?? 0}${
         profile.career.earnings != null ? `, $${profile.career.earnings.toLocaleString("en-US")}` : ""
       }.`,
     );

@@ -49,8 +49,13 @@ export function usdCareerPrize(value: unknown): number | null {
   const raw = value.trim();
   if (!raw) return null;
   if (/(?:A\$|AU\$|C\$|CA\$|NZ\$|HK\$|S\$|£|€|¥|\bAUD\b|\bCAD\b|\bGBP\b|\bEUR\b)/i.test(raw)) return null;
-  const digits = raw.replace(/[^0-9.]/g, "");
-  const n = Number(digits);
+  // One amount only. Stripping every non-digit used to glue "5 starts, $499,876" into 5499876.
+  const match = raw.match(/\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/);
+  if (!match || match.index == null) return null;
+  const before = raw.slice(0, match.index);
+  const after = raw.slice(match.index + match[0].length);
+  if (/\d/.test(before) || /\d/.test(after)) return null;
+  const n = Number(`${match[1].replace(/,/g, "")}${match[2] != null ? `.${match[2]}` : ""}`);
   return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 

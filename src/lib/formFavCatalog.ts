@@ -44,6 +44,10 @@ function text(value: unknown, max = 300): string | null {
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, max) : null;
 }
+function careerPrizeText(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return String(value).slice(0, 80);
+  return text(value, 80);
+}
 function day(value: unknown): string | null {
   const found = text(value, 10);
   return found && DAY.test(found) ? found : null;
@@ -208,7 +212,7 @@ function addRunner(doc: CatalogDoc, where: RaceWhere, raceNumber: number, endpoi
     sire: text(runner.sire, 120),
     dam: text(runner.dam, 120),
     country: countryOf(runner.country),
-    careerPrize: text(runner.careerPrizeMoney, 80),
+    careerPrize: careerPrizeText(runner.careerPrizeMoney),
   }, {});
   addPerson(doc, "jockey", text(runner.jockey, 120), where.code, where.raceDate, null);
   addPerson(doc, "trainer", text(runner.trainer, 120), where.code, where.raceDate, null);
@@ -332,7 +336,7 @@ function runnerStats(doc: CatalogDoc, endpoint: string, params: Record<string, s
     sire: text(runner.sire, 120),
     dam: text(runner.dam, 120),
     country: countryOf(runner.country),
-    careerPrize: text(runner.careerPrizeMoney, 80),
+    careerPrize: careerPrizeText(runner.careerPrizeMoney),
   }, body);
   addWorkouts(doc, endpoint, code, name, day(runner.lastRaceDate), body);
   addWorkouts(doc, endpoint, code, name, day(runner.lastRaceDate), runner);

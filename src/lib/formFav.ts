@@ -556,6 +556,11 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
 
 // ── small helpers: copy only what we expect, with the type we expect ──────────────────────────────────────────────
 export const str = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 300) : null);
+/** FormFav sometimes sends career prize as a number. Keep the digits; do not drop the field. */
+export const careerPrizeText = (v: unknown) => {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return String(v).slice(0, 80);
+  return str(v);
+};
 export const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 export const bool = (v: unknown) => v === true;
 export const list = (v: unknown, max = 200): any[] => (Array.isArray(v) ? v.slice(0, max) : []);
@@ -1240,7 +1245,7 @@ function form(w: RaceWhere) {
       sex: str(r?.sex),
       sire: str(r?.sire),
       dam: str(r?.dam),
-      careerPrizeMoney: str(r?.careerPrizeMoney),
+      careerPrizeMoney: careerPrizeText(r?.careerPrizeMoney),
       workouts: list(r?.workouts, 20),
       trials: list(r?.trials, 10),
       form: str(r?.form),
