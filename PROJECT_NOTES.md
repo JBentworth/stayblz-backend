@@ -361,6 +361,7 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
+2026-12-29: Merged main `e433daf` into the tune-in preview. Stayblz AI usage by feature and aggregate outcomes from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1986 with 1 skip. Flag not turned on. Migration not applied.
 2026-12-29: Merged main `7492f1f` into the tune-in preview. Closed 2027 stakes stay on the track season board, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1981 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-29: Merged main `33d89d4` into the tune-in preview. The horse-follow notification links and QuickBooks/Plaid env passthrough from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1980 with 1 skip. Flag not turned on. No real notification sent.
 2026-12-29: Merged main `7f9bedf` into the tune-in preview. The Claim Game Valuation V2 on and off workflows from main stay, and race tune-in still starts only when `FEATURE_RACE_TUNE_IN` is exactly `on`. `npm run build` passed. `npm test` passed 1979 with 1 skip. Flag not turned on. No real notification sent.
