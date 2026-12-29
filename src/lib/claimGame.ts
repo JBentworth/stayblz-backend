@@ -28,7 +28,7 @@ import {
   stableHorseSex,
 } from "./claimGamePolish";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
-import { reconcileTagMultiples } from "./claimPickScore";
+import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
@@ -192,6 +192,9 @@ export interface BoardEntry {
   profileCareer?: import("./claimPickEnrich").ProfileCareerFact | null;
   stayblzScore?: number | null;
   overallScore?: number | null;
+  record?: string | null;
+  careerStarts?: number | null;
+  ageAndRunway?: import("./claimPickScore").ClaimPickCard["ageAndRunway"];
   commercialValueEstimate?: import("./claimPickScore").ClaimPickCard["commercialValueEstimate"];
   salesHistory?: ClaimValue["salesHistory"] | null;
   salesHistoryText?: string | null;
@@ -2524,6 +2527,9 @@ const REQUIREMENT_FIELDS = new Set([
   "purse",
   "stayblzScore",
   "overallScore",
+  "record",
+  "careerStarts",
+  "ageAndRunway",
 ]);
 
 function salesHistoryTextFor(sales: ClaimValue["salesHistory"] | null | undefined) {
@@ -2550,12 +2556,27 @@ function boardSaleFields(entry: BoardEntry) {
   };
 }
 
+export function boardCareerFields(entry: BoardEntry) {
+  const record = pickBestCareerRecord(
+    typeof entry.record === "string" ? entry.record : null,
+    entry.value?.record,
+    entry.profileCareer?.record,
+  );
+  const careerStarts = careerStartsCount(record) ?? (typeof entry.careerStarts === "number" ? entry.careerStarts : null);
+  return { record, careerStarts };
+}
+
 function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
   const score = entryStayblzScore(entry);
   if (score != null) {
     next.stayblzScore = score;
     next.overallScore = typeof entry.overallScore === "number" ? entry.overallScore : (entry.pickCard?.overallScore ?? score);
   }
+  const career = boardCareerFields(entry);
+  next.record = career.record;
+  next.careerStarts = career.careerStarts;
+  if (entry.pickCard?.ageAndRunway) next.ageAndRunway = entry.pickCard.ageAndRunway;
+  else if (entry.ageAndRunway) next.ageAndRunway = entry.ageAndRunway;
   const fields = boardSaleFields(entry);
   next.commercialValueEstimate = fields.commercialValueEstimate;
   next.salesHistory = fields.salesHistory;
@@ -2630,6 +2651,8 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
       isLongLayoff: layoff.isLongLayoff ?? layoff.isLongLayoffForEntry ?? null,
     };
   }
+  const career = boardCareerFields(entry);
+  if (!value.record && career.record) value.record = career.record;
   next.value = value;
   preserveBoardScoreFields(entry, next);
   return next as BoardEntry;
@@ -2762,7 +2785,7 @@ function presentedCacheOn() {
 }
 
 function presentedKey(userId: string, filters: BoardFilters) {
-  return `${userId}|${JSON.stringify(filters)}`;
+  return `${userId}|${claimGameValuationCacheTag()}|${JSON.stringify(filters)}`;
 }
 
 function stampPresentedBoard(body: PresentedBoard) {
@@ -2926,7 +2949,7 @@ async function readWatchRows(userId: string) {
 }
 
 function boardCacheKey(today: string, through: string, reportId: string | null) {
-  return `${today}|${through}|${reportId ?? ""}`;
+  return `${today}|${through}|${reportId ?? ""}|${claimGameValuationCacheTag()}`;
 }
 
 /** A warmed 14-day board answers every shorter window. Longer windows keep their own build. */
@@ -3890,7 +3913,12 @@ async function stampBoardScores(entries: BoardEntry[]) {
       entry.stayblzScore = card.stayblzScore;
       entry.overallScore = typeof card.overallScore === "number" ? card.overallScore : card.stayblzScore;
       if (card.commercialValueEstimate) entry.commercialValueEstimate = card.commercialValueEstimate;
+      if (card.ageAndRunway) entry.ageAndRunway = card.ageAndRunway;
     }
+    const career = boardCareerFields(entry);
+    entry.record = career.record;
+    entry.careerStarts = career.careerStarts;
+    if (entry.value && !entry.value.record && career.record) entry.value.record = career.record;
     if (entry.value?.salesHistory) entry.salesHistory = entry.value.salesHistory;
     if (entry.value?.earningsUsd != null) entry.earningsUsd = entry.value.earningsUsd;
     const fields = boardSaleFields(entry);

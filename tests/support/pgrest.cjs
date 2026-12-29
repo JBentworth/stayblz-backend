@@ -507,7 +507,7 @@ const MIGRATIONS = [
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
   // Not applied to production. US-only racing cleanup with backup tables for rollback.
-  "202701010006_us_only_racing.sql",
+  "202701030009_us_only_racing.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

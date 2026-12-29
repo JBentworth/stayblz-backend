@@ -204,7 +204,7 @@ test("cleanup SQL keeps blank-country US tracks and owner horses, and removes Ca
       ('2026-12-01', 'woodbine', 'WO', 'Woodbine', 'ca', 'gallops', 1);
   `);
 
-  const up = fs.readFileSync(path.join(__dirname, "../migrations/202701010006_us_only_racing.sql"), "utf8");
+  const up = fs.readFileSync(path.join(__dirname, "../migrations/202701030009_us_only_racing.sql"), "utf8");
   await db.exec(up);
 
   const keptTracks = await db.query("select code from racing_tracks order by code");
@@ -224,7 +224,7 @@ test("cleanup SQL keeps blank-country US tracks and owner horses, and removes Ca
   const profiles = await db.query("select country from formfav_horse_profiles order by country");
   assert.deepEqual(profiles.rows.map((row) => row.country), ["oh", "us"]);
 
-  const down = fs.readFileSync(path.join(__dirname, "../migrations/202701010006_us_only_racing.down.sql"), "utf8");
+  const down = fs.readFileSync(path.join(__dirname, "../migrations/202701030009_us_only_racing.down.sql"), "utf8");
   await db.exec(down);
   const restored = await db.query("select code from racing_tracks order by code");
   assert.deepEqual(restored.rows.map((row) => row.code), ["ASCO", "BEL", "CD", "WO"]);

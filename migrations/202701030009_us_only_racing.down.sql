@@ -1,4 +1,4 @@
--- Restores rows removed by 202701010006_us_only_racing.sql from the us_only_bak_* tables.
+-- Restores rows removed by 202701030009_us_only_racing.sql from the us_only_bak_* tables.
 -- Apply only with approval. Does not drop owner_horses or owner_horse_records.
 -- Backup tables stay in place so a second restore is possible until they are dropped by hand.
 

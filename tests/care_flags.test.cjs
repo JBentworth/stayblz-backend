@@ -87,6 +87,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     googleSignIn: false,
     passkeys: false,
     claimGameTrackTrainers: false,
+    claimGameValuationV2: false,
     entriesAhead: false,
     resultsArchive: false,
     hipAnalysisGemini: false,
@@ -99,6 +100,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     guestAch: false,
     barnAssistant: false,
     quickbooksImport: false,
+    stakesUpcomingPast: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

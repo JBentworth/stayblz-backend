@@ -2,7 +2,7 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
-import { nominationsHubOn, nominationsOn, trackPhotoUploadOn } from "../lib/features";
+import { nominationsHubOn, nominationsOn, stakesUpcomingPastOn, trackPhotoUploadOn } from "../lib/features";
 import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
 import {
   overridePhoto,
@@ -147,7 +147,10 @@ router.get("/tracks/:id", asyncRoute(async (req, res) => {
     if (!track) return res.status(404).json({ error: "That track was not found.", code: "not_found" });
     const raceIds = (track.seasons ?? []).flatMap((season) => season.stakes.map((stake) => stake.sourceRaceId || stake.id));
     const marks = await nominations.marksForRaces(me(req).id, raceIds);
-    const seasons = (track.seasons ?? []).map((season) => ({
+    const enriched = stakesUpcomingPastOn()
+      ? await nominations.enrichHubSeasons(await nominations.loadCatalog(false), track.seasons ?? [], utahToday())
+      : (track.seasons ?? []);
+    const seasons = enriched.map((season) => ({
       ...season,
       stakes: season.stakes.map((stake) => ({
         ...stake,
