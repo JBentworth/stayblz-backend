@@ -333,9 +333,15 @@ async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice
       .eq("id", invoice.id)
       .eq("stable_id", stableId)
       .eq("status", "open")
+      .is("pay_token", null)
       .select("pay_token")
       .maybeSingle();
-    if (typeof data?.pay_token === "string" && /^[0-9a-f]{64}$/.test(data.pay_token)) invoice.payPath = `/pay/${data.pay_token}`;
+    if (typeof data?.pay_token === "string" && /^[0-9a-f]{64}$/.test(data.pay_token)) {
+      invoice.payPath = `/pay/${data.pay_token}`;
+      continue;
+    }
+    const { data: stored } = await supabase.from("billing_invoices").select("pay_token").eq("id", invoice.id).eq("stable_id", stableId).maybeSingle();
+    if (typeof stored?.pay_token === "string" && /^[0-9a-f]{64}$/.test(stored.pay_token)) invoice.payPath = `/pay/${stored.pay_token}`;
   }
 }
 
@@ -409,16 +415,20 @@ export async function sendManualCollectionEmail(input: {
       }
       throw new BillingError(502, "email_failed", "The reminder email could not be sent.", { delivered: false });
     }
-    await addEvent({
-      stableId: input.stableId,
-      clientId: input.clientId,
-      invoiceId: open[0]?.id ?? null,
-      kind: "sent",
-      channel: "email",
-      amountCents: open.reduce((sum, invoice) => sum + balanceCents(invoice), 0),
-      body: text,
-      actorId: input.actorId,
-    });
+    try {
+      await addEvent({
+        stableId: input.stableId,
+        clientId: input.clientId,
+        invoiceId: open[0]?.id ?? null,
+        kind: "sent",
+        channel: "email",
+        amountCents: open.reduce((sum, invoice) => sum + balanceCents(invoice), 0),
+        body: text,
+        actorId: input.actorId,
+      });
+    } catch {
+      console.error("[collections] history was not recorded after the email left");
+    }
     return { sent: true as const, delivered: true as const, channel: "email" as const, deliveryNote: "Reminder emailed to the client.", sms: smsAvailable() };
   } finally {
     collectionInflight.delete(key);

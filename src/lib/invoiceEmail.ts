@@ -33,6 +33,19 @@ function dueLabel(invoice: InvoiceMail) {
   return invoice.dueOn ? String(invoice.dueOn).slice(0, 10) : "on receipt";
 }
 
+const IMPORT_NOTE = /(?:^|\s)Imported from QuickBooks\. Not sent\.(?=\s|$)/gi;
+
+/** Client-facing copy of an invoice memo. The barn still sees the stored import note. */
+export function clientFacingMemo(memo: unknown) {
+  if (typeof memo !== "string") return "";
+  return memo.replace(IMPORT_NOTE, " ").replace(/\s+/g, " ").trim().slice(0, 1000);
+}
+
+export function clientFacingInvoice<T extends object>(invoice: T): T {
+  if (!invoice || typeof invoice !== "object") return invoice;
+  return { ...invoice, memo: clientFacingMemo((invoice as { memo?: unknown }).memo) };
+}
+
 function lineRows(invoice: InvoiceMail) {
   const lines = Array.isArray(invoice.lines) ? invoice.lines : [];
   if (!lines.length) return "";
@@ -53,7 +66,7 @@ export function invoiceEmailContent(invoice: InvoiceMail, token: string) {
   const due = dueLabel(invoice);
   const url = payUrl(token);
   const who = String(invoice.billTo?.name || "there").trim() || "there";
-  const memo = typeof invoice.memo === "string" && invoice.memo.trim() ? invoice.memo.trim().slice(0, 1000) : "";
+  const memo = clientFacingMemo(invoice.memo);
   const subject = `${barn}: invoice ${number} for ${amount}`;
   const text = [
     `Hi ${who},`,

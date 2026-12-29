@@ -101,7 +101,7 @@ async function importedOpenInvoice(suffix = "100") {
   const invoiceId = (
     await db.query(
       `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, bill_to, total_cents, subtotal_cents, amount_paid_cents, due_on, memo)
-       values ('stable', $1, 'stable', 'open', $3, $2, '{"name":"Imported Owner"}', 18000, 18000, 0, '2026-12-01', 'Imported from QuickBooks. Not sent.')
+       values ('stable', $1, 'stable', 'open', $3, $2, '{"name":"Imported Owner"}', 18000, 18000, 0, '2026-12-01', 'Please pay by Friday. Imported from QuickBooks. Not sent.')
        returning id`,
       [stable, client.data.client.id, "QB-" + suffix],
     )
@@ -125,6 +125,9 @@ test("GET invoice lists email actions, and an imported open invoice can be email
   assert.equal(before.data.invoice.emailActions.sendReminder, true);
   assert.equal(before.data.invoice.emailActions.resendReceipt, false);
   assert.equal(before.data.invoice.emailActions.sendDraft, false);
+  assert.equal(before.data.invoice.emailActions.recipient, "imported.owner.100@example.test");
+  assert.equal(before.data.invoice.billTo.email, undefined);
+  assert.match(before.data.invoice.memo, /Imported from QuickBooks\. Not sent\./);
 
   const unconfirmed = await sb(`/invoices/${invoiceId}/email`, { body: {} });
   assert.equal(unconfirmed.status, 400);
@@ -140,6 +143,32 @@ test("GET invoice lists email actions, and an imported open invoice can be email
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].body.to, ["imported.owner.100@example.test"]);
   assert.match(sent[0].body.html, /\/pay\/[0-9a-f]{64}/);
+  assert.match(sent[0].body.text, /Please pay by Friday/);
+  assert.equal(sent[0].body.text.includes("Imported from QuickBooks"), false);
+  assert.equal(sent[0].body.html.includes("Imported from QuickBooks"), false);
+  assert.equal(emailed.data.emailActions.recipient, "imported.owner.100@example.test");
+
+  const skipMail = await sb(`/invoices/${invoiceId}/send`, { body: { confirm: true, email: false } });
+  assert.equal(skipMail.status, 409);
+  assert.equal(skipMail.data.code, "invoice_not_draft");
+  const textAsk = await sb(`/invoices/${invoiceId}/send`, { body: { confirm: true, sms: true } });
+  assert.equal(textAsk.status, 409);
+  assert.equal(textAsk.data.code, "invoice_not_draft");
+  assert.equal(sent.length, 1);
+
+  const pay = await fetch(origin + "/api/pay/" + emailed.data.invoice.payToken);
+  const payBody = await pay.json();
+  assert.equal(pay.status, 200, JSON.stringify(payBody));
+  assert.equal(payBody.invoice.number, "QB-100");
+  assert.equal(payBody.invoice.memo, "Please pay by Friday.");
+  assert.equal(String(payBody.invoice.memo).includes("Imported from QuickBooks"), false);
+
+  sent.length = 0;
+  const reminded = await sb(`/invoices/${invoiceId}/remind`, { body: { confirm: true } });
+  assert.equal(reminded.status, 200, JSON.stringify(reminded.data));
+  assert.equal(reminded.data.invoice.payToken, emailed.data.invoice.payToken);
+  assert.equal(sent[0].body.text.includes("Imported from QuickBooks"), false);
+  assert.equal(sent[0].body.html.includes("Imported from QuickBooks"), false);
 
   const again = await sb(`/invoices/${invoiceId}/email`, { body: { confirm: true } });
   assert.equal(again.status, 409);
@@ -205,4 +234,62 @@ test("email that cannot be delivered is not reported as sent", async () => {
   assert.equal(failed.data.delivered, false);
   const history = await db.query("select event from billing_events where invoice_id=$1 and event='invoice.emailed'", [invoiceId]);
   assert.equal(history.rows.length, 0);
+});
+
+test("a barn without payment setup can email an imported invoice and the minted pay link opens", async () => {
+  enableMail();
+  const clientId = (
+    await db.query("insert into billing_clients(stable_id, name, email) values ($1, 'No Setup Owner', 'nosetup.owner@example.test') returning id", [otherStable])
+  ).rows[0].id;
+  const invoiceId = (
+    await db.query(
+      `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, bill_to, total_cents, subtotal_cents, amount_paid_cents, due_on, memo)
+       values ('stable', $1, 'stable', 'open', 'QB-NOSETUP', $2, '{"name":"No Setup Owner"}', 9000, 9000, 0, '2026-12-15', 'Imported from QuickBooks. Not sent.')
+       returning id`,
+      [otherStable, clientId],
+    )
+  ).rows[0].id;
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents)
+     values ($1, 0, 'other', 'Imported QuickBooks balance', 1, 9000, 9000)`,
+    [invoiceId],
+  );
+  const emailed = await sb(`/invoices/${invoiceId}/email`, { who: other, barn: otherStable, body: { confirm: true } });
+  assert.equal(emailed.status, 200, JSON.stringify(emailed.data));
+  assert.equal(emailed.data.delivered, true);
+  assert.equal(emailed.data.invoice.number, "QB-NOSETUP");
+  assert.equal(emailed.data.invoice.status, "open");
+  assert.match(emailed.data.invoice.payToken, /^[0-9a-f]{64}$/);
+  const pay = await fetch(origin + "/api/pay/" + emailed.data.invoice.payToken);
+  const payBody = await pay.json();
+  assert.equal(pay.status, 200, JSON.stringify(payBody));
+  assert.equal(payBody.invoice.number, "QB-NOSETUP");
+  assert.equal(payBody.invoice.status, "open");
+  assert.equal(payBody.invoice.due, 9000);
+  assert.equal(payBody.canPayOnline, false);
+});
+
+test("a history write failure after mail leaves still reports success", async () => {
+  enableMail();
+  const { invoiceId } = await importedOpenInvoice("300");
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    if (table !== "billing_events") return query;
+    const insert = query.insert.bind(query);
+    query.insert = (row) => {
+      insert(row);
+      query.then = (resolve, reject) => Promise.resolve({ data: null, error: { message: "forced history failure" } }).then(resolve, reject);
+      return query;
+    };
+    return query;
+  };
+  try {
+    const emailed = await sb(`/invoices/${invoiceId}/email`, { body: { confirm: true } });
+    assert.equal(emailed.status, 200, JSON.stringify(emailed.data));
+    assert.equal(emailed.data.delivered, true);
+    assert.equal(sent.length, 1);
+  } finally {
+    supabase.from = originalFrom;
+  }
 });

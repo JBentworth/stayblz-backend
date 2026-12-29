@@ -22,6 +22,7 @@ export type EmailActions = {
   sendReminder: boolean;
   resendReceipt: boolean;
   emailOnFile: boolean;
+  recipient: string | null;
 };
 
 type InvoiceMail = InvoiceJson & {
@@ -66,7 +67,8 @@ export async function resolveClientEmail(stableId: string, invoice: { billTo?: {
 }
 
 export async function emailActionsFor(stableId: string, invoice: InvoiceMail): Promise<EmailActions> {
-  const emailOnFile = !!(await resolveClientEmail(stableId, invoice));
+  const recipient = (await resolveClientEmail(stableId, invoice)) || null;
+  const emailOnFile = !!recipient;
   const due = Number(invoice.due) || 0;
   const open = invoice.status === "open" && due > 0;
   return {
@@ -75,6 +77,7 @@ export async function emailActionsFor(stableId: string, invoice: InvoiceMail): P
     sendReminder: open && emailOnFile,
     resendReceipt: invoice.status === "paid" && emailOnFile,
     emailOnFile,
+    recipient,
   };
 }
 
@@ -84,9 +87,20 @@ async function loadInvoice(stableId: string, invoiceId: string): Promise<Invoice
   return invoice;
 }
 
+async function storedPayToken(stableId: string, invoiceId: string) {
+  const { data, error } = await supabase.from("billing_invoices").select("pay_token,status").eq("id", invoiceId).eq("stable_id", stableId).maybeSingle();
+  if (error) throw error;
+  return { token: validToken(data?.pay_token), status: typeof data?.status === "string" ? data.status : "" };
+}
+
 async function ensurePayToken(stableId: string, invoice: InvoiceMail) {
   const existing = validToken(invoice.payToken);
   if (existing) return existing;
+  const current = await storedPayToken(stableId, invoice.id);
+  if (current.token) {
+    invoice.payToken = current.token;
+    return current.token;
+  }
   const token = randomBytes(32).toString("hex");
   const { data, error } = await supabase
     .from("billing_invoices")
@@ -94,13 +108,21 @@ async function ensurePayToken(stableId: string, invoice: InvoiceMail) {
     .eq("id", invoice.id)
     .eq("stable_id", stableId)
     .eq("status", "open")
+    .is("pay_token", null)
     .select("pay_token")
     .maybeSingle();
   if (error) throw error;
   const saved = validToken(data?.pay_token);
-  if (!saved) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
-  invoice.payToken = saved;
-  return saved;
+  if (saved) {
+    invoice.payToken = saved;
+    return saved;
+  }
+  const raced = await storedPayToken(stableId, invoice.id);
+  if (raced.token) {
+    invoice.payToken = raced.token;
+    return raced.token;
+  }
+  throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
 }
 
 async function recentSuccess(stableId: string, invoiceId: string, event: string) {
@@ -133,7 +155,7 @@ async function recordEvent(input: {
     event: input.event,
     detail: input.detail,
   });
-  if (error) throw error;
+  if (error) console.error("[invoice-mail] history was not recorded after the email left");
 }
 
 function failDelivery(result: DeliveryResult, missingEmail: boolean): never {

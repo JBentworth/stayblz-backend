@@ -14,17 +14,20 @@ Every new send needs `{ "confirm": true }`. A send is scoped to the barn in `X-S
   "emailInvoice": true,
   "sendReminder": true,
   "resendReceipt": false,
-  "emailOnFile": true
+  "emailOnFile": true,
+  "recipient": "owner@example.test"
 }
 ```
 
-Show each button only when its flag is true.
+`recipient` is the resolved address, or `null`. It uses `billTo.email` when that is valid, otherwise the barn client record. Show each button only when its flag is true. The confirmation can show `recipient` even when `billTo.email` is empty.
+
+Staff invoice reads still include the stored memo, including `Imported from QuickBooks. Not sent.` Client-facing invoice email, reminder, receipt, and the public pay page strip that internal import note.
 
 ## Email an open invoice
 
 `POST /api/workspace/billing/invoices/:id/email`
 
-Also accepted: `POST /api/workspace/billing/invoices/:id/send` when the invoice is already `open`.
+Also accepted: `POST /api/workspace/billing/invoices/:id/send` when the invoice is already `open` and the body does not set `email: false` or `sms: true`. Those two bodies keep the old `409 invoice_not_draft` refusal and do not email.
 
 Request:
 
@@ -39,11 +42,11 @@ Success `200`:
   "invoice": { "id": "...", "number": "QB-100", "status": "open", "payToken": "<64 hex>", "emailActions": {} },
   "delivered": true,
   "deliveryNote": "Invoice emailed to the client.",
-  "emailActions": { "sendDraft": false, "emailInvoice": true, "sendReminder": true, "resendReceipt": false, "emailOnFile": true }
+  "emailActions": { "sendDraft": false, "emailInvoice": true, "sendReminder": true, "resendReceipt": false, "emailOnFile": true, "recipient": "owner@example.test" }
 }
 ```
 
-The invoice number and status stay the same. An imported invoice with no pay link gets one.
+The invoice number and status stay the same. An imported invoice with no pay link gets one. A stored pay token is reused. A barn without payment setup can still email the invoice and open the pay page; online card pay stays off until payments are set up. If history cannot be saved after the mail left, the response is still success.
 
 ## Payment reminder
 
@@ -97,7 +100,7 @@ Autopilot still records chase events and does not start emailing clients. Barns 
 | 404 | `route_not_found` | Collections flag is off |
 | 409 | `invoice_not_open` | Reminder or invoice email on a bill that is not open with a balance |
 | 409 | `invoice_not_paid` | Receipt resend on an unpaid invoice |
-| 409 | `invoice_not_draft` | Draft Send on an invoice that is not a draft and not open |
+| 409 | `invoice_not_draft` | Draft Send on an invoice that is not a draft, or open Send with `email: false` or `sms: true` |
 | 409 | `client_email_missing` | No usable client email |
 | 409 | `already_sent` | Same email was delivered in the last two minutes |
 | 409 | `send_in_progress` | The same send is already running |

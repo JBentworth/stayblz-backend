@@ -801,7 +801,11 @@ router.post(
     const current = await rpc<(InvoiceJson & { payToken?: string }) | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
     if (!current) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
     // Open invoices, including QuickBooks imports, are emailed without issuing a new number or changing status.
+    // email:false or sms keeps the old draft-only refusal so a text or a skipped email never mails the client.
     if (current.status === "open") {
+      if (req.body?.email === false || req.body?.sms === true) {
+        throw new BillingError(409, "invoice_not_draft", "Only draft invoices can be changed. This one has already been sent.");
+      }
       const sent = await sendInvoiceMailAction({
         stableId: st(req).id,
         actorId: me(req).id,
