@@ -1,6 +1,6 @@
 /**
- * Parses QuickBooks Desktop exports, Google Sheets pastes, and barn invoice spreadsheets.
- * CSV, TSV, IIF, and a first-sheet Excel grid are read here.
+ * Parses QuickBooks Online report exports, QuickBooks Desktop files, Google Sheets pastes,
+ * and barn invoice spreadsheets. CSV, TSV, IIF, and a first-sheet Excel grid are read here.
  */
 
 export type QbClient = { externalId: string; name: string; email: string; phone: string; parentName: string | null };
@@ -22,6 +22,24 @@ export type QbInvoice = {
 export type QbItem = { externalId: string; name: string; rateCents: number | null };
 export type QbPayment = { externalId: string; clientName: string; invoiceNumber: string | null; amountCents: number; paidOn: string | null };
 export type QbSchedule = { externalId: string; name: string; dayOfMonth: number; amountCents: number; category: string };
+
+export type QbReconciliation = {
+  fileTotalCents: number | null;
+  importTotalCents: number;
+  skippedTotalCents: number;
+  matches: boolean | null;
+};
+
+export type QbPreviewInvoice = {
+  clientName: string;
+  invoiceNumber: string;
+  issueDate: string | null;
+  dueDate: string | null;
+  openBalanceCents: number;
+  status: "open" | "paid";
+};
+
+export const PREVIEW_INVOICE_CAP = 100;
 
 /** Column index or header name → canonical field, used by the frontend column mapper. */
 export type QbColumnMapping = Record<string, string>;
@@ -57,6 +75,11 @@ export type QbPreview = {
   headers?: string[];
   mapping?: Record<string, string>;
   delimiter?: "," | "\t";
+  reportName?: string | null;
+  reconciliation?: QbReconciliation;
+  previewInvoices?: QbPreviewInvoice[];
+  fileTotalCents?: number | null;
+  skippedTotalCents?: number;
 };
 
 type SheetRow = { cells: string[]; line: number };
@@ -81,8 +104,8 @@ const CANONICAL_FIELDS = new Set<string>([
 ]);
 
 const FIELD_ALIASES: Record<QbCanonicalField, string[]> = {
-  invoiceNumber: ["invoicenumber", "invoiceno", "invoicenum", "invoice", "num", "number", "docnum"],
-  clientName: ["owner", "ownername", "client", "clientname", "customer", "customername", "name"],
+  invoiceNumber: ["invoicenumber", "invoiceno", "invoicenum", "invoice", "num", "number", "docnum", "no"],
+  clientName: ["owner", "ownername", "client", "clientname", "customer", "customerfullname", "customername", "fullname", "name"],
   horseName: ["horse", "horsename", "job"],
   issuedOn: ["invoicedate", "date", "txndate", "issued", "issuedon"],
   dueOn: ["duedate", "due"],
@@ -91,15 +114,18 @@ const FIELD_ALIASES: Record<QbCanonicalField, string[]> = {
   amount: ["amount", "total", "invoiceamount", "originalamount"],
   openBalance: ["openbalance", "balance", "amountdue", "outstanding"],
   status: ["status", "invoicestatus"],
-  memo: ["memo", "notes", "note", "description"],
-  email: ["email", "mainemail"],
-  phone: ["phone", "mainphone"],
-  itemName: ["item", "product"],
-  rate: ["price", "rate", "salesprice"],
-  parentName: ["parent", "subcustomer"],
+  memo: ["memo", "memodescription", "notes", "note", "description", "salesdescription"],
+  email: ["email", "emails", "emailaddress", "mainemail"],
+  phone: ["phone", "phonenumbers", "phonenumber", "mainphone", "mobile"],
+  itemName: ["productservice", "productservicename", "product", "item", "itemname"],
+  rate: ["salesprice", "salespricerate", "price", "rate"],
+  parentName: ["parent", "subcustomer", "subitemof"],
 };
 
-const HEADER_TOKENS = new Set(Object.values(FIELD_ALIASES).flat().concat(["class", "tag", "payment", "received", "recurring", "schedule", "serviceperiod"]));
+const HEADER_TOKENS = new Set(Object.values(FIELD_ALIASES).flat().concat([
+  "class", "tag", "payment", "received", "recurring", "schedule", "serviceperiod",
+  "transactiontype", "txntype", "pastdue", "aging", "company", "billstreet", "billingaddress",
+]));
 
 function emptyPreview(): QbPreview {
   return { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [], skipped: [] };
@@ -113,16 +139,24 @@ export function normalizeImportName(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-function cents(value: string) {
-  const n = Number(String(value).replace(/[$,]/g, ""));
-  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+function parseMoney(value: string | undefined) {
+  let raw = (value ?? "").trim();
+  if (!raw) return null;
+  let sign = 1;
+  if (/^\(.*\)$/.test(raw)) {
+    sign = -1;
+    raw = raw.slice(1, -1).trim();
+  }
+  if (raw.startsWith("-") || raw.startsWith("−")) {
+    sign = -1;
+    raw = raw.slice(1).trim();
+  }
+  const n = Number(raw.replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) ? sign * Math.round(n * 100) : null;
 }
 
-function parseMoney(value: string | undefined) {
-  const raw = (value ?? "").trim();
-  if (!raw) return null;
-  const n = Number(raw.replace(/[$,]/g, ""));
-  return Number.isFinite(n) ? Math.round(n * 100) : null;
+function cents(value: string) {
+  return parseMoney(value) ?? 0;
 }
 
 function excelSerialToIso(serial: number) {
@@ -350,28 +384,248 @@ export function categoryForItem(name: string) {
   return "other";
 }
 
-function parseInvoiceRows(preview: QbPreview, rows: SheetRow[], columns: Partial<Record<QbCanonicalField, number>>, classAt: number, parentAt: number) {
+type GroupFrame = { name: string; parentName: string | null };
+
+function unlabeledLeadCount(header: string[]) {
+  let count = 0;
+  while (count < header.length && !header[count]) count += 1;
+  return count;
+}
+
+function rowText(cols: string[]) {
+  return cols.filter(Boolean).join(" ").trim();
+}
+
+function firstFilled(cols: string[]) {
+  return cols.find((value) => value.trim())?.trim() ?? "";
+}
+
+function isFooterRow(cols: string[]) {
+  const text = rowText(cols);
+  if (!text) return false;
+  if (/\b(accrual|cash) basis\b/i.test(text)) return true;
+  if (/\b(gmt|utc|pst|pdt|mst|mdt|cst|cdt|est|edt)\b/i.test(text) && /\d{1,2}:\d{2}/.test(text)) return true;
+  if (/^(monday|tuesday|wednesday|thursday|friday|saturday|sunday),/i.test(text)) return true;
+  return false;
+}
+
+function isGrandTotalLabel(value: string) {
+  return /^total$/i.test(value.trim());
+}
+
+function isSubtotalLabel(value: string) {
+  return /^total (for|of)\b/i.test(value.trim());
+}
+
+function isAgingBucket(value: string) {
+  const folded = value.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!folded) return false;
+  if (folded === "current") return true;
+  return (
+    /^\d+\s*[-–]\s*\d+(\s+days?( past due)?)?$/.test(folded) ||
+    /^\d+\s+or more days?( past due)?$/.test(folded) ||
+    /^\d+\+\s*(days?( past due)?)?$/.test(folded) ||
+    /^\d+\s+and over$/.test(folded) ||
+    /days past due$/.test(folded)
+  );
+}
+
+function moneyFromRow(cols: string[], columns: Partial<Record<QbCanonicalField, number>>) {
+  const balance = parseMoney(cell(cols, columns.openBalance));
+  if (balance != null) return balance;
+  const amount = parseMoney(cell(cols, columns.amount));
+  if (amount != null) return amount;
+  for (let i = cols.length - 1; i >= 0; i--) {
+    const value = parseMoney(cols[i]);
+    if (value != null) return value;
+  }
+  return null;
+}
+
+function splitClientHorse(raw: string) {
+  const value = raw.trim();
+  if (!value.includes(":")) return { clientName: value, horseName: "" };
+  const [clientName, ...rest] = value.split(":");
+  return { clientName: clientName.trim(), horseName: rest.join(":").trim() };
+}
+
+function groupNameFromRow(cols: string[], columns: Partial<Record<QbCanonicalField, number>>, unlabeledLead: number) {
+  if (columns.clientName != null) {
+    const named = cell(cols, columns.clientName);
+    if (named) return named;
+  }
+  for (let i = Math.max(unlabeledLead, 1) - 1; i >= 0; i--) {
+    if (cols[i]?.trim()) return cols[i].trim();
+  }
+  return firstFilled(cols);
+}
+
+function labeledCellsEmpty(cols: string[], header: string[], unlabeledLead: number) {
+  for (let i = unlabeledLead; i < Math.max(cols.length, header.length); i++) {
+    if ((cols[i] ?? "").trim()) return false;
+  }
+  return true;
+}
+
+function transactionTypeOf(cols: string[], typeAt: number) {
+  return typeAt >= 0 ? cell(cols, typeAt) : "";
+}
+
+function classifyTxn(typeRaw: string): "invoice" | "credit" | "payment" | "receipt" | "journal" | "other" | "unknown" {
+  const folded = foldHeader(typeRaw);
+  if (!folded) return "unknown";
+  if (folded === "invoice" || folded === "statementcharge" || folded === "statement") return "invoice";
+  if (folded.includes("credit")) return "credit";
+  if (folded.includes("payment")) return "payment";
+  if (folded.includes("salesreceipt") || folded === "receipt") return "receipt";
+  if (folded.includes("journal")) return "journal";
+  return "other";
+}
+
+function currentGroupClient(stack: GroupFrame[]) {
+  if (!stack.length) return { clientName: "", horseName: "" };
+  const root = stack[0]!;
+  const leaf = stack[stack.length - 1]!;
+  const rootSplit = splitClientHorse(root.name);
+  if (stack.length === 1) return { clientName: rootSplit.clientName, horseName: rootSplit.horseName };
+  const leafSplit = splitClientHorse(leaf.name);
+  return {
+    clientName: rootSplit.clientName || leafSplit.clientName,
+    horseName: leafSplit.horseName || leafSplit.clientName,
+  };
+}
+
+function popGroup(stack: GroupFrame[], label: string) {
+  const wanted = label.replace(/^total (for|of)\s+/i, "").trim();
+  if (!wanted) {
+    stack.pop();
+    return;
+  }
+  const at = [...stack].reverse().findIndex((frame) => normalizeImportName(frame.name) === normalizeImportName(wanted) || normalizeImportName(splitClientHorse(frame.name).horseName) === normalizeImportName(wanted) || normalizeImportName(splitClientHorse(frame.name).clientName) === normalizeImportName(wanted));
+  if (at < 0) {
+    stack.pop();
+    return;
+  }
+  stack.splice(stack.length - 1 - at);
+}
+
+function addSkippedTotal(preview: QbPreview, centsValue: number | null) {
+  if (centsValue == null) return;
+  preview.skippedTotalCents = (preview.skippedTotalCents ?? 0) + centsValue;
+}
+
+function detectReportName(records: SheetRow[], headerAt: number) {
+  const titles = records.slice(0, headerAt).map((row) => rowText(row.cells)).join(" ").toLowerCase();
+  if (/open invoices?/.test(titles)) return "Open Invoices";
+  if (/a\/r aging detail|ar aging detail|accounts receivable aging detail/.test(titles)) return "A/R Aging Detail";
+  if (/invoice list/.test(titles)) return "Invoice List";
+  if (/customer contact list/.test(titles)) return "Customer Contact List";
+  if (/product\/service list|products? and services/.test(titles)) return "Product/Service List";
+  return null;
+}
+
+function parseInvoiceRows(
+  preview: QbPreview,
+  rows: SheetRow[],
+  header: string[],
+  columns: Partial<Record<QbCanonicalField, number>>,
+  classAt: number,
+  parentAt: number,
+  typeAt: number,
+) {
   const seenNumbers = new Set<string>();
+  const unlabeledLead = unlabeledLeadCount(header);
+  const stack: GroupFrame[] = [];
+  let sawTxnInGroup = false;
+
   for (const row of rows) {
     const cols = row.cells;
-    const rawClient = columns.clientName != null ? cell(cols, columns.clientName) : (cols[0] || "");
-    const number = columns.invoiceNumber != null ? cell(cols, columns.invoiceNumber) : (cols[1] || "");
-    if (!rawClient && !number && cols.every((value) => !value)) continue;
-    if (!rawClient) {
+    if (!cols.some((value) => value)) continue;
+    if (isFooterRow(cols)) continue;
+
+    const label = firstFilled(cols);
+    if (isGrandTotalLabel(label) || cols.some((value) => isGrandTotalLabel(value))) {
+      const total = moneyFromRow(cols, columns);
+      if (total != null) preview.fileTotalCents = total;
+      continue;
+    }
+    if (isSubtotalLabel(label) || cols.some((value) => isSubtotalLabel(value))) {
+      popGroup(stack, label.startsWith("Total") || label.startsWith("total") ? label : cols.find((value) => isSubtotalLabel(value)) || label);
+      sawTxnInGroup = false;
+      continue;
+    }
+
+    const dateRaw = cell(cols, columns.issuedOn);
+    const number = columns.invoiceNumber != null ? cell(cols, columns.invoiceNumber) : "";
+    const typeRaw = transactionTypeOf(cols, typeAt);
+    const amountRaw = cell(cols, columns.amount);
+    const balanceRaw = cell(cols, columns.openBalance);
+    const hasTxnBits = !!(isoDay(dateRaw) || number || typeRaw || amountRaw || balanceRaw);
+    const groupName = groupNameFromRow(cols, columns, unlabeledLead);
+
+    if (!hasTxnBits && groupName && (labeledCellsEmpty(cols, header, unlabeledLead) || isAgingBucket(groupName) || (!number && !typeRaw && !dateRaw))) {
+      if (isAgingBucket(groupName) || isAgingBucket(label)) continue;
+      const split = splitClientHorse(groupName);
+      if (split.horseName) {
+        stack.splice(0, stack.length, { name: split.clientName, parentName: null }, { name: split.horseName, parentName: split.clientName });
+      } else if (stack.length && !sawTxnInGroup) {
+        stack.push({ name: groupName, parentName: stack[0]?.name ?? null });
+      } else {
+        stack.splice(0, stack.length, { name: groupName, parentName: null });
+      }
+      sawTxnInGroup = false;
+      if (split.horseName) {
+        rememberClient(preview, split.clientName);
+        rememberHorse(preview, split.horseName, split.clientName);
+      } else if (stack.length >= 2) {
+        rememberHorse(preview, groupName, stack[0]!.name);
+      } else {
+        rememberClient(preview, groupName);
+      }
+      continue;
+    }
+
+    const kind = classifyTxn(typeRaw);
+    const grouped = currentGroupClient(stack);
+    const rawClient =
+      (columns.clientName != null ? cell(cols, columns.clientName) : "") ||
+      grouped.clientName ||
+      (columns.clientName == null && unlabeledLead === 0 ? (cols[0] || "") : "");
+    const split = splitClientHorse(rawClient);
+    const clientName = split.clientName;
+    const horseName =
+      cell(cols, columns.horseName) ||
+      (parentAt >= 0 ? cols[parentAt] : "") ||
+      (classAt >= 0 ? cols[classAt] : "") ||
+      split.horseName ||
+      grouped.horseName;
+
+    if (kind === "credit" || kind === "payment" || kind === "receipt" || kind === "journal" || kind === "other") {
+      const noun = kind === "credit" ? "credit memo" : kind === "payment" ? "payment" : kind === "receipt" ? "sales receipt" : kind === "journal" ? "journal entry" : typeRaw || "non-invoice row";
+      const who = clientName || "an unnamed customer";
+      const ref = number ? ` ${number}` : "";
+      skip(preview, row.line, `${noun}${ref} for ${who} was left out of the invoice import.`);
+      addSkippedTotal(preview, moneyFromRow(cols, columns));
+      sawTxnInGroup = true;
+      continue;
+    }
+
+    if (!clientName) {
       skip(preview, row.line, "the owner or client name is missing.");
+      addSkippedTotal(preview, moneyFromRow(cols, columns));
       continue;
     }
     if (!number) {
       skip(preview, row.line, "the invoice number is missing.");
+      addSkippedTotal(preview, moneyFromRow(cols, columns));
       continue;
     }
     const numberKey = number.trim().toLowerCase();
     if (seenNumbers.has(numberKey)) {
       preview.duplicates.push(number);
+      addSkippedTotal(preview, moneyFromRow(cols, columns));
       continue;
     }
-    const amountRaw = cell(cols, columns.amount);
-    const balanceRaw = cell(cols, columns.openBalance);
     const amount = parseMoney(amountRaw);
     const openBalance = parseMoney(balanceRaw);
     const statusRaw = cell(cols, columns.status);
@@ -391,13 +645,6 @@ function parseInvoiceRows(preview: QbPreview, rows: SheetRow[], columns: Partial
     let balanceCents = openBalance ?? amount ?? 0;
     const paid = paidStatus(statusRaw) || (openBalance === 0 && (amount != null || statusRaw !== ""));
     if (paid) balanceCents = 0;
-    const clientName = rawClient.includes(":") ? rawClient.split(":")[0].trim() : rawClient;
-    const horseFromClient = rawClient.includes(":") ? rawClient.split(":")[1].trim() : "";
-    const horseName =
-      cell(cols, columns.horseName) ||
-      (parentAt >= 0 ? cols[parentAt] : "") ||
-      (classAt >= 0 ? cols[classAt] : "") ||
-      horseFromClient;
     const periodCell = columns.periodStart != null && columns.periodStart === columns.periodEnd ? cell(cols, columns.periodStart) : "";
     const period = periodCell ? parseServicePeriod(periodCell) : { start: isoDay(cell(cols, columns.periodStart)), end: isoDay(cell(cols, columns.periodEnd)) };
     seenNumbers.add(numberKey);
@@ -408,7 +655,7 @@ function parseInvoiceRows(preview: QbPreview, rows: SheetRow[], columns: Partial
       number,
       clientName,
       horseName: horseName || null,
-      issuedOn: isoDay(cell(cols, columns.issuedOn)),
+      issuedOn: isoDay(dateRaw),
       dueOn: isoDay(cell(cols, columns.dueOn)),
       totalCents,
       balanceCents,
@@ -417,18 +664,33 @@ function parseInvoiceRows(preview: QbPreview, rows: SheetRow[], columns: Partial
       periodStart: period.start,
       periodEnd: period.end,
     });
+    sawTxnInGroup = true;
   }
+}
+
+function skipNoiseRow(cols: string[]) {
+  const label = firstFilled(cols);
+  return !cols.some((value) => value) || isFooterRow(cols) || isGrandTotalLabel(label) || isSubtotalLabel(label) || isAgingBucket(label);
+}
+
+function captureGrandTotal(preview: QbPreview, cols: string[], columns: Partial<Record<QbCanonicalField, number>>) {
+  const label = firstFilled(cols);
+  if (!isGrandTotalLabel(label) && !cols.some((value) => isGrandTotalLabel(value))) return false;
+  const total = moneyFromRow(cols, columns);
+  if (total != null) preview.fileTotalCents = total;
+  return true;
 }
 
 function parseQuickbooksRows(records: SheetRow[], mapping: QbColumnMapping | undefined, delimiter?: "," | "\t"): QbPreview {
   const preview = emptyPreview();
-  if (!records.length) return preview;
+  if (!records.length) return enrichPreview(preview);
   const headerAt = findHeaderIndex(records);
   const header = records[headerAt].cells;
   const data = records.slice(headerAt + 1);
   const columns = applyMapping(header, mapping, detectColumns(header));
   preview.headers = header;
   preview.mapping = appliedMapping(header, columns);
+  preview.reportName = detectReportName(records, headerAt);
   if (delimiter) preview.delimiter = delimiter;
 
   const nameAt = columns.clientName ?? -1;
@@ -442,19 +704,30 @@ function parseQuickbooksRows(records: SheetRow[], mapping: QbColumnMapping | und
   const dateAt = columns.issuedOn ?? -1;
   const itemAt = columns.itemName ?? -1;
   const rateAt = columns.rate ?? -1;
-  const looksLikeInvoice = invoiceAt >= 0 || header.some((value) => /invoice|aging/i.test(value)) || (columns.clientName != null && (columns.amount != null || columns.openBalance != null));
-  const looksLikeItem = itemAt >= 0 || header.some((value) => /^item$/i.test(value));
+  const typeAt = headerIndex(header, ["transactiontype", "txntype"]);
+  const title = (preview.reportName || "").toLowerCase();
+  const looksLikeItem = itemAt >= 0 || header.some((value) => /^(item|product\/service|product\/service name)$/i.test(value.trim())) || title.includes("product");
   const looksLikePayment = header.some((value) => /payment|received/i.test(value));
   const looksLikeSchedule = header.some((value) => /recurring|memoriz|schedule/i.test(value));
+  const looksLikeContactList = title.includes("customer contact") || (columns.clientName != null && (columns.email != null || columns.phone != null) && invoiceAt < 0 && typeAt < 0);
+  const looksLikeInvoice =
+    !looksLikeContactList &&
+    (invoiceAt >= 0 ||
+      typeAt >= 0 ||
+      header.some((value) => /invoice|aging/i.test(value)) ||
+      title.includes("invoice") ||
+      title.includes("aging") ||
+      (columns.clientName != null && (columns.amount != null || columns.openBalance != null) && (columns.issuedOn != null || columns.dueOn != null)));
 
   const seen = new Set<string>();
   if (looksLikeInvoice && !looksLikeSchedule && !looksLikeItem && !looksLikePayment) {
-    parseInvoiceRows(preview, data, columns, classAt, parentAt);
-    return preview;
+    parseInvoiceRows(preview, data, header, columns, classAt, parentAt, typeAt);
+    return enrichPreview(preview);
   }
 
   for (const row of data) {
     const cols = row.cells;
+    if (captureGrandTotal(preview, cols, columns) || skipNoiseRow(cols)) continue;
     if (looksLikeSchedule) {
       const name = cols[itemAt >= 0 ? itemAt : nameAt >= 0 ? nameAt : 0] || "";
       const amount = cents(cols[amountAt >= 0 ? amountAt : rateAt >= 0 ? rateAt : cols.length - 1] || "");
@@ -477,7 +750,8 @@ function parseQuickbooksRows(records: SheetRow[], mapping: QbColumnMapping | und
         skip(preview, row.line, "the item name is missing.");
         continue;
       }
-      preview.items.push({ externalId: `item:${name.toLowerCase()}`, name, rateCents: rateAt >= 0 ? cents(cols[rateAt] || "") : null });
+      if (isSubtotalLabel(name) || isGrandTotalLabel(name)) continue;
+      preview.items.push({ externalId: `item:${name.toLowerCase()}`, name, rateCents: rateAt >= 0 ? parseMoney(cols[rateAt] || "") : null });
       continue;
     }
     if (looksLikePayment) {
@@ -496,13 +770,20 @@ function parseQuickbooksRows(records: SheetRow[], mapping: QbColumnMapping | und
       });
       continue;
     }
-    const name = cols[nameAt >= 0 ? nameAt : 0] || "";
-    if (!name) {
+    const rawName = cols[nameAt >= 0 ? nameAt : 0] || "";
+    if (!rawName) {
       skip(preview, row.line, "the client name is missing.");
       continue;
     }
+    const split = splitClientHorse(rawName);
+    const name = split.clientName || rawName;
     const parent = parentAt >= 0 ? cols[parentAt] || "" : "";
     const klass = classAt >= 0 ? cols[classAt] || "" : "";
+    if (split.horseName) {
+      rememberHorse(preview, split.horseName, split.clientName);
+      rememberClient(preview, split.clientName, emailAt >= 0 ? cols[emailAt] || "" : "", phoneAt >= 0 ? cols[phoneAt] || "" : "");
+      continue;
+    }
     if (parent) {
       rememberHorse(preview, name, parent);
       rememberClient(preview, parent);
@@ -523,7 +804,7 @@ function parseQuickbooksRows(records: SheetRow[], mapping: QbColumnMapping | und
     });
   }
   void dueAt;
-  return preview;
+  return enrichPreview(preview);
 }
 
 export function parseQuickbooksGrid(rows: string[][], mapping?: QbColumnMapping): QbPreview {
@@ -610,6 +891,39 @@ export function parseQuickbooksIif(raw: string) {
       preview.items.push({ externalId: `item:${name.toLowerCase()}`, name, rateCents: cols[6] ? cents(cols[6]) : null });
     }
   }
+  return enrichPreview(preview);
+}
+
+export function previewCreatesSomething(preview: QbPreview) {
+  return (
+    (preview.clients?.length ?? 0) +
+      (preview.horses?.length ?? 0) +
+      (preview.invoices?.length ?? 0) +
+      (preview.items?.length ?? 0) +
+      (preview.payments?.length ?? 0) +
+      (preview.schedules?.length ?? 0) >
+    0
+  );
+}
+
+export function enrichPreview(preview: QbPreview): QbPreview {
+  const importTotalCents = (preview.invoices ?? []).reduce((sum, invoice) => sum + invoice.balanceCents, 0);
+  const skippedTotalCents = preview.skippedTotalCents ?? 0;
+  const fileTotalCents = preview.fileTotalCents ?? preview.reconciliation?.fileTotalCents ?? null;
+  preview.previewInvoices = (preview.invoices ?? []).slice(0, PREVIEW_INVOICE_CAP).map((invoice) => ({
+    clientName: invoice.clientName,
+    invoiceNumber: invoice.number,
+    issueDate: invoice.issuedOn,
+    dueDate: invoice.dueOn,
+    openBalanceCents: invoice.balanceCents,
+    status: invoice.status === "paid" || invoice.balanceCents === 0 ? "paid" : "open",
+  }));
+  preview.reconciliation = {
+    fileTotalCents,
+    importTotalCents,
+    skippedTotalCents,
+    matches: fileTotalCents == null ? null : fileTotalCents === importTotalCents || fileTotalCents === importTotalCents + skippedTotalCents,
+  };
   return preview;
 }
 
