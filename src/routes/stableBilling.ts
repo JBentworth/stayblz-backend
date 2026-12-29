@@ -34,6 +34,7 @@ import { merchantRefreshAnswer, merchantStatusFresh, refreshMerchantFromProcesso
 import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { withDatabaseDeadline } from "../lib/dbGate";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
+import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
 
@@ -808,11 +809,13 @@ router.get(
       ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
+    const emailActions = await emailActionsFor(st(req).id, invoice as InvoiceJson);
     const view = {
       ...invoice,
       livemode: invoice.test === false,
       displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
       disputeRespondBy: openDispute?.respondBy ?? null,
+      emailActions,
     };
     const edit = invoiceEditState(view, await invoiceEditReady());
     res.json({
@@ -860,6 +863,24 @@ router.post(
   "/invoices/:id/send",
   sendLimit,
   handle(async (req, res) => {
+    const current = await rpc<(InvoiceJson & { payToken?: string }) | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    if (!current) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+    // Open invoices, including QuickBooks imports, are emailed without issuing a new number or changing status.
+    // email:false or sms keeps the old draft-only refusal so a text or a skipped email never mails the client.
+    if (current.status === "open") {
+      if (req.body?.email === false || req.body?.sms === true) {
+        throw new BillingError(409, "invoice_not_draft", "Only draft invoices can be changed. This one has already been sent.");
+      }
+      const sent = await sendInvoiceMailAction({
+        stableId: st(req).id,
+        actorId: me(req).id,
+        invoiceId: current.id,
+        action: "email",
+        confirm: req.body?.confirm,
+      });
+      res.json({ invoice: sent.invoice, delivered: sent.delivered, deliveryNote: sent.deliveryNote, emailActions: sent.emailActions });
+      return;
+    }
     const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
     result.invoice.payToken = await preferShortPayToken(result.invoice.id, result.invoice.payToken);
     billingPushSaved(result.notify as never);
@@ -879,7 +900,58 @@ router.post(
         sms = { delivered: false, deliveryNote: note };
       }
     }
-    res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote, ...(sms ? { sms } : {}) });
+    res.json({
+      invoice: result.invoice,
+      delivered: delivery.delivered,
+      deliveryNote: delivery.deliveryNote,
+      emailActions: await emailActionsFor(st(req).id, result.invoice),
+      ...(sms ? { sms } : {}),
+    });
+  }),
+);
+
+router.post(
+  "/invoices/:id/email",
+  sendLimit,
+  handle(async (req, res) => {
+    const sent = await sendInvoiceMailAction({
+      stableId: st(req).id,
+      actorId: me(req).id,
+      invoiceId: id(req),
+      action: "email",
+      confirm: req.body?.confirm,
+    });
+    res.json(sent);
+  }),
+);
+
+router.post(
+  "/invoices/:id/remind",
+  sendLimit,
+  handle(async (req, res) => {
+    const sent = await sendInvoiceMailAction({
+      stableId: st(req).id,
+      actorId: me(req).id,
+      invoiceId: id(req),
+      action: "remind",
+      confirm: req.body?.confirm,
+    });
+    res.json(sent);
+  }),
+);
+
+router.post(
+  "/invoices/:id/receipt",
+  sendLimit,
+  handle(async (req, res) => {
+    const sent = await sendInvoiceMailAction({
+      stableId: st(req).id,
+      actorId: me(req).id,
+      invoiceId: id(req),
+      action: "receipt",
+      confirm: req.body?.confirm,
+    });
+    res.json(sent);
   }),
 );
 
