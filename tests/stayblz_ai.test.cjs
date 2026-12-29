@@ -522,6 +522,10 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     const sale = usage.data.byFeature.find((row) => row.feature === "sale_hip_analyze");
     assert.ok(sale.runs >= 2);
     assert.equal(usage.data.platform, undefined);
+    const statusAfter = await call("/api/ai/status");
+    assert.equal(statusAfter.status, 200, JSON.stringify(statusAfter.data));
+    assert.ok(Array.isArray(statusAfter.data.usage.byFeature));
+    assert.ok(statusAfter.data.usage.byFeature.some((row) => row.feature === "sale_hip_analyze" && row.runs >= 2));
     const staff = await call("/api/ai/usage", { who: admin });
     assert.equal(staff.status, 200, JSON.stringify(staff.data));
     assert.ok(staff.data.platform.accounts >= 1);

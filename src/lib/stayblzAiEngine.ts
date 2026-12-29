@@ -90,6 +90,7 @@ export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage 
   overageFormatted: string;
   billingReturnPath: string;
   aiConfigured: boolean;
+  byFeature: FeatureUsage[];
 }
 
 export interface RunUsage extends StayblzAiPeriodUsage {
@@ -402,12 +403,36 @@ async function readRows(table: string, build: (query: ReturnType<typeof supabase
   return { rows: (result.data ?? []) as Row[], missing: false, failed: false };
 }
 
+const USAGE_PAGE = 1000;
+const USAGE_CAP_USER = 5000;
+const USAGE_CAP_PLATFORM = 20000;
+
 async function periodRows(userId: string | null) {
   const period = billingPeriod();
-  let query = supabase.from("stayblz_ai_usage_logs").select("user_id,feature,credits_used,overage_cents,input_tokens,output_tokens,status,created_at").gte("created_at", period.start).lt("created_at", period.end).order("created_at", { ascending: false }).limit(userId ? 5000 : 20000);
-  if (userId) query = query.eq("user_id", userId);
-  const found = await readRows("stayblz_ai_usage_logs", () => query);
-  return { ...found, period };
+  const cap = userId ? USAGE_CAP_USER : USAGE_CAP_PLATFORM;
+  const rows: Row[] = [];
+  for (let from = 0; from < cap; from += USAGE_PAGE) {
+    const to = Math.min(from + USAGE_PAGE, cap) - 1;
+    const found = await readRows("stayblz_ai_usage_logs", () => {
+      let query = supabase
+        .from("stayblz_ai_usage_logs")
+        .select("user_id,feature,credits_used,overage_cents,input_tokens,output_tokens,status,created_at")
+        .gte("created_at", period.start)
+        .lt("created_at", period.end)
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (userId) query = query.eq("user_id", userId);
+      return query;
+    });
+    if (found.missing || found.failed) return { ...found, rows, period };
+    rows.push(...found.rows);
+    if (found.rows.length < to - from + 1) break;
+  }
+  return { rows, missing: false, failed: false, period };
+}
+
+function isAiStaff(user: User) {
+  return user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin";
 }
 
 async function paymentOnFile(userId: string) {
@@ -428,6 +453,7 @@ function statusFrom(input: {
   hasPaymentMethod: boolean;
   billingDown: boolean;
   usage: StayblzAiPeriodUsage;
+  byFeature: FeatureUsage[];
 }): StayblzAiStatus {
   const pricing = stayblzAiPricing();
   const free = input.complimentary || input.paywallsOff;
@@ -449,6 +475,7 @@ function statusFrom(input: {
     overageFormatted: money(pricing.overageCents),
     billingReturnPath: BILLING_RETURN_PATH,
     aiConfigured: aiConfigured(),
+    byFeature: input.byFeature,
   };
 }
 
@@ -479,12 +506,14 @@ export function publicStatus(status: StayblzAiStatus) {
     remaining: status.creditsRemaining,
     overage: status.overageRuns,
     cycle: cycleLabel(),
+    byFeature: status.byFeature,
     usage: {
       used: status.creditsUsed,
       included: status.includedCredits,
       remaining: status.creditsRemaining,
       overage: status.overageRuns,
       cycle: cycleLabel(),
+      byFeature: status.byFeature,
     },
   };
 }
@@ -492,12 +521,9 @@ export function publicStatus(status: StayblzAiStatus) {
 export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const complimentary = isComplimentary(user);
   const pricing = stayblzAiPricing();
-  const period = billingPeriod();
   const [payment, usage, consents, settings] = await Promise.all([
     paymentOnFile(user.id),
-    readRows("stayblz_ai_usage_logs", () =>
-      supabase.from("stayblz_ai_usage_logs").select("credits_used,overage_cents").eq("user_id", user.id).gte("created_at", period.start).lt("created_at", period.end).limit(5000),
-    ),
+    periodRows(user.id),
     readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
     billingSettings(),
   ]);
@@ -515,6 +541,7 @@ export async function loadStatus(user: User): Promise<StayblzAiStatus> {
     hasPaymentMethod: payment.hasPaymentMethod,
     usage: usageFrom(usage.rows, free, pricing.includedCredits),
     billingDown: payment.billingDown,
+    byFeature: byFeature(usage.rows),
   });
 }
 
@@ -602,8 +629,23 @@ export async function loadUsage(user: User) {
     overage: status.overageRuns,
     cycle: cycleLabel(),
     byFeature: byFeature(mine.rows),
+    usage: {
+      used: status.creditsUsed,
+      included: status.includedCredits,
+      remaining: status.creditsRemaining,
+      overage: status.overageRuns,
+      cycle: cycleLabel(),
+      byFeature: byFeature(mine.rows),
+    },
   };
-  if (user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin") {
+  const { loadFeatureOutcomes } = await import("./stayblzAiFeatureOutcomes.js");
+  body.outcomes = await loadFeatureOutcomes({
+    userId: user.id,
+    periodStart: mine.period.start,
+    periodEnd: mine.period.end,
+    usageRows: mine.rows,
+  });
+  if (isAiStaff(user)) {
     const all = await periodRows(null);
     if (all.missing || all.failed) throw new StayblzAiUnavailable();
     const accounts = new Set(all.rows.map((row) => String(row.user_id ?? "")).filter(Boolean));
@@ -613,6 +655,12 @@ export async function loadUsage(user: User) {
       creditsUsed: all.rows.reduce((sum, row) => sum + Number(row.credits_used ?? 0), 0),
       overageCentsAccrued: all.rows.reduce((sum, row) => sum + Number(row.overage_cents ?? 0), 0),
       byFeature: byFeature(all.rows),
+      outcomes: await loadFeatureOutcomes({
+        userId: null,
+        periodStart: all.period.start,
+        periodEnd: all.period.end,
+        usageRows: all.rows,
+      }),
     };
   }
   return body;
