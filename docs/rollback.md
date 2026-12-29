@@ -4,6 +4,19 @@ Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters after
 
 To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
 
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
+# Race briefing copy and model runner text
+
+Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
+
+
 # Horse profile reuses the cached Claim Game card
 
 Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.

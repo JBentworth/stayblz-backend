@@ -161,7 +161,12 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           { rank: 2, programNumber: "9", horseName: "Invented Horse", role: "Primary Threat", why: "Should be dropped." },
         ],
         runners: [{ horseName: "Papered Mare", brief: "Stored mare with a 5-2 morning line." }],
-        betStructures: [{ type: "Win / Place Key", riskLevel: "moderate", ticket: "4 Papered Mare", rationale: "Top projected horse." }],
+        betStructures: [
+          { type: "Win / Place Key", riskLevel: "moderate", ticket: "4 Papered Mare", rationale: "Top projected horse." },
+          { type: "Trifecta", riskLevel: "higher", ticket: "6-1-3-2", rationale: "Straight order from the projected finish." },
+          { type: "Trifecta Box", riskLevel: "higher", ticket: "6-1-3-2", rationale: "Boxed order." },
+          { type: "Trifecta", riskLevel: "higher", ticket: "6,1,3,2", rationale: "Comma ticket stays labeled." },
+        ],
         keyContenders: [{ horseName: "Papered Mare", note: "Post 4 on file." }],
         paceScenario: "A made-up pace.",
         notChecked: [],
@@ -189,11 +194,17 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
     assert.equal(race.data.fallback, false);
     assert.match(papered.brief, /1 start/);
-    assert.match(papered.brief, /has won 100% and finished in the money 100% of 1 start/);
-    assert.match(papered.brief, /Post position 4/);
-    assert.match(papered.brief, /Dirt surface/);
+    assert.match(papered.brief, /has a 100% win rate and a 100% in-the-money rate from 1 start/);
+    assert.match(papered.brief, /Post position 4\. /);
+    assert.match(papered.brief, /Dirt surface\. /);
+    assert.equal(/Post position 4 [A-Z]/.test(papered.brief), false);
+    assert.match(race.data.projectedOrder[0].why, /\. /);
     assert.equal((papered.brief.match(/Dirt surface/g) || []).length, 1);
+    assert.equal(/Stored mare with a 5-2 morning line/.test(papered.brief), false);
     assert.equal(/surface dirt|post 4|weight \d/i.test(papered.brief), false);
+    const whySentences = String(race.data.projectedOrder[0].why).split(/(?<=\.)\s+/).filter(Boolean);
+    assert.equal(whySentences.length >= 1 && whySentences.length <= 3, true, race.data.projectedOrder[0].why);
+    assert.equal(/Morning line 5-2 is on file/.test(race.data.projectedOrder[0].why), false);
     assert.match(race.data.raceOverview, /6 furlongs/);
     assert.match(race.data.raceOverview, /\$25,000/);
     assert.equal(/Running styles are not on file/.test(race.data.raceOverview), false);
@@ -217,7 +228,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(/on file/i.test(papered.brief), false);
     assert.equal(/\$2500|\$18000|\$22000/.test(papered.brief + papered.bloodstock.sireStudFee + papered.bloodstock.salesData), false);
     assert.equal(/Trainer Ann Trainer|Real Sire x Real Dam|Winter Mixed Sale/.test(race.data.projectedOrder[0].why), false);
-    assert.match(race.data.projectedOrder[0].why, /Finished first|Morning line/);
+    assert.match(race.data.projectedOrder[0].why, /Finished first|Morning line|Recent finishes/);
     assert.match(papered.bloodstock.highEarningFamily, /\$22,000/);
     assert.match(papered.bloodstock.firstDamHistory, /8-2-1-1/);
     assert.match(papered.bloodstock.secondDamHistory, /Second Dam/);
@@ -226,6 +237,11 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(second.bloodstock.salesData, "Not on file");
     assert.equal(second.bloodstock.firstDamHistory, "Not on file");
     assert.equal(race.data.betStructures[0].type, "Win / Place Key");
+    assert.equal(race.data.betStructures[1].type, "Superfecta");
+    assert.equal(race.data.betStructures[1].ticket, "6-1-3-2");
+    assert.equal(race.data.betStructures[2].type, "Trifecta Box");
+    assert.equal(race.data.betStructures[3].type, "Trifecta");
+    assert.equal(race.data.betStructures[3].ticket, "6,1,3,2");
     assert.ok(Array.isArray(race.data.sections) && race.data.sections.length >= 4);
     assert.match(race.data.markdown, /Papered Mare/);
     assert.equal(race.data.modelTrackRecord, null);
@@ -328,7 +344,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       "insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'Los Alamitos', 'Allowance', 'ALLOWANCE', '320m', '13500', '2026-12-20T04:05:00Z', 'America/Los_Angeles', 'pending')",
     );
     await db.query(
-      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'Oscar Andrade Jr', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'J. Smith Jr.', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
     );
     const form = {
       date: "2026-12-19",
@@ -351,10 +367,10 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           weight: 57,
           form: "7331X",
           last20Starts: "2639X17245X2X31417331X",
-          jockey: "Oscar Andrade Jr",
+          jockey: "J. Smith Jr.",
           trainer: "Elena Andrade",
           speedMap: { runningStyle: "P", earlySpeedIndex: 7.44, settlingPosition: 2.6 },
-          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 } },
+          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 }, firstUp: { wins: 1, starts: 2 } },
           careerPrizeMoney: "$57512.00",
           decorators: [
             { label: "Last Start Winner", detail: "Won last start" },
@@ -376,6 +392,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           jockey: "Gerardo Vera",
           trainer: "Elena Andrade",
           speedMap: { runningStyle: "P", earlySpeedIndex: 5.5, settlingPosition: 4.5 },
+          stats: { distance: { wins: 0, places: 0, starts: 1 } },
           decorators: [{ label: "Last Start Winner", detail: "Won last start" }],
         },
       ],
@@ -404,13 +421,32 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(jo.dam, "Cr Sugar N Spice");
     assert.equal(jo.form, "7331X");
     assert.equal(jo.weight, 57);
-    assert.match(jo.brief, /7331X/);
+    assert.match(jo.brief, /Recent finishes \(oldest first\)/);
+    assert.match(jo.brief, /7th, 3rd, 3rd, 1st, \(break\)/);
+    assert.match(jo.brief, /J\. Smith Jr\./);
+    assert.match(jo.brief, /Carries 126 lb\./);
+    assert.equal(jo.weight, 57);
+    assert.equal(
+      jo.brief,
+      "Recent finishes (oldest first): 7th, 3rd, 3rd, 1st, (break). Last Start Winner: Won last start. Early speed index is 7.44. Settling position is 2.6. This is an on-pace presser. Career earnings are $57,512. At this distance the record is 2 wins and 3 in-the-money finishes from 4 starts. At this track the record is 4 wins and 11 in-the-money finishes from 17 starts. At this course and distance the record is 2 wins and 3 in-the-money finishes from 4 starts. Course & Distance: 2 C&D wins. Post position 1. Freshened: 69 days since last start. First-up record is 1 win from 2 starts. Carries 126 lb. Trainer Elena Andrade. Jockey J. Smith Jr. This trainer and jockey have no stored finishes together. Valiant Hero x Cr Sugar N Spice. Today's trip is about 350 yards.",
+    );
+    const notreDame = race.data.runners.find((row) => row.horseName === "Notre Dame");
+    assert.match(notreDame.brief, /No wins from 1 start at this distance\./);
+    const notreWhy = race.data.projectedOrder.find((row) => row.horseName === "Notre Dame")?.why ?? "";
+    assert.equal(/No wins from 1 start/.test(notreWhy), false, notreWhy);
+    assert.match(notreWhy, /Recent finishes|on-pace presser/);
+    const joWhy = race.data.projectedOrder.find((row) => row.horseName === "Jo Lee")?.why ?? "";
+    assert.match(joWhy, /Recent finishes \(oldest first\)/);
+    assert.match(joWhy, /on-pace presser/);
+    assert.equal((joWhy.match(/Recent finishes/g) || []).length, 1);
+    assert.equal(/Each figure is a finish position/.test(jo.brief), false);
     assert.match(jo.brief, /Last Start Winner/);
     assert.match(jo.brief, /Valiant Hero/);
     assert.equal(/stored sample/i.test(jo.brief), false);
     assert.equal(jo.considerations.some((item) => item.name === "Recent form" && item.applied), true);
     assert.equal(jo.considerations.some((item) => item.name === "Pace" && item.applied), true);
-    assert.match(race.data.projectedOrder[0].why, /form|Last Start Winner|Course/);
+    assert.match(race.data.projectedOrder[0].why, /Recent finishes|Last Start Winner|on-pace presser/);
+    assert.equal(String(race.data.projectedOrder[0].why).split(/(?<=\.)\s+/).filter(Boolean).length <= 3, true);
     assert.equal(/stored sample/i.test(race.data.projectedOrder[0].why), false);
     assert.match(race.data.raceOverview, /pace|early speed|on-pace/i);
     assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal ?? "", /MST|MDT/);
@@ -454,8 +490,11 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.usage.creditsUsedThisRun, 0);
     const paperedBrief = String(papered.brief ?? "");
     assert.equal(/Recent form is 703\. The last 20 starts are 703/.test(paperedBrief), false);
+    assert.equal(/Each figure is a finish position/.test(paperedBrief), false);
     assert.equal((paperedBrief.match(/claiming price/gi) || []).length, 0);
     assert.equal(/and,\s+finished/.test(paperedBrief), false);
+    assert.equal(/and finished/.test(paperedBrief), false);
+    assert.match(paperedBrief, /in-the-money rate/);
   });
 
   test("an empty model briefing falls back to stored facts and is not metered", async () => {
@@ -546,7 +585,35 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.factsOnly, true);
     assert.equal(race.data.runners.some((row) => row.horseName === "Jackson Road"), true);
     assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").dam, "Dark Before Dawn");
+    assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").weight, 115);
+    assert.match(race.data.runners.find((row) => row.horseName === "Jackson Road").brief, /Carries 115 lb\./);
+    assert.equal(/Carries 254 lb|Carries 115\.|265/.test(race.data.runners.find((row) => row.horseName === "Jackson Road").brief), false);
     assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+  });
+
+  test("a published race keeps FormFav kilograms and shows pounds in the brief", async () => {
+    const day = (await db.query("select id from racing_days where race_date = $1", [raceDay])).rows[0].id;
+    const race8 = (await db.query(
+      "insert into racing_races (day_id, race_number, name, surface, distance_value, distance_unit, purse, status, conditions) values ($1, 8, 'Allowance', 'dirt', 6, 'furlongs', 18000, 'scheduled', 'Allowance') returning id",
+      [day],
+    )).rows[0].id;
+    await db.query(
+      "insert into racing_runners (race_id, horse_id, program_number, post_position, morning_line) values ($1, $2, '4', 4, '5-2')",
+      [race8, horseId],
+    );
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, country, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '${raceDay}', 'los-alamitos', 8, 'Los Alamitos', 'us', 'Allowance', 'ALLOWANCE', '1207m', '18000', '2026-12-30T04:05:00Z', 'America/Los_Angeles', 'pending')`,
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '${raceDay}', 'los-alamitos', 8, 'gallops|papered mare', 4, 'Papered Mare', 'Ann Rider', 'Ann Trainer', 4, 54.5, '{}'::jsonb)`,
+    );
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 8, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
+    assert.equal(papered.morningLine, "5-2");
+    assert.equal(papered.weight, 54.5);
+    assert.match(papered.brief, /Carries 120 lb\./);
+    assert.equal(/Carries 54\.5 lb/.test(papered.brief), false);
   });
 
   test("a US claiming briefing writes furlongs, formatted money, and local post time", async () => {
