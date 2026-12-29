@@ -1,5 +1,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -12,7 +14,88 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
-let database, db, server, origin, token, stableA;
+const bea = "b2222222-2222-4222-8222-222222222222";
+let database, db, server, origin, token, tokenB, stableA, stableB;
+
+function fixture(name) {
+  return fs.readFileSync(path.join(__dirname, "fixtures/quickbooks", name), "utf8");
+}
+
+function crc32(buf) {
+  let c = ~0;
+  for (const b of buf) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+function zipStore(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const nameBuf = Buffer.from(name);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    const localFull = Buffer.concat([local, nameBuf, data]);
+    locals.push(localFull);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(Buffer.concat([central, nameBuf]));
+    offset += localFull.length;
+  }
+  const centralDir = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(centrals.length, 8);
+  end.writeUInt16LE(centrals.length, 10);
+  end.writeUInt32LE(centralDir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralDir, end]);
+}
+
+function colLetter(index) {
+  let n = index + 1;
+  let out = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function xlsxFromCsv(csv) {
+  const rows = parse.parseDelimitedRecords(csv, parse.detectDelimiter(csv)).map((row) => row.cells);
+  const sheetRows = rows.map((cells, r) => {
+    const xmlCells = cells.map((value, c) => {
+      const ref = colLetter(c) + (r + 1);
+      if (/^-?\d+(\.\d+)?$/.test(value)) return `<c r="${ref}"><v>${value}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t>${String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</t></is></c>`;
+    }).join("");
+    return `<row r="${r + 1}">${xmlCells}</row>`;
+  }).join("");
+  return zipStore({
+    "[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
+    "xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData></worksheet>`,
+  });
+}
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -21,7 +104,12 @@ before(async () => {
   await db.query("update accounts set email='ann@example.test', first_name='Ann', last_name='Archer' where id=$1", [ann]);
   stableA = (await db.query("insert into member_stables(name, owner_id) values ('Barn A', $1) returning id", [ann])).rows[0].id;
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner')", [stableA, ann]);
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [bea, "bea@example.test"]);
+  await db.query("update accounts set email='bea@example.test', first_name='Bea', last_name='Cole' where id=$1", [bea]);
+  stableB = (await db.query("insert into member_stables(name, owner_id) values ('Barn B', $1) returning id", [bea])).rows[0].id;
+  await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Bea Cole', 'owner')", [stableB, bea]);
   token = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
+  tokenB = auth.createSession({ id: bea, username: "bea@example.test", displayName: "Bea Cole", role: "member", email: "bea@example.test" });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
@@ -29,15 +117,20 @@ before(async () => {
 
 after(async () => {
   auth.destroySession(token);
+  auth.destroySession(tokenB);
   delete process.env.FEATURE_QUICKBOOKS_IMPORT;
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
 
-async function call(path, { method = "GET", body } = {}) {
+async function call(path, { method = "GET", body, asBarnB = false } = {}) {
   const response = await fetch(origin + path, {
     method,
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Stayblz-Stable": stableA },
+    headers: {
+      Authorization: "Bearer " + (asBarnB ? tokenB : token),
+      "Content-Type": "application/json",
+      "X-Stayblz-Stable": asBarnB ? stableB : stableA,
+    },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const data = await response.json().catch(() => null);
@@ -297,4 +390,145 @@ test("an imported QuickBooks payment uses the barn mode and the billing ledger",
   assert.equal(payment.rows[0].status, "succeeded");
   assert.equal(payment.rows[0].channel, "offline");
   assert.equal(Number(payment.rows[0].amount_cents), 5000);
+});
+
+test("QuickBooks Online grouped Open Invoices CSV keeps every invoice and ignores totals and footers", () => {
+  const preview = parse.parseQuickbooksCsv(fixture("open-invoices.csv"));
+  assert.equal(preview.reportName, "Open Invoices");
+  assert.equal(preview.invoices.length, 3);
+  assert.deepEqual(preview.invoices.map((row) => row.number), ["TEST-9001", "TEST-9002", "TEST-9003"]);
+  assert.equal(preview.invoices[0].clientName, "ZZ Test Client One");
+  assert.equal(preview.invoices[0].balanceCents, 125000);
+  assert.equal(preview.invoices[2].clientName, "ZZ Test Client Two");
+  assert.equal(preview.skipped.length, 0);
+  assert.equal(preview.reconciliation.fileTotalCents, 250050);
+  assert.equal(preview.reconciliation.importTotalCents, 250050);
+  assert.equal(preview.reconciliation.skippedTotalCents, 0);
+  assert.equal(preview.reconciliation.matches, true);
+  assert.equal(preview.previewInvoices.length, 3);
+  assert.equal(preview.previewInvoices[0].invoiceNumber, "TEST-9001");
+  assert.equal(preview.previewInvoices[0].issueDate, "2026-11-01");
+  assert.equal(preview.previewInvoices[0].dueDate, "2026-12-01");
+  assert.equal(preview.previewInvoices[0].openBalanceCents, 125000);
+  assert.equal(preview.previewInvoices[0].status, "open");
+});
+
+test("nested QuickBooks Online Open Invoices map sub-customers to horses", () => {
+  const preview = parse.parseQuickbooksCsv(fixture("open-invoices-nested.csv"));
+  assert.equal(preview.invoices.length, 3);
+  assert.equal(preview.invoices[0].clientName, "Ada Archer");
+  assert.equal(preview.invoices[0].horseName, "Golden Gate");
+  assert.equal(preview.invoices[1].horseName, "Night Watch");
+  assert.equal(preview.invoices[2].clientName, "Bea Cole");
+  assert.equal(preview.invoices[2].horseName, "Copper Penny");
+  assert.equal(preview.clients.length, 2);
+  assert.equal(preview.horses.length, 3);
+  assert.equal(preview.skipped.length, 0);
+  assert.equal(preview.reconciliation.matches, true);
+});
+
+test("A/R Aging Detail keeps aging buckets quiet and lists credit memos and payments", () => {
+  const preview = parse.parseQuickbooksCsv(fixture("ar-aging-detail.csv"));
+  assert.equal(preview.reportName, "A/R Aging Detail");
+  assert.deepEqual(preview.invoices.map((row) => row.number), ["QB-200", "QB-201", "QB-202"]);
+  assert.equal(preview.invoices[2].horseName, "Golden Gate");
+  assert.ok(preview.skipped.some((row) => /credit memo CM-9/.test(row)));
+  assert.ok(preview.skipped.some((row) => /payment PMT-1/.test(row)));
+  assert.equal(preview.skipped.some((row) => /Current|past due|TOTAL|Accrual/i.test(row)), false);
+  assert.equal(preview.reconciliation.fileTotalCents, 46500);
+  assert.equal(preview.reconciliation.importTotalCents, 54000);
+  assert.equal(preview.reconciliation.skippedTotalCents, -7500);
+  assert.equal(preview.reconciliation.matches, true);
+});
+
+test("Invoice List imports paid and open invoices and reports credit memos and payments", () => {
+  const preview = parse.parseQuickbooksCsv(fixture("invoice-list.csv"));
+  assert.equal(preview.reportName, "Invoice List");
+  assert.equal(preview.invoices.find((row) => row.number === "QB-300").status, "paid");
+  assert.equal(preview.invoices.find((row) => row.number === "QB-301").balanceCents, 20000);
+  assert.ok(preview.skipped.some((row) => /credit memo CM-2/.test(row)));
+  assert.ok(preview.skipped.some((row) => /payment PMT-8/.test(row)));
+  assert.equal(preview.reconciliation.fileTotalCents, 16000);
+  assert.equal(preview.reconciliation.matches, true);
+});
+
+test("Customer Contact List, Customers page export, and Product/Service List import as lists", () => {
+  const contacts = parse.parseQuickbooksCsv(fixture("customer-contact-list.csv"));
+  assert.equal(contacts.reportName, "Customer Contact List");
+  assert.equal(contacts.clients[0].email, "ada@example.test");
+  assert.equal(contacts.clients[0].phone, "555-0100");
+  assert.equal(contacts.horses[0].name, "Golden Gate");
+  assert.equal(contacts.invoices.length, 0);
+
+  const page = parse.parseQuickbooksCsv(fixture("customers-page-export.csv"));
+  assert.equal(page.clients.length, 2);
+  assert.equal(page.clients[1].name, "Bea Cole");
+  assert.equal(page.invoices.length, 0);
+
+  const items = parse.parseQuickbooksCsv(fixture("product-service-list.csv"));
+  assert.equal(items.reportName, "Product/Service List");
+  assert.equal(items.items.length, 3);
+  assert.equal(items.items[0].name, "Monthly board");
+  assert.equal(items.items[0].rateCents, 80000);
+});
+
+test("the same Open Invoices report imports from XLSX", () => {
+  const grid = parse.parseQuickbooksGrid(
+    parse.parseDelimitedRecords(fixture("open-invoices.csv"), ",").map((row) => row.cells),
+  );
+  assert.equal(grid.invoices.length, 3);
+  const xlsx = xlsxFromCsv(fixture("open-invoices.csv"));
+  const { readSpreadsheet } = require("../dist/lib/auction/xls");
+  const preview = parse.parseQuickbooksGrid(readSpreadsheet(xlsx).rows);
+  assert.equal(preview.invoices.length, 3);
+  assert.equal(preview.invoices[0].number, "TEST-9001");
+  assert.equal(preview.reconciliation.fileTotalCents, 250050);
+});
+
+test("preview response includes reconciliation and previewInvoices, invoice-only upload creates clients, empty confirm is refused, and barns stay isolated", async () => {
+  process.env.FEATURE_QUICKBOOKS_IMPORT = "on";
+  const preview = await call("/api/workspace/billing/quickbooks/preview", {
+    method: "POST",
+    body: { source: "desktop", filename: "open-invoices.csv", body: fixture("open-invoices.csv") },
+  });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  assert.equal(preview.data.reconciliation.fileTotalCents, 250050);
+  assert.equal(preview.data.reconciliation.importTotalCents, 250050);
+  assert.equal(preview.data.reconciliation.matches, true);
+  assert.equal(preview.data.previewInvoices.length, 3);
+  assert.equal(preview.data.preview.previewInvoices[0].clientName, "ZZ Test Client One");
+  assert.equal(preview.data.preview.invoices.length, 3);
+
+  const imported = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId, confirm: true } });
+  assert.equal(imported.status, 200, JSON.stringify(imported.data));
+  const invoices = await db.query("select number, status, memo, client_id from billing_invoices where stable_id=$1 and number like 'TEST-90%' order by number", [stableA]);
+  assert.equal(invoices.rows.length, 3);
+  assert.equal(invoices.rows[0].status, "open");
+  assert.match(invoices.rows[0].memo, /Not sent/);
+  const clients = await db.query("select name from billing_clients where stable_id=$1 and name like 'ZZ Test Client%' order by name", [stableA]);
+  assert.deepEqual(clients.rows.map((row) => row.name), ["ZZ Test Client One", "ZZ Test Client Two"]);
+  assert.ok(invoices.rows.every((row) => row.client_id));
+
+  const otherBarn = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId, confirm: true }, asBarnB: true });
+  assert.equal(otherBarn.status, 404);
+  const leaked = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1 and number like 'TEST-90%'", [stableB]);
+  assert.equal(leaked.rows[0].n, 0);
+
+  const xlsxPreview = await call("/api/workspace/billing/quickbooks/preview", {
+    method: "POST",
+    body: { source: "desktop", filename: "open-invoices.xlsx", bodyBase64: xlsxFromCsv(fixture("open-invoices-nested.csv")).toString("base64") },
+  });
+  assert.equal(xlsxPreview.status, 200, JSON.stringify(xlsxPreview.data));
+  assert.equal(xlsxPreview.data.preview.invoices.length, 3);
+  assert.equal(xlsxPreview.data.preview.invoices[0].horseName, "Golden Gate");
+
+  const empty = await call("/api/workspace/billing/quickbooks/preview", {
+    method: "POST",
+    body: { source: "desktop", filename: "empty.csv", body: "Sample Test Barn\nOpen Invoices\n\n,Date,Transaction type,Num,Due date,Open balance\nTOTAL,,,,,0.00\n" },
+  });
+  assert.equal(empty.status, 200, JSON.stringify(empty.data));
+  assert.equal(empty.data.preview.invoices.length, 0);
+  const refused = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: empty.data.batchId, confirm: true } });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.data.code, "nothing_to_import");
 });

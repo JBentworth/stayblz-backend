@@ -1,0 +1,19 @@
+Sample Test Barn
+A/R Aging Detail
+"As of December 29, 2026"
+
+,Date,Transaction type,Num,Customer,Due date,Amount,Open balance
+Current,,,,,,,
+,12/01/2026,Invoice,QB-200,Bea Cole,12/31/2026,300.00,300.00
+,12/10/2026,Credit Memo,CM-9,Bea Cole,,(50.00),(50.00)
+Total for Current,,,,,,,250.00
+1 - 30 days past due,,,,,,,
+,11/01/2026,Invoice,QB-201,Ada Archer,11/15/2026,400.00,150.00
+,11/20/2026,Payment,PMT-1,Ada Archer,,(25.00),(25.00)
+Total for 1 - 30 days past due,,,,,,,125.00
+31 - 60 days past due,,,,,,,
+,10/01/2026,Invoice,QB-202,Ada Archer:Golden Gate,10/15/2026,90.00,90.00
+Total for 31 - 60 days past due,,,,,,,90.00
+TOTAL,,,,,,,465.00
+
+"Accrual Basis Tuesday, Dec 29, 2026 06:00:00 AM GMT-8",,,,,,,
