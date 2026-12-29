@@ -1,8 +1,14 @@
 # Signed-in account deletion
 
-Pre-merge `main` is `89b30d725afad8d1faab6420e04e28acf2d30cc9`. A signed-in member can preview and delete their own account at `GET`/`POST /api/me/deletion`. Hidden unless `FEATURE_ACCOUNT_DELETION` is exactly `on`. Migration `migrations/202701050001_account_deletion.sql` adds `close_own_account` and is not applied by deploy. Pair: `migrations/202701050001_account_deletion.down.sql`. Apply with Actions → "Apply account deletion migration". Turn the flag on or off with Actions → "Turn on account deletion" / "Turn off account deletion". Until the migration is applied, POST answers 503 `schema_pending`. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. A signed-in member can preview and delete their own account at `GET`/`POST /api/me/deletion`. Hidden unless `FEATURE_ACCOUNT_DELETION` is exactly `on`. Migration `migrations/202701050001_account_deletion.sql` adds `close_own_account` and is not applied by deploy. Pair: `migrations/202701050001_account_deletion.down.sql`. Apply with Actions → "Apply account deletion migration". Turn the flag on or off with Actions → "Turn on account deletion" / "Turn off account deletion". Until the migration is applied, POST answers 503 `schema_pending`. pm2 stays fork mode, 1 instance.
 
-To turn deletion off without reverting code, set `FEATURE_ACCOUNT_DELETION` off (or unset) and reload. Closed accounts stay closed. To roll the code back, revert the squash-merge, or deploy `89b30d725afad8d1faab6420e04e28acf2d30cc9`. Drop the function only with the down file, and only with approval. Rollback SHA: `89b30d725afad8d1faab6420e04e28acf2d30cc9`.
+To turn deletion off without reverting code, set `FEATURE_ACCOUNT_DELETION` off (or unset) and reload. Closed accounts stay closed. To roll the code back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. Drop the function only with the down file, and only with approval. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
 
 # Claim Game valuation V2 flag
 
@@ -1585,7 +1591,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 
