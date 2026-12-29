@@ -18,6 +18,7 @@ import { nominationDues, nominationReply, sendNominationReminders } from "./barn
 import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
 import { aiConnection, geminiAssistantConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
+import { preferShortPayToken } from "./billing/payToken";
 import { accrueDayRates, explainDayRates, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
 import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
@@ -1034,6 +1035,7 @@ export async function confirmAssistantAction(
         p_invoice: invoiceId,
         p_actor: userId,
       });
+      sent.invoice.payToken = await preferShortPayToken(sent.invoice.id, sent.invoice.payToken);
       billingPushSaved(sent.notify as never);
       const delivery = await deliverInvoiceEmail(sent.invoice);
       result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
