@@ -158,6 +158,15 @@ test("collections stays hidden until the flag is exactly on, and a manager only 
   assert.equal(draft.data.body.includes("@"), false);
   const sent = await call("/api/workspace/billing/collections/send", { method: "POST", stable: stableA, body: { clientId: clientA, body: draft.data.body } });
   assert.equal(sent.status, 200);
+  assert.equal(sent.data.sent, true);
+  assert.equal(sent.data.channel, "email");
+  const settings = await call("/api/workspace/billing/collections/settings", {
+    method: "PUT",
+    stable: stableA,
+    body: { enabled: false, includeImported: false, includeHeld: false, cadenceDays: [-3, 0, 7, 14, 30] },
+  });
+  assert.equal(settings.status, 200, JSON.stringify(settings.data));
+  assert.equal(settings.data.settings.enabled, false);
   const promised = await call("/api/workspace/billing/collections/promise", {
     method: "POST",
     stable: stableA,

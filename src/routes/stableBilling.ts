@@ -630,7 +630,7 @@ const chargeOut = (c: Record<string, unknown>) => ({
   quantity: Number(c.quantity),
   unit: Number(c.unit_cents),
   amount: Number(c.amount_cents),
-  serviceOn: c.service_on,
+  serviceOn: c.service_on ? String(c.service_on).slice(0, 10) : c.service_on,
   status: c.status,
   billedAt: c.billed_at,
 });

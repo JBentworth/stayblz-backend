@@ -28,6 +28,7 @@ import { rewriteCollections } from "./collectionsAi";
 import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
+import { deliverCollectionEmail } from "./collectionEmail";
 
 type Row = Record<string, unknown>;
 
@@ -108,7 +109,7 @@ export async function writeSettings(stableId: string, settings: AutopilotSetting
     quiet_start_hour: settings.quietStartHour,
     quiet_end_hour: settings.quietEndHour,
     updated_at: new Date().toISOString(),
-  });
+  }, { onConflict: "stable_id" });
   if (error) throw error;
 }
 
@@ -287,6 +288,14 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
           } else throw error;
         }
       }
+    }
+    if (channel === "email") {
+      await deliverCollectionEmail({
+        stableId,
+        clientId: invoice.clientId,
+        subject: draft.subject,
+        body: draft.body,
+      });
     }
     await addEvent({
       stableId,

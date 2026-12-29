@@ -13,6 +13,7 @@ import { smsAvailable } from "../lib/sms";
 import { textClient, SmsError } from "../lib/smsDelivery";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
+import { deliverCollectionEmail } from "../lib/collectionEmail";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -94,6 +95,7 @@ router.post(
         res.status(404).json({ error: "That client is not in this barn.", code: "not_found" });
         return;
       }
+      let delivery = { delivered: false, deliveryNote: "" };
       if (req.body?.channel === "sms") {
         try {
           await textClient({ stableId: st(req).id, accountId: me(req).id, clientId, invoiceId: invoices[0]?.id ?? null, text: body });
@@ -105,6 +107,13 @@ router.post(
           }
           throw error;
         }
+      } else {
+        delivery = await deliverCollectionEmail({
+          stableId: st(req).id,
+          clientId,
+          subject: "Payment reminder",
+          body,
+        });
       }
       await store.addEvent({
         stableId: st(req).id,
@@ -115,7 +124,13 @@ router.post(
         body,
         actorId: me(req).id,
       });
-      res.json({ sent: true, channel: req.body?.channel === "sms" ? "sms" : "email", sms: smsAvailable() });
+      res.json({
+        sent: true,
+        channel: req.body?.channel === "sms" ? "sms" : "email",
+        sms: smsAvailable(),
+        delivered: req.body?.channel === "sms" ? true : delivery.delivered,
+        deliveryNote: req.body?.channel === "sms" ? "Reminder texted to the client." : delivery.deliveryNote,
+      });
     } catch (error) {
       fail(res, error);
     }
