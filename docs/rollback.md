@@ -1,6 +1,12 @@
 # Barn Office invoice email
 
-Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `GET /invoices/:id` returns both `emailActions` and the invoice-edit fields `canEdit` and `editBlockedReason`. Stored 64-character hex and 22-character base64url pay tokens are reused. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `GET /invoices/:id` returns both `emailActions` and the invoice-edit fields `canEdit` and `editBlockedReason`. Stored 64-character hex and 22-character base64url pay tokens are reused. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+# SB-127, SB-128, SB-129 live performance
+
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
 
