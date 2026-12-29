@@ -24,6 +24,7 @@ const tokens = new Map();
 let db, database, server, origin, stable;
 let stripeBalance = { availableCents: 0, pendingCents: 0, availableOn: null, pending: [], firstPayoutWaiting: true };
 let stripeDown = false;
+let stripeDenied = false;
 let payoutsStarted = 0;
 
 before(async () => {
@@ -49,6 +50,7 @@ afterEach(() => {
   provider.setPaymentProviderForTests(null);
   clearPayoutBalanceCache();
   stripeDown = false;
+  stripeDenied = false;
   payoutsStarted = 0;
 });
 after(async () => {
@@ -80,6 +82,12 @@ function fakeProcessor() {
   provider.setPaymentProviderForTests({
     ...testProvider,
     async readBalance() {
+      if (stripeDenied) {
+        const error = new Error("permission refused");
+        error.statusCode = 403;
+        error.type = "StripePermissionError";
+        throw error;
+      }
       if (stripeDown) throw new Error("stripe down");
       return stripeBalance;
     },
@@ -134,6 +142,8 @@ test("Available follows Stripe, not the ledger, and a pending Saturday payment i
   const row = page.data.payments.find((p) => p.id === paid.payment.id);
   assert.equal(row.payoutStatus, "pending");
   assert.equal(row.availableOn, "2027-01-02");
+  assert.equal(typeof row.createdAt, "string");
+  assert.equal(page.data.balance.processorBalanceFallback, false);
   const invoice = await sb(`/invoices/${paid.invoice.id}`);
   assert.equal(invoice.data.invoice.total, 1000, "the invoice stays paid at the invoice amount");
   assert.equal(invoice.data.invoice.payments[0].breakdown.cardFeePaid, quote.cardFeeCents);
@@ -177,6 +187,7 @@ test("when Stripe cannot be read, Available is 0 and a payout is not started", a
   const page = await sb("/payouts");
   assert.equal(page.data.balance.available, 0);
   assert.equal(page.data.balance.processorBalanceKnown, false);
+  assert.equal(page.data.balance.processorBalanceFallback, false);
   assert.equal(page.data.balance.availableOn, null);
   const refused = await sb("/payouts", { body: { key: key() } });
   assert.equal(refused.status, 503);
@@ -245,6 +256,22 @@ test("firstPayoutWaiting is not set when the first live payment is older than th
   clearPayoutBalanceCache();
   const page = await sb("/payouts");
   assert.equal(page.data.balance.firstPayoutWaiting, false);
+});
+
+test("a permission refusal falls back to the ledger and does not lock payouts", async () => {
+  const paid = await paidInvoice(1000);
+  fakeProcessor();
+  stripeDenied = true;
+  clearPayoutBalanceCache();
+  const page = await sb("/payouts");
+  assert.equal(page.status, 200, JSON.stringify(page.data));
+  assert.equal(page.data.balance.processorBalanceKnown, false);
+  assert.equal(page.data.balance.processorBalanceFallback, true);
+  assert.ok(page.data.balance.available >= paid.payment.net, "ledger Available is used when Stripe refuses the read");
+  assert.ok(page.data.balance.breakdown);
+  const out = await sb("/payouts", { body: { amountCents: paid.payment.net, key: key() } });
+  assert.equal(out.status, 200, JSON.stringify(out.data));
+  assert.equal(out.data.payout.status, "paid");
 });
 
 test("a cash-only invoice does not need a Stripe balance read", async () => {

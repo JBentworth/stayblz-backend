@@ -6,9 +6,9 @@ Manual payouts stay. The owner still taps Pay out. Stayblz does not switch a bar
 
 `GET /api/workspace/billing/payouts` used to show the ledger as Available after `payout_delay_days` (2 calendar days). Stripe can still hold that money in the connected account's pending balance. New connected accounts usually wait about 7 days from the first live payment before the first standard payout. After that, US card funds are typically available in about 2 business days. The date that matters is Stripe's `available_on`, not a guessed delay.
 
-Available is now `min(ledger available, Stripe available)`. Anything the barn still holds that Stripe will not pay out is `pending`. If Stripe cannot be read, Available is 0 and `processorBalanceKnown` is false.
+Available is now `min(ledger available, Stripe available)`. Anything the barn still holds that Stripe will not pay out is `pending`. If Stripe cannot be read because of a timeout or outage, Available is 0 and `processorBalanceKnown` is false. If Stripe refuses the balance read for permissions (403), Stayblz falls back to the previous ledger Available, keeps the breakdown, and sets `processorBalanceFallback` to true.
 
-`POST /api/workspace/billing/payouts` checks Stripe before it starts a payout. A replay of the same idempotency key still returns the original payout. If Stripe cannot be reached, the API answers 503 `payout_balance_unavailable` and does not create a payout.
+`POST /api/workspace/billing/payouts` checks Stripe before it starts a payout. A replay of the same idempotency key still returns the original payout. If Stripe cannot be reached, the API answers 503 `payout_balance_unavailable` and does not create a payout. A permission refusal uses the ledger check instead, so barns are not locked out of payouts.
 
 ## `GET /api/workspace/billing/payouts`
 
@@ -21,9 +21,10 @@ Added on `balance`:
 | `availableOn` | `YYYY-MM-DD` from Stripe pending `available_on`, or `null` |
 | `firstPayoutWaiting` | `true` only while a first-payout wait is still plausible: Stripe has no paid payout, and either the first online payment is at most 14 days old or Stripe's pending date is at least 4 days away. `false` if a payout has already been paid or that wait is no longer plausible. `null` if unknown |
 | `processorBalanceKnown` | `false` when Stripe could not be read |
+| `processorBalanceFallback` | `true` when Stripe refused the balance read for permissions and Available fell back to the ledger |
 | `breakdown` | See below |
 
-Added on the response: `payments` (succeeded payments with payout status). Each payout adds `coveredKnown`, `payments`, `breakdown`, and `netDeposit`.
+Added on the response: `payments` (succeeded payments with payout status). Each payment includes `createdAt`. Each payout adds `coveredKnown`, `payments`, `breakdown`, and `netDeposit`.
 
 `GET /api/workspace/billing/payouts/:id` returns `{ payout }`.
 `GET /api/workspace/billing/payments/:id` returns `{ payment }`.
@@ -79,7 +80,7 @@ A restricted key used for Barn Office payouts needs, on the connected account:
 - Balance transactions: Read
 - Payouts: Read (first-payout check) and Write (the existing Pay out button)
 
-If the balance read is refused for permissions, Stayblz logs `[billing] Stripe balance read failed` with Stripe's type, code, status, and request id, never the key. Available becomes 0 and Pay out answers `payout_balance_unavailable` until the key can read the connected-account balance.
+If the balance read is refused for permissions, Stayblz logs `[billing] Stripe balance read failed` with Stripe's type, code, status, and request id, never the key, then falls back to the ledger and sets `processorBalanceFallback`. Actions → "Check Stripe balance permissions" is a hand-run read-only check that prints `ok` or `denied` for balance, balance transactions, and payouts. It does not print secrets or amounts. Do not run it until asked.
 
 ## Example `GET /api/workspace/billing/payouts`
 
@@ -127,6 +128,7 @@ If the balance read is refused for permissions, Stayblz logs `[billing] Stripe b
       "refunded": 0,
       "status": "succeeded",
       "channel": "card",
+      "createdAt": "2026-12-26T22:10:00.000Z",
       "payoutStatus": "pending",
       "availableOn": "2027-01-02",
       "breakdown": {

@@ -11,7 +11,20 @@ async function billingMode(): Promise<"test" | "live"> {
 const READ_CACHE_MS = 15_000;
 const READ_DEADLINE_MS = 2_500;
 const FIRST_PAYOUT_PLAUSIBLE_DAYS = 14;
-type ProcessorRead = { known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean };
+type ProcessorRead = { known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean; permissionDenied?: boolean };
+
+export function isStripePermissionRefusal(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { statusCode?: unknown; status?: unknown; type?: unknown; code?: unknown; message?: unknown };
+  const status = typeof e.statusCode === "number" ? e.statusCode : typeof e.status === "number" ? e.status : 0;
+  const type = String(e.type ?? "");
+  const code = String(e.code ?? "");
+  const message = String(e.message ?? "");
+  if (status === 403) return true;
+  if (type === "StripePermissionError") return true;
+  if (/permission|not_allowed|more_permissions/i.test(code)) return true;
+  return /permission|not have permission|does not have access/i.test(message) && status >= 400 && status < 500;
+}
 const readCache = new Map<string, { at: number; value: ProcessorRead }>();
 
 export function clearPayoutBalanceCache(stableId?: string) {
@@ -76,6 +89,7 @@ export function mergeOverviewBalance(original: LedgerBalance, presented: Present
     availableOn: presented.availableOn,
     firstPayoutWaiting: presented.firstPayoutWaiting,
     processorBalanceKnown: presented.processorBalanceKnown,
+    processorBalanceFallback: presented.processorBalanceFallback,
     breakdown: presented.breakdown,
   };
 }
@@ -116,6 +130,7 @@ export interface PresentedBalance extends LedgerBalance {
   availableOn: string | null;
   firstPayoutWaiting: boolean | null;
   processorBalanceKnown: boolean;
+  processorBalanceFallback: boolean;
   breakdown: FeeBreakdown;
 }
 
@@ -258,17 +273,21 @@ export async function readProcessorBalance(stableId: string, opts: { fresh?: boo
   const mode = await billingMode();
   const merchant = await merchantFor(stableId);
   const provider = merchant ? providerFor(merchant.provider, mode === "live") : paymentProvider();
-  if (!provider?.readBalance) return { known: true, balance: null, needsProcessor: false };
-  if (!merchant?.account_ref) return { known: false, balance: null, needsProcessor: true };
+  if (!provider?.readBalance) return { known: true, balance: null, needsProcessor: false, permissionDenied: false };
+  if (!merchant?.account_ref) return { known: false, balance: null, needsProcessor: true, permissionDenied: false };
   try {
     const read = provider.readBalance({ merchantRef: merchant.account_ref, fresh: opts.fresh === true });
     const balance = opts.fresh ? await read : await withReadDeadline(read);
-    const value = { known: true, balance, needsProcessor: true };
+    const value = { known: true, balance, needsProcessor: true, permissionDenied: false };
     if (!opts.fresh) readCache.set(stableId, { at: Date.now(), value });
     return value;
   } catch (error) {
     logStripeSetupFailure("balance read", error);
-    return { known: false, balance: null, needsProcessor: true };
+    const permissionDenied = isStripePermissionRefusal(error);
+    if (permissionDenied) {
+      console.error("[billing] Stripe balance read refused for permissions; using the ledger for payouts until the key can read connected-account balances");
+    }
+    return { known: false, balance: null, needsProcessor: true, permissionDenied };
   }
 }
 
@@ -279,16 +298,24 @@ export async function presentStableBalance(stableId: string, opts: { fresh?: boo
   const online = payments.filter((payment) => payment.channel !== "offline");
   const breakdown = sumBreakdown(online.map(paymentBreakdown));
   const processor = opts.skipProcessor || online.length === 0
-    ? { known: true, balance: null, needsProcessor: false }
+    ? { known: true, balance: null, needsProcessor: false, permissionDenied: false }
     : await readProcessorBalance(stableId, { fresh: opts.fresh });
   const held = n(ledger.available) + n(ledger.pending);
   let available = n(ledger.available);
   let pending = n(ledger.pending);
   let availableOn: string | null = null;
   let firstPayoutWaiting: boolean | null = processor.needsProcessor ? null : false;
-  if (processor.needsProcessor && !processor.known) {
+  const permissionFallback = processor.needsProcessor && !processor.known && processor.permissionDenied === true;
+  if (processor.needsProcessor && !processor.known && !permissionFallback) {
     available = 0;
     pending = held;
+  } else if (permissionFallback) {
+    available = n(ledger.available);
+    pending = n(ledger.pending);
+    if (pending > 0) {
+      const times = [...(await ledgerAvailableAt(stableId)).values()].filter((at) => new Date(at).getTime() > Date.now()).sort();
+      availableOn = times[0] ? times[0].slice(0, 10) : null;
+    }
   } else if (processor.balance) {
     available = Math.min(n(ledger.available), processor.balance.availableCents);
     pending = Math.max(0, held - available);
@@ -305,6 +332,7 @@ export async function presentStableBalance(stableId: string, opts: { fresh?: boo
     availableOn,
     firstPayoutWaiting,
     processorBalanceKnown: processor.known,
+    processorBalanceFallback: permissionFallback,
     breakdown,
   };
 }
@@ -312,7 +340,7 @@ export async function presentStableBalance(stableId: string, opts: { fresh?: boo
 export async function requireProcessorAvailable(stableId: string, amountCents: number) {
   const presented = await presentStableBalance(stableId, { fresh: true });
   const processor = await readProcessorBalance(stableId, { fresh: true });
-  if (processor.needsProcessor && !processor.known) {
+  if (processor.needsProcessor && !processor.known && !processor.permissionDenied) {
     throw new BillingError(503, "payout_balance_unavailable", "We couldn't check the barn's Stripe balance. Try again in a minute. Nothing was paid out.");
   }
   if (amountCents > presented.available) {
@@ -335,7 +363,7 @@ export async function presentPayoutsPage(stableId: string, opts: { skipProcessor
     loadPayments(stableId, (await billingMode()) === "test"),
     loadPayouts(stableId),
     ledgerAvailableAt(stableId),
-    opts.skipProcessor ? Promise.resolve({ known: true, balance: null, needsProcessor: false }) : readProcessorBalance(stableId),
+    opts.skipProcessor ? Promise.resolve({ known: true, balance: null, needsProcessor: false, permissionDenied: false }) : readProcessorBalance(stableId),
   ]);
   const decorated = decoratePayments(payments, payouts, availableAt, processor, balance);
   const payoutViews = decoratePayouts(payouts, decorated);
@@ -346,7 +374,7 @@ export function decoratePayments(
   payments: PaymentRow[],
   payouts: { id: string; amount_cents: number; status: string; created_at: string }[],
   availableAt: Map<string, string>,
-  processor: { known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean },
+  processor: { known: boolean; balance: ProcessorBalance | null; needsProcessor: boolean; permissionDenied?: boolean },
   balance: PresentedBalance,
 ) {
   const online = payments
@@ -370,7 +398,8 @@ export function decoratePayments(
     coveredBy.set(payout.id, left === 0 ? covered : []);
   }
   const usedTx = new Set<number>();
-  let stripeLeft = processor.balance ? processor.balance.availableCents : processor.needsProcessor && !processor.known ? 0 : Number.POSITIVE_INFINITY;
+  const ledgerFallback = processor.needsProcessor && !processor.known && processor.permissionDenied === true;
+  let stripeLeft = processor.balance ? processor.balance.availableCents : processor.needsProcessor && !processor.known && !ledgerFallback ? 0 : Number.POSITIVE_INFINITY;
   const statusById = new Map<string, { payoutStatus: PayoutStatus; availableOn: string | null }>();
   for (const payment of online) {
     const left = remaining.get(payment.id) ?? 0;
@@ -388,7 +417,7 @@ export function decoratePayments(
       continue;
     }
     const ledgerReady = !availableAt.get(payment.id) || new Date(availableAt.get(payment.id)!).getTime() <= Date.now();
-    if (processor.needsProcessor && !processor.known) {
+    if (processor.needsProcessor && !processor.known && !ledgerFallback) {
       statusById.set(payment.id, { payoutStatus: "pending", availableOn: null });
       continue;
     }
@@ -407,10 +436,10 @@ export function decoratePayments(
   return payments.map((payment) => {
     const breakdown = paymentBreakdown(payment);
     if (payment.channel === "offline") {
-      return { ...payment, feeCents: payment.fee, netCents: payment.net, breakdown, payoutStatus: "offline" as const, availableOn: null };
+      return { ...payment, createdAt: payment.createdAt ?? null, feeCents: payment.fee, netCents: payment.net, breakdown, payoutStatus: "offline" as const, availableOn: null };
     }
     const state = statusById.get(payment.id) ?? { payoutStatus: "pending" as const, availableOn: balance.availableOn };
-    return { ...payment, feeCents: payment.fee, netCents: payment.net, breakdown, payoutStatus: state.payoutStatus, availableOn: state.availableOn };
+    return { ...payment, createdAt: payment.createdAt ?? null, feeCents: payment.fee, netCents: payment.net, breakdown, payoutStatus: state.payoutStatus, availableOn: state.availableOn };
   });
 }
 
