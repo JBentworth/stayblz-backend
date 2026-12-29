@@ -4,6 +4,7 @@ import { BillingError, rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
+import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -384,12 +385,12 @@ export async function finishPayment(paymentId: string, outcome: PaymentOutcome):
  * collection). Same key again = the same payment back, never a second charge.
  */
 /** Amount to charge. Null means the invoice balance. A credit-card surcharge is added only after the fee migration. */
-async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>): Promise<number | null> {
+async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>, dueHint?: number | null): Promise<number | null> {
   if (channel === "offline" || channel === "bank") return null;
   if (!(await cardSurchargeReady())) return null;
   const { data: inv } = await supabase.from("billing_invoices").select("issuer,stable_id,total_cents,amount_paid_cents,status").eq("id", invoiceId).maybeSingle();
   if (!inv || inv.issuer !== "stable" || inv.status !== "open") return null;
-  const due = Number(inv.total_cents) - Number(inv.amount_paid_cents);
+  const due = dueHint ?? Number(inv.total_cents) - Number(inv.amount_paid_cents);
   const quote = quoteBarnPayment({
     invoiceCents: due,
     channel,
@@ -399,6 +400,14 @@ async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Re
   });
   snapshot.surchargeCents = quote.cardFeeCents;
   return quote.cardFeeCents > 0 ? quote.totalCents : null;
+}
+
+/** Starts a payment. After the invoice-edit migration, the start also refuses a stale quoted balance. */
+async function startInvoicePayment(args: Record<string, unknown>, expectedDue: number | null) {
+  if (await invoiceEditReady()) {
+    return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start_checked", { ...args, p_expected_due: expectedDue });
+  }
+  return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", args);
 }
 
 export async function payInvoice(opts: {
@@ -412,13 +421,14 @@ export async function payInvoice(opts: {
 }): Promise<PayResult> {
   const provider = paymentProvider();
   const resolved = await resolve(opts.payerId, opts.channel, opts.method);
-  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
+  const expectedDue = await currentInvoiceDue(opts.invoiceId);
+  const start = await startInvoicePayment({
     p_invoice: opts.invoiceId,
     p_payer: opts.payerId,
     p_channel: opts.channel,
     p_method_id: resolved.methodId,
     p_method: resolved.snapshot,
-    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : await chargeAmountFor(opts.invoiceId, opts.channel, resolved.snapshot),
+    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : await chargeAmountFor(opts.invoiceId, opts.channel, resolved.snapshot, expectedDue),
     p_key: opts.key,
     p_actor: opts.actorId,
     p_auto: opts.auto ?? false,
@@ -426,7 +436,7 @@ export async function payInvoice(opts: {
     p_reference: opts.method.kind === "offline" ? opts.method.reference : null,
     p_provider: provider.name,
     p_test: !provider.live,
-  });
+  }, expectedDue);
   if (opts.channel === "offline") {
     void announcePaid(start).catch(() => undefined);
     return withPayFees(start);
@@ -462,7 +472,8 @@ export async function payInvoice(opts: {
 export async function startGuestBankPayment(opts: { invoiceId: string; payerId: string | null; actorId: string | null; key: string }): Promise<PayResult> {
   const provider = paymentProvider();
   if (!provider.startGuestBank) throw new BillingError(409, "guest_ach_unavailable", "Bank pay from this link isn't available yet.");
-  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
+  const expectedDue = await currentInvoiceDue(opts.invoiceId);
+  const start = await startInvoicePayment({
     p_invoice: opts.invoiceId,
     p_payer: opts.payerId,
     p_channel: "bank",
@@ -476,7 +487,7 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
     p_reference: null,
     p_provider: provider.name,
     p_test: !provider.live,
-  });
+  }, expectedDue);
   if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
   const started = start.charge;
   if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");

@@ -249,6 +249,31 @@ test("a cancelled invoice pay link no longer previews, because voiding clears th
   assert.equal((await guest(`/api/pay/${invoice.payToken}/preview`)).status, 404);
 });
 
+test("editing a sent invoice keeps the pay link, and the preview shows the new balance and due date", async () => {
+  const invoice = await sentInvoice();
+  const edited = await sb(`/invoices/${invoice.id}`, {
+    method: "PUT",
+    body: {
+      confirm: true,
+      updatedAt: invoice.updatedAt,
+      lines: [{ category: "training", description: "Day rate", quantity: 1, unitCents: 18000 }],
+      dueOn: "2027-01-15",
+      memo: "Corrected day rate",
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.invoice.payToken, invoice.payToken);
+  const preview = await guest(`/api/pay/${invoice.payToken}/preview`);
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  assert.equal(preview.data.invoiceNumber, invoice.number);
+  assert.equal(preview.data.amountDueCents, 18000);
+  assert.equal(preview.data.dueOn, "2027-01-15");
+  assert.equal(preview.data.status, "open");
+  assert.equal(JSON.stringify(preview.data).includes("Pat Client"), false);
+  assert.equal(JSON.stringify(preview.data).includes("Corrected day rate"), false);
+  assert.equal(JSON.stringify(preview.data).includes("Day rate"), false);
+});
+
 test("owners and managers can set the preview message; empty hides it", async () => {
   const setup = await sb("/setup");
   assert.equal(setup.status, 200, JSON.stringify(setup.data));

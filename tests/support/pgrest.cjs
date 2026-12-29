@@ -510,6 +510,8 @@ const MIGRATIONS = [
   "202701010006_short_pay_links.sql",
   // Not applied to production. Per-barn invoice link preview message.
   "202701010007_pay_preview_message.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
