@@ -1,6 +1,12 @@
 # SB-127, SB-128, SB-129 live performance
 
-Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
 
