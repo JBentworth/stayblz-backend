@@ -1,6 +1,12 @@
 # Barn Office invoice email
 
-Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `emailActions.recipient` is the resolved address or null. Client-facing mail and the pay page strip the internal QuickBooks import note. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `emailActions.recipient` is the resolved address or null. Client-facing mail and the pay page strip the internal QuickBooks import note. Stored 64-character hex and 22-character base64url pay tokens are reused. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
 
