@@ -75,6 +75,43 @@ function connectionRate(role: "Trainer" | "Jockey", name: string | null, winPct:
   return `${who} has won ${winPct}% and finished in the money ${itmPct}% of ${countLabel(sample, "start")}`;
 }
 
+function titleTrack(name: string | null | undefined) {
+  const raw = usable(name ?? null);
+  if (!raw) return "";
+  return raw.replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+}
+
+function finishWordFromDigit(digit: string) {
+  if (digit === "0") return "unplaced";
+  if (digit.toLowerCase() === "x") return "did not finish";
+  const finish = Number(digit);
+  if (!Number.isInteger(finish) || finish < 1) return digit;
+  if (finish === 1) return "first";
+  if (finish === 2) return "second";
+  if (finish === 3) return "third";
+  return `${finish}th`;
+}
+
+/** Form strings store finish positions. The leftmost figure is the older start. */
+export function explainFormFigures(form: string) {
+  const figures = form.replace(/[^0-9xX]/g, "");
+  if (!figures) return form;
+  const meaning = [...figures].map(finishWordFromDigit).join(", ");
+  return `${form} (finishes from the older start to the latest: ${meaning})`;
+}
+
+function recentFormNote(form: string | null, last20: string | null) {
+  const recent = usable(form);
+  const longer = usable(last20);
+  if (recent && longer && recent === longer) {
+    return `Recent form is ${explainFormFigures(recent)}. Each figure is a finish position`;
+  }
+  return joinSentences([
+    recent ? `Recent form is ${explainFormFigures(recent)}. Each figure is a finish position` : "",
+    longer && longer !== recent ? `The last 20 starts are ${explainFormFigures(longer)}. Each figure is a finish position` : "",
+  ]);
+}
+
 function finishWord(finish: number) {
   if (finish === 1) return "first";
   if (finish === 2) return "second";
@@ -121,6 +158,11 @@ export function localPostTime(postTime: string | null, timezone: string | null, 
     minute: "2-digit",
     timeZoneName: "short",
   }).format(new Date(at));
+}
+
+/** Same America/Denver clock the race page header uses. */
+export function sitePostTime(postTime: string | null) {
+  return localPostTime(postTime, "America/Denver", null);
 }
 
 function badgeNote(runner: GroundRunner, label: string) {
@@ -175,6 +217,7 @@ export function cleanBriefingText(value: string, race: GroundRace | null = null)
     .replace(/\b(\d+) finishs\b/g, "$1 finishes")
     .replace(/\b1 stored finishes\b/g, "1 stored finish")
     .replace(/\b1 starts\b/g, "1 start")
+    .replace(/\band,\s+finished\b/gi, "and finished")
     .replace(/(^|[\s,;:])other(?=[\s,.;:]|$)/g, "$1")
     .replace(/\.{2,}/g, ".")
     .replace(/\s+,/g, ",")
@@ -230,8 +273,7 @@ export function runnerConsiderations(
       name: "Recent form",
       applied: !!(runner.form || runner.last20 || recent.length || lastWinner),
       note: joinSentences([
-        runner.form ? `Recent form is ${runner.form}` : "",
-        runner.last20 ? `The last 20 starts are ${runner.last20}` : "",
+        recentFormNote(runner.form, runner.last20),
         lastWinner ?? "",
         recent.length ? recent.map((start) => startLine(start, race)).filter(Boolean).join(". ") : "",
       ]),
@@ -260,8 +302,6 @@ export function runnerConsiderations(
       name: "Class",
       applied: !!(classes.length || race?.claimingPrice || runner.claimingPrice || facts?.classTrend || facts?.careerEarnings || facts?.currentRating || facts?.raceClassFit),
       note: joinSentences([
-        classes[0] ? `${classes[0]} race` : "",
-        race?.claimingPrice != null ? `The claiming price is ${money(race.claimingPrice)}` : runner.claimingPrice != null ? `The claiming price is ${money(runner.claimingPrice)}` : "",
         facts?.classTrend && usable(facts.classTrend) ? `Class trend is ${facts.classTrend}` : "",
         facts?.currentRating != null ? `Current class rating is ${facts.currentRating}` : "",
         facts?.raceClassFit && usable(facts.raceClassFit) ? `Class fit is ${facts.raceClassFit}` : "",
@@ -405,15 +445,15 @@ export function paceSetup(race: GroundRace | null) {
 }
 
 export function raceOverviewFromFacts(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number) {
-  if (!race) return `${trackName} race ${raceNumber} on ${raceDate} is not on file yet.`;
-  const post = localPostTime(race.postTime, race.timezone, race.trackName);
+  if (!race) return `${titleTrack(trackName) || trackName} race ${raceNumber} on ${raceDate} is not on file yet.`;
+  const post = sitePostTime(race.postTime);
   const qh = quarterHorseDistance(race.distance);
   const classes = classLabels(race);
   const distance = spokenDistance(race.distance, race);
   const surface = usable(race.surface);
   const className = classes[0] ?? null;
   const opening = [
-    `${race.trackName} race ${race.raceNumber} on ${race.raceDate}`,
+    `${titleTrack(race.trackName) || race.trackName} race ${race.raceNumber} on ${race.raceDate}`,
     className ? `is ${/^[aeiou]/i.test(className) ? "an" : "a"} ${className}` : "",
     distance ? `at ${distance}` : "",
     surface ? `on ${surface}` : "",
@@ -458,7 +498,7 @@ export function historySection(runner: GroundRunner, history: RunnerHistory | nu
   const works = history?.workouts.slice(0, 4) ?? [];
   return cleanBriefingText(
     joinSentences([
-      runner.form ? `Recent form is ${runner.form}` : "",
+      runner.form ? `Recent form is ${explainFormFigures(runner.form)}. Each figure is a finish position` : "",
       starts.length ? starts.map((start) => startLine(start)).filter(Boolean).join(". ") : "",
       works.length ? works.map((work) => `${work.workDate} ${spokenDistance(work.distance) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
     ]),
