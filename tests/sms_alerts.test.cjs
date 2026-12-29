@@ -203,3 +203,19 @@ test("a member saves a phone, opts in with consent, and Stayblz texts racing ale
   assert.equal(opted.data.alertsOptedIn, false);
   assert.equal(opted.data.phone, "+15055550199");
 });
+
+test("settings stay readable when the member SMS tables are missing, and saving stays unavailable", async () => {
+  await database.db.exec("drop table if exists public.sms_alert_sends; drop table if exists public.stayblz_sms_sender; drop table if exists public.member_sms_settings;");
+  const empty = await call("/api/sms/alerts", { as: member });
+  assert.equal(empty.status, 200, JSON.stringify(empty.data));
+  assert.equal(empty.data.phone, null);
+  assert.equal(empty.data.alertsOptedIn, false);
+  assert.equal(empty.data.sendingReady, false);
+  const saved = await call("/api/sms/alerts", {
+    as: member,
+    method: "PUT",
+    json: { phone: "5055550199", alertsOptedIn: true, consentAccepted: true },
+  });
+  assert.equal(saved.status, 503);
+  assert.equal(saved.data.code, "sms_unavailable");
+});

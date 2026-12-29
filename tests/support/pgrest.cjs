@@ -507,7 +507,7 @@ const MIGRATIONS = [
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Member mobile numbers, Stayblz alert texts, and the Stayblz sending number.
-  "202701010006_member_sms_alerts.sql",
+  "202701030004_member_sms_alerts.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

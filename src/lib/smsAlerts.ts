@@ -146,7 +146,7 @@ function publicSettings(row: SettingsRow | null, sendingReady: boolean) {
 
 export async function readMemberSmsSettings(accountId: string) {
   const row = await settingsFor(accountId);
-  if (row === "missing") throw new SmsError(503, "sms_unavailable", "Stayblz text alerts are not set up yet.");
+  if (row === "missing") return publicSettings(null, false);
   const sender = await stayblzSender();
   return publicSettings(row, smsAvailable() && !!sender);
 }
