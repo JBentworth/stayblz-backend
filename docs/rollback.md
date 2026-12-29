@@ -1,3 +1,9 @@
+# Short invoice pay links
+
+Pre-merge `main` is `598413ed`. New pay tokens are 22 base64url characters. Existing 64-character hex links still work. Preview routes return the barn name only. Migration `202701010006_short_pay_links` must be applied before this API is deployed. The down file restores 64-character generation; short tokens issued after the up migration stop resolving.
+
+To roll this back, revert the squash-merge, or deploy `598413ed`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `598413ed`.
+
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
 Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.

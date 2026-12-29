@@ -10,12 +10,14 @@ import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
+import { isPayToken } from "../lib/billing/payToken";
 import * as input from "../lib/billing/input";
 
 /**
  * Pay links: /api/pay/:token. A stable shares the link with a client (by text, chat or email of their own);
- * the client can pay without a Stayblz account. Signed in, they can also use a saved card. The token is 64
- * random hex characters; a new link (or cancelling the invoice) makes the old one stop working.
+ * the client can pay without a Stayblz account. Signed in, they can also use a saved card. New tokens are 22
+ * base64url characters (128 bits). Existing 64-character hex links keep working. A new link (or cancelling
+ * the invoice) makes the old one stop working.
  *
  * Card-testing guard: few attempts per address and per link.
  * A card whose bank wants a check (3-D Secure) answers 202 with `action`; the page finishes the check in the browser,
@@ -47,10 +49,12 @@ export const payProcessor = [
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
 const payLimitLink = authLimit("billing-link-pay-token", 8, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
+const previewLimit = authLimit("billing-link-preview", 60, 10 * 60_000);
+const previewLimitLink = authLimit("billing-link-preview-token", 30, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
 
 const token = (req: Request) => {
   const t = String(req.params.token ?? "");
-  if (!/^[0-9a-f]{64}$/.test(t)) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+  if (!isPayToken(t)) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
   return t;
 };
 const signedIn = (req: Request) => (req as Partial<AuthenticatedRequest>).user ?? null;
@@ -65,6 +69,19 @@ const handle =
       sendBillingError(res, error);
     }
   });
+
+// Link-preview crawlers and the site middleware. Barn name only; does not load the invoice or mark it viewed.
+router.get(
+  "/:token/preview",
+  previewLimit,
+  previewLimitLink,
+  handle(async (req, res) => {
+    const preview = await rpc<{ barnName?: string } | null>(supabase, "billing_pay_preview", { p_token: token(req) });
+    if (!preview?.barnName) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.json({ barnName: preview.barnName });
+  }),
+);
 
 router.get(
   "/:token",

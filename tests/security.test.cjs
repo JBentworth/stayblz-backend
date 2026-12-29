@@ -107,6 +107,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/marketplace/listings/:id', // one active listing: public horse facts, catalog pedigree/race/videos/badges, photos, description, seller display name. No email, phone, billing, documents, or account id.
   'GET /api/public/marketplace/photos/:file',
   'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Human browsers get a 302 to the listing. Missing or inactive listings are 404.
+  'GET /api/share/pay/:token', // Open Graph HTML for a pay link. Barn name only. Human browsers get a 302 to /pay/:token.
   // A care invite preview: horse name, breed and the sender's first name. The token is the permission.
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
@@ -159,6 +160,7 @@ const PUBLIC_ROUTES = [
   'GET /api/updates/:slug',
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
+  'GET /api/pay/:token/preview', // Barn name for a pay-link preview. The token is the permission. Read-only.
   'POST /api/pay/:token/pay',
   'POST /api/pay/:token/quote', // card fee quote on a pay link; the token is the permission.
   'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.

@@ -1,5 +1,4 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { randomBytes } from "node:crypto";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import type { StableRequest } from "../middleware/stable";
@@ -14,6 +13,7 @@ import { consentRequestMeta } from "../lib/paidFeatures";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
+import { newPayToken } from "../lib/billing/payToken";
 import collectionsRoutes from "./collections";
 import barnAssistantRoutes from "./barnAssistant";
 import quickbooksImportRoutes from "./quickbooksImport";
@@ -828,7 +828,7 @@ router.post(
 router.post(
   "/invoices/:id/link",
   handle(async (req, res) => {
-    const token = randomBytes(32).toString("hex");
+    const token = newPayToken();
     const { data, error } = await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "open").select("id").maybeSingle();
     if (error) throw error;
     if (!data) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
