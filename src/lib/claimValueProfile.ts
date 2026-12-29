@@ -4,6 +4,22 @@ import { isUuid } from "../middleware/stable";
 import { publicHorse, publicHorseName } from "./horseShare";
 import { valueFromRow, type ClaimValue } from "./claimGameValue";
 import { utahToday } from "./appTime";
+
+/** Keep the saved entries as stored. Scoring uses the upcoming tag plus career facts carried from an earlier row. */
+export function claimValueForScore(value: ClaimValueProfile): ClaimValueProfile {
+  if (!value.entries.length) return value;
+  const today = utahToday();
+  const upcoming = value.entries.find((entry) => (entry.raceDate ?? "") >= today && entry.claimingPrice != null && entry.claimingPrice > 0) ?? value.entries[0];
+  const career = value.entries.find((entry) => entry.record || entry.earningsUsd != null || entry.ownBlackType.text || entry.salesHistory?.maxSalePriceUsd) ?? upcoming;
+  const merged = {
+    ...career,
+    raceDate: upcoming.raceDate ?? career.raceDate,
+    trackName: upcoming.trackName ?? career.trackName,
+    raceNumber: upcoming.raceNumber ?? career.raceNumber,
+    claimingPrice: upcoming.claimingPrice ?? career.claimingPrice,
+  };
+  return { ...value, entries: [merged] };
+}
 import { claimingFromText } from "./raceMoney";
 import { horseKey } from "./formFavIndex";
 import { startStillUpcoming, warmPostedResults, type BoardEntry } from "./claimGame";

@@ -29,7 +29,7 @@ import {
   SHARE_NETWORKS,
   type HorseCard,
 } from "../lib/horseShare";
-import { loadClaimValueProfile } from "../lib/claimValueProfile";
+import { claimValueForScore, loadClaimValueProfile } from "../lib/claimValueProfile";
 import { loadStudFeeForSire } from "../lib/claimPickEnrich";
 import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
@@ -281,7 +281,7 @@ router.get(
       horseName: value.horseName ?? "",
       sex: value.sex,
       age: value.age,
-      claim: value,
+      claim: claimValueForScore(value),
       studFee,
     }));
     res.set("Cache-Control", "public, max-age=60");
