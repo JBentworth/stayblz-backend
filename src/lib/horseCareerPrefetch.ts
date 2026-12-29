@@ -60,7 +60,7 @@ async function prefetchOne(target: Target) {
     horseKey: key,
     horseName: target.name,
     hints: { name: target.name },
-    waitMs: 20_000,
+    waitMs: 4_000,
   }).catch(() => null);
   await yieldLoop();
   if (horsePageHistory1223On()) {

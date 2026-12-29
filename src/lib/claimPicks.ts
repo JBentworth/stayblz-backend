@@ -1038,6 +1038,14 @@ function currentPicksBody(body: PicksBody): PicksBody {
 export function claimPicksSharedScoredBuilds() {
   return sharedScoredBuilds;
 }
+
+/** Score the shared board once after a rebuild so the next picks miss does not rescore ~4,000 horses. */
+export async function warmClaimPicksPool() {
+  const board = await loadPicksBoard("");
+  const entries = board.sharedEntries ?? board.entries;
+  if (!entries.length) return;
+  await loadSharedScoredPool(entries, board.briefs, board.today, board.builtAt, board.generation);
+}
 export function resetClaimPicksSharedScoredPool() {
   sharedScoredPool = null;
   sharedScoredInflight = null;

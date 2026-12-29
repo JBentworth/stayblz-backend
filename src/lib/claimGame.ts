@@ -3363,7 +3363,13 @@ export async function loadPicksBoard(userId: string) {
       generation: shared.generation,
     });
   } else {
-    entries = entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+    const kept: BoardEntry[] = [];
+    let seen = 0;
+    for (const entry of entries) {
+      await yieldEvery(++seen);
+      if (entry.raceDate <= through && startStillUpcoming(entry)) kept.push(entry);
+    }
+    entries = kept;
   }
   return {
     today,
@@ -3411,6 +3417,12 @@ export async function prewarmClaimBoard() {
   const through = addDays(today, DEFAULT_DAYS);
   await restoreClaimBoardSnapshot();
   await Promise.all([warmPostedResults(today, through), warmSharedBoard(), warmDamBlackTypeCache()]);
+  try {
+    const { warmClaimPicksPool } = await import("./claimPicks.js");
+    await warmClaimPicksPool();
+  } catch (error) {
+    console.warn("[claim-game] picks pool warm failed", error instanceof Error ? error.message : error);
+  }
 }
 
 export function startClaimBoardWarm() {

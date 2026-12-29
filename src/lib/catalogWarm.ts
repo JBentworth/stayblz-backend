@@ -3,11 +3,10 @@
  * A visitor then gets the saved answer instead of waiting on the first database read.
  * Tests do not start this.
  */
-import { searchInput } from "./stallionInput";
 import { loadCatalog } from "./nominations";
 import { auctionSalesPage, warmUpcomingHipPages } from "../routes/auction";
 import { racingDaysBody } from "../routes/publicRacing";
-import { stallionDirectory } from "../routes/stallionsPublic";
+import { warmStallionDirectory } from "../routes/stallionsPublic";
 import { yieldLoop } from "./yieldLoop";
 import { enqueueWarmJob } from "./bootQueue";
 
@@ -22,7 +21,7 @@ async function warmOnce() {
     // One warm-up at a time so catalog JSON parsing cannot hold the event loop beside live reads.
     const jobs = [
       () => loadCatalog(false),
-      () => stallionDirectory("", searchInput({})),
+      () => warmStallionDirectory(),
       () => auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
       () => racingDaysBody(today),
     ];

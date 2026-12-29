@@ -1,3 +1,9 @@
+# Post-deploy live reads
+
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Cold stallion filters answer from the shared directory tables while runner counts load, and catalog warm-up fills the common filtered pages. Claim-board warm-up scores the shared Top 20 pool so a picks miss does not rescore the board. Horse-career page parses yield so they do not hold the event loop. Started-race picks filtering from `#491` stays. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

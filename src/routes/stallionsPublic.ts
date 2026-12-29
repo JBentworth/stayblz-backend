@@ -3,8 +3,9 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { dropFreshPrefix, remember } from "../lib/freshCache";
-import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
+import { dropFreshPrefix, fillFresh, remember } from "../lib/freshCache";
+import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast, runnerCountsReady, warmPublicRunnerCounts } from "../lib/stallionDirectoryLoad";
+import { yieldLoop } from "../lib/yieldLoop";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -69,10 +70,49 @@ function directoryQueryKey(q: ReturnType<typeof searchInput>) {
   return JSON.stringify(q);
 }
 
+async function loadGuestDirectory(q: ReturnType<typeof searchInput>) {
+  try {
+    const page = await loadStallionDirectoryFast("", q);
+    return {
+      ...page,
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+    };
+  } catch {
+    const [found, facets] = await Promise.all([
+      rpc<any>("stallions_search", { p_viewer: null, p_q: q }),
+      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+    ]);
+    if (found.error) throw found.error;
+    const page = found.data ?? { stallions: [], total: 0, more: false };
+    return {
+      ...page,
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      facets: facets.data ?? undefined,
+    };
+  }
+}
+
+/** Fill the guest directory answers visitors open first, including breed filters and page 2. */
+export async function warmStallionDirectory() {
+  await warmPublicRunnerCounts();
+  const queries = [
+    searchInput({}),
+    searchInput({ breed: "thoroughbred" }),
+    searchInput({ breed: "quarter_horse" }),
+    searchInput({ breed: "quarter_horse", discipline: "racing" }),
+    searchInput({ page: "1" }),
+  ];
+  for (const q of queries) {
+    await fillFresh(`stallions::${directoryQueryKey(q)}`, () => loadGuestDirectory(q));
+    await yieldLoop();
+  }
+}
+
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
   const queryKey = directoryQueryKey(q);
   const loadFor = (viewer: string) => async () => {
+    if (!viewer) return loadGuestDirectory(q);
     try {
       const page = await loadStallionDirectoryFast(viewer, q);
       return {
@@ -98,7 +138,10 @@ export async function stallionDirectory(who: string, q: ReturnType<typeof search
   if (who && q.saved) {
     return remember(`stallions:${who}:${queryKey}`, DIRECTORY_CACHE, loadFor(who));
   }
-  const shared = await remember(`stallions::${queryKey}`, DIRECTORY_CACHE, loadFor(""));
+  // Do not save a page built before runner counts exist. The next read fills the real counts.
+  const shared = runnerCountsReady() || process.env.NODE_ENV === "test"
+    ? await remember(`stallions::${queryKey}`, DIRECTORY_CACHE, loadFor(""))
+    : await loadFor("")();
   if (!who) return shared;
   const flags = await directoryViewerFlags(who);
   return {

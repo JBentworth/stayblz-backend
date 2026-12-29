@@ -142,17 +142,38 @@ function externalPhoto(stallion: Row, files: Row[]) {
   };
 }
 
-async function publicRunnerCounts() {
+function refreshRunnerCounts() {
+  if (!runnerLoad) {
+    void startRunnerCountLoad().catch((error) => console.error("[stallions] runner count refresh failed", error?.message ?? error));
+  }
+}
+
+/** True once the first runner-count scan has finished. */
+export function runnerCountsReady() {
+  return !!runnerCache;
+}
+
+async function publicRunnerCounts(waitForFirst = false) {
   const cacheOn = process.env.NODE_ENV !== "test";
   if (cacheOn && runnerCache && Date.now() - runnerCache.at < RUNNER_TTL_MS) return runnerCache.counts;
-  // The count walks every published race day, race and runner (tens of seconds): keep answering with the last
-  // counts while it refreshes, so only the very first search after a restart waits for it.
+  // The count walks every published race day, race and runner (tens of seconds). Keep answering with the last
+  // counts while it refreshes. The first search after a restart must not wait either: that wait exceeded the
+  // directory timeout and returned 503 for every cold filter.
   if (cacheOn && runnerCache) {
-    if (!runnerLoad) void startRunnerCountLoad().catch((error) => console.error("[stallions] runner count refresh failed", error?.message ?? error));
+    refreshRunnerCounts();
     return runnerCache.counts;
+  }
+  if (cacheOn && !waitForFirst) {
+    refreshRunnerCounts();
+    return runnerCache?.counts ?? new Map<string, number>();
   }
   if (cacheOn && runnerLoad) return runnerLoad;
   return startRunnerCountLoad();
+}
+
+/** Warm-up waits for the first runner-count scan so saved directory pages include real counts. */
+export async function warmPublicRunnerCounts() {
+  await publicRunnerCounts(true);
 }
 
 function startRunnerCountLoad(): Promise<Map<string, number>> {
@@ -271,7 +292,8 @@ function sortRows(rows: Array<Row & { saves_n: number; views_n: number; runners_
 export async function loadStallionDirectoryFast(who: string, q: Query) {
   const page = Math.max(0, Math.min(Number(q.page) || 0, 200));
   const { stallions, saves, views, files, claims } = await loadDirectoryTables();
-  const runnerCounts = await publicRunnerCounts();
+  const needsRunners = q.inData || q.sort === "runners";
+  const runnerCounts = await publicRunnerCounts(needsRunners);
   const savesBy = new Map<string, number>();
   const savedIds = new Set<string>();
   for (const row of saves) {
