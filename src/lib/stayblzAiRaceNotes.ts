@@ -74,26 +74,29 @@ function recordSentence(scope: string, wins: number | null, places: number | nul
   return summary ? `${scope[0].toUpperCase()}${scope.slice(1)} the record is ${summary}` : "";
 }
 
-function carriedWeight(weight: number, race: GroundRace | null) {
-  if (race?.source === "formfav") {
-    if (isNorthAmericanRace(distanceContext(race))) {
-      const pounds = Math.round(weight * 2.2046226218);
-      return `Carries ${pounds} lb.`;
-    }
+function plausibleKg(weight: number) {
+  return weight >= 40 && weight <= 70;
+}
+
+function carriedWeight(runner: GroundRunner, race: GroundRace | null) {
+  const weight = runner.weight;
+  if (weight == null) return "";
+  if (runner.weightUnit === "lb") return `Carries ${weight} lb.`;
+  if (runner.weightUnit === "kg" && plausibleKg(weight)) {
+    if (isNorthAmericanRace(distanceContext(race))) return `Carries ${Math.round(weight * 2.2046226218)} lb.`;
     return `Carries ${weight} kg.`;
   }
-  if (race?.source === "racing") return `Carries ${weight} lb.`;
   return `Carries ${weight}.`;
 }
 
 function trackBiasSentence(race: GroundRace | null) {
   const bias = race?.trackBias;
   if (!bias) return "";
-  const strength = usable(bias.biasStrength);
-  if (!strength || /^none$/i.test(strength)) {
+  const raw = (bias.biasStrength ?? "").trim();
+  if (/^none$/i.test(raw)) {
     return bias.sampleRaces ? `No track bias in ${bias.sampleRaces} recent races` : "No track bias";
   }
-  return `Track bias is ${strength}${bias.sampleRaces ? ` from ${countLabel(bias.sampleRaces, "race")}` : ""}`;
+  return `Track bias is ${raw || "recorded"}${bias.sampleRaces ? ` from ${countLabel(bias.sampleRaces, "race")}` : ""}`;
 }
 
 function money(value: number) {
@@ -408,14 +411,14 @@ export function runnerConsiderations(
         facts?.firstUpStarts
           ? facts.firstUpStarts === 1 && !(facts.firstUpWins ?? 0)
             ? "No first-up wins from 1 start"
-            : `First-up record is ${facts.firstUpWins ?? 0} wins from ${countLabel(facts.firstUpStarts, "start")}`
+            : `First-up record is ${countLabel(facts.firstUpWins ?? 0, "win")} from ${countLabel(facts.firstUpStarts, "start")}`
           : "",
       ]),
     },
     {
       name: "Equipment and changes",
       applied: runner.weight != null,
-      note: runner.weight != null ? carriedWeight(runner.weight, race) : "",
+      note: runner.weight != null ? carriedWeight(runner, race) : "",
     },
     {
       name: "Connections",
@@ -511,21 +514,33 @@ export function runnerBriefFromFacts(considerations: Consideration[]) {
 
 export function orderWhyFromFacts(considerations: Consideration[]) {
   const preferred = ["Recent form", "Pace", "Distance and course", "Market", "Fitness", "Class"];
-  const candidates: string[] = [];
+  const bits: string[] = [];
+  const fallback: string[] = [];
   const seen = new Set<string>();
+  const take = (sentence: string, into: string[]) => {
+    const key = factKey(sentence);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    into.push(sentence);
+  };
   for (const name of preferred) {
     const item = considerations.find((row) => row.name === name && row.applied && row.note);
     if (!item) continue;
-    for (const sentence of noteSentences(item.note)) {
-      const key = factKey(sentence);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      candidates.push(sentence);
+    const sentences = noteSentences(item.note);
+    const strong = sentences.find((sentence) => !weakReason(sentence));
+    if (strong) take(strong, bits);
+    for (const sentence of sentences) {
+      if (sentence !== strong) take(sentence, fallback);
+    }
+    if (bits.length >= 3) break;
+  }
+  if (bits.length < 2) {
+    for (const sentence of fallback) {
+      if (bits.length >= 3) break;
+      bits.push(sentence);
     }
   }
-  const strong = candidates.filter((sentence) => !weakReason(sentence));
-  const bits = (strong.length ? strong : candidates).slice(0, 3);
-  return bits.length ? cleanBriefingText(bits.join(" ")) : "";
+  return bits.length ? cleanBriefingText(bits.slice(0, 3).join(" ")) : "";
 }
 
 export function paceSetup(race: GroundRace | null) {

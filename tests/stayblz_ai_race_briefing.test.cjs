@@ -370,7 +370,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           jockey: "J. Smith Jr.",
           trainer: "Elena Andrade",
           speedMap: { runningStyle: "P", earlySpeedIndex: 7.44, settlingPosition: 2.6 },
-          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 } },
+          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 }, firstUp: { wins: 1, starts: 2 } },
           careerPrizeMoney: "$57512.00",
           decorators: [
             { label: "Last Start Winner", detail: "Won last start" },
@@ -428,13 +428,17 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(jo.weight, 57);
     assert.equal(
       jo.brief,
-      "Recent finishes (oldest first): 7th, 3rd, 3rd, 1st, (break). Last Start Winner: Won last start. Early speed index is 7.44. Settling position is 2.6. This is an on-pace presser. Career earnings are $57,512. At this distance the record is 2 wins and 3 in-the-money finishes from 4 starts. At this track the record is 4 wins and 11 in-the-money finishes from 17 starts. At this course and distance the record is 2 wins and 3 in-the-money finishes from 4 starts. Course & Distance: 2 C&D wins. Post position 1. Freshened: 69 days since last start. Carries 126 lb. Trainer Elena Andrade. Jockey J. Smith Jr. This trainer and jockey have no stored finishes together. Valiant Hero x Cr Sugar N Spice. Today's trip is about 350 yards.",
+      "Recent finishes (oldest first): 7th, 3rd, 3rd, 1st, (break). Last Start Winner: Won last start. Early speed index is 7.44. Settling position is 2.6. This is an on-pace presser. Career earnings are $57,512. At this distance the record is 2 wins and 3 in-the-money finishes from 4 starts. At this track the record is 4 wins and 11 in-the-money finishes from 17 starts. At this course and distance the record is 2 wins and 3 in-the-money finishes from 4 starts. Course & Distance: 2 C&D wins. Post position 1. Freshened: 69 days since last start. First-up record is 1 win from 2 starts. Carries 126 lb. Trainer Elena Andrade. Jockey J. Smith Jr. This trainer and jockey have no stored finishes together. Valiant Hero x Cr Sugar N Spice. Today's trip is about 350 yards.",
     );
     const notreDame = race.data.runners.find((row) => row.horseName === "Notre Dame");
     assert.match(notreDame.brief, /No wins from 1 start at this distance\./);
     const notreWhy = race.data.projectedOrder.find((row) => row.horseName === "Notre Dame")?.why ?? "";
     assert.equal(/No wins from 1 start/.test(notreWhy), false, notreWhy);
     assert.match(notreWhy, /Recent finishes|on-pace presser/);
+    const joWhy = race.data.projectedOrder.find((row) => row.horseName === "Jo Lee")?.why ?? "";
+    assert.match(joWhy, /Recent finishes \(oldest first\)/);
+    assert.match(joWhy, /on-pace presser/);
+    assert.equal((joWhy.match(/Recent finishes/g) || []).length, 1);
     assert.equal(/Each figure is a finish position/.test(jo.brief), false);
     assert.match(jo.brief, /Last Start Winner/);
     assert.match(jo.brief, /Valiant Hero/);
@@ -581,7 +585,35 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.factsOnly, true);
     assert.equal(race.data.runners.some((row) => row.horseName === "Jackson Road"), true);
     assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").dam, "Dark Before Dawn");
+    assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").weight, 115);
+    assert.match(race.data.runners.find((row) => row.horseName === "Jackson Road").brief, /Carries 115 lb\./);
+    assert.equal(/Carries 254 lb|Carries 115\.|265/.test(race.data.runners.find((row) => row.horseName === "Jackson Road").brief), false);
     assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+  });
+
+  test("a published race keeps FormFav kilograms and shows pounds in the brief", async () => {
+    const day = (await db.query("select id from racing_days where race_date = $1", [raceDay])).rows[0].id;
+    const race8 = (await db.query(
+      "insert into racing_races (day_id, race_number, name, surface, distance_value, distance_unit, purse, status, conditions) values ($1, 8, 'Allowance', 'dirt', 6, 'furlongs', 18000, 'scheduled', 'Allowance') returning id",
+      [day],
+    )).rows[0].id;
+    await db.query(
+      "insert into racing_runners (race_id, horse_id, program_number, post_position, morning_line) values ($1, $2, '4', 4, '5-2')",
+      [race8, horseId],
+    );
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, country, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '${raceDay}', 'los-alamitos', 8, 'Los Alamitos', 'us', 'Allowance', 'ALLOWANCE', '1207m', '18000', '2026-12-30T04:05:00Z', 'America/Los_Angeles', 'pending')`,
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '${raceDay}', 'los-alamitos', 8, 'gallops|papered mare', 4, 'Papered Mare', 'Ann Rider', 'Ann Trainer', 4, 54.5, '{}'::jsonb)`,
+    );
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 8, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
+    assert.equal(papered.morningLine, "5-2");
+    assert.equal(papered.weight, 54.5);
+    assert.match(papered.brief, /Carries 120 lb\./);
+    assert.equal(/Carries 54\.5 lb/.test(papered.brief), false);
   });
 
   test("a US claiming briefing writes furlongs, formatted money, and local post time", async () => {
