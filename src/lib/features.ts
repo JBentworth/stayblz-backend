@@ -72,6 +72,7 @@ export function featureFlags() {
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
+    claimGameValuationV2: claimGameValuationV2On(),
     entriesAhead: entriesAheadOn(),
     resultsArchive: resultsArchiveOn(),
     hipAnalysisGemini: hipAnalysisGeminiOn(),
@@ -84,7 +85,13 @@ export function featureFlags() {
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
+    stakesUpcomingPast: stakesUpcomingPastOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
+export function stakesUpcomingPastOn() {
+  return (process.env.FEATURE_STAKES_UPCOMING_PAST ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
@@ -145,6 +152,11 @@ export function hipAnalysisGeminiOn() {
 /** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
 export function claimGameTrackTrainersOn() {
   return (process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Claim Game keeps the legacy commercial estimate and Stayblz Score otherwise. */
+export function claimGameValuationV2On() {
+  return (process.env.FEATURE_CLAIM_GAME_VALUATION_V2 ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Later entries stay on FormFav's own window otherwise. */
