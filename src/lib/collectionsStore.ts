@@ -29,9 +29,8 @@ import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "./transactionalEmail";
-import { isPayToken } from "./invoiceEmail";
+import { isPayToken, issuePayToken } from "./billing/payToken";
 import { siteOrigin } from "./site";
-import { randomBytes } from "node:crypto";
 
 type Row = Record<string, unknown>;
 
@@ -327,7 +326,7 @@ function validEmail(value: unknown) {
 async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice[]) {
   for (const invoice of invoices) {
     if (invoice.status !== "open" || invoice.payPath) continue;
-    const token = randomBytes(32).toString("hex");
+    const token = await issuePayToken();
     const { data } = await supabase
       .from("billing_invoices")
       .update({ pay_token: token, updated_at: new Date().toISOString() })

@@ -46,7 +46,7 @@ Success `200`:
 }
 ```
 
-The invoice number and status stay the same. An imported invoice with no pay link gets a 64-character token, which the current pay page accepts. A stored pay token is reused as-is, including a 22-character base64url token. Invoice and reminder emails put that same token in the pay link. A barn without payment setup can still email the invoice and open the pay page; online card pay stays off until payments are set up. If history cannot be saved after the mail left, the response is still success.
+The invoice number and status stay the same. An imported invoice with no pay link gets a new token from `issuePayToken`: a 22-character base64url token after migration `202701010006_short_pay_links`, or a 64-character hex token until that migration is present. A stored pay token is reused as-is, including either format (`isPayToken`). Invoice and reminder emails put that same token in the pay link. A barn without payment setup can still email the invoice and open the pay page; online card pay stays off until payments are set up. If history cannot be saved after the mail left, the response is still success.
 
 ## Payment reminder
 

@@ -5,6 +5,7 @@
 import { money } from "./billing/alerts";
 import type { InvoiceJson, PayResult } from "./billing/engine";
 import { siteOrigin } from "./site";
+import { isPayToken } from "./billing/payToken";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
 
 export type DeliveryResult = { delivered: boolean; deliveryNote: string };
@@ -27,11 +28,6 @@ function barnName(invoice: InvoiceMail) {
 
 function payUrl(token: string) {
   return `${siteOrigin()}/pay/${token}`;
-}
-
-/** Existing 64-character hex links, and the 22-character base64url links from short pay links. */
-export function isPayToken(value: unknown): value is string {
-  return typeof value === "string" && (/^[0-9a-f]{64}$/.test(value) || /^[A-Za-z0-9_-]{22}$/.test(value));
 }
 
 function dueLabel(invoice: InvoiceMail) {

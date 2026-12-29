@@ -3,15 +3,14 @@
  * Each send needs confirm: true, stays inside one barn, and never reports success unless mail actually left.
  * Autopilot is not used here. Imported open invoices keep their number and status.
  */
-import { randomBytes } from "node:crypto";
 import { supabase } from "./supabase";
 import { BillingError, rpc } from "./billing/errors";
 import type { InvoiceJson } from "./billing/engine";
+import { isPayToken, issuePayToken } from "./billing/payToken";
 import {
   deliverInvoiceEmail,
   deliverInvoiceReminder,
   deliverReceiptEmail,
-  isPayToken,
   type DeliveryResult,
 } from "./invoiceEmail";
 
@@ -102,7 +101,7 @@ async function ensurePayToken(stableId: string, invoice: InvoiceMail) {
     invoice.payToken = current.token;
     return current.token;
   }
-  const token = randomBytes(32).toString("hex");
+  const token = await issuePayToken();
   const { data, error } = await supabase
     .from("billing_invoices")
     .update({ pay_token: token, updated_at: new Date().toISOString() })

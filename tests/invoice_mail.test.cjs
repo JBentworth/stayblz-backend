@@ -10,6 +10,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const mail = require("../dist/lib/transactionalEmail");
+const { isPayToken } = require("../dist/lib/billing/payToken");
 
 const ben = "b2222222-2222-4222-8222-222222222222";
 const other = "c3333333-3333-4333-8333-333333333333";
@@ -139,10 +140,10 @@ test("GET invoice lists email actions, and an imported open invoice can be email
   assert.equal(emailed.data.delivered, true);
   assert.equal(emailed.data.invoice.status, "open");
   assert.equal(emailed.data.invoice.number, "QB-100");
-  assert.match(emailed.data.invoice.payToken, /^[0-9a-f]{64}$/);
+  assert.equal(isPayToken(emailed.data.invoice.payToken), true);
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].body.to, ["imported.owner.100@example.test"]);
-  assert.match(sent[0].body.html, /\/pay\/[0-9a-f]{64}/);
+  assert.match(sent[0].body.html, new RegExp("/pay/" + emailed.data.invoice.payToken));
   assert.match(sent[0].body.text, /Please pay by Friday/);
   assert.equal(sent[0].body.text.includes("Imported from QuickBooks"), false);
   assert.equal(sent[0].body.html.includes("Imported from QuickBooks"), false);
@@ -198,8 +199,9 @@ test("a payment reminder emails the pay link, and a paid invoice can resend a re
   assert.equal(reminded.data.invoice.number, issued.data.invoice.number);
   assert.equal(sent.length, 1);
   assert.match(sent[0].body.subject, /reminder/i);
-  assert.match(sent[0].body.html, /\/pay\/[0-9a-f]{64}/);
-  assert.match(sent[0].body.text, /\/pay\/[0-9a-f]{64}/);
+  assert.equal(isPayToken(reminded.data.invoice.payToken), true);
+  assert.match(sent[0].body.html, new RegExp("/pay/" + reminded.data.invoice.payToken));
+  assert.match(sent[0].body.text, new RegExp("/pay/" + reminded.data.invoice.payToken));
 
   const paidId = (
     await db.query(
@@ -259,7 +261,7 @@ test("a barn without payment setup can email an imported invoice and the minted 
   assert.equal(emailed.data.delivered, true);
   assert.equal(emailed.data.invoice.number, "QB-NOSETUP");
   assert.equal(emailed.data.invoice.status, "open");
-  assert.match(emailed.data.invoice.payToken, /^[0-9a-f]{64}$/);
+  assert.equal(isPayToken(emailed.data.invoice.payToken), true);
   const pay = await fetch(origin + "/api/pay/" + emailed.data.invoice.payToken);
   const payBody = await pay.json();
   assert.equal(pay.status, 200, JSON.stringify(payBody));
