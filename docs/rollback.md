@@ -1,9 +1,14 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
 
-To roll this back, deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+To roll this back, deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
 
+# Client horse save with blank age or saddlecloth
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
 
 # SB-127, SB-128, SB-129 live performance
 

@@ -17,6 +17,7 @@ import {
   scope,
   text,
   horseInput,
+  HorseInputError,
   trackingInput,
   inventoryRecord,
   trackerRecord,
@@ -416,10 +417,10 @@ memberInventory.post(
     let inventory;
     try {
       inventory = horseInput(req.body ?? {});
-    } catch {
+    } catch (error) {
       return res
         .status(400)
-        .json({ error: "Enter a horse name and valid horse details." });
+        .json({ error: error instanceof HorseInputError ? error.message : "Enter a horse name and valid horse details." });
     }
     if (!(await checkClient(req, res, inventory))) return;
     if (!(await checkBillingClient(req, res, inventory))) return;
@@ -446,10 +447,10 @@ memberInventory.patch(
     let inventory;
     try {
       inventory = horseInput(req.body ?? {});
-    } catch {
+    } catch (error) {
       return res
         .status(400)
-        .json({ error: "Enter a horse name and valid horse details." });
+        .json({ error: error instanceof HorseInputError ? error.message : "Enter a horse name and valid horse details." });
     }
     if (!(await checkClient(req, res, inventory))) return;
     // Editing the details keeps the horse's photo (it has its own routes below).
