@@ -4,6 +4,13 @@ Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Followers of a h
 
 To roll this back, turn `FEATURE_RACE_TUNE_IN` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, run the down file only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
+# Barn Office invoice edit
+
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+
 # Race briefing punctuation, bias wording, and weight unit
 
 Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.

@@ -508,6 +508,9 @@ const MIGRATIONS = [
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Tune-in kind and follower audience. The job stays off until the flag is on.
   "202701030005_race_tune_in.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
+
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
