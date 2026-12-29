@@ -196,9 +196,7 @@ describe("horse lookup", { concurrency: 1 }, () => {
     const payload = recorded[0][1];
     assert.equal(payload.lookups, 1);
     assert.equal(typeof payload.estimatedUsd, "number");
-    assert.equal(JSON.stringify(payload).includes(GROUNDED_TEXT), false);
-    assert.equal(JSON.stringify(payload).includes(SOURCE_URL), false);
-    assert.equal(JSON.stringify(payload).includes("Hard to Politic"), false);
+    assert.deepEqual(Object.keys(payload).sort(), ["day", "estimatedUsd", "lookups"]);
     const usage = horseLookupUsage();
     assert.equal(usage.lookups, 1);
     assert.ok(usage.estimatedUsd > 0);
