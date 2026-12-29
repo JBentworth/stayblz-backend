@@ -21,7 +21,11 @@ let directoryTables: DirectoryTables | null = null;
 let directoryTablesLoad: Promise<DirectoryTables> | null = null;
 const DIRECTORY_TABLE_TTL_MS = 30_000;
 
+// Bumped when an edit clears the tables, so a refresh that started earlier can't put the old rows back.
+let directoryGeneration = 0;
+
 export function clearStallionDirectoryTables() {
+  directoryGeneration += 1;
   directoryTables = null;
   directoryTablesLoad = null;
 }
@@ -36,7 +40,19 @@ export function peekPublishedStallionRows() {
 async function loadDirectoryTables(): Promise<DirectoryTables> {
   const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
   if (cacheOn && directoryTables && Date.now() - directoryTables.at < DIRECTORY_TABLE_TTL_MS) return directoryTables;
+  // Expired (not cleared by an edit): answer with the last rows and refresh behind them, so a search never waits
+  // on a full reload (the route gives up after 6 s and says "temporarily unavailable").
+  if (cacheOn && directoryTables) {
+    if (!directoryTablesLoad) void startDirectoryTablesLoad().catch((error) => console.error("[stallions] directory refresh failed", error?.message ?? error));
+    return directoryTables;
+  }
   if (cacheOn && directoryTablesLoad) return directoryTablesLoad;
+  return startDirectoryTablesLoad();
+}
+
+function startDirectoryTablesLoad(): Promise<DirectoryTables> {
+  const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+  const generation = directoryGeneration;
   const work = (async () => {
     const [stallions, saves, views, files, claims] = await Promise.all([
       fetchAll<Row>(() => supabase.from("stallions").select(STALLION_CARD_COLUMNS).eq("status", "published")),
@@ -47,14 +63,15 @@ async function loadDirectoryTables(): Promise<DirectoryTables> {
     ]);
     await yieldLoop();
     const next = { at: Date.now(), stallions, saves, views, files, claims };
-    if (cacheOn) directoryTables = next;
+    if (cacheOn && generation === directoryGeneration) directoryTables = next;
     return next;
   })();
   if (!cacheOn) return work;
-  directoryTablesLoad = work.finally(() => {
-    directoryTablesLoad = null;
+  const load = work.finally(() => {
+    if (directoryTablesLoad === load) directoryTablesLoad = null;
   });
-  return directoryTablesLoad;
+  directoryTablesLoad = load;
+  return load;
 }
 
 type Row = Record<string, unknown>;
@@ -128,7 +145,18 @@ function externalPhoto(stallion: Row, files: Row[]) {
 async function publicRunnerCounts() {
   const cacheOn = process.env.NODE_ENV !== "test";
   if (cacheOn && runnerCache && Date.now() - runnerCache.at < RUNNER_TTL_MS) return runnerCache.counts;
+  // The count walks every published race day, race and runner (tens of seconds): keep answering with the last
+  // counts while it refreshes, so only the very first search after a restart waits for it.
+  if (cacheOn && runnerCache) {
+    if (!runnerLoad) void startRunnerCountLoad().catch((error) => console.error("[stallions] runner count refresh failed", error?.message ?? error));
+    return runnerCache.counts;
+  }
   if (cacheOn && runnerLoad) return runnerLoad;
+  return startRunnerCountLoad();
+}
+
+function startRunnerCountLoad(): Promise<Map<string, number>> {
+  const cacheOn = process.env.NODE_ENV !== "test";
   const work = (async () => {
     const now = new Date().toISOString();
     const days = await fetchAll<Row>(() =>

@@ -28,6 +28,7 @@ import {
   blackTypeFromHistory,
   breedingSection,
   cleanBriefingText,
+  explainFormFigures,
   formatMoneyAmounts,
   spokenBlackType,
   connectionsSection,
@@ -151,7 +152,7 @@ function fallbackOrder(race: GroundRace | null) {
     horseName: runner.horseName,
     role: roleFor(index + 1, order.length),
     why: runner.form || runner.tags.length || runner.sire
-      ? `${runner.form ? `Recent form is ${runner.form}. Each figure is a finish position.` : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
+      ? `${runner.form ? explainFormFigures(runner.form) : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
       : runner.morningLine
         ? `Morning line is ${runner.morningLine}.`
         : "",
@@ -257,8 +258,16 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
       const ticket = text(row?.ticket, 80);
       const rationale = text(row?.rationale ?? row?.why, 240);
       if (!type || !ticket || !rationale) continue;
+      const straight = /^\d{1,2}(?:-\d{1,2})+$/.test(ticket.trim()) ? ticket.trim().split("-") : null;
+      const plain = /^(trifecta|superfecta)$/i.test(type.trim());
+      const labeled =
+        plain && straight?.length === 4 && /^trifecta$/i.test(type.trim())
+          ? "Superfecta"
+          : plain && straight?.length === 3 && /^superfecta$/i.test(type.trim())
+            ? "Trifecta"
+            : type;
       bets.push({
-        type,
+        type: labeled,
         riskLevel: text(row?.riskLevel, 20) ?? "moderate",
         ticket,
         rationale,
