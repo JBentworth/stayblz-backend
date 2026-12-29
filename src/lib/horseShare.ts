@@ -156,7 +156,7 @@ function fromB64Url(value: string): string | null {
   }
 }
 
-type RaceToken = { code?: string; name?: string; breed?: string; trainer?: string; starts?: number | null; wins?: number | null; places?: number | null; log?: number | null };
+type RaceToken = { code?: string; name?: string; breed?: string; trainer?: string; sire?: string; dam?: string; damSire?: string; starts?: number | null; wins?: number | null; places?: number | null; log?: number | null };
 type ManualToken = { name?: string; breed?: string; trainer?: string; sire?: string; dam?: string };
 
 function readToken<T>(value: string): T | null {
@@ -528,12 +528,42 @@ export async function publicRaceByName(code: string, name: string, ref?: string 
   return tokenCard(formfavShareId({ code: parsed.code, name: name.trim() }), { code: parsed.code, name: name.trim() }, by, parsed.code, parsed.key, communityId);
 }
 
+export type PublicHorseTokenFacts = { breed: string | null; sire: string | null; dam: string | null; damSire: string | null };
+
+/** Pedigree and breed the website put in an ff_ link. Only used to fill a field that stored data left empty. */
+export function publicHorseTokenFacts(id: string): PublicHorseTokenFacts | null {
+  const raw = decodeURIComponentSafe(id).trim();
+  if (!raw.startsWith("ff_")) return null;
+  const body = readToken<RaceToken>(raw.slice(3));
+  if (!body) return null;
+  const facts = {
+    breed: text(body.breed, 40) || null,
+    sire: text(body.sire, 80) || null,
+    dam: text(body.dam, 80) || null,
+    damSire: text(body.damSire, 80) || null,
+  };
+  return facts.breed || facts.sire || facts.dam || facts.damSire ? facts : null;
+}
+
 /** The horse name on a public profile id, when the id itself carries one. */
 export function publicHorseName(id: string): string | null {
   const raw = decodeURIComponentSafe(id).trim();
   if (raw.startsWith("ff_")) return text(readToken<RaceToken>(raw.slice(3))?.name, 100) || null;
   if (raw.startsWith("mn_")) return text(readToken<ManualToken>(raw.slice(3))?.name) || null;
   return parseRaceKey(raw)?.name ?? null;
+}
+
+/** Race-data code and name from a public id, when the id itself carries them. */
+export function publicHorseRaceRef(id: string): { code: "gallops" | "harness"; name: string } | null {
+  const raw = decodeURIComponentSafe(id).trim();
+  if (raw.startsWith("ff_")) {
+    const body = readToken<RaceToken>(raw.slice(3));
+    const name = text(body?.name, 100);
+    if (!body || !name) return null;
+    return { code: body.code === "harness" ? "harness" : "gallops", name };
+  }
+  const race = parseRaceKey(raw);
+  return race ? { code: race.code, name: race.name } : null;
 }
 
 /** The public card, or null when this id is not a horse Stayblz can show. */

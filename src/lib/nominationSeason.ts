@@ -1,6 +1,8 @@
 /**
- * A stakes season is the year the race runs, or the year of its last deadline when the
- * race date was not published. Nothing here invents a 2027 date, fee, or payee.
+ * A stakes season is the year the race runs, then the published race year, then the
+ * year of its last deadline when neither date nor year was published. A 2027 race whose
+ * last nomination deadline falls in 2026 stays in the 2027 season. Nothing here invents
+ * a 2027 date, fee, or payee.
  */
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -13,6 +15,8 @@ export type SeasonRace = {
   year?: unknown;
   race_date_start?: unknown;
   race_date_end?: unknown;
+  trials_text?: unknown;
+  finals_text?: unknown;
   form_url?: unknown;
   purse_added_cents?: unknown;
   purse_estimated_cents?: unknown;
@@ -56,7 +60,9 @@ export function raceTiming(race: SeasonRace, deadlines: SeasonDeadline[], today:
   const ranOn = end && end < today ? end : start && start < today ? start : null;
   const dues = deadlines.map((row) => calendarDay(row.due_on)).filter((day): day is string => !!day).sort();
   const finalDueOn = dues.length ? dues[dues.length - 1] : null;
-  const seasonYear = yearOf(start) ?? yearOf(end) ?? yearOf(finalDueOn) ?? (Number.isInteger(Number(race.year)) ? Number(race.year) : null);
+  const yearNumber = Number(race.year);
+  const publishedYear = Number.isInteger(yearNumber) && yearNumber >= 2000 && yearNumber <= 2100 ? yearNumber : null;
+  const seasonYear = yearOf(start) ?? yearOf(end) ?? publishedYear ?? yearOf(finalDueOn);
   const openDue = dues.some((day) => day >= today);
   const nominationsClosed = !ranOn && !!finalDueOn && finalDueOn < today;
   const seasonClosed = !!ranOn || (seasonIsPast && !openDue);
@@ -97,6 +103,8 @@ export type SeasonStake = {
   closedLabel: string;
   notice: string;
   estimate: { cents: number; basisYear: number; estimated: boolean } | null;
+  trialsText: string | null;
+  finalsText: string | null;
   deadlines: { id: string; label: string; dueOn: string | null; amountCents: number | null }[];
 };
 
@@ -105,6 +113,11 @@ export type TrackSeason = { year: number; closed: boolean; stakes: SeasonStake[]
 function httpsUrl(value: unknown): string | null {
   const text = typeof value === "string" ? value.trim() : "";
   return text.startsWith("https://") ? text : null;
+}
+
+function announcedText(value: unknown): string | null {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text ? text : null;
 }
 
 function presentedDeadline(row: SeasonDeadline) {
@@ -159,6 +172,8 @@ export function trackSeasons(races: SeasonRace[], today: string): { defaultYear:
       closedLabel: row.timing.closedLabel,
       notice: "",
       estimate: null,
+      trialsText: announcedText(row.race.trials_text),
+      finalsText: announcedText(row.race.finals_text),
       deadlines: row.deadlines.map(presentedDeadline),
     });
     byYear.set(year, list);
@@ -183,6 +198,8 @@ export function trackSeasons(races: SeasonRace[], today: string): { defaultYear:
       closedLabel: "",
       notice: `${defaultYear} dates not announced yet`,
       estimate: source ? estimateFrom(source.race, priorYear) : null,
+      trialsText: null,
+      finalsText: null,
       deadlines: [],
     });
     have.add(stakesNameKey(stake.name));

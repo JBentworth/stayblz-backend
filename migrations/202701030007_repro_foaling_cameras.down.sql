@@ -1,4 +1,4 @@
--- Drops AI Foaling Camera Watch tables added by 202612310011.
+-- Drops AI Foaling Camera Watch tables added by 202701030007.
 -- Apply only after this API is no longer deployed, and only with approval.
 
 begin;

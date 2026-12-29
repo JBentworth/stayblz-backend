@@ -223,6 +223,7 @@ export async function fanoutFoalingAlert(input: {
   body: string;
   alertAllTeam: boolean;
   ref: string;
+  email?: boolean;
 }): Promise<FanoutResult> {
   const recipients = await loadAlertRecipients(input.stableId, input.alertAllTeam);
   const userIds = recipients.map((row) => row.userId).filter((id): id is string => Boolean(id));
@@ -262,6 +263,10 @@ export async function fanoutFoalingAlert(input: {
       }
     })(),
     (async () => {
+      if (input.email === false) {
+        channels.email.skipped = recipients.length;
+        return;
+      }
       for (const recipient of recipients) {
         if (!recipient.email) {
           channels.email.skipped++;

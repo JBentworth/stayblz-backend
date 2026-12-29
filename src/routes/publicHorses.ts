@@ -24,6 +24,7 @@ import {
   horseCardHtml,
   horseShareUrl,
   publicHorse,
+  publicHorseRaceRef,
   publicRaceByName,
   SHARE_NETWORKS,
   type HorseCard,
@@ -33,6 +34,9 @@ import { loadStudFeeForSire } from "../lib/claimPickEnrich";
 import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
+import { publicHorseTokenFacts, type PublicHorseTokenFacts } from "../lib/horseShare";
+import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
+import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex } from "../lib/stallionNameIndex";
 import { horsePageHistory1223On } from "../lib/features";
 import { loadPublicRaceChart } from "../lib/horsePageChart";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
@@ -67,6 +71,68 @@ function sourceOf(req: Request) {
 
 function viewerOf(req: Request) {
   return (req as AuthenticatedRequest).user?.id ?? null;
+}
+
+const SHARE_CLAIM_MS = 800;
+
+function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Fill pedigree and breed the stored rows left empty from the ff_ link token,
+ * then attach stored-first pedigree links. Reads only the in-memory stallion
+ * directory, so it adds no database round trip to /share.
+ */
+function applyTokenAndPedigreeLinks(body: Record<string, unknown>, token: PublicHorseTokenFacts | null, history: PublicHorseHistory | null) {
+  if (token) {
+    for (const key of ["sire", "dam", "damSire"] as const) {
+      if (!str(body[key]) && token[key]) body[key] = token[key];
+    }
+  }
+  const code = body.formfavCode === "harness" || body.code === "harness" ? "harness" : "gallops";
+  if (code === "gallops") {
+    const directory = peekStallionNameIndex();
+    const current = str(body.breed);
+    const tokenBreed = namedBreed(token?.breed);
+    if (tokenBreed === "Quarter Horse" && namedBreed(current) !== "Quarter Horse") {
+      body.breed = "Quarter Horse";
+    } else if (!current || namedBreed(current) === "Thoroughbred") {
+      const inferred = inferPublicBreed({
+        code,
+        tokenBreed: token?.breed ?? null,
+        raceTexts: (history?.races ?? []).flatMap((race) => [race.race, race.raceClass, race.raceType]),
+        distances: (history?.races ?? []).map((race) => race.distance),
+        sireStallionBreed: directoryBreedForParent(str(body.sire), directory),
+        damSireStallionBreed: directoryBreedForParent(str(body.damSire), directory),
+      });
+      if (inferred) body.breed = inferred;
+    }
+  }
+  body.pedigreeLinks = pedigreeLinksFor({
+    code,
+    breed: str(body.breed),
+    sire: str(body.sire),
+    dam: str(body.dam),
+    damSire: str(body.damSire),
+  });
 }
 
 function applyHistoryToShare(body: Record<string, unknown>, history: PublicHorseHistory | null) {
@@ -143,21 +209,29 @@ router.get(
   shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const historyWait =
+      raceRef && horsePageHistory1223On()
+        ? loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
-        ? loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
+        ? raceRef && raceRef.code === loaded.formfavCode && raceRef.name.toLowerCase() === loaded.name.toLowerCase()
+          ? historyWait
+          : loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
         : Promise.resolve(null),
-      loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null),
+      withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
     ]);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history) : { card: loaded, photo: null };
     const card = filled.card;
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, publicHorseTokenFacts(req.params.id), history);
     if (value?.stored) body.claimValue = value;
     const fromHistory = stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
@@ -284,17 +358,19 @@ export const racingHorseShare = [
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
+    const historyWait =
+      horsePageHistory1223On() && code.trim() && name.trim()
+        ? loadPublicHorseHistory(code, name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
-    const history =
-      horsePageHistory1223On() && loaded.formfavCode && loaded.name
-        ? await loadPublicHorseHistory(loaded.formfavCode, loaded.name).catch(() => null)
-        : null;
-    const filled = await fillRaceDataHeader(loaded, history ?? undefined);
+    const history = loaded.formfavCode && loaded.name ? await historyWait : null;
+    const filled = await fillRaceDataHeader(loaded, history);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, null, history);
     const fromHistory = stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {

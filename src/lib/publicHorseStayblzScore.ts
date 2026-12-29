@@ -180,6 +180,7 @@ export function stayblzFromHistory(history: {
   scoreBreakdown?: unknown;
   factorsAvailableCount?: number;
   factorsTotalCount?: number;
+  ageAndRunway?: StayblzPublic["ageAndRunway"];
 } | null | undefined): StayblzPublic | null {
   if (!history || typeof history.stayblzScore !== "number") return null;
   return {
@@ -195,5 +196,6 @@ export function stayblzFromHistory(history: {
     scoreBreakdown: history.scoreBreakdown as StayblzPublic["scoreBreakdown"],
     factorsAvailableCount: history.factorsAvailableCount ?? 0,
     factorsTotalCount: 7,
+    ...(history.ageAndRunway ? { ageAndRunway: history.ageAndRunway } : {}),
   };
 }

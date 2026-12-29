@@ -414,6 +414,7 @@ export async function repeatUnackedCritical(now = new Date()) {
       body: event.summary || "The mare still looks like she is foaling. Acknowledge when you are heading to the barn.",
       alertAllTeam: camera.alert_all_team,
       ref: `repro-camera-repeat:${event.id}:${now.getTime()}`,
+      email: false,
     });
     await supabase
       .from("repro_camera_ai_events")

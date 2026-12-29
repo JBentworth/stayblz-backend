@@ -36,7 +36,13 @@ Full-year standings: `period=ytd` or `quarter=2027-YTD` on pool-summary and lead
 
 `GET /api/challenge/horses/:horseId` returns the nominated horse profile with `nominated: true`. A horse that is not nominated still answers `404` unless the caller passes `optional=1` or `optional=true`. That optional read answers `200` with `{ nominated: false, horseId, quarter }` so a Stayblz horse profile can check Challenge status without a browser-console 404.
 
-Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`, `POST /api/challenge/signatures`, `GET /api/challenge/signatures/me`, `POST /api/challenge/w9`, `GET /api/challenge/w9/me`, `POST /api/challenge/slots/:slotId/swap-stallion`, `POST /api/challenge/slots/:slotId/transfer`.
+`GET /api/challenge/pool-summary` includes `activeNominatedHorses`, the count of non-lapsed nominated horses in the requested quarter or YTD scope and breed filter. Existing pool-summary fields stay in place.
+
+`GET /api/challenge/nomination-catalog` lists the signed-in owner's horses after dropping placeholder names such as `Pending`, keeping one horse per case-insensitive name, and sorting A–Z.
+
+Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `GET /api/challenge/my-slots`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`, `POST /api/challenge/signatures`, `GET /api/challenge/signatures/me`, `POST /api/challenge/w9`, `GET /api/challenge/w9/me`, `POST /api/challenge/slots/:slotId/swap-stallion`, `POST /api/challenge/slots/:slotId/transfer`.
+
+`GET /api/challenge/my-slots` returns only the signed-in caller's stallion program slots, shaped for `/challenge` and `/challenge/payouts`: `slotId`, `slotNumber`, `stallionName`, `equibaseSireId`, `breed`, `wave`, `lockedRenewalFee`, `maresBred`, `swapsUsed`, `swapsAllowed`, and `status`.
 
 `POST /api/challenge/signatures` and `POST /api/challenge/w9` accept a drawn PNG, JPEG, or SVG up to 1 MB (about 1.5 million data-URL characters) so an iPhone Retina canvas can enroll a stallion. Those two routes read JSON up to 2 MB after sign-in. Other Challenge writes keep the 32 KB body cap. Migration `migrations/202612310007_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file.
 

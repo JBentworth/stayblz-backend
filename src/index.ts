@@ -132,6 +132,10 @@ async function startLightSchedulers() {
   if (startReproReminders()) console.log('Reproduction reminders on.');
   if (startReproCameraMonitor()) console.log('AI foaling camera watch on.');
   if (startReproDailySummary()) console.log('Reproduction daily foaling summaries on.');
+  {
+    const { startHorseHandoffReminders } = await import('./lib/horseHandoffs.js');
+    if (startHorseHandoffReminders()) console.log('Horse handoff follow-ups on (24h, 72h, 7d until accepted).');
+  }
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');

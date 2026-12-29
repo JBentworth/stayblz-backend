@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { filesFor, assertFiles, assertChecks } = require("../scripts/apply-fee-migrations-sql.cjs");
+const { filesFor, assertFiles, assertChecks, CHECK_SQL } = require("../scripts/apply-fee-migrations-sql.cjs");
 
 const dir = path.join(__dirname, "..", "migrations");
 
@@ -22,4 +22,12 @@ test("schema checks require the surcharge columns after apply and none after rol
   assertChecks("rollback", functions);
   assert.throws(() => assertChecks("apply", functions), /surcharge columns/);
   assert.throws(() => assertChecks("rollback", [...functions, ...columns]), /gone/);
+});
+
+test("post-apply checks accept an overloaded billing_pay_start and CHECK_SQL deduplicates function names", () => {
+  assert.match(CHECK_SQL, /SELECT DISTINCT 'function', p\.proname/);
+  const functions = ["billing_pay_finish", "billing_pay_start", "billing_pay_start", "billing_payment_json", "billing_refund_finish"].map((detail) => ({ item: "function", detail }));
+  const columns = ["billing_merchants.pass_card_fees", "billing_payments.platform_fee_cents", "billing_payments.surcharge_cents"].map((detail) => ({ item: "column", detail }));
+  assertChecks("apply", [...functions, ...columns]);
+  assertChecks("rollback", functions);
 });

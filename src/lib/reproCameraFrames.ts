@@ -83,7 +83,15 @@ async function fetchHttpFrame(raw: string, timeoutMs: number): Promise<FrameGrab
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(safe.url.toString(), { signal: controller.signal, redirect: "follow" });
+    const response = await fetchImpl(safe.url.toString(), { signal: controller.signal, redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      const next = location ? assertSafeCameraUrl(new URL(location, safe.url).toString()) : null;
+      if (!next || !next.ok) {
+        return { ok: false, error: "That camera redirect is not allowed.", troubleshooting: "Point the snapshot URL at the camera itself." };
+      }
+      return { ok: false, error: "The camera redirected the snapshot request.", troubleshooting: "Use the final snapshot URL, not a redirect." };
+    }
     if (!response.ok) {
       return {
         ok: false,
