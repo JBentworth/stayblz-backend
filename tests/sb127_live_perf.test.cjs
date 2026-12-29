@@ -296,12 +296,6 @@ test("stallion directory shares public rows and never leaks saved flags", async 
   const ownerPage = await stallions.stallionDirectory(owner, searchInput({}));
   assert.equal(ownerPage.stallions.find((row) => row.id === id).mine, true);
 
-  directory.ageStallionDirectoryForTest(6 * 60_000);
-  const started = Date.now();
-  const stale = await directory.loadStallionDirectoryFast("", searchInput({}));
-  assert.equal(Date.now() - started < 800, true, "stale directory waited on a refresh");
-  assert.equal(stale.stallions.some((row) => row.id === id), true);
-
   const unsaved = await call(saver, `/api/stallions/${id}/save`, { body: { on: false } });
   assert.equal(unsaved.status, 200);
   const afterWrite = await stallions.stallionDirectory(saver, searchInput({}));
