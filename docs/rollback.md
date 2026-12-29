@@ -1,8 +1,14 @@
 # Race briefing copy and model runner text
 
-Pre-merge `main` is `598413ed747fd78e82ae3374a48d3e940afef931`. A successful race briefing keeps the model's runner brief and projected-order reason when those lines are present. Stored-fact form copy is shorter, FormFav `X` is a spell, and a four-leg Trifecta label becomes Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. A successful race briefing keeps the model's runner brief and projected-order reason when those lines are present. Stored-fact form copy is shorter, FormFav `X` is a spell, and a four-leg Trifecta label becomes Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `598413ed747fd78e82ae3374a48d3e940afef931`. Rollback SHA: `598413ed747fd78e82ae3374a48d3e940afef931`.
+To roll this back, revert the squash-merge, or deploy `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`. Rollback SHA: `3f46f5cbb35a6a912419da01e28afc9e7cb32de4`.
+
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
 
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
