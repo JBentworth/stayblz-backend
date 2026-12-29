@@ -1,5 +1,4 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { randomBytes } from "node:crypto";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import type { StableRequest } from "../middleware/stable";
@@ -14,6 +13,13 @@ import { consentRequestMeta } from "../lib/paidFeatures";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
+import {
+  issuePayToken,
+  payPreviewMessageColumnReady,
+  preferShortPayToken,
+  readPayPreviewMessage,
+  sanitizePayPreviewMessage,
+} from "../lib/billing/payToken";
 import collectionsRoutes from "./collections";
 import barnAssistantRoutes from "./barnAssistant";
 import quickbooksImportRoutes from "./quickbooksImport";
@@ -137,6 +143,7 @@ router.get(
         const p = paymentProvider();
         return {
           merchant,
+          payPreviewMessage: await readPayPreviewMessage(stableId),
           suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
           processor: p.publicConfig(),
           // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
@@ -184,6 +191,9 @@ router.put(
     const meta = consentRequestMeta(req);
     const previousPass = typeof (current as unknown as { pass_card_fees?: boolean } | null)?.pass_card_fees === "boolean" ? (current as unknown as { pass_card_fees: boolean }).pass_card_fees : true;
     const passCardFees = typeof b.passCardFees === "boolean" ? b.passCardFees : previousPass;
+    const payPreviewMessage = b.payPreviewMessage === undefined ? undefined : sanitizePayPreviewMessage(b.payPreviewMessage);
+    if (payPreviewMessage !== undefined && !(await payPreviewMessageColumnReady()))
+      throw new BillingError(503, "schema_pending", "Invoice preview messages are not available until the preview message migration is applied.");
     const row = {
       stable_id: st(req).id,
       legal_name: input.text(b.legalName, 120, { required: true, label: "Business name" }),
@@ -200,6 +210,7 @@ router.put(
       payout,
       payout_ref: payoutRef,
       updated_at: now,
+      ...(payPreviewMessage !== undefined ? { pay_preview_message: payPreviewMessage } : {}),
     };
     if (row.legal_name.length < 2) throw new BillingError(400, "invalid_input", "Enter the business name.");
     const statementProblem = statementNameProblem(row.statement_name);
@@ -226,8 +237,8 @@ router.put(
           terms_accepted_user_agent: meta.userAgent,
         });
     if (saved.error) {
-      if (/pass_card_fees|terms_version|schema cache|does not exist/i.test(String(saved.error.message ?? ""))) {
-        const { pass_card_fees: _pass, ...withoutNew } = pending as Record<string, unknown>;
+      if (/pass_card_fees|pay_preview_message|terms_version|schema cache|does not exist/i.test(String(saved.error.message ?? ""))) {
+        const { pass_card_fees: _pass, pay_preview_message: _preview, ...withoutNew } = pending as Record<string, unknown>;
         const retry = current
           ? await supabase.from("billing_merchants").update(withoutNew).eq("stable_id", st(req).id)
           : await supabase.from("billing_merchants").insert({ ...withoutNew, terms_accepted_at: now, terms_accepted_by: me(req).id });
@@ -324,6 +335,28 @@ router.put(
     });
     forgetUserKey(me(req).id, `billing-setup:${st(req).id}`);
     res.json({ ok: true });
+  }),
+);
+
+// Owner or manager. Payment setup stays owner-only on PUT /setup.
+router.patch(
+  "/setup",
+  handle(async (req, res) => {
+    if (!("payPreviewMessage" in (req.body ?? {})))
+      throw new BillingError(400, "invalid_input", "Send payPreviewMessage.");
+    const payPreviewMessage = sanitizePayPreviewMessage(req.body.payPreviewMessage);
+    if (!(await payPreviewMessageColumnReady()))
+      throw new BillingError(503, "schema_pending", "Invoice preview messages are not available until the preview message migration is applied.");
+    const current = await supabase.from("billing_merchants").select("stable_id").eq("stable_id", st(req).id).maybeSingle();
+    if (current.error) throw current.error;
+    if (!current.data) throw new BillingError(409, "payments_not_set_up", "Save the payment settings first.");
+    const saved = await supabase
+      .from("billing_merchants")
+      .update({ pay_preview_message: payPreviewMessage, updated_at: new Date().toISOString() })
+      .eq("stable_id", st(req).id);
+    if (saved.error) throw saved.error;
+    forgetUserKey(me(req).id, `billing-setup:${st(req).id}`);
+    res.json({ ok: true, payPreviewMessage });
   }),
 );
 
@@ -828,6 +861,7 @@ router.post(
   sendLimit,
   handle(async (req, res) => {
     const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
+    result.invoice.payToken = await preferShortPayToken(result.invoice.id, result.invoice.payToken);
     billingPushSaved(result.notify as never);
     // Email only on this explicit Send. Saving a draft never emails. `{ email: false }` skips mail so the owner can text instead.
     const wantsEmail = req.body?.email !== false;
@@ -860,7 +894,7 @@ router.post(
 router.post(
   "/invoices/:id/link",
   handle(async (req, res) => {
-    const token = randomBytes(32).toString("hex");
+    const token = await issuePayToken();
     const { data, error } = await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "open").select("id").maybeSingle();
     if (error) throw error;
     if (!data) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");

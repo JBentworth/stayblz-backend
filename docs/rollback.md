@@ -1,8 +1,9 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
 
-To roll this back, deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+To roll this back, deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 
 # SB-127, SB-128, SB-129 live performance
 
@@ -27,6 +28,7 @@ To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875
 Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
+
 
 # Horse profile reuses the cached Claim Game card
 
@@ -97,6 +99,18 @@ To roll back, revert the squash-merge, or deploy `9b45cd656a7e4d81010ae6c7266e5f
 Pre-merge `main` is `1275d0c7d2220951746b2b0bb2e337bde0de81b2` (duplicate horse handoff fix, #468). Adds a `target` input (`dec11` default, `older-three`) to Actions → "Redact Dec 11 messages preview". `target=older-three` replaces only the Postgres connection string inside the three older `personal_messages` rows `14089f3e-f768-4240-abd9-5d2da4ab8d1d`, `69232b24-49a2-478c-adde-ce9f766dd38d` and `56d7d977-fb84-4a68-9674-c781b599c7af` (conversation `c30cf012-81d6-458f-8c10-8a078c8048f1`) with `[redacted — credential rotated]`, keeping the rest of each message. No app code change, no migration. pm2 stays fork mode, 1 instance.
 
 To roll back the code, revert the squash-merge, or deploy `1275d0c7d2220951746b2b0bb2e337bde0de81b2`. The redaction itself replaces message text and is not undone by reverting code. Rollback SHA: `1275d0c7d2220951746b2b0bb2e337bde0de81b2`.
+
+# Invoice pay-link preview card
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367` after `#491`. This change includes PR #488 short pay links plus the invoice preview card. `GET /api/pay/:token/preview` returns barn name, invoice number, remaining balance in cents, due date, status, and the barn preview message. It does not return client name, contact details, line items, or memo. Barns set `payPreviewMessage` in billing settings. Migration `migrations/202701010007_pay_preview_message.sql` adds `billing_merchants.pay_preview_message`. Pair: `migrations/202701010007_pay_preview_message.down.sql`. PR #488 also needs `migrations/202701010006_short_pay_links.sql` (down: `migrations/202701010006_short_pay_links.down.sql`). Deploy does not apply either file. Apply or undo both by hand with Actions → "Apply pay link preview migrations" (`direction=apply` or `direction=rollback`). Until `007` is applied, previews use `Thank you for your business.` and writes of `payPreviewMessage` answer `503` `schema_pending`. Until `006` is applied, new pay links stay 64-character tokens. `006` does not redefine `billing_invoice_send`. `#494` invoice edit stays: an edited open invoice keeps its pay token. These rollback notes sit about 15 entries below the top.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Apply the down migrations only after this API is no longer deployed, `007` first and then `006`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+# Short invoice pay links
+
+Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters after the migration. Existing 64-character hex links still work. Until the migration is present, this API keeps issuing 64-character tokens and previews fall back. The migration itself still writes 64-character tokens on send, so the currently deployed API keeps working if the migration lands first. Rolling this API back after short links have been sent breaks those short links: the previous API accepts only 64-character tokens. The down file restores 64-character-only lookup; short tokens already stored stop resolving.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
 
 # Horse handoff duplicate sends and slow delivery
 
