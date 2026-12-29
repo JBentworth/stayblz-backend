@@ -507,9 +507,9 @@ const MIGRATIONS = [
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Official Los Alamitos, Thistledown, and Belterra Park replay channels.
-  "202701010006_official_replay_channels.sql",
+  "202701030002_official_replay_channels.sql",
   // Not applied to production. Single-race replay channels for the flagged horse page.
-  "202701010007_single_race_replay_channels.sql",
+  "202701030003_single_race_replay_channels.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

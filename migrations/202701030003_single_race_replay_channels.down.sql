@@ -1,5 +1,5 @@
 -- Removes only the single-race replay channels added by
--- 202701010007_single_race_replay_channels.sql. Stored clips stay.
+-- 202701030003_single_race_replay_channels.sql. Stored clips stay.
 -- Apply only after this API is no longer deployed, and only with approval.
 
 begin;

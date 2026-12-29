@@ -1,5 +1,5 @@
 -- Removes only the three official replay channels added by
--- 202701010006_official_replay_channels.sql. Stored clips stay.
+-- 202701030002_official_replay_channels.sql. Stored clips stay.
 -- Apply only after this API is no longer deployed, and only with approval.
 
 begin;
