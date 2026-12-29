@@ -7,7 +7,7 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { isUuid, readOptionalStableId } from "../middleware/stable";
+import { isUuid, omittedStableId, readOptionalStableId } from "../middleware/stable";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import {
   endAssistantSse,
@@ -34,6 +34,12 @@ import {
   saveFeedback,
 } from "../lib/globalAssistant";
 import { ASSISTANT_CHAT_JSON_LIMIT, parseAssistantAttachments } from "../lib/globalAssistantVision";
+import {
+  SPEECH_TEXT_MAX,
+  speechUnavailableBody,
+  stripSpeechMarkdown,
+  synthesizeAssistantSpeech,
+} from "../lib/assistantSpeech";
 
 const router = Router();
 router.use(requireAuth);
@@ -41,6 +47,7 @@ router.use(requireAuth);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const chatLimit = authLimit("global-assistant-chat", 60, 10 * 60_000, (req) => me(req)?.id ?? null);
 const writeLimit = authLimit("global-assistant-write", 40, 10 * 60_000, (req) => me(req)?.id ?? null);
+const speechLimit = authLimit("global-assistant-speech", 40, 10 * 60_000, (req) => me(req)?.id ?? null);
 const assistantChatJson = express.json({ limit: ASSISTANT_CHAT_JSON_LIMIT });
 
 function fail(res: Response, error: unknown) {
@@ -49,8 +56,23 @@ function fail(res: Response, error: unknown) {
   return res.status(503).json({ error: "Stayblz assistant isn't ready yet.", code: "assistant_unavailable" });
 }
 
+function pageContextRecord(req: Request) {
+  const pageContext = req.body?.pageContext;
+  return pageContext && typeof pageContext === "object" ? (pageContext as Record<string, unknown>) : null;
+}
+
+function pageContextStableId(req: Request) {
+  const pageContext = pageContextRecord(req);
+  if (!pageContext) return null;
+  for (const value of [pageContext.stableId, pageContext.stable_id, pageContext.stable]) {
+    if (omittedStableId(value)) continue;
+    if (isUuid(value)) return value;
+  }
+  return null;
+}
+
 function stableOf(req: Request) {
-  return readOptionalStableId(req);
+  return readOptionalStableId(req) ?? pageContextStableId(req);
 }
 
 function chatRequest(req: Request) {
@@ -62,11 +84,12 @@ function chatRequest(req: Request) {
         : typeof req.body?.conversation_id === "string"
           ? req.body.conversation_id
           : null;
+  const pageContext = pageContextRecord(req);
   return {
     conversationId,
     threadId: conversationId && isUuid(conversationId) ? conversationId : null,
     message: typeof req.body?.message === "string" ? req.body.message : "",
-    route: req.body?.route ?? req.body?.pathname,
+    route: req.body?.route ?? req.body?.pathname ?? pageContext?.route ?? pageContext?.pathname,
     history: req.body?.history,
     pageContext: req.body?.pageContext,
     stableId: stableOf(req),
@@ -103,6 +126,38 @@ async function runChatWithDeadline<T>(work: (signal: AbortSignal) => Promise<T>,
     if (timer) clearTimeout(timer);
   }
 }
+
+router.post(
+  "/speech",
+  speechLimit,
+  asyncRoute(async (req, res) => {
+    const raw =
+      typeof req.body?.text === "string"
+        ? req.body.text
+        : typeof req.body?.message === "string"
+          ? req.body.message
+          : typeof req.body?.reply === "string"
+            ? req.body.reply
+            : "";
+    const spoken = stripSpeechMarkdown(raw).slice(0, SPEECH_TEXT_MAX);
+    if (!spoken) {
+      res.status(400).json({ error: "Type or paste the words to speak.", code: "speech_text_required" });
+      return;
+    }
+    try {
+      const audio = await synthesizeAssistantSpeech(spoken);
+      if (!audio) {
+        res.status(503).json(speechUnavailableBody());
+        return;
+      }
+      res.set("Content-Type", audio.contentType);
+      res.set("Cache-Control", "no-store");
+      res.send(audio.bytes);
+    } catch {
+      res.status(503).json(speechUnavailableBody());
+    }
+  }),
+);
 
 router.post(
   "/chat",

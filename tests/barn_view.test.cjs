@@ -364,8 +364,10 @@ test("email grants, upload tokens, and heartbeat rate limits work", async () => 
   assert.equal(second.status, 429);
 });
 
-test("reproduction alias lists the same cameras", async () => {
-  const listed = await call("/api/workspace/reproduction/cameras?stableId=" + stable, { as: owner });
+test("Barn View cameras stay on /api/barn-view and do not take over reproduction camera paths", async () => {
+  const listed = await call("/api/barn-view/cameras?stableId=" + stable, { as: owner });
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   assert.ok(listed.data.cameras.some((row) => row.id === cameraId));
+  const reproduction = await call("/api/workspace/reproduction/cameras?stableId=" + stable, { as: owner });
+  assert.notEqual(reproduction.status, 200);
 });

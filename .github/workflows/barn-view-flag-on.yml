@@ -1,0 +1,48 @@
+# Turns Barn View on in the API server's .env and reloads pm2.
+# Run by hand. Nothing here runs on push. Changes only ENABLE_BARN_VIEW.
+name: Turn on Barn View
+
+on:
+  workflow_dispatch:
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set ENABLE_BARN_VIEW on and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            cp .env ".env.before-enable-barn-view-$(date -u +%Y%m%d%H%M%S)"
+            key=ENABLE_BARN_VIEW
+            if grep -q "^${key}=" .env; then
+              sed -i "s/^${key}=.*/${key}=on/" .env
+            else
+              printf '\n%s=on\n' "$key" >> .env
+            fi
+            grep -q '^ENABLE_BARN_VIEW=on$' .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health
+            echo
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features"
+            echo
+            if ! echo "$features" | grep -q '"barnView":true'; then
+              echo "::error::Turn on Barn View did not reach the expected state after the reload. Check: pm2 logs stayblz-api --lines 50"
+              exit 1
+            fi

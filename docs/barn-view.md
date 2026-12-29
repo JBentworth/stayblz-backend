@@ -2,7 +2,7 @@
 
 Barn View is hidden unless `ENABLE_BARN_VIEW` is exactly `on`. Any other value, including unset, `ON`, or `true`, keeps every Barn View route closed.
 
-Deploy does not apply SQL. Apply `migrations/202701020001_barn_view.sql` by hand after approval. Until then, routes answer `503` `{ code: "schema_pending" }`. Pair: `migrations/202701020001_barn_view.down.sql`.
+Deploy does not apply SQL. Apply `migrations/202701030008_barn_view.sql` by hand after approval. Until then, routes answer `503` `{ code: "schema_pending" }`. Pair: `migrations/202701030008_barn_view.down.sql`.
 
 ## Setup Stayblz recommends
 
@@ -26,7 +26,7 @@ Live playback uses MediaMTX. Set `MEDIAMTX_PUBLIC_HLS_BASE` to the public HLS or
 
 ## Routes (`/api/barn-view`)
 
-`/api/workspace/reproduction` keeps the same handlers as aliases for the reproduction page.
+Barn View stays on `/api/barn-view`. It does not mount under `/api/workspace/reproduction`, so foaling camera routes can keep that path.
 
 - `GET /compatible-cameras`
 - `GET/POST /cameras`, `GET/PATCH/DELETE /cameras/:id`

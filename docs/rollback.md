@@ -1,8 +1,39 @@
 # Stayblz Barn View V1
 
-Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Adds Barn View behind `ENABLE_BARN_VIEW === "on"` and additive migration `migrations/202701020001_barn_view.sql` (tables `barn_bridges`, `barn_cameras`, `barn_camera_horses`, `camera_ai_events`, `camera_access_grants`). `202612310011` stays the client foaling shares migration. Deploy does not apply the Barn View file. Pair: `migrations/202701020001_barn_view.down.sql`. Client Foaling Tracker shares still strip stream URLs and credentials; `include_camera_snapshots` stays default false and snapshot-only.
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Adds Barn View behind `ENABLE_BARN_VIEW === "on"` and additive migration `migrations/202701030008_barn_view.sql` (tables `barn_bridges`, `barn_cameras`, `barn_camera_horses`, `camera_ai_events`, `camera_access_grants`). `202612310011` stays the client foaling shares migration. Deploy does not apply the Barn View file. Pair: `migrations/202701030008_barn_view.down.sql`. Apply by hand with Actions → "Apply Barn View migration". Flag stays off by default. Hand-run: Actions → "Turn on Barn View" / "Turn off Barn View". Routes live at `/api/barn-view` only. Repeat critical alerts keep push, Stayblz message, and SMS, and skip Resend email. Client Foaling Tracker shares still strip stream URLs and credentials; `include_camera_snapshots` stays default false and snapshot-only.
 
-To roll this back, revert the squash-merge, or deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701020001_barn_view.down.sql` (with approval). Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+To roll this back, turn `ENABLE_BARN_VIEW` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, the tables can stay unused, or drop only them with the down file (with approval). Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
+
+# Claim Game valuation V2 flag
+
+Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
+
+To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
+
+Rollback is Actions → "Turn off Claim Game Valuation V2".
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
+
+# Barn Office QuickBooks and Google Sheets invoice import
+
+Pre-merge `main` is `387224ecf4d05009fe29b8867825a731b3ae00cd`. Preview reads pasted Google Sheets and barn CSV files, `GET /status` reports whether Intuit OAuth is configured, and import matches existing barn clients and horses. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. No migration. `#454`'s invite preview and `#387`'s Challenge slot fixes stay in place.
+
+To roll this back, revert the squash-merge, or deploy `387224ecf4d05009fe29b8867825a731b3ae00cd`. Rollback SHA: `387224ecf4d05009fe29b8867825a731b3ae00cd`.
+
+# Stakes upcoming vs past buckets
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Nominations / Stakes can split upcoming races from past races, keep a late or supplemental payment window on the upcoming list, and attach a stored Stayblz result to a past stake only when track, date, and stakes name match one verified chart. Hidden unless `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. While off, `GET /api/nominations/races` stays the mixed list and race cards omit `statusBucket`, `latePayAvailable`, and `result`. No migration. Equibase is not requested. pm2 stays fork mode, 1 instance.
+
+To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`, then deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
 
 # Older /messages redaction target fix
 
@@ -62,6 +93,7 @@ To roll this back, revert the squash-merge, or deploy `fe6fb35dabe8273358858dfe0
 Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
 
 To roll this back, revert the squash-merge, or deploy `d487b24f77cc8015d2ff7395d37c551105908908`. Rollback SHA: `d487b24f77cc8015d2ff7395d37c551105908908`.
+
 
 # SB-078 expired-session renewal budget
 
@@ -1558,7 +1590,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 

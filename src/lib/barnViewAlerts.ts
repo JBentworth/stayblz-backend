@@ -242,6 +242,7 @@ export async function fanoutBarnAlert(input: {
   body: string;
   snapshotUrl?: string | null;
   ref: string;
+  email?: boolean;
 }): Promise<FanoutResult> {
   if (!barnViewPaywallAllows(input.stableId)) {
     return { recipients: 0, notified: 0, channels: { push: emptyChannel(), dm: emptyChannel(), email: emptyChannel(), sms: emptyChannel() } };
@@ -285,6 +286,10 @@ export async function fanoutBarnAlert(input: {
       }
     })(),
     (async () => {
+      if (input.email === false) {
+        channels.email.skipped = recipients.length;
+        return;
+      }
       for (const recipient of recipients) {
         if (!recipient.email) {
           channels.email.skipped++;

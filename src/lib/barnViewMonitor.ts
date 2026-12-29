@@ -308,6 +308,7 @@ export async function repeatUnackedCritical(now = new Date()) {
       body: event.summary || "This camera still needs a person.",
       snapshotUrl: event.snapshot_url,
       ref: `barn-view-repeat:${event.id}:${now.getTime()}`,
+      email: false,
     });
     await supabase
       .from("camera_ai_events")

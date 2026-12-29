@@ -170,6 +170,8 @@ app.use(markHttpRequest);
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
+// Barn invoice CSV, TSV, and Excel previews are larger than the 32 KB JSON cap.
+const quickbooksPreviewJson = express.json({ limit: "5mb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
@@ -193,6 +195,7 @@ const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
 const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && req.path === "/api/workspace/billing/quickbooks/preview") return quickbooksPreviewJson(req, res, next);
   if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
   if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
@@ -215,7 +218,7 @@ app.use((req, res, next) => {
   if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
     return next();
   // Barn View stall frames from a spare phone, Barn Bridge, or snapshot relay are larger than 32 KB.
-  if (req.method === "POST" && /^\/api\/(barn-view|workspace\/reproduction)\/cameras\/[0-9a-f-]{36}\/frame$/.test(req.path))
+  if (req.method === "POST" && /^\/api\/barn-view\/cameras\/[0-9a-f-]{36}\/frame$/.test(req.path))
     return next();
   smallJson(req, res, next);
 });
@@ -385,9 +388,6 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/barn-view", barnViewRoutes);
-// Reproduction-page aliases. Mounted before the staff stable gate so Barn View can
-// authorize cameras itself; unmatched paths fall through to Reproduction.
-app.use("/api/workspace/reproduction", barnViewRoutes);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/reproduction/share", reproductionPublic);

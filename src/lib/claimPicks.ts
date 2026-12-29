@@ -11,7 +11,7 @@ import {
 } from "./claimGame";
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
-import { pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
+import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
 import { utahToday } from "./appTime";
@@ -96,6 +96,8 @@ export type ClaimPick = {
   reviewStatus: string | null;
   scoutBrief: string | null;
   record: string | null;
+  careerStarts: number | null;
+  ageAndRunway?: ClaimPickCard["ageAndRunway"];
   ownBlackType: boolean | null;
   ownBlackTypeText: string | null;
   ownStakesWinner: boolean | null;
@@ -608,6 +610,8 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     reviewStatus: entry.reviewStatus ?? entry.status ?? null,
     scoutBrief: scored.facts.scoutBrief,
     record: scored.facts.record,
+    careerStarts: careerStartsCount(scored.facts.record),
+    ageAndRunway: card.ageAndRunway ?? null,
     ownBlackType: entry.ownBlackType === true || card.ownStakesWinner === true || card.ownStakesPlaced === true || !!scored.facts.ownBlackTypeText
       ? true
       : entry.ownBlackType === false || (entry.ownStakesWinner === false && entry.ownStakesPlaced === false)
@@ -917,11 +921,11 @@ const picksRefresh = new Map<string, Promise<PicksBody>>();
 const picksEpoch = new Map<string, number>();
 
 function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number, window: PicksWindow) {
-  return `${userId}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
+  return `${userId}|${claimGameValuationCacheTag()}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
 }
 
 function picksFastKey(userId: string, limit: number, rules: ScoutRules, window: PicksWindow) {
-  return `${userId}|${limit}|${window}|${JSON.stringify(rules)}`;
+  return `${userId}|${claimGameValuationCacheTag()}|${limit}|${window}|${JSON.stringify(rules)}`;
 }
 
 function rememberFastPicks(key: string, body: PicksBody) {
@@ -1202,6 +1206,8 @@ function enrichTarget(item: Record<string, unknown>, entries: BoardEntry[], brie
     highestStakesGrade: pick.highestStakesGrade,
     scoreBreakdown: pick.scoreBreakdown,
     commercialValueEstimate: pick.commercialValueEstimate,
+    careerStarts: pick.careerStarts,
+    ageAndRunway: pick.ageAndRunway ?? null,
     salePriceUsd: pick.salePriceUsd,
     comps: pick.comps,
     saleComps: pick.saleComps,
