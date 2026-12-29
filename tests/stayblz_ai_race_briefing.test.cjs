@@ -195,8 +195,10 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.fallback, false);
     assert.match(papered.brief, /1 start/);
     assert.match(papered.brief, /has a 100% win rate and a 100% in-the-money rate from 1 start/);
-    assert.match(papered.brief, /Post position 4/);
-    assert.match(papered.brief, /Dirt surface/);
+    assert.match(papered.brief, /Post position 4\. /);
+    assert.match(papered.brief, /Dirt surface\. /);
+    assert.equal(/Post position 4 [A-Z]/.test(papered.brief), false);
+    assert.match(race.data.projectedOrder[0].why, /\. /);
     assert.equal((papered.brief.match(/Dirt surface/g) || []).length, 1);
     assert.equal(/Stored mare with a 5-2 morning line/.test(papered.brief), false);
     assert.equal(/surface dirt|post 4|weight \d/i.test(papered.brief), false);
@@ -342,7 +344,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       "insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'Los Alamitos', 'Allowance', 'ALLOWANCE', '320m', '13500', '2026-12-20T04:05:00Z', 'America/Los_Angeles', 'pending')",
     );
     await db.query(
-      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'Oscar Andrade Jr', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'J. Smith Jr.', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
     );
     const form = {
       date: "2026-12-19",
@@ -365,7 +367,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           weight: 57,
           form: "7331X",
           last20Starts: "2639X17245X2X31417331X",
-          jockey: "Oscar Andrade Jr",
+          jockey: "J. Smith Jr.",
           trainer: "Elena Andrade",
           speedMap: { runningStyle: "P", earlySpeedIndex: 7.44, settlingPosition: 2.6 },
           stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 } },
@@ -390,6 +392,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           jockey: "Gerardo Vera",
           trainer: "Elena Andrade",
           speedMap: { runningStyle: "P", earlySpeedIndex: 5.5, settlingPosition: 4.5 },
+          stats: { distance: { wins: 0, places: 0, starts: 1 } },
           decorators: [{ label: "Last Start Winner", detail: "Won last start" }],
         },
       ],
@@ -419,7 +422,19 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(jo.form, "7331X");
     assert.equal(jo.weight, 57);
     assert.match(jo.brief, /Recent finishes \(oldest first\)/);
-    assert.match(jo.brief, /7th, 3rd, 3rd, 1st, break/);
+    assert.match(jo.brief, /7th, 3rd, 3rd, 1st, \(break\)/);
+    assert.match(jo.brief, /J\. Smith Jr\./);
+    assert.match(jo.brief, /Carries 126 lb\./);
+    assert.equal(jo.weight, 57);
+    assert.equal(
+      jo.brief,
+      "Recent finishes (oldest first): 7th, 3rd, 3rd, 1st, (break). Last Start Winner: Won last start. Early speed index is 7.44. Settling position is 2.6. This is an on-pace presser. Career earnings are $57,512. At this distance the record is 2 wins and 3 in-the-money finishes from 4 starts. At this track the record is 4 wins and 11 in-the-money finishes from 17 starts. At this course and distance the record is 2 wins and 3 in-the-money finishes from 4 starts. Course & Distance: 2 C&D wins. Post position 1. Freshened: 69 days since last start. Carries 126 lb. Trainer Elena Andrade. Jockey J. Smith Jr. This trainer and jockey have no stored finishes together. Valiant Hero x Cr Sugar N Spice. Today's trip is about 350 yards.",
+    );
+    const notreDame = race.data.runners.find((row) => row.horseName === "Notre Dame");
+    assert.match(notreDame.brief, /No wins from 1 start at this distance\./);
+    const notreWhy = race.data.projectedOrder.find((row) => row.horseName === "Notre Dame")?.why ?? "";
+    assert.equal(/No wins from 1 start/.test(notreWhy), false, notreWhy);
+    assert.match(notreWhy, /Recent finishes|on-pace presser/);
     assert.equal(/Each figure is a finish position/.test(jo.brief), false);
     assert.match(jo.brief, /Last Start Winner/);
     assert.match(jo.brief, /Valiant Hero/);

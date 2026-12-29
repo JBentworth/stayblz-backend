@@ -1,3 +1,9 @@
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. FormFav kilogram weights are shown in pounds for US and Canadian races. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
 # Race briefing copy and model runner text
 
 Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
