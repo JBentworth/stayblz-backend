@@ -29,6 +29,7 @@ import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { withDatabaseDeadline } from "../lib/dbGate";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
+import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -99,8 +100,11 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const data = await rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id });
-    res.json({ ...data, role: st(req).role, stableName: await stableName(st(req).id) });
+    const [data, name] = await Promise.all([
+      rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
+      stableName(st(req).id),
+    ]);
+    res.json({ ...data, role: st(req).role, stableName: name });
   }),
 );
 
@@ -771,12 +775,18 @@ router.get(
       ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
+    const view = {
+      ...invoice,
+      livemode: invoice.test === false,
+      displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
+      disputeRespondBy: openDispute?.respondBy ?? null,
+    };
+    const edit = invoiceEditState(view, await invoiceEditReady());
     res.json({
       invoice: {
-        ...invoice,
-        livemode: invoice.test === false,
-        displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
-        disputeRespondBy: openDispute?.respondBy ?? null,
+        ...view,
+        canEdit: edit.canEdit,
+        editBlockedReason: edit.editBlockedReason,
       },
     });
   }),
@@ -785,9 +795,31 @@ router.get(
 router.put(
   "/invoices/:id",
   handle(async (req, res) => {
-    const body = invoiceBody(req.body ?? {});
-    const invoice = await rpc(supabase, "billing_invoice_save", { p_stable: st(req).id, p_actor: me(req).id, p_invoice: id(req), ...body });
-    res.json({ invoice });
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    const current = await rpc<{ status?: string; clientId?: string | null } | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    if (!current) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+    if (current.status === "draft") {
+      const body = invoiceBody(raw);
+      const invoice = await rpc(supabase, "billing_invoice_save", { p_stable: st(req).id, p_actor: me(req).id, p_invoice: id(req), ...body });
+      res.json({ invoice });
+      return;
+    }
+    requireInvoiceEditConfirm(raw);
+    if (!(await invoiceEditReady())) throw schemaPendingEdit();
+    if (raw.clientId !== undefined && current.clientId && raw.clientId !== current.clientId) {
+      throw new BillingError(400, "client_locked", "The client on a sent invoice can't be changed.");
+    }
+    const invoice = await rpc<Record<string, unknown>>(supabase, "billing_invoice_edit", {
+      p_stable: st(req).id,
+      p_actor: me(req).id,
+      p_invoice: id(req),
+      p_lines: input.lines(raw.lines),
+      p_memo: input.text(raw.memo, 1000, { label: "Note" }),
+      p_due_on: input.date(raw.dueOn, { label: "Due date" }),
+      p_updated_at: expectedUpdatedAt(raw),
+    });
+    const edit = invoiceEditState(invoice, true);
+    res.json({ invoice: { ...invoice, canEdit: edit.canEdit, editBlockedReason: edit.editBlockedReason } });
   }),
 );
 

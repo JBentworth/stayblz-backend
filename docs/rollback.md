@@ -1,3 +1,21 @@
+# SB-127, SB-128, SB-129 live performance
+
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
+
+# Barn Office invoice edit
+
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
 # Race briefing copy and model runner text
 
 Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.

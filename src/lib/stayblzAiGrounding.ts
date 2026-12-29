@@ -32,6 +32,7 @@ export type GroundRunner = {
   badgeDetails: { label: string; detail: string | null }[];
   claimingPrice: number | null;
   weight: number | null;
+  weightUnit: "kg" | "lb" | null;
   runningStyle: string | null;
   cardFacts: CardFacts | null;
   horseId: string | null;
@@ -214,6 +215,17 @@ function weightFrom(value: unknown) {
   return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
+function weightFact(value: unknown): { weight: number | null; weightUnit: "kg" | "lb" | null } {
+  if (typeof value === "string") {
+    const weight = weightFrom(value.replace(/[^\d.]/g, ""));
+    if (weight == null) return { weight: null, weightUnit: null };
+    if (/\bkg\b/i.test(value)) return { weight, weightUnit: "kg" };
+    if (/\blbs?\b/i.test(value)) return { weight, weightUnit: "lb" };
+    return { weight, weightUnit: null };
+  }
+  return { weight: weightFrom(value), weightUnit: null };
+}
+
 function horseKeyFor(name: string, code: string) {
   return `${code}|${name.trim().replace(/\s+/g, " ").toLowerCase()}`;
 }
@@ -373,6 +385,7 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
       badgeDetails: [],
       claimingPrice: moneyAmount(row.claiming_price),
       weight: null,
+      weightUnit: null,
       runningStyle: null,
       cardFacts: null,
       horseId: typeof row.horse_id === "string" ? row.horse_id : null,
@@ -463,6 +476,7 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
       badgeDetails: badges,
       claimingPrice: moneyAmount((details as Row | undefined)?.claimingPrice ?? (details as Row | undefined)?.claiming_price ?? row.claim ?? saved?.claimingPrice),
       weight: weightFrom(row.weight) ?? saved?.weight ?? null,
+      weightUnit: weightFrom(row.weight) != null || saved?.weight != null ? "kg" : null,
       runningStyle: runningStyleFrom(details) ?? saved?.runningStyle ?? null,
       cardFacts: cardFactsFrom(details) ?? saved?.cardFacts ?? null,
       horseId: null,
@@ -554,6 +568,7 @@ async function loadSavedFormCard(slug: string, raceDate: string, raceNumber: num
       badgeDetails: badges,
       claimingPrice: moneyAmount(row.claimingPrice ?? row.claim),
       weight: weightFrom(row.weight),
+      weightUnit: weightFrom(row.weight) != null ? "kg" : null,
       runningStyle: runningStyleFrom(row),
       cardFacts: cardFactsFrom(row),
       horseId: null,
@@ -596,6 +611,7 @@ function mergeRunnerFacts(base: GroundRunner, extra: GroundRunner | undefined): 
     badgeDetails: badges,
     claimingPrice: fillBlank(base.claimingPrice, extra.claimingPrice),
     weight: fillBlank(base.weight, extra.weight),
+    weightUnit: base.weight != null ? base.weightUnit : extra.weightUnit,
     runningStyle: fillBlank(base.runningStyle, extra.runningStyle),
     cardFacts: base.cardFacts ?? extra.cardFacts,
   };
@@ -685,7 +701,7 @@ async function entriesAheadRace(trackName: string, raceDate: string, raceNumber:
         tags: [],
         badgeDetails: [],
         claimingPrice: moneyAmount(row.claimingPrice),
-        weight: weightFrom(typeof row.weight === "string" ? row.weight.replace(/[^\d.]/g, "") : row.weight),
+        ...weightFact(row.weight),
         runningStyle: null,
         cardFacts: null,
         horseId: null,

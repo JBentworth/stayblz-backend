@@ -8,6 +8,7 @@ import { ensureCareerHistory } from "./sportingLifeHistory";
 import { loadHorsePageDetail } from "./horsePageDetail";
 import { warmPublicHorseProfile } from "./publicHorseProfile";
 import { horsePageHistory1223On } from "./features";
+import { yieldLoop } from "./yieldLoop";
 
 const PASS_MS = 10 * 60_000;
 const HORSE_CAP = 24;
@@ -54,14 +55,17 @@ async function claimTargets(targets: Map<string, Target>) {
 
 async function prefetchOne(target: Target) {
   const key = horseKey(target.name, target.code);
+  await yieldLoop();
   await ensureCareerHistory({
     horseKey: key,
     horseName: target.name,
     hints: { name: target.name },
     waitMs: 20_000,
   }).catch(() => null);
+  await yieldLoop();
   if (horsePageHistory1223On()) {
     await loadHorsePageDetail(target.code, target.name, 8_000).catch(() => null);
+    await yieldLoop();
   }
   await warmPublicHorseProfile(target.code, target.name, { name: target.name }).catch(() => null);
 }

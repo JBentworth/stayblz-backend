@@ -401,6 +401,21 @@ function countBy(rows: Row[], keyOf: (row: Row) => string) {
   return [...map.entries()].map(([value, count]) => ({ value, count }));
 }
 
+/** Saved and owned stallion ids for one viewer, from the shared directory tables. */
+export async function directoryViewerFlags(who: string) {
+  const savedIds = new Set<string>();
+  const mineIds = new Set<string>();
+  if (!who) return { savedIds, mineIds };
+  const { stallions, saves } = await loadDirectoryTables();
+  for (const row of saves) {
+    if (row.account_id === who) savedIds.add(text(row.stallion_id));
+  }
+  for (const stallion of stallions) {
+    if (stallion.claimed !== false && stallion.owner_id === who) mineIds.add(text(stallion.id));
+  }
+  return { savedIds, mineIds };
+}
+
 export function clearStallionRunnerCache() {
   runnerCache = null;
   runnerLoad = null;
