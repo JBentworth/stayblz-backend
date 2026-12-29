@@ -1,6 +1,12 @@
 # Barn Office invoice email
 
-Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `emailActions.recipient` is the resolved address or null. Client-facing mail and the pay page strip the internal QuickBooks import note. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `emailActions.recipient` is the resolved address or null. Client-facing mail and the pay page strip the internal QuickBooks import note. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
+# Race briefing copy and model runner text
+
+Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
 
