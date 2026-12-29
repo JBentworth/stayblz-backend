@@ -1,11 +1,28 @@
 import { randomBytes } from "node:crypto";
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
+import { BillingError } from "./errors";
 
 /** Existing pay links: 32 random bytes as 64 hex characters (256 bits). */
 export const LEGACY_PAY_TOKEN = /^[0-9a-f]{64}$/;
 /** New pay links: 16 random bytes as unpadded base64url (128 bits, 22 characters). */
 export const SHORT_PAY_TOKEN = /^[A-Za-z0-9_-]{22}$/;
+
+export const DEFAULT_PAY_PREVIEW_MESSAGE = "Thank you for your business.";
+export const PAY_PREVIEW_MESSAGE_MAX = 80;
+
+const PREVIEW_STATUSES = new Set(["open", "paid", "void", "cancelled"]);
+
+export type PayPreviewStatus = "open" | "paid" | "void" | "cancelled";
+
+export type PayPreview = {
+  barnName: string;
+  invoiceNumber: string;
+  amountDueCents: number;
+  dueOn: string | null;
+  status: PayPreviewStatus;
+  message: string;
+};
 
 export function isPayToken(value: unknown): value is string {
   return typeof value === "string" && (LEGACY_PAY_TOKEN.test(value) || SHORT_PAY_TOKEN.test(value));
@@ -52,23 +69,99 @@ export async function preferShortPayToken(invoiceId: string, current: string | n
   return next;
 }
 
-type PreviewInvoice = {
-  from?: { name?: string } | null;
-  stableName?: string | null;
-};
+/** Plain text, one line, at most 80 characters. Empty hides the preview message. */
+export function sanitizePayPreviewMessage(value: unknown): string {
+  if (typeof value !== "string") throw new BillingError(400, "invalid_input", "The preview message must be text.");
+  if (/[\r\n]/.test(value)) throw new BillingError(400, "invalid_input", "The preview message is one line.");
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (clean.length > PAY_PREVIEW_MESSAGE_MAX)
+    throw new BillingError(400, "invalid_input", `The preview message can be up to ${PAY_PREVIEW_MESSAGE_MAX} characters.`);
+  return clean;
+}
 
-/** Barn name for a link preview. Falls back to the pay-link read when the preview function is not migrated yet. */
-export async function readPayPreview(token: string): Promise<{ barnName: string } | null> {
-  const preview = await supabase.rpc("billing_pay_preview", { p_token: token });
-  if (!preview.error) {
-    const barn = preview.data && typeof preview.data === "object" ? String((preview.data as { barnName?: unknown }).barnName ?? "").trim() : "";
-    return barn ? { barnName: barn.slice(0, 80) } : null;
+function dueOnDay(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const text = String(value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
+}
+
+function remainingCents(status: string, total: unknown, paid: unknown): number {
+  if (status !== "open") return 0;
+  const due = Math.round(Number(total) || 0) - Math.round(Number(paid) || 0);
+  return due > 0 ? due : 0;
+}
+
+async function barnNameForStable(stableId: string | null): Promise<string> {
+  if (!stableId) return "a barn";
+  const [merchant, stable] = await Promise.all([
+    supabase.from("billing_merchants").select("legal_name").eq("stable_id", stableId).maybeSingle(),
+    supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle(),
+  ]);
+  if (merchant.error) throw merchant.error;
+  if (stable.error) throw stable.error;
+  const barn = String(merchant.data?.legal_name || stable.data?.name || "a barn")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (barn || "a barn").slice(0, 80);
+}
+
+/** Stored barn message, or the default when the column is not migrated yet. */
+export async function readPayPreviewMessage(stableId: string | null): Promise<string> {
+  if (!stableId) return DEFAULT_PAY_PREVIEW_MESSAGE;
+  const read = await supabase.from("billing_merchants").select("pay_preview_message").eq("stable_id", stableId).maybeSingle();
+  if (read.error) {
+    if (schemaMissing(read.error as { code?: string; message?: string })) return DEFAULT_PAY_PREVIEW_MESSAGE;
+    throw read.error;
   }
-  if (!schemaMissing(preview.error as { code?: string; message?: string })) throw preview.error;
-  const view = await supabase.rpc("billing_by_token", { p_token: token });
-  if (view.error) throw view.error;
-  const invoice = view.data as PreviewInvoice | null;
+  if (!read.data || !("pay_preview_message" in read.data) || read.data.pay_preview_message == null) return DEFAULT_PAY_PREVIEW_MESSAGE;
+  return String(read.data.pay_preview_message);
+}
+
+export async function payPreviewMessageColumnReady(): Promise<boolean> {
+  const read = await supabase.from("billing_merchants").select("pay_preview_message").limit(1);
+  if (read.error) {
+    if (schemaMissing(read.error as { code?: string; message?: string })) return false;
+    throw read.error;
+  }
+  const row = Array.isArray(read.data) ? read.data[0] : read.data;
+  // The test adapter selects every column, so a missing field means the migration is not applied.
+  if (row && !("pay_preview_message" in row)) return false;
+  return true;
+}
+
+/**
+ * Safe invoice-card fields for a pay link. Reads invoice number, remaining
+ * balance, due date, status, barn name, and the barn preview message. Does not
+ * load client details, line items, or the memo, and does not change the invoice.
+ */
+export async function readPayPreview(token: string): Promise<PayPreview | null> {
+  const invoiceRead = await supabase
+    .from("billing_invoices")
+    .select("number,status,total_cents,amount_paid_cents,due_on,stable_id")
+    .eq("pay_token", token)
+    .maybeSingle();
+  if (invoiceRead.error) throw invoiceRead.error;
+  const invoice = invoiceRead.data as
+    | {
+        number?: string | null;
+        status?: string | null;
+        total_cents?: number | string | null;
+        amount_paid_cents?: number | string | null;
+        due_on?: string | null;
+        stable_id?: string | null;
+      }
+    | null;
   if (!invoice) return null;
-  const barn = String(invoice.from?.name || invoice.stableName || "a barn").replace(/\s+/g, " ").trim() || "a barn";
-  return { barnName: barn.slice(0, 80) };
+  const status = String(invoice.status ?? "");
+  if (!PREVIEW_STATUSES.has(status)) return null;
+  const stableId = invoice.stable_id ?? null;
+  const [barnName, message] = await Promise.all([barnNameForStable(stableId), readPayPreviewMessage(stableId)]);
+  return {
+    barnName,
+    invoiceNumber: String(invoice.number ?? ""),
+    amountDueCents: remainingCents(status, invoice.total_cents, invoice.amount_paid_cents),
+    dueOn: dueOnDay(invoice.due_on),
+    status: status as PayPreviewStatus,
+    message,
+  };
 }

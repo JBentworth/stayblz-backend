@@ -33,6 +33,7 @@ router.get(
       res.setHeader("Cache-Control", "private, no-store");
       return res.redirect(302, payPageUrl(token));
     }
+    // Share HTML still names the barn only. Extra preview fields stay on GET /api/pay/:token/preview.
     let preview: { barnName: string } | null = null;
     try {
       preview = await readPayPreview(token);

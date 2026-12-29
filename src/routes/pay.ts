@@ -70,7 +70,7 @@ const handle =
     }
   });
 
-// Link-preview crawlers and the site middleware. Barn name only; does not load the invoice or mark it viewed.
+// Link-preview crawlers and the site middleware. Invoice card fields only; does not mark the invoice viewed.
 router.get(
   "/:token/preview",
   previewLimit,
@@ -79,7 +79,14 @@ router.get(
     const preview = await readPayPreview(token(req));
     if (!preview?.barnName) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     res.setHeader("Cache-Control", "private, max-age=60");
-    res.json({ barnName: preview.barnName });
+    res.json({
+      barnName: preview.barnName,
+      invoiceNumber: preview.invoiceNumber,
+      amountDueCents: preview.amountDueCents,
+      dueOn: preview.dueOn,
+      status: preview.status,
+      message: preview.message,
+    });
   }),
 );
 

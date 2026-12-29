@@ -508,6 +508,8 @@ const MIGRATIONS = [
   "202701010005_horse_handoffs.sql",
   // Not applied to production. Short pay-link tokens; existing 64-character links keep working.
   "202701010006_short_pay_links.sql",
+  // Not applied to production. Per-barn invoice link preview message.
+  "202701010007_pay_preview_message.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

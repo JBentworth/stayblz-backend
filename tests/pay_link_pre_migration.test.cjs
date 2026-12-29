@@ -98,9 +98,13 @@ test("before the migration, Save and send and New pay link keep working 64-chara
 
   const preview = await guest(`/api/pay/${send.data.invoice.payToken}/preview`);
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
-  assert.deepEqual(preview.data, { barnName: "Bishop Racing LLC" });
+  assert.equal(preview.data.barnName, "Bishop Racing LLC");
+  assert.equal(preview.data.invoiceNumber, send.data.invoice.number);
+  assert.equal(preview.data.amountDueCents, 12500);
+  assert.equal(preview.data.status, "open");
+  assert.equal(preview.data.message, "Thank you for your business.");
   assert.equal(JSON.stringify(preview.data).includes("Pat Client"), false);
-  assert.equal(JSON.stringify(preview.data).includes("12500"), false);
+  assert.equal(JSON.stringify(preview.data).includes("Day rate"), false);
 
   const crawler = await guest(`/api/share/pay/${send.data.invoice.payToken}`, { "user-agent": FACEBOOK });
   assert.equal(crawler.status, 200);
