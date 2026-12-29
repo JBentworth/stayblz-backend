@@ -3147,17 +3147,25 @@ async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: stri
   }
 }
 
-const CLAIM_COUNTRY_CODE = /\s*\((IRE|GB|USA|UAE|AUS|NZ|JPN|ARG|BRZ|CHI|SAF|GER|ITY|CAN|FR|KY|NY|PA|MD|FL|CA|LA|ON)\)$/i;
+const CLAIM_COUNTRY_CODES = new Set(["IRE", "GB", "USA", "UAE", "AUS", "NZ", "JPN", "ARG", "BRZ", "CHI", "SAF", "GER", "ITY", "CAN", "FR", "KY", "NY", "PA", "MD", "FL", "CA", "LA", "ON"]);
+
+function splitClaimCountry(value: string | null | undefined) {
+  const text = (value ?? "").trim();
+  if (!text.endsWith(")")) return { name: text, code: null as string | null };
+  const open = text.lastIndexOf("(");
+  if (open <= 0) return { name: text, code: null as string | null };
+  const code = text.slice(open + 1, -1).trim().toUpperCase();
+  if (!CLAIM_COUNTRY_CODES.has(code)) return { name: text, code: null as string | null };
+  const name = text.slice(0, open).trimEnd();
+  return name ? { name, code } : { name: text, code: null as string | null };
+}
 
 function claimCountryCode(value: string | null | undefined) {
-  const match = (value ?? "").trim().match(CLAIM_COUNTRY_CODE);
-  return match ? match[1]!.toUpperCase() : null;
+  return splitClaimCountry(value).code;
 }
 
 function foldClaimIdentity(value: string | null | undefined) {
-  return (value ?? "")
-    .trim()
-    .replace(CLAIM_COUNTRY_CODE, "")
+  return splitClaimCountry(value).name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
