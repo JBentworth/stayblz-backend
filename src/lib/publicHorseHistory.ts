@@ -35,7 +35,7 @@ import { remember } from "./freshCache";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
-import { claimBoardScoreCacheTag, entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
+import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
@@ -891,7 +891,9 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
   const pageHistory = horsePageHistory1223On();
-  const scorePrefetch = prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
+  const scorePrefetch = peekCachedClaimPickCard({ name, code })
+    ? undefined
+    : prefetchClaimScoreInputs({ horseName: name, formfavCode: code });
   const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
@@ -1240,8 +1242,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
-  const boardTag = claimBoardScoreCacheTag();
-  return remember(`horse-history:${code}:${name.toLowerCase()}${page}:${boardTag}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
 }
 
 function storedEquibaseEarnings(details: unknown): number | null {

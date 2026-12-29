@@ -1,6 +1,6 @@
 # Horse profile matches a Claim Game card across a country suffix
 
-Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. The in-memory Claim Game card peek ignores a trailing country code and punctuation. It does not restore a snapshot or rebuild a card. A cold-board fallback score is not kept in the history cache after the board generation changes. No migration.
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. The in-memory Claim Game card peek ignores a trailing country code. History caching, prefetch, and share reads stay as on main. No migration.
 
 To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
 

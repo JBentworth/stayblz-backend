@@ -236,7 +236,7 @@ router.get(
     applyTokenAndPedigreeLinks(body, publicHorseTokenFacts(req.params.id), history);
     if (value?.stored) body.claimValue = value;
     const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
-    const cached = !history && shareCode && loaded.name
+    const cached = shareCode && loaded.name
       ? peekCachedClaimPickCard({
         name: loaded.name,
         code: shareCode,
@@ -390,7 +390,7 @@ export const racingHorseShare = [
     applyHistoryToShare(body, history);
     applyTokenAndPedigreeLinks(body, null, history);
     const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
-    const cached = !history && shareCode && loaded.name
+    const cached = shareCode && loaded.name
       ? peekCachedClaimPickCard({
         name: loaded.name,
         code: shareCode,

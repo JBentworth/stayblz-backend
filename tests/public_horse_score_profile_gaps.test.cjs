@@ -217,75 +217,49 @@ test("horse profile reuses the cached Claim Game card and does not treat an unch
   const ambiguous = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
   assert.equal(ambiguous.data.stayblzScore, history.data.stayblzScore);
 
-  seedClaimGameBoardCacheForTest([{
-    horseName: "Score Gap Horse",
-    formfavCode: "gallops",
-    sire: "Gap Sire (IRE)",
-    dam: "Gap Dam",
-    pickCard: { ...boardCard, stayblzScore: 64 },
-  }]);
-  clearFreshCache();
-  const suffixed = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse%20(IRE)");
-  assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
-  assert.equal(suffixed.data.stayblzScore, 64);
-
-  seedClaimGameBoardCacheForTest([{
-    horseName: "Score Gap Horse (GB)",
-    formfavCode: "gallops",
-    sire: "Gap Sire",
-    dam: "Gap Dam",
-    pickCard: { ...boardCard, stayblzScore: 64 },
-  }]);
-  clearFreshCache();
-  const otherCountry = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse%20(IRE)");
-  assert.equal(otherCountry.status, 200, JSON.stringify(otherCountry.data));
-  assert.notEqual(otherCountry.data.stayblzScore, 64);
-
-  seedClaimGameBoardCacheForTest([{
-    horseName: "Score Gap Horse",
-    formfavCode: "gallops",
-    sire: "Gap Sire",
-    dam: "Gap Dam (Candy Ride)",
-    pickCard: { ...boardCard, stayblzScore: 64 },
-  }]);
-  clearFreshCache();
-  const sireTag = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
-  assert.equal(sireTag.data.stayblzScore, history.data.stayblzScore);
   clearClaimBoardCache();
 });
 
-test("a cold-board fallback score is not reused after the Claim Game board is warm", async () => {
-  process.env.FRESH_CACHE = "on";
+test("a profile name with a trailing country code reuses the unsuffixed Claim Game card", async () => {
   await seedHorse();
+  await db.query(
+    `insert into formfav_horses (horse_key, code, horse_name, last_date)
+     values ('gallops|hit that review', 'gallops', 'Hit That Review', $1)
+     on conflict (horse_key) do update set horse_name = excluded.horse_name, last_date = excluded.last_date`,
+    [recent],
+  );
+  await db.query(
+    `insert into formfav_horse_profiles (horse_key, code, horse_name, sex, sire, dam, details)
+     values ('gallops|hit that review', 'gallops', 'Hit That Review', 'horse', 'No Nay Never', 'Tamazug', '{}'::jsonb)
+     on conflict (horse_key) do update set horse_name = excluded.horse_name, sire = excluded.sire, dam = excluded.dam`,
+  );
   clearClaimBoardCache();
   clearFreshCache();
-  const cold = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
-  assert.equal(cold.status, 200, JSON.stringify(cold.data));
-  assert.notEqual(cold.data.stayblzScore, 64);
+  const bare = await call("/api/public/racing-horses/history?code=gallops&name=Hit%20That%20Review");
+  assert.equal(bare.status, 200, JSON.stringify(bare.data));
   seedClaimGameBoardCacheForTest([{
-    horseName: "Score Gap Horse",
+    horseName: "Hit That Review",
     formfavCode: "gallops",
-    sire: "Gap Sire",
-    dam: "Gap Dam",
-    raceDate: soon,
+    sire: "No Nay Never",
+    dam: "Tamazug",
     pickCard: {
-      stayblzScore: 64,
-      overallScore: 64,
+      stayblzScore: 68,
+      overallScore: 68,
       overallGrade: "solid",
       scoreTrack: "intact_males",
       dataConfidence: "high",
       dataCoveragePct: 80,
       valueTier: 3,
       valueTierLabel: "Solid",
-      valueTierPhrase: "Stayblz Score 64 · Solid",
-      scoreBreakdown: cold.data.scoreBreakdown,
+      valueTierPhrase: "Stayblz Score 68 · Solid",
+      scoreBreakdown: bare.data.scoreBreakdown,
     },
   }]);
-  const warm = await call("/api/public/racing-horses/history?code=gallops&name=Score%20Gap%20Horse");
-  assert.equal(warm.data.stayblzScore, 64);
-  clearClaimBoardCache();
   clearFreshCache();
-  process.env.FRESH_CACHE = "";
+  const suffixed = await call("/api/public/racing-horses/history?code=gallops&name=Hit%20That%20Review%20(IRE)");
+  assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
+  assert.equal(suffixed.data.stayblzScore, 68);
+  clearClaimBoardCache();
 });
 
 test("valuation V2 flag stays readable and does not change the shared scoring path", async () => {

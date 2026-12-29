@@ -3165,11 +3165,7 @@ function claimCountryCode(value: string | null | undefined) {
 }
 
 function foldClaimIdentity(value: string | null | undefined) {
-  return splitClaimCountry(value).name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return splitClaimCountry(value).name.replace(/\s+/g, " ").toLowerCase();
 }
 
 function claimCountryCodesConflict(left: string | null | undefined, right: string | null | undefined) {
@@ -3178,23 +3174,11 @@ function claimCountryCodesConflict(left: string | null | undefined, right: strin
   return !!leftCode && !!rightCode && leftCode !== rightCode;
 }
 
-/** In-memory board generation for the history cache. Does not scan entries or restore a snapshot. */
-export function claimBoardScoreCacheTag() {
-  if (!boardCache.size) return "cold";
-  let generation = 0;
-  let at = 0;
-  for (const slot of boardCache.values()) {
-    if (slot.generation > generation) generation = slot.generation;
-    if (slot.at > at) at = slot.at;
-  }
-  return `${generation}:${at}`;
-}
-
 /**
  * Read a scored card already sitting on the in-memory Claim Game board.
  * Does not restore a snapshot, rebuild the board, or start a career-start load.
  * Name and code must match. A known sire or dam must agree. Two different scores are a miss.
- * A trailing country code and punctuation are ignored. Other parentheticals stay.
+ * A trailing country code is ignored. Other parentheticals stay.
  * Two explicit country codes that differ do not match.
  */
 export function peekCachedClaimPickCard(input: {
