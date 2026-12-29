@@ -86,6 +86,38 @@ export function invoiceEmailContent(invoice: InvoiceMail, token: string) {
   return { subject, text, html, url };
 }
 
+export function reminderEmailContent(invoice: InvoiceMail, token: string) {
+  const barn = barnName(invoice);
+  const number = invoice.number || "Invoice";
+  const amount = money(Number(invoice.due ?? invoice.total) || 0);
+  const due = dueLabel(invoice);
+  const url = payUrl(token);
+  const who = String(invoice.billTo?.name || "there").trim() || "there";
+  const subject = `${barn}: reminder for invoice ${number} — ${amount} still open`;
+  const text = [
+    `Hi ${who},`,
+    "",
+    `${barn} is reminding you that invoice ${number} still has ${amount} open, due ${due}.`,
+    "",
+    `Pay this invoice: ${url}`,
+    "",
+    "If you already paid, you can ignore this email.",
+  ].join("\n");
+  const html = stayblzEmailHtml({
+    preview: `${barn}: ${amount} is still open on invoice ${number}.`,
+    kicker: "Payment reminder",
+    title: `Invoice ${number}`,
+    bodyHtml:
+      `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(who)}, ${escapeHtml(barn)} is reminding you that invoice ${escapeHtml(number)} still has <strong>${escapeHtml(amount)}</strong> open, due ${escapeHtml(due)}.</p>` +
+      lineRows(invoice) +
+      `<p style="margin:0 0 8px;font:700 22px/1.2 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#12181a;">${escapeHtml(amount)}</p>`,
+    buttonLabel: "Pay this invoice",
+    buttonUrl: url,
+    footer: "If you already paid, you can ignore this email. Questions go to the barn that sent the bill.",
+  });
+  return { subject, text, html, url };
+}
+
 export function receiptEmailContent(invoice: InvoiceMail, amountCents: number) {
   const barn = barnName(invoice);
   const number = invoice.number || "Invoice";
@@ -115,6 +147,17 @@ export function receiptEmailContent(invoice: InvoiceMail, amountCents: number) {
   return { subject, text, html };
 }
 
+function mailFailure(kind: "invoice" | "reminder" | "receipt", reason?: string): DeliveryResult {
+  if (reason === "off" || reason === "test") {
+    if (kind === "receipt") return { delivered: false, deliveryNote: "Email isn't set up. The receipt was not sent." };
+    if (kind === "reminder") return { delivered: false, deliveryNote: "Email isn't set up. The reminder was not sent." };
+    return { delivered: false, deliveryNote: "Email isn't set up. Share the pay link instead." };
+  }
+  if (kind === "receipt") return { delivered: false, deliveryNote: "The receipt email could not be sent." };
+  if (kind === "reminder") return { delivered: false, deliveryNote: "The reminder email could not be sent." };
+  return { delivered: false, deliveryNote: "The invoice email could not be sent. Share the pay link instead." };
+}
+
 export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<DeliveryResult> {
   const to = clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
@@ -123,9 +166,27 @@ export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<Deliver
   const content = invoiceEmailContent(invoice, token);
   const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
   if (result.sent) return { delivered: true, deliveryNote: "Invoice emailed to the client." };
-  if (result.reason === "off" || result.reason === "test")
-    return { delivered: false, deliveryNote: "Email isn't set up. Share the pay link instead." };
-  return { delivered: false, deliveryNote: "The invoice email could not be sent. Share the pay link instead." };
+  return mailFailure("invoice", result.reason);
+}
+
+export async function deliverInvoiceReminder(invoice: InvoiceMail): Promise<DeliveryResult> {
+  const to = clientEmail(invoice);
+  if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
+  const token = typeof invoice.payToken === "string" && /^[0-9a-f]{64}$/.test(invoice.payToken) ? invoice.payToken : "";
+  if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Email the invoice first, then send a reminder." };
+  const content = reminderEmailContent(invoice, token);
+  const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
+  if (result.sent) return { delivered: true, deliveryNote: "Payment reminder emailed to the client." };
+  return mailFailure("reminder", result.reason);
+}
+
+export async function deliverReceiptEmail(invoice: InvoiceMail, amountCents: number): Promise<DeliveryResult> {
+  const to = clientEmail(invoice);
+  if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. The receipt was not sent." };
+  const content = receiptEmailContent(invoice, amountCents);
+  const result = await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
+  if (result.sent) return { delivered: true, deliveryNote: "Receipt emailed to the client." };
+  return mailFailure("receipt", result.reason);
 }
 
 /** Receipt after a successful payment. A missing email or a mailer that is off is ignored. */
