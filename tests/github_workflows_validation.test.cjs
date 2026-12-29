@@ -39,6 +39,8 @@ const KEPT_UPDATE_SERVER_ENV_INPUTS = [
   "stayblz_ai_web_search",
   "gemini_model",
   "stayblz_ai_vision_model",
+  "plaid_env",
+  "plaid_webhook_url",
   "rollback_backup",
 ];
 
