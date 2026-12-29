@@ -5,6 +5,7 @@
  * through the public reader at r.jina.ai. A field the page did not publish stays null.
  */
 import { namesAgree } from "./pedigreeQueryHorse";
+import { equibaseReaderOn } from "./features";
 
 export type EquibaseWorkout = {
   date: string | null;
@@ -275,6 +276,7 @@ async function readReader(target: string): Promise<string | null> {
 }
 
 export async function lookupEquibaseProfile(name: string, refnoHint?: string | null): Promise<EquibaseProfile | null> {
+  if (!equibaseReaderOn()) return null;
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
   let refno = refnoHint && /^\d{1,12}$/.test(refnoHint) ? refnoHint : null;
   if (!refno) {

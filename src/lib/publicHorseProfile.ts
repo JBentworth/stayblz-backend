@@ -4,6 +4,7 @@
  * workouts, and the Equibase public reader fill a cache in the background.
  * The page request does not call Equibase. A field no source published stays null.
  */
+import { equibaseReaderOn } from "./features";
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { search } from "./formFav";
@@ -736,8 +737,8 @@ async function fillProfile(
     if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
   }
   if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
-  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
-  profile.equibaseCheckedAt = new Date().toISOString();
+  const equibase = equibaseReaderOn() ? await lookupEquibaseProfile(name, abr.equibaseRefno) : null;
+  if (equibaseReaderOn()) profile.equibaseCheckedAt = new Date().toISOString();
   if (equibase) {
     if (!sources.includes("equibase")) sources.push("equibase");
     profile.breeder = equibase.breeder ?? profile.breeder;
@@ -769,11 +770,13 @@ async function fillProfile(
     profile.sources = sources;
     await writeCache(code, name, { ...profile, refreshing: true, fetchedAt: null });
   }
-  await fillEquibaseFamily(profile, sources, {
-    sire: equibase?.sireRefno,
-    dam: equibase?.damRefno,
-    damSire: equibase?.damSireRefno,
-  });
+  if (equibaseReaderOn()) {
+    await fillEquibaseFamily(profile, sources, {
+      sire: equibase?.sireRefno,
+      dam: equibase?.damRefno,
+      damSire: equibase?.damSireRefno,
+    });
+  }
   const card = profile.workouts.length || workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
   if (!profile.workouts.length) {
     profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
@@ -882,12 +885,12 @@ async function fillProfile(
   return profile;
 }
 
-function isFresh(profile: PublicHorseProfile | null) {
+export function isPublicHorseProfileFresh(profile: PublicHorseProfile | null) {
   if (!profile?.fetchedAt || profile.refreshing) return false;
   if (profile.fillVersion !== PROFILE_FILL_VERSION) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
   if (!Number.isFinite(age) || age >= FRESH_MS || !(profile.sire || profile.career)) return false;
-  if (profile.code === "gallops" && !(profile.sources ?? []).includes("equibase")) {
+  if (equibaseReaderOn() && profile.code === "gallops" && !(profile.sources ?? []).includes("equibase")) {
     const checked = profile.equibaseCheckedAt ? Date.now() - Date.parse(profile.equibaseCheckedAt) : Number.POSITIVE_INFINITY;
     if (!Number.isFinite(checked) || checked >= EQUIBASE_RETRY_MS) return false;
   }
@@ -903,7 +906,7 @@ export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return;
   const key = horseKey(name, code);
   const cached = await readCache(key);
-  if (isFresh(cached)) return;
+  if (isPublicHorseProfileFresh(cached)) return;
   const lookupHints: CareerLookupHints = hints ?? { name };
   if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name, { liveSearch: true });
   const running = inflight.get(key);
@@ -927,7 +930,7 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const key = horseKey(name, code);
   const cached = await readCache(key);
-  if (isFresh(cached)) return cached;
+  if (isPublicHorseProfileFresh(cached)) return cached;
   const lookupHints: CareerLookupHints = hints ?? { name };
   if (!lookupHints.recentStarts?.length) {
     lookupHints.recentStarts = await lastKnownStartHint(code, name);

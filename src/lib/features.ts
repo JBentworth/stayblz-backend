@@ -85,7 +85,16 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    equibaseReader: equibaseReaderOn(),
   };
+}
+
+/**
+ * Background Equibase reader. Unset or any value other than exactly "off" keeps
+ * today's behavior. Exactly "off" stops the reader. Fill version is unchanged.
+ */
+export function equibaseReaderOn() {
+  return (process.env.FEATURE_EQUIBASE_READER ?? "").trim() !== "off";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
