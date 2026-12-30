@@ -72,7 +72,9 @@ import {
   billThroughBody,
   boardingSchemaGap,
   chargeOut,
+  clampSettleFloor,
   collarNumber,
+  dayText,
   departBody,
   horseLabel,
   horsePhotoUrl,
@@ -1619,7 +1621,7 @@ async function enrichStays(stableId: string, rows: Record<string, unknown>[]) {
         collarNumber: collarNumber(inventory),
         photoUrl: horsePhotoUrl(String(row.member_horse_id), inventory),
         clientName: row.billing_client_id ? clientName.get(String(row.billing_client_id)) ?? null : null,
-        settleFloor: floors.floors.get(String(row.id)) ?? null,
+        settleFloor: clampSettleFloor(dayText(row.billed_through), floors.floors.get(String(row.id)) ?? null),
       });
     }),
   };
@@ -1826,10 +1828,11 @@ staff.post(
       const problem = settleDateProblem(arrived, parsed.data.throughDate);
       if (problem) return bad(res, problem);
     }
-    const floorRead = await settleFloorForStay(st(req).id, req.params.id);
+    const floorRead = await settleFloorForStay(st(req).id, req.params.id, billed);
     if (floorRead.error) return boardingMissing(res, floorRead.error) ? undefined : unavailable(res);
     const nextThrough = parsed.data.throughDate;
-    if (floorRead.floor && (nextThrough == null || nextThrough < floorRead.floor)) {
+    const movingBack = nextThrough == null || (billed != null && nextThrough < billed);
+    if (movingBack && floorRead.floor && (nextThrough == null || nextThrough < floorRead.floor)) {
       return bad(res, "Paid through cannot move back past board already charged in Stayblz.");
     }
     const updated = await settleStayThrough(st(req).id, req.params.id, nextThrough, parsed.data.expectedBilledThrough);
@@ -1842,9 +1845,9 @@ staff.post(
       return res.status(409).json({ error: "This stay's paid-through date changed. Reload and try again.", code: "billed_through_changed" });
     }
     if (nextThrough == null || (billed != null && nextThrough < billed) || (billed == null && nextThrough != null && nextThrough < arrived)) {
-      const after = await settleFloorForStay(st(req).id, req.params.id);
-      if (after.error) return boardingMissing(res, after.error) ? undefined : unavailable(res);
       const saved = updated.data.billed_through ? String(updated.data.billed_through).slice(0, 10) : null;
+      const after = await settleFloorForStay(st(req).id, req.params.id, saved);
+      if (after.error) return boardingMissing(res, after.error) ? undefined : unavailable(res);
       if (after.floor && (saved == null || saved < after.floor)) {
         await settleStayThrough(st(req).id, req.params.id, billed, saved);
         return bad(res, "Paid through cannot move back past board already charged in Stayblz.");
@@ -1873,7 +1876,7 @@ staff.post(
     if (departedOn < arrived) return bad(res, "Departure cannot be before arrival.");
     let billedThrough = billed;
     if (billed && departedOn < billed) {
-      const floorRead = await settleFloorForStay(st(req).id, req.params.id);
+      const floorRead = await settleFloorForStay(st(req).id, req.params.id, billed);
       if (floorRead.error) return boardingMissing(res, floorRead.error) ? undefined : unavailable(res);
       if (floorRead.floor && departedOn < floorRead.floor) return bad(res, "Departure cannot be before days already billed.");
       billedThrough = departedOn;

@@ -37,6 +37,8 @@ import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
+import { isGeneratedBoardCharge } from "../lib/reproFoalingBilling";
+import { schemaMissing } from "../lib/schemaGap";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -705,6 +707,35 @@ async function unbilledCharge(stableId: string, chargeId: string) {
   return data;
 }
 
+function chargeDay(value: unknown) {
+  return value == null || value === "" ? null : String(value).slice(0, 10);
+}
+
+async function generatedBoardCharge(stableId: string, chargeId: string) {
+  const found = await supabase
+    .from("billing_charges")
+    .select("id,category,description,quantity,unit_cents,service_on,horse_id,boarding_stay_id,status")
+    .eq("id", chargeId)
+    .eq("stable_id", stableId)
+    .maybeSingle();
+  if (found.error) {
+    if (schemaMissing(found.error)) return null;
+    throw found.error;
+  }
+  if (!found.data || found.data.status !== "unbilled") return null;
+  return isGeneratedBoardCharge(found.data as Record<string, unknown>) ? found.data : null;
+}
+
+function boardChargeEditProblem(current: Record<string, unknown>, next: Record<string, unknown>) {
+  if (String(next.category ?? "") !== String(current.category ?? "")) return true;
+  if (String(next.description ?? "") !== String(current.description ?? "")) return true;
+  if (chargeDay(next.service_on) !== chargeDay(current.service_on)) return true;
+  if (String(next.horse_id ?? "") !== String(current.horse_id ?? "")) return true;
+  if (Number(next.quantity) !== Number(current.quantity)) return true;
+  if (Number(next.unit_cents) !== Number(current.unit_cents)) return true;
+  return false;
+}
+
 router.get(
   "/charges",
   handle(async (req, res) => {
@@ -732,6 +763,10 @@ router.patch(
   handle(async (req, res) => {
     await unbilledCharge(st(req).id, id(req));
     const row = await chargeInput(st(req).id, req.body ?? {});
+    const boardCharge = await generatedBoardCharge(st(req).id, id(req));
+    if (boardCharge && boardChargeEditProblem(boardCharge as Record<string, unknown>, row)) {
+      throw new BillingError(409, "board_charge_locked", "This foaling board charge can be removed, but its horse, type, description, days, rate, and date stay as billed.");
+    }
     const { data, error } = await supabase.from("billing_charges").update({ ...row, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "unbilled").select(CHARGE_COLUMNS).single();
     if (error || !data) throw error ?? new BillingError(409, "charge_billed", "This charge is already on an invoice.");
     res.json({ charge: chargeOut(data) });
