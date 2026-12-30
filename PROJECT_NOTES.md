@@ -1,4 +1,6 @@
-- 2026-12-30: Year-end test fixtures (branch `cursor/nominations-month-test-ea45`, from `origin/main` `3182fe2a`). The nominations month-board test reads Week Dash from the due date's month, because a month board only returns that calendar month. Claim-board fillies are foaled four years before the race year, so a January race does not relabel a 2022 filly as a mare. App code is unchanged. Do not merge until asked.
+- 2026-12-30: Date-boundary tests. On Utah Dec 30, claim-board races two days out fall in 2027, so a 2022 filly is age 5 and the board labels her a mare. Those fixtures now foal three years before the race year. The nominations month-board test now reads Week Dash from the due date's month. App code is unchanged.
+
+- 2026-12-30: Deploy upload path. Two Deploy to EC2 runs for `3182fe2a` failed while writing `/tmp/stayblz-dist.tgz` (`scp: write remote: Failure`). The deploy now removes that leftover when it can and uploads the build to a unique file in the home directory. The live API stayed on `015974ade533`.
 
 - 2026-12-30: App Store CI follow-up. Race briefing counted every `supabase.from` call and failed at 61 reads because Stayblz AI checked Apple entitlements even while `FEATURE_APPLE_IAP` was off. That lookup now returns immediately when the flag is off, so the website path does not read `apple_iap_entitlements`. Checks: `npm run build`, `tests/stayblz_ai_race_briefing.test.cjs`, `tests/app_store_readiness.test.cjs`.
 

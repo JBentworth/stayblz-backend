@@ -15,7 +15,7 @@ const pedigree = require("../dist/lib/claimPedigreeEnrich");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 
-let database, db, server, origin, admin, today, soon, later, fillyFoaled;
+let database, db, server, origin, admin, today, soon, later;
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -23,8 +23,8 @@ before(async () => {
   today = require("../dist/lib/appTime").utahToday();
   soon = game.addDays(today, 2);
   later = game.addDays(today, 10);
-  // Age is race year minus foaled year. A filly stays a filly through age 4.
-  fillyFoaled = Number(soon.slice(0, 4)) - 4;
+  // Age is race year minus foaled year. A filly stays a filly through age 4, so keep these three at 3.
+  const fillyFoaled = Number(soon.slice(0, 4)) - 3;
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-board@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-board@example.test", "Jay", "Admin"]);
   admin = auth.createSession({ id: jay, username: "jay-board@example.test", displayName: "Jay Admin", role: "admin", email: "jay-board@example.test" });
@@ -304,7 +304,7 @@ test("the pedigree enricher caches a dam once and the board shows that filly", a
     urls.push(String(url));
     const slug = decodeURIComponent(String(url).split("/").pop() || "").replace(/\+/g, " ").toLowerCase();
     if (slug === "mystery filly" || slug === "mystery sister") {
-      return page(pedigreeHtml(slug, "F", fillyFoaled, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
+      return page(pedigreeHtml(slug, "F", 2022, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
     }
     if (slug === "catalog dam") {
       return page(pedigreeHtml("Catalog Dam", "M", 2012, "11 sts: 3-2-1, $80,000", ["BROOD SI", "SECOND DAM", "C", "D", "E"], "At 4: won Test S."));
