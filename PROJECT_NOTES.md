@@ -12,7 +12,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-30: Merged main `e4db4e8b5392786850254badba3e40d4ecfa7f7b` into the tune-in preview. Barns can mark foaling board days settled outside Stayblz from main, and `/api/features` still carries `raceTuneIn`.
+- 2026-12-30: Merged main `e4db4e8b5392786850254badba3e40d4ecfa7f7b` into the tune-in preview. Barns can mark foaling board days settled outside Stayblz from main, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 2051 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-30: Merged main `305553af4935a676f2b294a30761166dfa81a851` into the tune-in preview. Barn Office Available is capped to Stripe and payout fee splits from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 2050 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `d3bfe57dc236d36e594d27f7af0364591e16717b` into the tune-in preview. Horse profiles match a Claim Game card across a trailing country code from main, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 2042 with 1 skip. Flag not turned on. Migration not applied.
 - 2026-12-29: Merged main `e402493dac384557b8bbe91bced6f8425a51022d` into the tune-in preview. Barn Office invoice email, reminders, and receipts from main stay, and `/api/features` still carries `raceTuneIn`. `npm run build` passed as part of `npm test`. `npm test` passed 2041 with 1 skip. Flag not turned on. Migration not applied.
