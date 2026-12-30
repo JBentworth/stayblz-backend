@@ -17,7 +17,7 @@ const { hipsFromKeenelandIndex } = require("../dist/lib/auction/hipCrawl");
 const { hipsFromKeenelandBookText } = require("../dist/lib/auction/keenelandCatalogLoader");
 const { catalogSubject } = require("../dist/lib/auction/catalogBuilt");
 const { horseEligibleForBackfill, horsesNeedingLookup, lookupErrorAlertNeeded, sendLookupErrorAlert } = require("../dist/lib/horsePublicBackfill");
-const { applySummaryToStats, summaryView, jobNeedsLookup, nextLookupRetryAt, pageSireFields } = require("../dist/lib/horseCareerStore");
+const { applySummaryToStats, summaryView, jobNeedsLookup, nextLookupRetryAt, pageSireFields, retryableLookupReason } = require("../dist/lib/horseCareerStore");
 const {
   lookupHorsePublic,
   resetHorsePublicLookupForTests,
@@ -378,6 +378,78 @@ test("horse page keeps the stored sire name and adds sireFacts only when present
   const filled = pageSireFields({ sire: "Many Rivers" }, { name: "Many Rivers", studFee: "$5,000", location: "Kentucky", notableOffspring: [], about: null, citations: [] });
   assert.equal(filled.sire, "Many Rivers");
   assert.equal(filled.sireFacts.studFee, "$5,000");
+});
+
+test("timeout, empty research, and 402 jobs stay retryable with backoff", () => {
+  const now = Date.parse("2026-12-30T14:20:00.000Z");
+  for (const reason of ["timeout", "empty_research", "gemini_http_402"]) {
+    assert.equal(retryableLookupReason(reason), true);
+    assert.equal(jobNeedsLookup({ status: "error", reason, next_retry_at: "2026-12-30T14:00:00.000Z" }, now), true);
+    assert.equal(jobNeedsLookup({ status: "error", reason, next_retry_at: "2026-12-30T15:00:00.000Z" }, now), false);
+  }
+  assert.equal(retryableLookupReason("some_fields_unknown"), false);
+});
+
+test("a Gemini timeout or empty grounded reply falls through to xAI", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini";
+  process.env.XAI_API_KEY = "test-xai";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.HORSE_PUBLIC_LOOKUP_GAP_MS = "0";
+  process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS = "80";
+  resetHorsePublicLookupForTests();
+  const citeUrl = "https://www.bloodhorse.com/horse/many-ambitions";
+  let sawThinking = false;
+  setHorsePublicLookupFetch(async (url, init) => {
+    if (requestHost(url) === "generativelanguage.googleapis.com") {
+      const payload = JSON.parse(String(init?.body ?? "{}"));
+      if (payload.generationConfig?.thinkingConfig) sawThinking = true;
+      if (payload.tools) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 400);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+        return Response.json({
+          candidates: [{
+            content: { parts: [{ text: "hidden reasoning", thought: true }] },
+            groundingMetadata: { groundingChunks: [{ web: { uri: citeUrl, title: "BloodHorse" } }] },
+          }],
+        });
+      }
+      return Response.json({ candidates: [{ content: { parts: [{ text: "not json" }] } }] });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (Array.isArray(body.tools)) {
+      return Response.json({
+        output: [{ content: [{ text: "Many Ambitions started 26 times.", annotations: [{ url: citeUrl }] }] }],
+      });
+    }
+    return Response.json({
+      output: [{
+        content: [{
+          text: JSON.stringify({
+            identity: { name: "Many Ambitions", sire: "Many Rivers", dam: "Ambitioness", foalYear: 2019, citations: [{ label: "BloodHorse", url: citeUrl }] },
+            career: { starts: 26, wins: 6, seconds: 6, thirds: 3, earnings: 40258, citations: [{ label: "BloodHorse", url: citeUrl }] },
+            citations: [{ label: "BloodHorse", url: citeUrl }],
+          }),
+        }],
+      }],
+    });
+  });
+  const result = await lookupHorsePublic(
+    { name: "Many Ambitions", sire: "Many Rivers", dam: "Ambitioness", year: 2019 },
+    { trigger: "backfill", skipCache: true },
+  );
+  setHorsePublicLookupFetch(null);
+  resetHorsePublicLookupForTests();
+  delete process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS;
+  assert.equal(sawThinking, false);
+  assert.equal(result.provider, "xai");
+  assert.notEqual(result.status, "error");
+  assert.equal(result.facts.career.starts, 26);
 });
 
 test("error alert logs when jobs stay in error", () => {
