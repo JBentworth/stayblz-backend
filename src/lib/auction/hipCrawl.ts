@@ -227,19 +227,22 @@ export function hipsFromCatalogText(text: string, base: HipBase): ListedHip[] {
 export function hipsFromKeenelandIndex(text: string, base: HipBase): ListedHip[] {
   const seen = new Set<string>();
   const out: ListedHip[] = [];
-  const sexName: Record<string, string> = { c: "colt", f: "filly", g: "gelding", h: "horse" };
+  const sexName: Record<string, string> = { c: "colt", f: "filly", g: "gelding", h: "horse", m: "mare", r: "ridgling" };
   for (const raw of text.split("\n")) {
     const line = raw.replace(/\f/g, "").trim();
     const match = line.match(/^(\d{1,4})\s+(.+)$/);
     if (!match || seen.has(match[1]!)) continue;
     const parts = match[2]!.split(/\s{2,}/).map((item) => item.trim()).filter(Boolean);
-    const sexCode = parts[0]?.match(/([cfgh])\./i)?.[1]?.toLowerCase();
-    if (!sexCode || parts.length < 3) continue;
-    const sire = parts[1] ?? "";
-    const dam = parts[2] ?? "";
+    const sexCode = parts[0]?.match(/([cfghmr])\./i)?.[1]?.toLowerCase()
+      ?? parts.find((part) => /^[cfghmr]\.?$/i.test(part) || /\b(mare|filly|colt|gelding|horse|ridgling)\b/i.test(part))?.match(/([cfghmr])|mare|filly|colt|gelding|horse|ridgling/i)?.[0]?.[0]?.toLowerCase();
+    if (!sexCode || parts.length < 2) continue;
+    const named = parts.find((part) => /,\s*(?:19|20)\d{2}\s*$/.test(part));
+    const sire = named ? (parts[parts.indexOf(named) + 1] ?? "") : (parts[1] ?? "");
+    const dam = named ? (parts[parts.indexOf(named) + 2] ?? "") : (parts[2] ?? "");
     if (!sire || !dam) continue;
     seen.add(match[1]!);
-    out.push(listedFrom(base, match[1]!, sire, dam, sexName[sexCode] ?? "", null));
+    const year = named?.match(/((?:19|20)\d{2})\s*$/)?.[1];
+    out.push(listedFrom(base, match[1]!, sire, dam, sexName[sexCode] ?? "", year ? Number(year) : null));
   }
   return out;
 }

@@ -4,7 +4,7 @@
  * Equibase is never requested. A field is omitted when the page does not state it.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, hostAllowed } from "./facts";
 import { catalogGet } from "./http";
 import { crawlBlocked } from "./robots";
 import { extractPdfText } from "./pdfText";
@@ -150,7 +150,11 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
     }
   }
   const chosen = chooseCatalog(ask, facts);
-  if (!chosen) return { hits: [], sawCatalog };
+  if (!chosen) {
+    const { resolveKeenelandAsk } = await import("./keenelandHipResolve.js");
+    const keeneland = await resolveKeenelandAsk(ask).catch(() => [] as ResolveHit[]);
+    return { hits: keeneland, sawCatalog: sawCatalog || keeneland.length > 0 };
+  }
   const extra = extras.get(chosen.fact.url);
   return { hits: [hitFrom(chosen.fact, chosen.kind, extra, fetchedAt, ask)], sawCatalog };
 }
@@ -338,13 +342,13 @@ function hitsFrom(payload: unknown): ResolveHit[] | null {
 export async function rememberExact(hits: ResolveHit[]): Promise<void> {
   for (const hit of hits) {
     if (hit.identity !== "exact" || !hit.officialCatalogUrl.startsWith("https://")) continue;
-    let host = "";
-    try {
-      host = new URL(hit.officialCatalogUrl).hostname;
-    } catch {
+    if (!hostAllowed(hit.officialCatalogUrl, ["fasigtipton.com", "keeneland.com"])) continue;
+    if (hostAllowed(hit.officialCatalogUrl, ["keeneland.com"])) {
+      const { rememberKeenelandHit, keenelandSaleCodeFromUrl } = await import("./keenelandHipResolve.js");
+      const saleCode = keenelandSaleCodeFromUrl(hit.officialCatalogUrl);
+      if (saleCode) await rememberKeenelandHit(hit, saleCode);
       continue;
     }
-    if (!host.endsWith("fasigtipton.com")) continue;
     const saleCode = saleCodeFor(hit.officialCatalogUrl, hit.hip);
     const parents = auctionNameKey(`${hit.sire} ${hit.dam}`);
     const called = auctionNameKey(hit.displayName);
