@@ -31,6 +31,7 @@ export const stayCreate = z.object({
   locationName: z.string().trim().min(1).max(120).optional(),
   notes: z.string().max(4000).nullable().optional(),
   reproMareId: UUID.nullable().optional(),
+  settledThrough: DAY.optional(),
 });
 
 export const stayPatch = z.object({
@@ -81,6 +82,11 @@ export const recipPatch = z.object({
 
 export const billThroughBody = z.object({
   throughDate: DAY.optional(),
+});
+
+export const settleBody = z.object({
+  throughDate: DAY.nullable(),
+  expectedBilledThrough: DAY.nullable(),
 });
 
 export const departBody = z.object({
@@ -155,6 +161,36 @@ export function conceptionFromTransfer(transferDate: string) {
   return addDays(transferDate, -7);
 }
 
+export function newlySettledDays(arrivedOn: string, previousBilledThrough: string | null, throughDate: string | null) {
+  if (!throughDate) return 0;
+  const start = previousBilledThrough ? addDays(previousBilledThrough, 1) : arrivedOn;
+  return inclusiveDays(start, throughDate);
+}
+
+/** Prefix written by bill-through. Later text, such as an embryo cross, may follow. */
+export const BOARD_CHARGE_PREFIX = "Foaling board — ";
+
+/**
+ * Generated board charges keep this prefix, category board, the stay link, and a
+ * day-count marker such as "15 days)". A logged service does not match.
+ */
+export function isGeneratedBoardCharge(row: {
+  boarding_stay_id?: unknown;
+  category?: unknown;
+  description?: unknown;
+}) {
+  const description = String(row.description ?? "");
+  return Boolean(row.boarding_stay_id)
+    && String(row.category ?? "") === "board"
+    && description.startsWith(BOARD_CHARGE_PREFIX)
+    && /\b\d+ days?\)/.test(description);
+}
+
+export function clampSettleFloor(billedThrough: string | null, rawFloor: string | null) {
+  if (!billedThrough || !rawFloor) return null;
+  return rawFloor < billedThrough ? rawFloor : billedThrough;
+}
+
 export function collarNumber(inventory: unknown) {
   const row = inventory && typeof inventory === "object" ? (inventory as Record<string, unknown>) : {};
   for (const key of ["collarNumber", "collar", "halterNumber", "saddlecloth"]) {
@@ -195,6 +231,7 @@ export function stayOut(row: Record<string, unknown>, extra: Record<string, unkn
     unbilledFrom: window.days ? window.start : null,
     unbilledThrough: window.days ? window.end : null,
     ...extra,
+    settleFloor: extra.settleFloor ?? null,
   };
 }
 
@@ -402,6 +439,74 @@ export async function billStayThrough(stableId: string, stayId: string, throughD
     p_through: throughDate,
     p_created_by: userId,
   });
+}
+
+export async function loadSettleFloors(stableId: string, stayIds: string[]) {
+  const floors = new Map<string, string>();
+  const unique = [...new Set(stayIds.filter(Boolean))];
+  if (!unique.length) return { floors, error: null as { code?: string; message?: string } | null };
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100);
+    for (let from = 0; ; from += 1000) {
+      const page = await supabase
+        .from("billing_charges")
+        .select("id,boarding_stay_id,category,description,service_on")
+        .eq("stable_id", stableId)
+        .in("boarding_stay_id", chunk)
+        .order("id")
+        .range(from, from + 999);
+      if (page.error) return { floors, error: page.error };
+      const rows = (page.data ?? []) as Record<string, unknown>[];
+      for (const row of rows) {
+        if (!isGeneratedBoardCharge(row)) continue;
+        const stayId = String(row.boarding_stay_id);
+        const day = dayText(row.service_on);
+        if (!day) continue;
+        const previous = floors.get(stayId);
+        if (!previous || day > previous) floors.set(stayId, day);
+      }
+      if (rows.length < 1000) break;
+    }
+  }
+  return { floors, error: null as { code?: string; message?: string } | null };
+}
+
+export async function settleFloorForStay(stableId: string, stayId: string, billedThrough: string | null) {
+  const loaded = await loadSettleFloors(stableId, [stayId]);
+  return { floor: clampSettleFloor(billedThrough, loaded.floors.get(stayId) ?? null), error: loaded.error };
+}
+
+/** Conditional update so settle cannot race past a concurrent bill-through. */
+export async function settleStayThrough(
+  stableId: string,
+  stayId: string,
+  throughDate: string | null,
+  expectedBilledThrough: string | null,
+) {
+  let query = supabase
+    .from("repro_boarding_stays")
+    .update({ billed_through: throughDate, updated_at: new Date().toISOString() })
+    .eq("id", stayId)
+    .eq("stable_id", stableId)
+    .is("departed_on", null);
+  query = expectedBilledThrough ? query.eq("billed_through", expectedBilledThrough) : query.is("billed_through", null);
+  return query.select("*").maybeSingle();
+}
+
+/** Checkout update stays tied to the billed_through value that was read. */
+export async function departStayIfBilledThrough(
+  stableId: string,
+  stayId: string,
+  expectedBilledThrough: string | null,
+  patch: Record<string, unknown>,
+) {
+  let query = supabase
+    .from("repro_boarding_stays")
+    .update(patch)
+    .eq("id", stayId)
+    .eq("stable_id", stableId);
+  query = expectedBilledThrough ? query.eq("billed_through", expectedBilledThrough) : query.is("billed_through", null);
+  return query.select("*").maybeSingle();
 }
 
 export function rpcStayMissing(error: { message?: string } | null | undefined) {

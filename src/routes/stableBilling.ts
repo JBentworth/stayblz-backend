@@ -7,6 +7,7 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
 import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
+import { addPaymentPayoutFields, mergeOverviewBalance, paymentDetail, payoutDetail, presentPayoutsPage, presentStableBalance } from "../lib/billing/payoutBalance";
 import { MERCHANT_TERMS_VERSION, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
@@ -37,6 +38,8 @@ import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
+import { isGeneratedBoardCharge } from "../lib/reproFoalingBilling";
+import { schemaMissing } from "../lib/schemaGap";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -111,7 +114,14 @@ router.get(
       rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
       stableName(st(req).id),
     ]);
-    res.json({ ...data, role: st(req).role, stableName: name });
+    const original = (data.balance ?? {}) as Record<string, unknown>;
+    let balance: Record<string, unknown> = original;
+    try {
+      balance = mergeOverviewBalance(original as never, await presentStableBalance(st(req).id)) as unknown as Record<string, unknown>;
+    } catch {
+      balance = original;
+    }
+    res.json({ ...data, balance, role: st(req).role, stableName: name });
   }),
 );
 
@@ -705,6 +715,35 @@ async function unbilledCharge(stableId: string, chargeId: string) {
   return data;
 }
 
+function chargeDay(value: unknown) {
+  return value == null || value === "" ? null : String(value).slice(0, 10);
+}
+
+async function generatedBoardCharge(stableId: string, chargeId: string) {
+  const found = await supabase
+    .from("billing_charges")
+    .select("id,category,description,quantity,unit_cents,service_on,horse_id,boarding_stay_id,status")
+    .eq("id", chargeId)
+    .eq("stable_id", stableId)
+    .maybeSingle();
+  if (found.error) {
+    if (schemaMissing(found.error)) return null;
+    throw found.error;
+  }
+  if (!found.data || found.data.status !== "unbilled") return null;
+  return isGeneratedBoardCharge(found.data as Record<string, unknown>) ? found.data : null;
+}
+
+function boardChargeEditProblem(current: Record<string, unknown>, next: Record<string, unknown>) {
+  if (String(next.category ?? "") !== "board") return true;
+  if (chargeDay(next.service_on) !== chargeDay(current.service_on)) return true;
+  return !isGeneratedBoardCharge({
+    boarding_stay_id: current.boarding_stay_id,
+    category: next.category,
+    description: next.description,
+  });
+}
+
 router.get(
   "/charges",
   handle(async (req, res) => {
@@ -732,6 +771,10 @@ router.patch(
   handle(async (req, res) => {
     await unbilledCharge(st(req).id, id(req));
     const row = await chargeInput(st(req).id, req.body ?? {});
+    const boardCharge = await generatedBoardCharge(st(req).id, id(req));
+    if (boardCharge && boardChargeEditProblem(boardCharge as Record<string, unknown>, row)) {
+      throw new BillingError(409, "board_charge_locked", "This charge came from Foaling Billing, so its date and type can't be changed. Remove it and bill again instead.");
+    }
     const { data, error } = await supabase.from("billing_charges").update({ ...row, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "unbilled").select(CHARGE_COLUMNS).single();
     if (error || !data) throw error ?? new BillingError(409, "charge_billed", "This charge is already on an invoice.");
     res.json({ charge: chargeOut(data) });
@@ -809,9 +852,22 @@ router.get(
       ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
+    const originalPayments = Array.isArray((invoice as { payments?: { id?: string; channel?: string; status?: string; dispute?: { status?: string } | null }[] }).payments)
+      ? ((invoice as { payments: { id?: string; channel?: string; status?: string; dispute?: { status?: string } | null }[] }).payments)
+      : [];
+    let invoicePayments: typeof originalPayments = originalPayments;
+    try {
+      const online = originalPayments.some((payment) => payment.channel !== "offline" && payment.status === "succeeded");
+      const page = await presentPayoutsPage(st(req).id, { skipProcessor: !online });
+      const decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
+      invoicePayments = originalPayments.map((payment) => addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(String(payment.id)))) as typeof originalPayments;
+    } catch {
+      invoicePayments = originalPayments;
+    }
     const emailActions = await emailActionsFor(st(req).id, invoice as InvoiceJson);
     const view = {
       ...invoice,
+      payments: invoicePayments,
       livemode: invoice.test === false,
       displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
       disputeRespondBy: openDispute?.respondBy ?? null,
@@ -1080,21 +1136,43 @@ router.get(
   handle(async (req, res) => {
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
-    const payments = await rpc<{ fee: number; net: number }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
-    res.json({ payments: payments.map((payment) => withFeeFields(payment)) });
+    const payments = await rpc<{ id: string; fee: number; net: number; createdAt?: string }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
+    let decorated = new Map<string, { breakdown?: import("../lib/billing/payoutBalance").FeeBreakdown; payoutStatus?: import("../lib/billing/payoutBalance").PayoutStatus; availableOn?: string | null; fee?: number; net?: number }>();
+    try {
+      const page = await presentPayoutsPage(st(req).id);
+      decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
+    } catch {
+      decorated = new Map();
+    }
+    res.json({
+      payments: payments.map((payment) => withFeeFields({ ...payment, ...addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id)), fee: payment.fee, net: payment.net })),
+    });
+  }),
+);
+
+router.get(
+  "/payments/:id",
+  handle(async (req, res) => {
+    res.json({ payment: await paymentDetail(st(req).id, id(req)) });
   }),
 );
 
 router.get(
   "/payouts",
   handle(async (req, res) => {
-    const { data, error } = await supabase.from("billing_payouts").select("*").eq("stable_id", st(req).id).order("created_at", { ascending: false }).limit(100);
-    if (error) throw error;
-    const balance = await rpc(supabase, "billing_balance", { p_stable: st(req).id });
+    const page = await presentPayoutsPage(st(req).id);
     res.json({
-      balance,
-      payouts: (data ?? []).map((p) => ({ id: p.id, amount: p.amount_cents, status: p.status, destination: p.destination, arrivesOn: p.arrives_on, failureMessage: p.failure_message, createdAt: p.created_at, test: p.test })),
+      balance: page.balance,
+      payments: page.payments,
+      payouts: page.payouts,
     });
+  }),
+);
+
+router.get(
+  "/payouts/:id",
+  handle(async (req, res) => {
+    res.json({ payout: await payoutDetail(st(req).id, id(req)) });
   }),
 );
 
