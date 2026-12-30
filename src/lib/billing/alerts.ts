@@ -54,15 +54,21 @@ async function send(users: string[], title: string, body: string, link: string, 
 }
 
 let pending: Promise<unknown> = Promise.resolve();
+let follow: Promise<unknown> = Promise.resolve();
 export function billingAlert(users: string[], title: string, body: string, link: string, ref: string | null = null) {
   pending = pending.then(() => send(users, title, body, link, ref));
 }
 export function billingPushSaved(result: NotifyResult | null | undefined) {
   pending = pending.then(() => pushSaved(result).catch(() => 0));
 }
+/** Lets tests wait for payment announcements that look up payout timing before they queue an alert. */
+export function billingFollow(work: Promise<unknown>) {
+  follow = follow.then(() => work).catch(() => undefined);
+}
 /** Resolves when every queued alert has been handled (tests). */
-export function billingAlertsSettled() {
-  return pending;
+export async function billingAlertsSettled() {
+  await follow;
+  await pending;
 }
 
 /** The owners and managers of a stable. */
