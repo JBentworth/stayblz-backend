@@ -14,6 +14,19 @@ function fail(res: { status: (code: number) => { json: (body: unknown) => void }
   res.status(500).json({ error: "Barn text opt-in is unavailable right now.", code: "sms_unavailable" });
 }
 
+router.get(
+  "/barn-texting/barn/:stableId",
+  asyncRoute(async (req, res) => {
+    const { supabase } = await import("../lib/supabase.js");
+    const { data } = await supabase.from("member_stables").select("name").eq("id", String(req.params.stableId ?? "")).maybeSingle();
+    if (!data) {
+      res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
+      return;
+    }
+    res.json({ barn: data.name, consentText: BARN_SMS_CONSENT_TEXT, privacyPath: "/privacy", termsPath: "/terms" });
+  }),
+);
+
 router.get("/barn-texting", (_req, res) => {
   res.json({
     title: "Barn invoice texts",

@@ -40,15 +40,30 @@ before(async () => {
       brandCreates += 1;
       return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
     }
+    if (href.includes("/smsOtp") && (init?.method ?? "GET") === "POST") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (!String(body.pinSms ?? "").includes("@OTP_PIN@") || !body.successSms) return { ok: false, status: 422, json: async () => ({ errors: [{ detail: "pinSms and successSms are required" }] }) };
+      return { ok: true, json: async () => ({ brandId: "brand-1", referenceId: "OTP1" }) };
+    }
+    if (href.includes("/10dlc/brand/") && (init?.method ?? "GET") === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
     if (href.includes("/10dlc/brand/")) return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
+    if (href.includes("/usecase/")) return { ok: true, json: async () => ({ usecase: "LOW_VOLUME", minSubUsecases: 1, maxSubUsecases: 5 }) };
     if (href.includes("/10dlc/campaignBuilder")) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const required = ["brandId", "description", "usecase", "messageFlow", "sample1", "sample2", "helpKeywords", "helpMessage", "optinKeywords", "optinMessage", "optoutKeywords", "optoutMessage", "privacyPolicyLink", "termsAndConditionsLink", "embeddedLinkSample"];
+      const missing = required.filter((key) => !body[key]);
+      if (missing.length || !Array.isArray(body.subUsecases) || body.subUsecases.length < 1) {
+        return { ok: false, status: 422, json: async () => ({ errors: [{ detail: `missing ${missing.join(",") || "subUsecases"}` }] }) };
+      }
       campaignCreates += 1;
-      return { ok: true, json: async () => ({ campaignId: "camp-barn" }) };
+      return { ok: true, json: async () => ({ campaignId: `camp-barn-${campaignCreates}` }) };
     }
     if (href.includes("/10dlc/campaign/") && (init?.method ?? "GET") === "DELETE") return { ok: true, json: async () => ({ message: "deactivated" }) };
+    if (href.includes("/phone_numbers/") && (init?.method ?? "GET") === "DELETE") return { ok: true, json: async () => ({ data: { id: "pn_r" } }) };
     if (href.includes("/10dlc/campaign/")) {
-      if (rejectCampaign) return { ok: true, json: async () => ({ campaignStatus: "TCR_FAILED", failureReasons: "Sample messages need STOP wording." }) };
-      return { ok: true, json: async () => ({ campaignStatus }) };
+      const notes = [{ description: "Your SMS opt-in could not be verified because the point of opt-in is behind an account login." }];
+      if (rejectCampaign) return { ok: true, json: async () => ({ campaignStatus: "TCR_FAILED", status: "ACTIVE", failureReasons: [{ description: "Sample messages need STOP wording." }] }) };
+      return { ok: true, json: async () => ({ campaignStatus, status: "ACTIVE", failureReasons: notes }) };
     }
     if (href.includes("/phone_numbers") && !href.includes("available")) {
       return { ok: true, json: async () => ({ data: [{ id: "pn_alert", phone_number: "+16072289032", messaging_profile_id: "profile-test" }] }) };
@@ -115,6 +130,8 @@ test("registration charges setup once, hides the EIN, waits for approval, then g
   assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
   assert.equal(submitted.data.registration.setupPaid, true);
   assert.equal(submitted.data.registration.status, "campaign_pending");
+  assert.equal(submitted.data.registration.reviewNotes.includes("login"), true);
+  assert.equal(submitted.data.registration.rejectionReason, null);
   assert.equal(brandCreates, 1);
   assert.equal(campaignCreates, 1);
   assert.equal(calls.some((row) => row.body.includes("123456789")), true);
@@ -147,6 +164,11 @@ test("registration charges setup once, hides the EIN, waits for approval, then g
   assert.equal(cancelled.data.registration.status, "cancelled");
   const released = await database.db.query("select status from stable_sms_numbers where stable_id = $1", [stableId]);
   assert.equal(released.rows[0].status, "released");
+  assert.equal(calls.some((row) => row.method === "DELETE" && row.href.includes("/phone_numbers/")), true);
+
+  const restarted = await call("/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, ein: "123456789" } });
+  assert.equal(restarted.status, 200, JSON.stringify(restarted.data));
+  assert.equal(restarted.data.registration.status, "draft");
 });
 
 test("a rejected campaign shows the reason and can be submitted again without a second setup charge", async () => {
@@ -159,6 +181,13 @@ test("a rejected campaign shows the reason and can be submitted again without a 
   assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
   assert.equal(submitted.data.registration.status, "campaign_rejected");
   assert.match(submitted.data.registration.rejectionReason, /STOP/);
+  rejectCampaign = false;
+  const fixed = await call("/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, ein: "123456789", displayName: "Register Barn Fixed" } });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.data));
+  const resubmitted = await call("/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
+  assert.equal(resubmitted.data.registration.status, "campaign_pending");
+  assert.equal(campaignCreates, 3);
   const setupCharges = await database.db.query("select count(*)::int as n from billing_invoices where account_id = $1 and memo = 'Stayblz Texting setup'", [owner]);
   assert.equal(setupCharges.rows[0].n, 1);
 });

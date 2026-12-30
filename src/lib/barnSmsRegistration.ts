@@ -7,6 +7,10 @@ import { normalizePhoneE164, normalizeUsPhoneE164, smsAvailable, telnyxAuthHeade
 import { SmsError } from "./smsDelivery";
 import { chargeTextingMonth, chargeTextingSetup, registrationSchemaMissing } from "./barnSmsBilling";
 import { provisionBarnNumber } from "./smsNumbers";
+import { siteOrigin } from "./site";
+
+const FREE_RESUBMITS = 2;
+const REJECTED_CAMPAIGN = new Set(["TCR_FAILED", "TELNYX_FAILED", "MNO_REJECTED", "MNO_PROVISIONING_FAILED"]);
 
 const ENTITY = new Set(["PRIVATE_PROFIT", "PUBLIC_PROFIT", "NON_PROFIT", "GOVERNMENT", "SOLE_PROPRIETOR"]);
 const APPROVED = new Set(["MNO_PROVISIONED", "MNO_ACCEPTED", "ACTIVE"]);
@@ -36,15 +40,38 @@ async function telnyx(path: string, init?: RequestInit) {
   return body ?? {};
 }
 
-function campaignCopy(barn: string) {
+function reasonText(value: unknown) {
+  if (typeof value === "string") return value.trim();
+  if (!Array.isArray(value)) return "";
+  return value
+    .map((item) => (item && typeof item === "object" && "description" in item ? String((item as { description?: unknown }).description ?? "") : ""))
+    .filter(Boolean)
+    .join(" ");
+}
+
+function barnWebsite(stableId: string, website: unknown) {
+  const given = text(website, 255);
+  if (/^https?:\/\//i.test(given)) return given;
+  return `${siteOrigin()}/barn-texting/barn/${stableId}`;
+}
+
+function campaignCopy(barn: string, stableId: string) {
   const name = barn || "this barn";
+  const site = siteOrigin();
   return {
     description: `${name} sends invoice and account texts to its own clients through Stayblz. Messages name the barn and may include an invoice amount, due date, and pay link.`,
-    messageFlow: `A client of ${name} opts in on the barn pay page or on the opt-in link the barn emails. The consent box starts unchecked and states message frequency, message and data rates, STOP, and HELP. Stayblz stores the consent wording and time. The client can reply STOP to opt out, HELP for help, and START to opt back in. Opt-in is not required to pay an invoice.`,
-    sample1: `${name}: invoice 1001 for $120.00 is due 2026-12-15. Pay: https://stayblz-app.com/pay/example Reply STOP to opt out. Reply HELP for help.`,
+    messageFlow: `A client of ${name} opts in on the public page ${site}/barn-texting/barn/${stableId}, on the barn pay page, or on the opt-in link the barn emails. The consent box starts unchecked and states message frequency, message and data rates, STOP, and HELP. Privacy: ${site}/privacy. Terms: ${site}/terms. Stayblz stores the consent wording and time. Reply STOP to opt out, HELP for help, and START to opt back in. Opt-in is not required to pay an invoice.`,
+    sample1: `${name}: invoice 1001 for $120.00 is due 2026-12-15. Pay: ${site}/pay/example Reply STOP to opt out. Reply HELP for help.`,
     sample2: `${name}: Your invoice is ready. Reply STOP to opt out. Reply HELP for help.`,
-    helpMessage: `${name} texts: reply HELP for help or STOP to opt out. Support: beth.t@example.com.`,
-    optoutMessage: "You are opted out and will not receive more texts from this barn. Reply START to opt back in.",
+    helpMessage: `${name} texts: reply HELP for help or STOP to opt out. ${site}/support`,
+    helpKeywords: "HELP",
+    optinKeywords: "START",
+    optinMessage: `${name}: You agreed to invoice texts. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to cancel.`,
+    optoutKeywords: "STOP",
+    optoutMessage: `${name}: You are opted out and will not receive more texts. Reply START to opt back in.`,
+    privacyPolicyLink: `${site}/privacy`,
+    termsAndConditionsLink: `${site}/terms`,
+    embeddedLinkSample: `${site}/pay/example`,
   };
 }
 
@@ -70,6 +97,8 @@ function publicRow(row: Registration) {
     campaignId: row.campaign_id ?? null,
     usecase: row.usecase ?? null,
     rejectionReason: row.rejection_reason ?? null,
+    reviewNotes: row.review_notes ?? null,
+    resubmitCount: Number(row.resubmit_count ?? 0),
     setupPaid: !!row.setup_paid_at,
     billingStatus: row.billing_status,
     nextBillOn: row.next_bill_on ?? null,
@@ -88,7 +117,17 @@ async function load(stableId: string) {
 
 export async function readRegistration(stableId: string) {
   const row = await load(stableId);
-  return row ? publicRow(row) : null;
+  if (row) return publicRow(row);
+  const { data: stable } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
+  const { data: merchant } = await supabase.from("billing_merchants").select("legal_name,email,phone").eq("stable_id", stableId).maybeSingle();
+  return {
+    status: "draft",
+    displayName: stable?.name ?? "",
+    legalName: merchant?.legal_name ?? stable?.name ?? "",
+    email: merchant?.email ?? "",
+    phone: merchant?.phone ?? "",
+    website: "",
+  };
 }
 
 export async function saveRegistration(stableId: string, accountId: string, body: Record<string, unknown>) {
@@ -122,8 +161,11 @@ export async function saveRegistration(stableId: string, accountId: string, body
     website: text(body.website, 255),
     updated_at: new Date().toISOString(),
   };
-  if (!row.legal_name || !row.first_name || !row.last_name || !row.email || !row.street || !row.city || row.state.length !== 2 || !row.postal_code) {
+  if (!row.legal_name || !row.first_name || !row.last_name || !row.email.includes("@") || !row.street || !row.city || row.state.length !== 2 || !/^\d{5}(-\d{4})?$/.test(row.postal_code)) {
     throw new SmsError(400, "details_required", "Enter the barn's legal name, contact, and address.");
+  }
+  if (current?.cancelled_at) {
+    Object.assign(row, { cancelled_at: null, status: "draft", billing_status: "none", brand_id: null, campaign_id: null, rejection_reason: null });
   }
   const saved = await supabase.from("barn_sms_registrations").upsert(row, { onConflict: "stable_id" }).select("*").single();
   if (saved.error) {
@@ -156,7 +198,7 @@ function brandBody(row: Registration) {
     state: row.state,
     postalCode: row.postal_code,
     country: "US",
-    website: row.website || undefined,
+    website: barnWebsite(String(row.stable_id), row.website),
     vertical: "PROFESSIONAL",
   };
 }
@@ -166,13 +208,31 @@ export async function submitRegistration(stableId: string, accountId: string) {
   const row = await load(stableId);
   if (!row) throw new SmsError(409, "details_required", "Save the barn's business details before submitting.");
   if (row.cancelled_at) throw new SmsError(409, "cancelled", "Texting for this barn was cancelled. Save the details again to start over.");
+  if (!row.legal_name || !row.email || !row.phone || !row.street || !row.city || !row.state || !row.postal_code) {
+    throw new SmsError(400, "details_required", "Save the barn's business details before submitting.");
+  }
+  if (row.entity_type !== "SOLE_PROPRIETOR" && !row.ein && !row.ein_last4) throw new SmsError(400, "ein_required", "Enter the barn's 9-digit EIN.");
+  if ((row.status === "brand_rejected" || row.status === "campaign_rejected") && Number(row.resubmit_count ?? 0) >= FREE_RESUBMITS) {
+    throw new SmsError(409, "resubmit_limit", "This barn has used its free registration resubmissions. Contact Stayblz before another carrier review.");
+  }
   if (!row.setup_paid_at) {
     const invoiceId = await chargeTextingSetup(accountId, stableId, (row.setup_invoice_id as string | null) ?? null);
     await patch(stableId, { setup_invoice_id: invoiceId, setup_paid_at: new Date().toISOString(), account_id: accountId });
   }
   const paid = await load(stableId);
   if (!paid) throw new SmsError(503, "sms_unavailable", "Barn texting registration could not be read.");
-  if (!paid.brand_id) {
+  if (paid.brand_id && (paid.status === "brand_rejected" || paid.status === "campaign_rejected")) {
+    if (paid.entity_type !== "SOLE_PROPRIETOR" && !paid.ein) throw new SmsError(400, "ein_required", "Enter the barn's EIN again to resubmit.");
+    await telnyx(`/10dlc/brand/${encodeURIComponent(String(paid.brand_id))}`, { method: "PUT", body: JSON.stringify(brandBody(paid)) });
+    await patch(stableId, {
+      ein: null,
+      campaign_id: paid.status === "campaign_rejected" ? null : paid.campaign_id,
+      status: paid.entity_type === "SOLE_PROPRIETOR" ? "otp_required" : "brand_pending",
+      rejection_reason: null,
+      resubmit_count: Number(paid.resubmit_count ?? 0) + 1,
+    });
+    if (paid.entity_type === "SOLE_PROPRIETOR") await triggerOtp(String(paid.brand_id));
+  } else if (!paid.brand_id) {
     if (paid.entity_type !== "SOLE_PROPRIETOR" && !paid.ein) throw new SmsError(400, "ein_required", "Enter the barn's EIN again to resubmit.");
     const created = await telnyx("/10dlc/brand", { method: "POST", body: JSON.stringify(brandBody(paid)) });
     const brandId = String(created.brandId ?? (created.data as { brandId?: string } | undefined)?.brandId ?? "");
@@ -183,9 +243,7 @@ export async function submitRegistration(stableId: string, accountId: string) {
       status: paid.entity_type === "SOLE_PROPRIETOR" ? "otp_required" : "brand_pending",
       rejection_reason: null,
     });
-    if (paid.entity_type === "SOLE_PROPRIETOR") {
-      await telnyx(`/10dlc/brand/${encodeURIComponent(brandId)}/smsOtp`, { method: "POST", body: JSON.stringify({}) });
-    }
+    if (paid.entity_type === "SOLE_PROPRIETOR") await triggerOtp(brandId);
   }
   return refreshRegistration(stableId);
 }
@@ -197,6 +255,16 @@ export async function verifyRegistrationOtp(stableId: string, pin: string) {
   if (code.length < 4) throw new SmsError(400, "bad_otp", "Enter the verification code.");
   await telnyx(`/10dlc/brand/${encodeURIComponent(String(row.brand_id))}/smsOtp`, { method: "PUT", body: JSON.stringify({ otpPin: code }) });
   return refreshRegistration(stableId);
+}
+
+async function triggerOtp(brandId: string) {
+  await telnyx(`/10dlc/brand/${encodeURIComponent(brandId)}/smsOtp`, {
+    method: "POST",
+    body: JSON.stringify({
+      pinSms: "Stayblz barn texting PIN: @OTP_PIN@",
+      successSms: "Stayblz: your barn texting registration is verified.",
+    }),
+  });
 }
 
 async function brandState(brandId: string) {
@@ -217,29 +285,46 @@ export async function refreshRegistration(stableId: string) {
   if (row.cancelled_at) return publicRow(row);
   if (!row.brand_id && !row.campaign_id) return publicRow(row);
   const brand = row.brand_id ? await brandState(String(row.brand_id)) : { identityStatus: "VERIFIED", status: "OK" };
-  if (brand.status === "REGISTRATION_FAILED" || brand.identityStatus === "UNVERIFIED" && brand.failureReasons) {
-    await patch(stableId, { status: "brand_rejected", rejection_reason: brand.failureReasons || "The brand registration was rejected." });
+  if (brand.status === "REGISTRATION_FAILED") {
+    await patch(stableId, { status: "brand_rejected", rejection_reason: reasonText(brand.failureReasons) || "The brand registration was rejected." });
     return publicRow((await load(stableId))!);
   }
-  const verified = brand.identityStatus === "VERIFIED" || brand.identityStatus === "VETTED_VERIFIED" || brand.status === "OK";
+  const verified = brand.identityStatus === "VERIFIED" || brand.identityStatus === "VETTED_VERIFIED";
   if (!verified) {
     await patch(stableId, { status: row.entity_type === "SOLE_PROPRIETOR" ? "otp_required" : "brand_pending" });
     return publicRow((await load(stableId))!);
   }
   if (!row.campaign_id) {
-    const copy = campaignCopy(String(row.display_name || row.legal_name));
+    const copy = campaignCopy(String(row.display_name || row.legal_name), stableId);
     const usecase = row.entity_type === "SOLE_PROPRIETOR" ? "SOLE_PROPRIETOR" : "LOW_VOLUME";
+    const qualified = await telnyx(`/10dlc/campaignBuilder/brand/${encodeURIComponent(String(row.brand_id))}/usecase/${usecase}`);
+    const meta = ((qualified.data as Record<string, unknown> | undefined) ?? qualified) as { minSubUsecases?: number; mnoMetadata?: Record<string, unknown> };
+    const minSubs = Number(meta.minSubUsecases ?? (usecase === "LOW_VOLUME" ? 1 : 0));
+    const subUsecases = minSubs > 0 ? ["ACCOUNT_NOTIFICATION"] : [];
+    const lockUntil = new Date(Date.now() + 60_000).toISOString();
+    const claimed = await supabase
+      .from("barn_sms_registrations")
+      .update({ refresh_lock_until: lockUntil, updated_at: new Date().toISOString() })
+      .eq("stable_id", stableId)
+      .is("campaign_id", null)
+      .select("stable_id")
+      .maybeSingle();
+    if (claimed.error || !claimed.data) return publicRow((await load(stableId)) ?? row);
     const created = await telnyx("/10dlc/campaignBuilder", {
       method: "POST",
       body: JSON.stringify({
         brandId: row.brand_id,
         usecase,
+        subUsecases,
         ...copy,
         subscriberOptin: true,
         subscriberOptout: true,
         subscriberHelp: true,
         embeddedLink: true,
+        embeddedPhone: false,
         termsAndConditions: true,
+        autoRenewal: true,
+        referenceId: `stayblz-${stableId}-${Date.now()}`,
       }),
     });
     const campaignId = String(created.campaignId ?? (created.data as { campaignId?: string } | undefined)?.campaignId ?? "");
@@ -250,12 +335,13 @@ export async function refreshRegistration(stableId: string) {
   if (!current?.campaign_id) return publicRow(current ?? row);
   const campaign = await campaignState(String(current.campaign_id));
   const status = String(campaign.campaignStatus || campaign.status || "");
-  if (/REJECT|FAILED/i.test(status) || campaign.failureReasons) {
-    await patch(stableId, { status: "campaign_rejected", rejection_reason: campaign.failureReasons || status || "The campaign was rejected." });
+  const notes = reasonText(campaign.failureReasons);
+  if (REJECTED_CAMPAIGN.has(status)) {
+    await patch(stableId, { status: "campaign_rejected", rejection_reason: notes || status || "The campaign was rejected.", review_notes: notes || null });
     return publicRow((await load(stableId))!);
   }
   if (!APPROVED.has(status)) {
-    await patch(stableId, { status: "campaign_pending", rejection_reason: null });
+    await patch(stableId, { status: "campaign_pending", rejection_reason: null, review_notes: notes || null });
     return publicRow((await load(stableId))!);
   }
   await patch(stableId, { status: "approved", rejection_reason: null });
@@ -294,15 +380,30 @@ export async function cancelRegistration(stableId: string) {
   const row = await load(stableId);
   if (!row) throw new SmsError(404, "not_found", "This barn has no texting registration.");
   if (row.campaign_id) {
-    await telnyx(`/10dlc/campaign/${encodeURIComponent(String(row.campaign_id))}`, { method: "DELETE" }).catch(() => undefined);
+    await telnyx(`/10dlc/campaign/${encodeURIComponent(String(row.campaign_id))}`, { method: "DELETE" });
   }
-  const { data: number } = await supabase.from("stable_sms_numbers").select("from_e164").eq("stable_id", stableId).maybeSingle();
+  const { data: number } = await supabase.from("stable_sms_numbers").select("from_e164,telnyx_phone_number_id").eq("stable_id", stableId).maybeSingle();
   if (number?.from_e164) {
-    await telnyx(`/10dlc/phone_number_campaigns/${encodeURIComponent(String(number.from_e164))}`, { method: "DELETE" }).catch(() => undefined);
+    await telnyx(`/10dlc/phone_number_campaigns/${encodeURIComponent(String(number.from_e164))}`, { method: "DELETE" });
+  }
+  if (number?.telnyx_phone_number_id) {
+    await telnyx(`/phone_numbers/${encodeURIComponent(String(number.telnyx_phone_number_id))}`, { method: "DELETE" });
   }
   await supabase.from("stable_sms_numbers").update({ status: "released", updated_at: new Date().toISOString() }).eq("stable_id", stableId);
   await patch(stableId, { status: "cancelled", billing_status: "cancelled", cancelled_at: new Date().toISOString(), next_bill_on: null });
   return publicRow((await load(stableId))!);
+}
+
+export async function refreshPendingRegistrations() {
+  const { data, error } = await supabase
+    .from("barn_sms_registrations")
+    .select("stable_id")
+    .is("cancelled_at", null)
+    .in("status", ["brand_pending", "otp_required", "campaign_pending", "approved", "number_pending"]);
+  if (error) return;
+  for (const row of data ?? []) {
+    await refreshRegistration(String(row.stable_id)).catch(() => undefined);
+  }
 }
 
 export async function runBarnSmsBilling() {
@@ -331,7 +432,12 @@ export async function runBarnSmsBilling() {
 let timer: ReturnType<typeof setInterval> | null = null;
 export function startBarnSmsSchedule() {
   if (timer || process.env.NODE_ENV === "test") return false;
-  timer = setInterval(() => void runBarnSmsBilling().catch(() => undefined), 60 * 60_000);
+  const tick = () => {
+    void refreshPendingRegistrations().catch(() => undefined);
+    void runBarnSmsBilling().catch(() => undefined);
+  };
+  timer = setInterval(tick, 15 * 60_000);
+  setTimeout(tick, 20_000).unref();
   timer.unref();
   return true;
 }
