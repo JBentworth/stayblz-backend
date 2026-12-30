@@ -161,6 +161,7 @@ export async function loadPublicFeeConfig() {
     jockeyPayoutPct: config.jockeyPayoutPct,
     activeQuarter: config.activeQuarter,
     rules: config.rules,
+    studFeeTiers: config.rules.studFeeTiers,
     excludedStates: config.excludedStates,
     activeRulesVersion: config.activeRulesVersion,
     supportedBreeds: [...CHALLENGE_BREEDS],

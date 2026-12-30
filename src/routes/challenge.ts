@@ -9,6 +9,7 @@ import { loadMySlots, loadSlotScarcity, loadStallionPricingQuote } from "../lib/
 import { loadChallengeActivity } from "../lib/challenge/activity";
 import { swapStallionOnSlot, transferStallionSlot } from "../lib/challenge/slotOps";
 import { updateChallengeAdminConfig } from "../lib/challenge/adminConfig";
+import { listAdminStudFees, recordStallionStudFee } from "../lib/challenge/studFee";
 import { parseMaresBred } from "../lib/challenge/waves";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
 import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
@@ -498,6 +499,42 @@ router.patch(
   asyncRoute(async (req, res) => {
     try {
       const result = await updateChallengeAdminConfig((req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      dropChallengeReads();
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/stud-fees",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const neededOnly = queryFlag(req.query.needed);
+      res.json(await listAdminStudFees(neededOnly));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.put(
+  "/admin/stud-fees",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await recordStallionStudFee(user.id, (req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;

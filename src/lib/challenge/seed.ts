@@ -3,6 +3,7 @@ import { loadChallengeConfig, nominationFeeFor } from "./config";
 import { stallionAnnualFee, waveTierForSlot } from "./waves";
 import { divisionForHorse } from "./divisions";
 import { computeRacePoints } from "./points";
+import { resolveStudFeeHandicap } from "./studFee";
 import { nudgeSustainingFee } from "./notify";
 import { persistProvisionalPayouts } from "./ranking";
 import type { ChallengeDivision } from "./types";
@@ -196,17 +197,24 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
   await insertRows("challenge_nominations", nominationRows);
   const { data: nominations, error: nomError } = await supabase
     .from("challenge_nominations")
-    .select("id,horse_id,status,qtr_sustaining_paid,sustaining_paid_on,age_category")
+    .select("id,horse_id,sire_slot_id,status,qtr_sustaining_paid,sustaining_paid_on,age_category")
     .limit(200);
   if (nomError) throw nomError;
   const nomByHorse = new Map((nominations ?? []).map((row: any) => [row.horse_id, row]));
 
   const dates = raceDates();
   const raceRows: Record<string, unknown>[] = [];
-  horses.forEach((horse, horseIndex) => {
+  for (const [horseIndex, horse] of horses.entries()) {
     const horseId = horseByName.get(horse.name)!;
     const nomination = nomByHorse.get(horseId);
     const startCount = 3 + (horseIndex % 3);
+    const handicap = await resolveStudFeeHandicap({
+      horseId,
+      foalYear: horse.foalYear,
+      breed: "QH",
+      sireSlotId: nomination?.sire_slot_id,
+      rules: config.rules,
+    });
     for (let start = 0; start < startCount; start += 1) {
       const track = TRACKS[(horseIndex + start) % TRACKS.length];
       const raceClass = CLASSES[(horseIndex + start) % CLASSES.length];
@@ -215,7 +223,16 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
       const raceDate = dates[start % dates.length];
       const dq = horseIndex === 5 && start === 1;
       const breakdown = computeRacePoints(
-        { finishPosition: finish, fieldSize, raceClass, isDisqualified: dq },
+        {
+          finishPosition: finish,
+          fieldSize,
+          raceClass,
+          isDisqualified: dq,
+          studFeeMultiplier: handicap.studFeeMultiplier,
+          conceptionYear: handicap.conceptionYear,
+          advertisedStudFee: handicap.advertisedStudFee,
+          studFeeNeeded: handicap.studFeeNeeded,
+        },
         config.rules,
         nomination
           ? {
@@ -251,9 +268,13 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
         points_awarded: breakdown.pointsAwarded,
         chart_pdf_url: null,
         is_disqualified: dq,
+        stud_fee_multiplier: breakdown.studFeeMultiplier,
+        conception_year: breakdown.conceptionYear,
+        advertised_stud_fee: breakdown.advertisedStudFee,
+        stud_fee_needed: breakdown.studFeeNeeded,
       });
     }
-  });
+  }
   await insertRows("challenge_race_results", raceRows);
 
   const ledger: Record<string, unknown>[] = [];

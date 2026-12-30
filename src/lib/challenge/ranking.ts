@@ -17,6 +17,7 @@ import {
 import { CHALLENGE_DIVISIONS } from "./types";
 import type { ChallengeConfig, ChallengeDivision } from "./types";
 import { challengeReadKey, rememberChallengeRead } from "./readCache";
+import { loadHorseHandicaps, missingStudFeeHandicap, type StudFeeHandicap } from "./studFee";
 
 type HorseRow = {
   id: string;
@@ -55,6 +56,10 @@ type RaceRow = {
   finish_position: number;
   points_awarded: number | string;
   is_disqualified: boolean;
+  stud_fee_multiplier?: number | string | null;
+  conception_year?: number | null;
+  advertised_stud_fee?: number | string | null;
+  stud_fee_needed?: boolean | null;
 };
 
 type SlotRow = {
@@ -83,7 +88,27 @@ export type LeaderboardRow = {
     trackName: string | null;
     finishPosition: number;
     raceClass: string | null;
+    studFeeMultiplier: number;
+    pointsAwarded: number;
   } | null;
+  raceStarts: Array<{
+    date: string;
+    trackCode: string;
+    trackName: string | null;
+    finishPosition: number;
+    raceClass: string | null;
+    pointsAwarded: number;
+    studFeeMultiplier: number;
+    conceptionYear: number | null;
+    advertisedStudFee: number | null;
+    studFeeNeeded: boolean;
+    isDisqualified: boolean;
+  }>;
+  studFeeMultiplier: number;
+  conceptionYear: number | null;
+  advertisedStudFee: number | null;
+  studFeeNeeded: boolean;
+  studFeeFlag: "stud fee needed" | null;
   badges: string[];
   projectedPayout: number;
   pointsToNextTier: number;
@@ -276,6 +301,7 @@ type LeaderboardInputs = {
   races: RaceRow[];
   slots: SlotRow[];
   snapshots: RankSnapshotRow[];
+  handicaps: Map<string, StudFeeHandicap>;
 };
 
 async function loadLeaderboardInputsUncached(period: ChallengePeriod): Promise<LeaderboardInputs> {
@@ -286,11 +312,7 @@ async function loadLeaderboardInputsUncached(period: ChallengePeriod): Promise<L
       "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id",
       (query) => query,
     ),
-    loadAll<RaceRow>(
-      "challenge_race_results",
-      "horse_id,quarter_id,track_code,track_name,race_date,race_class,finish_position,points_awarded,is_disqualified",
-      (query) => (period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id)),
-    ),
+    loadRaceRows(period),
     selectWithBreedFallback<Omit<SlotRow, "breed">>(
       "challenge_stallion_slots",
       "id,stallion_name,status,breed",
@@ -310,7 +332,22 @@ async function loadLeaderboardInputsUncached(period: ChallengePeriod): Promise<L
   const horses = horseIds.length
     ? await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,dam_sire,owner_id,trainer,formfav_key", (query) => query.in("id", horseIds))
     : [];
-  return { nominations, horses, races, slots, snapshots };
+  const handicaps = await loadHorseHandicaps(horseIds);
+  return { nominations, horses, races, slots, snapshots, handicaps };
+}
+
+async function loadRaceRows(period: ChallengePeriod): Promise<RaceRow[]> {
+  const columnsWithFee =
+    "horse_id,quarter_id,track_code,track_name,race_date,race_class,finish_position,points_awarded,is_disqualified,stud_fee_multiplier,conception_year,advertised_stud_fee,stud_fee_needed";
+  const columnsWithoutFee =
+    "horse_id,quarter_id,track_code,track_name,race_date,race_class,finish_position,points_awarded,is_disqualified";
+  const filter = (query: any) => (period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id));
+  try {
+    return await loadAll<RaceRow>("challenge_race_results", columnsWithFee, filter);
+  } catch (error) {
+    if (!(error instanceof ChallengeUnavailable) && !schemaMissing(error as { code?: string; message?: string })) throw error;
+    return loadAll<RaceRow>("challenge_race_results", columnsWithoutFee, filter);
+  }
 }
 
 async function loadLeaderboardInputs(period: ChallengePeriod, _divisions?: ChallengeDivision[]): Promise<LeaderboardInputs> {
@@ -355,11 +392,17 @@ function rankedDivisionFromInputs(
     starts: number;
     wins: number;
     lastRace: LeaderboardRow["lastRace"];
+    raceStarts: LeaderboardRow["raceStarts"];
     badges: string[];
     eligible: boolean;
     qtrSustainingPaid: boolean;
     breed: ChallengeBreed;
     division: ChallengeDivision;
+    studFeeMultiplier: number;
+    conceptionYear: number | null;
+    advertisedStudFee: number | null;
+    studFeeNeeded: boolean;
+    studFeeFlag: "stud fee needed" | null;
   }> = [];
   for (const nomination of nominations) {
     const horse = horseById.get(nomination.horse_id);
@@ -374,6 +417,20 @@ function rankedDivisionFromInputs(
     const official = horseRaces.filter((race) => !race.is_disqualified);
     const last = horseRaces[horseRaces.length - 1] ?? null;
     const slot = slotById.get(nomination.sire_slot_id);
+    const handicap = inputs.handicaps.get(horse.id) ?? missingStudFeeHandicap(foalYear);
+    const raceStarts = horseRaces.map((race) => ({
+      date: race.race_date,
+      trackCode: race.track_code,
+      trackName: race.track_name,
+      finishPosition: race.finish_position,
+      raceClass: race.race_class,
+      pointsAwarded: asNumber(race.points_awarded),
+      studFeeMultiplier: asNumber(race.stud_fee_multiplier) || handicap.studFeeMultiplier,
+      conceptionYear: race.conception_year ?? handicap.conceptionYear,
+      advertisedStudFee: race.advertised_stud_fee == null ? handicap.advertisedStudFee : asNumber(race.advertised_stud_fee),
+      studFeeNeeded: race.stud_fee_needed ?? handicap.studFeeNeeded,
+      isDisqualified: race.is_disqualified,
+    }));
     scored.push({
       horseId: horse.id,
       horseName: horse.name,
@@ -392,9 +449,17 @@ function rankedDivisionFromInputs(
             trackName: last.track_name,
             finishPosition: last.finish_position,
             raceClass: last.race_class,
+            studFeeMultiplier: asNumber(last.stud_fee_multiplier) || handicap.studFeeMultiplier,
+            pointsAwarded: asNumber(last.points_awarded),
           }
         : null,
+      raceStarts,
       badges: badgesFor({ nomination, races: horseRaces }),
+      studFeeMultiplier: handicap.studFeeMultiplier,
+      conceptionYear: handicap.conceptionYear,
+      advertisedStudFee: handicap.advertisedStudFee,
+      studFeeNeeded: handicap.studFeeNeeded,
+      studFeeFlag: handicap.flag,
       eligible: nomination.status === "eligible" && nomination.qtr_sustaining_paid,
       qtrSustainingPaid: nomination.qtr_sustaining_paid,
       breed: normalizeStoredBreed(nomination.breed),

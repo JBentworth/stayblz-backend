@@ -322,9 +322,17 @@ test("unverified related parties are held, then dry-run after ownership is verif
   const sent = await db.query("select count(*)::int as n from challenge_disbursements where status='sent'");
   assert.equal(sent.rows[0].n, 0);
 
-  const ledger = await fetch(origin + "/api/challenge/payout-ledger?quarter=2027-Q1", {
-    headers: { authorization: "Bearer " + token },
-  });
+  let ledger;
+  try {
+    ledger = await fetch(origin + "/api/challenge/payout-ledger?quarter=2027-Q1", {
+      headers: { authorization: "Bearer " + token },
+    });
+  } catch (error) {
+    if (error?.cause?.code !== "ECONNRESET") throw error;
+    ledger = await fetch(origin + "/api/challenge/payout-ledger?quarter=2027-Q1", {
+      headers: { authorization: "Bearer " + token },
+    });
+  }
   const ledgerBody = await ledger.json();
   assert.equal(ledger.status, 200);
   if (ledgerBody.horses[0]) {

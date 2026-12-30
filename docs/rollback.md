@@ -1,3 +1,9 @@
+# Challenge stud-fee points handicap
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. Starts keep one bonus pool per breed. After base finish points, class multiplier, and field bonus, points are multiplied by the sire's conception-year advertised stud fee. Missing fees stay 1.0x and are flagged `stud fee needed`. A locked conception-year fee does not change when a later fee is recorded. DQ still scores 0. Migration `migrations/202701070007_challenge_stud_fee_handicap.sql` adds `challenge_stallion_stud_fees` and lock columns. Pair: `migrations/202701070007_challenge_stud_fee_handicap.down.sql`. Deploy does not apply it. This change does not apply the migration or touch production. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`. If the migration was applied, run the down file after the previous API is deployed. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
 Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.

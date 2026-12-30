@@ -1,7 +1,15 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { challengeReadKey, rememberChallengeRead } from "./readCache";
-import { CHALLENGE_DIVISIONS, type ChallengeConfig, type ChallengeDivision, type ChallengeRules } from "./types";
+import {
+  CHALLENGE_DIVISIONS,
+  type ChallengeConfig,
+  type ChallengeDivision,
+  type ChallengeRules,
+  type StudFeeTierBand,
+} from "./types";
+
+type ChallengeBreed = "QH" | "TB";
 
 /** Founding-wave size. Total stallion program slots are uncapped. */
 export const MAX_STALLION_SLOTS = 50;
@@ -14,6 +22,14 @@ export class ChallengeUnavailable extends Error {
   }
 }
 
+export const DEFAULT_STUD_FEE_TIER: StudFeeTierBand = {
+  lowMaxExclusive: 2500,
+  midMaxInclusive: 7500,
+  lowMultiplier: 1.5,
+  midMultiplier: 1.25,
+  highMultiplier: 1,
+};
+
 const DEFAULT_RULES: ChallengeRules = {
   baseFinishPoints: { "1": 10, "2": 7, "3": 5, "4": 3, "5": 1 },
   classMultipliers: { maiden: 1, claiming: 1, allowance: 1.25, trial: 1.25, stakes: 1.5, graded: 1.5 },
@@ -21,6 +37,10 @@ const DEFAULT_RULES: ChallengeRules = {
   fieldBonusCap: 5,
   payoutWeights: [35, 18, 12, 9, 7, 5.5, 4.5, 3.5, 3, 2.5],
   divisionPoolPct: { "2YO_CG": 25, "2YO_F": 25, "3YO_OPEN": 25, OLDER_3PLUS: 25 },
+  studFeeTiers: {
+    QH: { ...DEFAULT_STUD_FEE_TIER },
+    TB: { ...DEFAULT_STUD_FEE_TIER },
+  },
 };
 
 function num(value: unknown, fallback = 0): number {
@@ -30,6 +50,39 @@ function num(value: unknown, fallback = 0): number {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function parseStudFeeTier(raw: unknown, fallback: StudFeeTierBand): StudFeeTierBand {
+  const src = asRecord(raw);
+  const lowMaxExclusive = num(src.lowMaxExclusive, fallback.lowMaxExclusive);
+  const midMaxInclusive = num(src.midMaxInclusive, fallback.midMaxInclusive);
+  return {
+    lowMaxExclusive: lowMaxExclusive > 0 ? lowMaxExclusive : fallback.lowMaxExclusive,
+    midMaxInclusive: midMaxInclusive >= lowMaxExclusive ? midMaxInclusive : fallback.midMaxInclusive,
+    lowMultiplier: Math.max(0.001, num(src.lowMultiplier, fallback.lowMultiplier)),
+    midMultiplier: Math.max(0.001, num(src.midMultiplier, fallback.midMultiplier)),
+    highMultiplier: Math.max(0.001, num(src.highMultiplier, fallback.highMultiplier)),
+  };
+}
+
+export function parseStudFeeTiers(raw: unknown): ChallengeRules["studFeeTiers"] {
+  const src = asRecord(raw);
+  return {
+    QH: parseStudFeeTier(src.QH ?? src.qh, DEFAULT_STUD_FEE_TIER),
+    TB: parseStudFeeTier(src.TB ?? src.tb, DEFAULT_STUD_FEE_TIER),
+  };
+}
+
+export function studFeeTiersForBreed(rules: ChallengeRules, breed: ChallengeBreed | string | null | undefined): StudFeeTierBand {
+  return normalizeBreedKey(breed) === "TB" ? rules.studFeeTiers.TB : rules.studFeeTiers.QH;
+}
+
+function normalizeBreedKey(breed: ChallengeBreed | string | null | undefined): ChallengeBreed {
+  return String(breed ?? "")
+    .trim()
+    .toUpperCase() === "TB"
+    ? "TB"
+    : "QH";
 }
 
 export function parseRules(raw: unknown): ChallengeRules {
@@ -53,6 +106,7 @@ export function parseRules(raw: unknown): ChallengeRules {
     fieldBonusCap: num(src.fieldBonusCap, DEFAULT_RULES.fieldBonusCap),
     payoutWeights: weights.length ? weights : DEFAULT_RULES.payoutWeights,
     divisionPoolPct,
+    studFeeTiers: parseStudFeeTiers(src.studFeeTiers),
   };
 }
 

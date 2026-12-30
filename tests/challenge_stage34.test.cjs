@@ -330,8 +330,17 @@ test("lock and disburse math splits stakeholder shares and stays idempotent", as
   assert.equal(count.rows[0].n, done.transfers.length);
 });
 
+async function fetchAfterIdle(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    if (error?.cause?.code !== "ECONNRESET") throw error;
+    return fetch(url, options);
+  }
+}
+
 test("payout ledger returns stakeholder Connect stubs for the signed-in owner", async () => {
-  const res = await fetch(origin + "/api/challenge/payout-ledger?quarter=2027-Q1", {
+  const res = await fetchAfterIdle(origin + "/api/challenge/payout-ledger?quarter=2027-Q1", {
     headers: { authorization: "Bearer " + token },
   });
   const body = await res.json();

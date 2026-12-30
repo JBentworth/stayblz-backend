@@ -1,6 +1,6 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
-import { ChallengeUnavailable, loadChallengeConfig } from "./config";
+import { ChallengeUnavailable, loadChallengeConfig, parseStudFeeTiers } from "./config";
 import { loadPublicFeeConfig } from "./catalog";
 import { dropChallengeReads } from "./readCache";
 import { waveColumnMissing } from "./waves";
@@ -61,8 +61,21 @@ export async function updateChallengeAdminConfig(body: Record<string, unknown>) 
       return { error: "pursePoolSplit and adminReserveSplit must sum to 100.", status: 400, code: "invalid_split" };
     }
   }
+  if ("studFeeTiers" in body && body.studFeeTiers != null) {
+    const current = await loadChallengeConfig();
+    const incoming = body.studFeeTiers && typeof body.studFeeTiers === "object" ? (body.studFeeTiers as Record<string, unknown>) : {};
+    const merged = parseStudFeeTiers({
+      QH: incoming.QH ?? incoming.qh ?? current.rules.studFeeTiers.QH,
+      TB: incoming.TB ?? incoming.tb ?? current.rules.studFeeTiers.TB,
+    });
+    const { data: row, error: readError } = await supabase.from("challenge_config").select("rules").eq("id", 1).maybeSingle();
+    throwIfMissing(readError);
+    const rules = row?.rules && typeof row.rules === "object" && !Array.isArray(row.rules) ? { ...(row.rules as Record<string, unknown>) } : {};
+    rules.studFeeTiers = merged;
+    patch.rules = rules;
+  }
   if (!Object.keys(patch).length) {
-    return { error: "Send at least one fee, split, or book-size multiplier to update.", status: 400, code: "invalid_config" };
+    return { error: "Send at least one fee, split, book-size multiplier, or stud-fee tier to update.", status: 400, code: "invalid_config" };
   }
   patch.updated_at = new Date().toISOString();
 

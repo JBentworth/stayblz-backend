@@ -1,5 +1,6 @@
-import { roundPoints } from "./config";
-import type { ChallengeRules, NominationEligibility, PointBreakdown, RacePointInput } from "./types";
+import { roundPoints, studFeeTiersForBreed } from "./config";
+import type { ChallengeRules, NominationEligibility, PointBreakdown, RacePointInput, StudFeeTierBand } from "./types";
+import type { ChallengeBreed } from "./breed";
 
 export function classKeyFor(raceClass: string | null | undefined): string {
   const text = String(raceClass ?? "").toLowerCase();
@@ -29,6 +30,19 @@ export function eligibilityReason(nomination: NominationEligibility | null | und
   return null;
 }
 
+/** Under lowMaxExclusive = low; lowMaxExclusive through midMaxInclusive = mid; above = high. Missing fee = 1.0x. */
+export function studFeeMultiplierForFee(
+  advertisedFee: number | null | undefined,
+  rules: ChallengeRules,
+  breed: ChallengeBreed | string | null | undefined = "QH",
+): number {
+  if (advertisedFee == null || !Number.isFinite(advertisedFee)) return 1;
+  const tiers: StudFeeTierBand = studFeeTiersForBreed(rules, breed);
+  if (advertisedFee < tiers.lowMaxExclusive) return tiers.lowMultiplier;
+  if (advertisedFee <= tiers.midMaxInclusive) return tiers.midMultiplier;
+  return tiers.highMultiplier;
+}
+
 export function computeRacePoints(
   race: RacePointInput,
   rules: ChallengeRules,
@@ -40,7 +54,12 @@ export function computeRacePoints(
   const basePoints = rules.baseFinishPoints[String(race.finishPosition)] ?? 0;
   const horsesBeaten = Math.max(0, race.fieldSize - race.finishPosition);
   const fieldBonus = Math.min(rules.fieldBonusCap, roundPoints(horsesBeaten * rules.fieldBonusPerHorse));
-  const rawPoints = race.isDisqualified ? 0 : roundPoints(basePoints * classMultiplier + fieldBonus);
+  const studFeeMultiplier =
+    race.studFeeMultiplier != null && Number.isFinite(race.studFeeMultiplier) && race.studFeeMultiplier > 0
+      ? race.studFeeMultiplier
+      : 1;
+  const beforeHandicap = roundPoints(basePoints * classMultiplier + fieldBonus);
+  const rawPoints = race.isDisqualified ? 0 : roundPoints(beforeHandicap * studFeeMultiplier);
   const eligible = !race.isDisqualified && isEligibleForPoints(nomination, raceDate);
   const reason = race.isDisqualified ? "disqualified" : eligibilityReason(nomination, raceDate);
   return {
@@ -49,6 +68,10 @@ export function computeRacePoints(
     classMultiplier,
     horsesBeaten,
     fieldBonus,
+    studFeeMultiplier,
+    conceptionYear: race.conceptionYear ?? null,
+    advertisedStudFee: race.advertisedStudFee ?? null,
+    studFeeNeeded: race.studFeeNeeded ?? race.advertisedStudFee == null,
     rawPoints,
     eligible,
     pointsAwarded: eligible ? rawPoints : 0,

@@ -19,6 +19,12 @@ function usableSireId(value: unknown): string | null {
   return id;
 }
 
+/** Foals use the sire's advertised fee from the conception year, never a later season. */
+export function conceptionYearFromFoalYear(foalYear: number | null | undefined): number | null {
+  if (foalYear == null || !Number.isInteger(foalYear) || foalYear < 1990 || foalYear > 2100) return null;
+  return foalYear - 1;
+}
+
 /** Body may send camelCase or snake_case. Blank values count as omitted. */
 export function readProvidedSireId(body: Record<string, unknown>): string {
   return cleanId(body.equibaseSireId ?? body.equibase_sire_id ?? body.sireId ?? "");

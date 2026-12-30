@@ -1,6 +1,14 @@
 export const CHALLENGE_DIVISIONS = ["2YO_CG", "2YO_F", "3YO_OPEN", "OLDER_3PLUS"] as const;
 export type ChallengeDivision = (typeof CHALLENGE_DIVISIONS)[number];
 
+export type StudFeeTierBand = {
+  lowMaxExclusive: number;
+  midMaxInclusive: number;
+  lowMultiplier: number;
+  midMultiplier: number;
+  highMultiplier: number;
+};
+
 export type ChallengeRules = {
   baseFinishPoints: Record<string, number>;
   classMultipliers: Record<string, number>;
@@ -8,6 +16,18 @@ export type ChallengeRules = {
   fieldBonusCap: number;
   payoutWeights: number[];
   divisionPoolPct: Record<ChallengeDivision, number>;
+  studFeeTiers: {
+    QH: StudFeeTierBand;
+    TB: StudFeeTierBand;
+  };
+};
+
+export type StudFeeHandicap = {
+  conceptionYear: number | null;
+  advertisedStudFee: number | null;
+  studFeeMultiplier: number;
+  studFeeNeeded: boolean;
+  flag: "stud fee needed" | null;
 };
 
 export type ChallengeConfig = {
@@ -71,6 +91,10 @@ export type RacePointInput = {
   fieldSize: number;
   raceClass: string | null;
   isDisqualified: boolean;
+  studFeeMultiplier?: number;
+  conceptionYear?: number | null;
+  advertisedStudFee?: number | null;
+  studFeeNeeded?: boolean;
 };
 
 export type PointBreakdown = {
@@ -79,6 +103,10 @@ export type PointBreakdown = {
   classMultiplier: number;
   horsesBeaten: number;
   fieldBonus: number;
+  studFeeMultiplier: number;
+  conceptionYear: number | null;
+  advertisedStudFee: number | null;
+  studFeeNeeded: boolean;
   rawPoints: number;
   eligible: boolean;
   pointsAwarded: number;

@@ -2,6 +2,8 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { computeRacePoints } from "./points";
+import { resolveStudFeeHandicap } from "./studFee";
+import { normalizeStoredBreed, type ChallengeBreed } from "./breed";
 import { nudgeSustainingFee } from "./notify";
 import { persistProvisionalPayouts } from "./ranking";
 import { equibaseClient, foldHorseName, type EquibaseResult } from "./equibase";
@@ -25,6 +27,8 @@ type HorseMatch = {
   sireId: string | null;
   equibaseHorseId: string | null;
   ownerId: string;
+  sireSlotId: string | null;
+  breed: ChallengeBreed;
   nomination: {
     status: string;
     qtrSustainingPaid: boolean;
@@ -33,10 +37,18 @@ type HorseMatch = {
 };
 
 async function loadMatchIndex(): Promise<HorseMatch[]> {
-  const { data: nominations, error } = await supabase
+  const withBreed = await supabase
     .from("challenge_nominations")
-    .select("horse_id,sire_slot_id,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,equibase_horse_id")
+    .select("horse_id,sire_slot_id,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,equibase_horse_id,breed")
     .limit(2000);
+  const nominationsResult =
+    withBreed.error && schemaMissing(withBreed.error)
+      ? await supabase
+          .from("challenge_nominations")
+          .select("horse_id,sire_slot_id,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,equibase_horse_id")
+          .limit(2000)
+      : withBreed;
+  const { data: nominations, error } = nominationsResult;
   throwIfMissing(error);
   const horseIds = (nominations ?? []).map((row) => row.horse_id);
   const slotIds = [...new Set((nominations ?? []).map((row) => row.sire_slot_id))];
@@ -61,6 +73,8 @@ async function loadMatchIndex(): Promise<HorseMatch[]> {
         sireId: slotById.get(nomination.sire_slot_id)?.equibase_sire_id ?? null,
         equibaseHorseId: nomination.equibase_horse_id,
         ownerId: horse.owner_id,
+        sireSlotId: nomination.sire_slot_id ?? null,
+        breed: normalizeStoredBreed((nomination as { breed?: string }).breed),
         nomination: {
           status: nomination.status,
           qtrSustainingPaid: nomination.qtr_sustaining_paid,
@@ -142,12 +156,23 @@ type ScoredStart = {
 };
 
 async function upsertScoredStart(start: ScoredStart, rules: Awaited<ReturnType<typeof loadChallengeConfig>>["rules"]) {
+  const handicap = await resolveStudFeeHandicap({
+    horseId: start.horse.horseId,
+    foalYear: start.horse.foalYear,
+    breed: start.horse.breed,
+    sireSlotId: start.horse.sireSlotId,
+    rules,
+  });
   const breakdown = computeRacePoints(
     {
       finishPosition: start.finishPosition,
       fieldSize: start.fieldSize,
       raceClass: start.raceClass,
       isDisqualified: start.isDisqualified,
+      studFeeMultiplier: handicap.studFeeMultiplier,
+      conceptionYear: handicap.conceptionYear,
+      advertisedStudFee: handicap.advertisedStudFee,
+      studFeeNeeded: handicap.studFeeNeeded,
     },
     rules,
     start.horse.nomination,
@@ -188,15 +213,27 @@ async function upsertScoredStart(start: ScoredStart, rules: Awaited<ReturnType<t
     points_awarded: breakdown.pointsAwarded,
     chart_pdf_url: start.chartPdfUrl,
     is_disqualified: start.isDisqualified,
+    stud_fee_multiplier: breakdown.studFeeMultiplier,
+    conception_year: breakdown.conceptionYear,
+    advertised_stud_fee: breakdown.advertisedStudFee,
+    stud_fee_needed: breakdown.studFeeNeeded,
   };
 
-  if (existing?.id) {
-    const { error } = await supabase.from("challenge_race_results").update(row).eq("id", existing.id);
-    throwIfMissing(error);
-  } else {
-    const { error } = await supabase.from("challenge_race_results").insert(row);
-    throwIfMissing(error);
+  const write = async (payload: Record<string, unknown>) => {
+    if (existing?.id) {
+      return supabase.from("challenge_race_results").update(payload).eq("id", existing.id);
+    }
+    return supabase.from("challenge_race_results").insert(payload);
+  };
+
+  const written = await write(row);
+  if (written.error && schemaMissing(written.error)) {
+    const { stud_fee_multiplier: _m, conception_year: _y, advertised_stud_fee: _f, stud_fee_needed: _n, ...legacy } = row;
+    const retry = await write(legacy);
+    throwIfMissing(retry.error);
+    return;
   }
+  throwIfMissing(written.error);
 }
 
 async function recordSyncRun(input: {

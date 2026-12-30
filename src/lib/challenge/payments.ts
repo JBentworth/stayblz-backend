@@ -11,6 +11,7 @@ import { evaluateNominationCompliance } from "./compliance";
 import { insertWithBreedFallback, parseBreedInput } from "./breed";
 import { recordHorseNominated, recordStallionEnrolled } from "./activity";
 import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
+import { lockNominationStudFee } from "./studFee";
 import {
   parseMaresBred,
   quoteStallionPrice,
@@ -280,6 +281,13 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     "id",
   );
   if (!nomination?.id) throw new ChallengeUnavailable();
+  await lockNominationStudFee({
+    nominationId: String(nomination.id),
+    horseId,
+    foalYear,
+    sireSlotId,
+    breed,
+  });
 
   const envelope = await esignProvider().createEnvelope({ userId, kind: "offspring", nominationId: nomination.id });
   await supabase.from("challenge_nominations").update({ esign_envelope_id: envelope.envelopeId }).eq("id", nomination.id);
