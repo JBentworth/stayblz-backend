@@ -133,6 +133,14 @@ async function startLightSchedulers() {
     const { startHorseHandoffReminders } = await import('./lib/horseHandoffs.js');
     if (startHorseHandoffReminders()) console.log('Horse handoff follow-ups on (24h, 72h, 7d until accepted).');
   }
+  {
+    const { startKeenelandCatalogLoader } = await import('./lib/auction/keenelandCatalogLoader.js');
+    if (startKeenelandCatalogLoader()) console.log('Keeneland catalog loader on.');
+  }
+  {
+    const { startHorsePublicBackfill } = await import('./lib/horsePublicBackfill.js');
+    if (startHorsePublicBackfill()) console.log('Horse public lookup backfill on.');
+  }
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');
