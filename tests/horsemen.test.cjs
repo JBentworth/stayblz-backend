@@ -35,7 +35,7 @@ before(async () => {
     tokens.set(id, auth.createSession({ id, username: email, displayName: `${first} ${last}`, role: "member", email }));
   }
   horseId = "d4444444-4444-4444-8444-444444444444";
-  await db.query("insert into owner_horses (id, owner_id, name, breed) values ($1, $2, 'Night Watch', 'Thoroughbred')", [horseId, owner]);
+  await db.query("insert into owner_horses (id, owner_id, name, breed, sex) values ($1, $2, 'Night Watch', 'Thoroughbred', 'gelding')", [horseId, owner]);
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
@@ -148,6 +148,12 @@ test("members can post, owners can run a poll and a meeting, and listings feed r
   assert.ok(browse.data.horses.some((horse) => horse.name === "Night Watch" && horse.region === "Mountain West"));
   const otherRegion = await call(rider, "/api/horsemen/inventory/browse?region=Kentucky");
   assert.equal(otherRegion.data.horses.length, 0);
+  const colts = await call(rider, "/api/horsemen/inventory/browse?sexBand=Colt%2FGelding");
+  assert.equal(colts.status, 200, JSON.stringify(colts.data));
+  assert.ok(colts.data.horses.some((horse) => horse.name === "Night Watch" && horse.sexBand === "Colt/Gelding"));
+  const fillies = await call(rider, "/api/horsemen/inventory/browse?sexBand=Filly%2FMare");
+  assert.equal(fillies.status, 200, JSON.stringify(fillies.data));
+  assert.equal(fillies.data.horses.length, 0);
 });
 
 test("a private group waits for the owner, and an ordinary chat still stops at 30", async () => {

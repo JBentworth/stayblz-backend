@@ -640,7 +640,8 @@ export async function browseInventory(userId: string, query: Record<string, unkn
   const surface = clean(query.surface, 40);
   const distance = clean(query.distance, 40);
   const age = clean(query.age, 8);
-  const sex = clean(query.sex, 20);
+  // Colt/Gelding or Filly/Mare.
+  const sexBandFilter = clean(query.sexBand, 20);
   const stateBred = clean(query.stateBred, 40);
   const q = clean(query.q, 80).toLowerCase();
 
@@ -657,7 +658,7 @@ export async function browseInventory(userId: string, query: Record<string, unkn
     if (surface && listing.surface !== surface) return [];
     if (distance && listing.distance !== distance) return [];
     if (age && band !== age) return [];
-    if (sex && sexGroup !== sex) return [];
+    if (sexBandFilter && sexGroup !== sexBandFilter) return [];
     if (stateBred && String(horse.state_bred ?? "") !== stateBred) return [];
     if (q && !`${horse.name} ${horse.trainer ?? ""} ${listing.track} ${listing.region}`.toLowerCase().includes(q)) return [];
     return [{
