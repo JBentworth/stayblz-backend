@@ -1,5 +1,5 @@
 -- Keeneland catalog loader run log, per-book status, and a non-destructive duplicate mark on sales.
--- Additive. Pair: 202701070004_keeneland_catalog_loader.down.sql
+-- Additive. Pair: 202701070005_keeneland_catalog_loader.down.sql
 begin;
 
 alter table public.auction_sales

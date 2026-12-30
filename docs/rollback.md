@@ -1,8 +1,8 @@
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
-Pre-merge `main` is `7d258ef8b5feaf404047269bb465fded1e5fc407`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070002_horse_public_lookup.sql`, `202701070003_horse_web_lookup_billing.sql`, `202701070004_keeneland_catalog_loader.sql`, and `202701070005_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
 
-To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `7d258ef8b5feaf404047269bb465fded1e5fc407`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `7d258ef8b5feaf404047269bb465fded1e5fc407`.
+To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
 
 # Jameson product-feedback assistant
 
@@ -22,6 +22,13 @@ Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Avai
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
 
+# Stayblz pool texting add-on
+
+Pre-merge `main` is `7d258ef8b5feaf404047269bb465fded1e5fc407`. Barn owners turn Texting on or off only when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both exactly `on`. Unset, `off`, `ON`, or `true` keep today's staff-assigned dedicated numbers, the earlier invoice text, `siteOrigin()` pay links, and no short-token swap on text. `GET /api/features` then reports `smsSelfServeNumbers`. Pool texts start with the barn name. A client talking to two barns gets two pool numbers. Migration `migrations/202701070002_sms_self_serve_numbers.sql` is additive and is not applied by deploy. Pair: `migrations/202701070002_sms_self_serve_numbers.down.sql`. The monthly add-on fee is recorded and is not charged by this change. This change does not flip the flag, apply the migration, buy a number, or send a text.
+
+To roll the new routes back without reverting code, set `FEATURE_SMS_SELF_SERVE_NUMBERS` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `7d258ef8b5feaf404047269bb465fded1e5fc407`. If the migration was applied, run `migrations/202701070002_sms_self_serve_numbers.down.sql` after the code rollback. Rollback SHA: `7d258ef8b5feaf404047269bb465fded1e5fc407`.
+
+Rollback of the flag is Actions → "Turn off SMS self-serve numbers".
 
 # Client horse save with blank age or saddlecloth
 

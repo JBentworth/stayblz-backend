@@ -3,20 +3,14 @@
  * A missing number, an opt-out, or no card on file stops the send. Nothing is shared across barns.
  */
 import { supabase } from "./supabase";
-import { issuePayToken } from "./billing/payToken";
+import { issuePayToken, preferShortPayToken } from "./billing/payToken";
 import { siteOrigin } from "./site";
-import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
+import { HELP_REPLY, invoiceSmsPoolText, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
+import { barnTextingOn, poolOptedOut, routePoolNumber, smsSelfServeNumbersOn } from "./smsPool";
+import { SmsError } from "./smsError";
 
-export class SmsError extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { SmsError };
 
 type NumberRow = { from_e164: string; messaging_profile_id: string | null; status: string };
 
@@ -53,6 +47,16 @@ async function optedOut(stableId: string, phone: string) {
   return data?.opted_out === true;
 }
 
+async function barnName(stableId: string) {
+  const { data } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
+  return String(data?.name || "Your barn").trim() || "Your barn";
+}
+
+function withBarnPrefix(name: string, text: string) {
+  const prefix = `${name}:`;
+  return text.startsWith(prefix) || text.startsWith(`${name} :`) ? text : `${prefix} ${text}`;
+}
+
 async function hasPaymentMethod(accountId: string) {
   const { data } = await supabase.from("billing_methods").select("id").eq("account_id", accountId).eq("status", "active").limit(1);
   return (data ?? []).length > 0;
@@ -72,8 +76,12 @@ export async function deliverText(input: {
   text: string;
 }) {
   if (!smsAvailable()) throw new SmsError(404, "sms_off", "Texting is off.");
-  const number = await assignedNumber(input.stableId);
-  if (!number) throw new SmsError(409, "SMS_NUMBER_REQUIRED", "No dedicated texting number is assigned to this barn yet.");
+  const dedicated = await assignedNumber(input.stableId);
+  const poolOn = smsSelfServeNumbersOn();
+  if (!dedicated && !poolOn) throw new SmsError(409, "SMS_NUMBER_REQUIRED", "No dedicated texting number is assigned to this barn yet.");
+  if (!dedicated && poolOn && !(await barnTextingOn(input.stableId))) {
+    throw new SmsError(409, "SMS_NUMBER_REQUIRED", "Turn on texting for this barn before sending.");
+  }
   const to = normalizeUsPhoneE164(input.to);
   if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid US phone number.");
   if (await optedOut(input.stableId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
@@ -81,8 +89,20 @@ export async function deliverText(input: {
     throw new SmsError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to send text messages.");
   }
   await requirePaidFeatureConsent({ id: input.accountId, role: "member" }, "sms", input.stableId);
-  const text = (await sentBefore(input.stableId, to)) || input.text.includes("Reply STOP") ? input.text : `${input.text} Reply STOP to opt out.`;
-  const sent = await sendSms({ to, from: number.from_e164, text, profileId: number.messaging_profile_id });
+  let from = dedicated?.from_e164 ?? "";
+  let profileId = dedicated?.messaging_profile_id ?? null;
+  let poolNumberId: string | null = null;
+  if (!dedicated && poolOn) {
+    const route = await routePoolNumber(input.stableId, to);
+    from = route.from;
+    profileId = route.messagingProfileId;
+    poolNumberId = route.poolNumberId;
+    if (await poolOptedOut(poolNumberId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
+  }
+  let body = input.text;
+  if (poolOn) body = withBarnPrefix(await barnName(input.stableId), body);
+  const text = (await sentBefore(input.stableId, to)) || body.includes("Reply STOP") ? body : `${body} Reply STOP to opt out.`;
+  const sent = await sendSms({ to, from, text, profileId });
   if (!sent.sent) throw new SmsError(502, "sms_failed", "The text could not be sent.");
   const message = {
     stable_id: input.stableId,
@@ -91,7 +111,7 @@ export async function deliverText(input: {
     invoice_id: input.invoiceId || null,
     direction: "outbound",
     to_e164: to,
-    from_e164: number.from_e164,
+    from_e164: from,
     body: text,
     provider: "telnyx",
     provider_message_id: sent.id,
@@ -109,12 +129,12 @@ export async function deliverText(input: {
     billed_cents: sent.billedCents,
   });
   if (billed.error) throw new SmsError(503, "sms_unavailable", "The text was sent but the usage charge could not be recorded.");
-  return { id: data.id as string, to, from: number.from_e164, segments: sent.segments, billedCents: sent.billedCents };
+  return { id: data.id as string, to, from, segments: sent.segments, billedCents: sent.billedCents };
 }
 
 /** HELP replies are not billed to the barn. */
-export async function replyHelp(stableId: string, to: string) {
-  const number = await assignedNumber(stableId);
+export async function replyHelp(stableId: string, to: string, from?: string | null, profileId?: string | null) {
+  const number = from ? { from_e164: from, messaging_profile_id: profileId ?? null } : await assignedNumber(stableId);
   const phone = normalizeUsPhoneE164(to);
   if (!number || !phone || !smsAvailable()) return;
   await sendSms({ to: phone, from: number.from_e164, text: HELP_REPLY, profileId: number.messaging_profile_id });
@@ -180,18 +200,29 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
   if (!token) {
     token = await issuePayToken();
     await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", invoice.id).eq("stable_id", input.stableId);
+  } else if (smsSelfServeNumbersOn()) {
+    token = await preferShortPayToken(invoice.id, token);
   }
   const dueCents = Math.max(0, Number(invoice.total_cents) - Number(invoice.amount_paid_cents));
   const amount = (dueCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
   const due = invoice.due_on ? String(invoice.due_on).slice(0, 10) : "on receipt";
-  const text = invoiceSmsText({
-    barn: stable?.name || "Your barn",
-    number: invoice.number || "Invoice",
-    amount,
-    due,
-    payUrl: `${siteOrigin()}/pay/${token}`,
-    includeStop: false,
-  });
+  const payUrl = `${siteOrigin()}/pay/${token}`;
+  const text = smsSelfServeNumbersOn()
+    ? invoiceSmsPoolText({
+        barn: stable?.name || "Your barn",
+        number: invoice.number || "Invoice",
+        amount,
+        payUrl,
+        includeStop: false,
+      })
+    : invoiceSmsText({
+        barn: stable?.name || "Your barn",
+        number: invoice.number || "Invoice",
+        amount,
+        due,
+        payUrl,
+        includeStop: false,
+      });
   return deliverText({
     stableId: input.stableId,
     accountId: input.accountId,

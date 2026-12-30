@@ -1,6 +1,6 @@
 -- Lets the $0.10 horse web lookup record a consent and a charge.
 -- Additive repair of 202612280013, which is not on production.
--- Pair: 202701070003_horse_web_lookup_billing.down.sql
+-- Pair: 202701070004_horse_web_lookup_billing.down.sql
 begin;
 
 create table if not exists public.paid_feature_consents (
