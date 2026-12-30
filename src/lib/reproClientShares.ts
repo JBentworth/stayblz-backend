@@ -7,6 +7,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { lookupAvatars } from "./avatarLookup";
 import { clip, dayOut, horseName, newShareToken } from "./repro";
+import { livePregnancies, withDeletedAtFallback, withoutDeletedPregnancyReminders } from "./reproPregnancy";
 import { isUuid } from "../middleware/stable";
 
 export const SHARE_TABLE = "repro_client_foaling_shares";
@@ -131,13 +132,17 @@ async function horsesFor(stableId: string, horseIds: string[]) {
 
 async function pregnanciesFor(stableId: string, horseIds: string[]) {
   if (!horseIds.length) return [] as Row[];
-  const { data } = await supabase
-    .from("repro_pregnancies")
-    .select("*")
-    .eq("stable_id", stableId)
-    .in("carrying_horse_id", horseIds)
-    .in("status", ["in_foal", "foal_watch", "foaled"])
-    .order("created_at", { ascending: false });
+  const { data } = await withDeletedAtFallback((live) => {
+    let query = supabase
+      .from("repro_pregnancies")
+      .select("*")
+      .eq("stable_id", stableId)
+      .in("carrying_horse_id", horseIds)
+      .in("status", ["in_foal", "foal_watch", "foaled"])
+      .order("created_at", { ascending: false });
+    if (live) query = livePregnancies(query);
+    return query;
+  });
   return (data ?? []) as Row[];
 }
 
@@ -379,7 +384,7 @@ export async function trackerForShares(shares: ShareRow[]) {
     const pregnancies = await pregnanciesFor(stableId, horseIds);
     const cycles = await cyclesFor(stableId, horseIds);
     const reminders = horseIds.length
-      ? (((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", horseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[])
+      ? await withoutDeletedPregnancyReminders((((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", horseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[]))
       : [];
     const checkins = await rowsOrEmpty("repro_foaling_checkins", () =>
       supabase.from("repro_foaling_checkins").select("*").eq("stable_id", stableId).in("repro_mare_id", mareIds).order("checked_in_at", { ascending: false }).limit(200),

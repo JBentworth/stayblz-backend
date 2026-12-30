@@ -8,6 +8,7 @@ import { messageArrived, rememberMembers } from "./chatLive";
 import { notifyChat } from "./chatAlerts";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { horseName } from "./repro";
+import { livePregnancies, withDeletedAtFallback, withoutDeletedPregnancyReminders } from "./reproPregnancy";
 import { isUuid } from "../middleware/stable";
 import { channelResult, fanOutRecipientChannels, logDmDelivery } from "./reproAlertDelivery";
 
@@ -197,14 +198,18 @@ async function displayName(userId: string) {
 
 async function loadPregnancies(stableId: string, today: string, windowDays: number): Promise<PregnancyLine[]> {
   const until = addDays(today, windowDays);
-  const { data, error } = await supabase
-    .from("repro_pregnancies")
-    .select("id,carrying_horse_id,stallion_name,cycle_id,conception_date,expected_foaling_date,status")
-    .eq("stable_id", stableId)
-    .in("status", ["in_foal", "foal_watch"])
-    .lte("expected_foaling_date", until)
-    .order("expected_foaling_date", { ascending: true })
-    .limit(200);
+  const { data, error } = await withDeletedAtFallback((live) => {
+    let query = supabase
+      .from("repro_pregnancies")
+      .select("id,carrying_horse_id,stallion_name,cycle_id,conception_date,expected_foaling_date,status")
+      .eq("stable_id", stableId)
+      .in("status", ["in_foal", "foal_watch"])
+      .lte("expected_foaling_date", until)
+      .order("expected_foaling_date", { ascending: true })
+      .limit(200);
+    if (live) query = livePregnancies(query);
+    return query;
+  });
   if (error || !data?.length) return [];
   const horseIds = [...new Set(data.map((row) => row.carrying_horse_id as string))];
   const cycleIds = [...new Set(data.map((row) => row.cycle_id as string | null).filter((id): id is string => !!id))];
@@ -243,13 +248,14 @@ async function loadReminders(stableId: string, today: string, timeZone: string):
   const until = addDays(today, 3);
   const { data, error } = await supabase
     .from("repro_reminders")
-    .select("id,member_horse_id,title,due_at,status")
+    .select("id,member_horse_id,pregnancy_id,title,due_at,status")
     .eq("stable_id", stableId)
     .eq("status", "pending")
     .order("due_at", { ascending: true })
     .limit(200);
   if (error || !data?.length) return [];
-  const inWindow = data.filter((row) => {
+  const liveReminders = await withoutDeletedPregnancyReminders(data as Array<{ member_horse_id?: unknown; pregnancy_id?: unknown; title?: unknown; due_at?: unknown }>);
+  const inWindow = liveReminders.filter((row) => {
     const local = localClock(timeZone, Date.parse(String(row.due_at))).date;
     return local >= today && local <= until;
   });
@@ -281,12 +287,16 @@ async function loadCheckinNotes(stableId: string, today: string, timeZone: strin
       notes.push(`• Bring inside: ${horseId || "a mare on watch"}`);
     }
   }
-  const { data: watch } = await supabase
-    .from("repro_pregnancies")
-    .select("id,carrying_horse_id")
-    .eq("stable_id", stableId)
-    .eq("status", "foal_watch")
-    .limit(100);
+  const { data: watch } = await withDeletedAtFallback((live) => {
+    let query = supabase
+      .from("repro_pregnancies")
+      .select("id,carrying_horse_id")
+      .eq("stable_id", stableId)
+      .eq("status", "foal_watch")
+      .limit(100);
+    if (live) query = livePregnancies(query);
+    return query;
+  });
   const missing = (watch ?? []).filter((row) => !checkedToday.has(String(row.carrying_horse_id)) && !checkedToday.has(String(row.id)));
   if (missing.length) {
     const horseIds = missing.map((row) => row.carrying_horse_id as string);
