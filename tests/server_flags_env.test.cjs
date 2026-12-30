@@ -17,6 +17,7 @@ test("ops/server-flags.env holds the seeded production flags", () => {
     { key: "FEATURE_CLAIM_GAME_VALUATION_V2", value: "on" },
     { key: "FEATURE_PREGNANCY_DELETE", value: "on" },
     { key: "FEATURE_CATALOG_PAYWALL", value: "off" },
+    { key: "FEATURE_CATALOG_BREEDING_STATUS", value: "on" },
   ]);
 });
 
@@ -45,6 +46,6 @@ test("validate-server-flags.cjs accepts the committed file", () => {
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(
     ok.stdout,
-    "FEATURE_STAKES_UPCOMING_PAST=on\nFEATURE_CLAIM_GAME_VALUATION_V2=on\nFEATURE_PREGNANCY_DELETE=on\nFEATURE_CATALOG_PAYWALL=off\n",
+    "FEATURE_STAKES_UPCOMING_PAST=on\nFEATURE_CLAIM_GAME_VALUATION_V2=on\nFEATURE_PREGNANCY_DELETE=on\nFEATURE_CATALOG_PAYWALL=off\nFEATURE_CATALOG_BREEDING_STATUS=on\n",
   );
 });
