@@ -94,7 +94,20 @@ export function featureFlags() {
     appleIap: appleIapOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
+    billingPlans: billingPlansOn(),
+    usageBilling: usageBillingOn(),
+    paywalls: paywallsOn(),
   };
+}
+
+function billingPlansOn() {
+  return (process.env.BILLING_PLANS_ENABLED ?? "").trim() === "on";
+}
+function usageBillingOn() {
+  return (process.env.USAGE_BILLING_ENABLED ?? "").trim() === "on";
+}
+function paywallsOn() {
+  return (process.env.PAYWALLS_ENABLED ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
@@ -157,7 +170,7 @@ export function barnAssistantOn() {
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
 export function guestAchOn() {
-  return (process.env.FEATURE_GUEST_ACH ?? "").trim() === "on";
+  return (process.env.FEATURE_GUEST_ACH ?? "").trim() === "on" || (process.env.BILLING_PLANS_ENABLED ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Add Horse AI Fill stays hidden otherwise. */

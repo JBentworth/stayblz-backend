@@ -127,7 +127,7 @@ router.get(
 /* ---------- Cards and bank accounts ---------- */
 
 const methodType = (value: unknown) => {
-  const type = value === "bank" ? "bank" : value === "card" ? "card" : null;
+  const type = value === "bank" ? "bank" : value === "card" ? "card" : value === "any" ? "any" : null;
   if (!type) throw new BillingError(400, "invalid_input", "Choose a card or a bank account.");
   return type;
 };
@@ -138,7 +138,8 @@ router.post(
   "/methods/setup",
   methodLimit,
   handle(async (req, res) => {
-    const type = methodType(req.body?.type);
+    const requested = methodType(req.body?.type);
+    const type = requested === "any" ? "card" : requested;
     const customerRef = await customerOf(req);
     let setup;
     try {
@@ -156,9 +157,14 @@ router.post(
   methodLimit,
   handle(async (req, res) => {
     const b = req.body ?? {};
-    const type = methodType(b.type);
+    const requestedType = methodType(b.type);
     if (typeof b.token !== "string" || b.token.length < 3 || b.token.length > 200) throw new BillingError(400, "invalid_method", "Enter a card or bank account.");
     const provider = paymentProvider();
+    let type: "card" | "bank" = requestedType === "bank" ? "bank" : "card";
+    if (requestedType === "any") {
+      const bank = await provider.describe({ token: b.token, type: "bank" }).catch(() => null);
+      type = bank ? "bank" : "card";
+    }
     // The test processor has no card data, so the browser's (checked) expiry stands in for it.
     const hint = type === "card" && !provider.live && provider.name === "test" ? input.cardExpiry(b.expMonth, b.expYear) : null;
     const { data: existing, error: countError } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active");

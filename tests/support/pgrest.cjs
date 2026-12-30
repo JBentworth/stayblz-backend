@@ -525,6 +525,8 @@ const MIGRATIONS = [
   "202701070007_horse_lookup_jobs_racing.sql",
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
+  // Not applied to production. Stayblz platform plans, usage meters, and consent prompts.
+  "202701080006_platform_plans.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

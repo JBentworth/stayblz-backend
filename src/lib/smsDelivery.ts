@@ -9,6 +9,8 @@ import { HELP_REPLY, invoiceSmsPoolText, invoiceSmsText, normalizePhoneE164, nor
 import { requirePaidFeatureConsent } from "./paidFeatures";
 import { barnTextingOn, poolOptedOut, routePoolNumber, smsSelfServeNumbersOn } from "./smsPool";
 import { SmsError } from "./smsError";
+import { usageBillingOn } from "./plans/flags";
+import { assertUsageAllowed, recordUsage, UsageCapError } from "./plans/usage";
 
 export { SmsError };
 
@@ -102,6 +104,14 @@ export async function deliverText(input: {
   let body = input.text;
   if (poolOn) body = withBarnPrefix(await barnName(input.stableId), body);
   const text = (await sentBefore(input.stableId, to)) || body.includes("Reply STOP") ? body : `${body} Reply STOP to opt out.`;
+  if (usageBillingOn()) {
+    try {
+      await assertUsageAllowed(input.accountId, "texts", 1);
+    } catch (error) {
+      if (error instanceof UsageCapError) throw new SmsError(402, "USAGE_CAP", error.message);
+      throw error;
+    }
+  }
   const sent = await sendSms({ to, from, text, profileId });
   if (!sent.sent) throw new SmsError(502, "sms_failed", "The text could not be sent.");
   const message = {
@@ -129,6 +139,14 @@ export async function deliverText(input: {
     billed_cents: sent.billedCents,
   });
   if (billed.error) throw new SmsError(503, "sms_unavailable", "The text was sent but the usage charge could not be recorded.");
+  if (usageBillingOn()) {
+    await recordUsage({
+      accountId: input.accountId,
+      kind: "texts",
+      quantity: Math.max(1, sent.segments || 1),
+      idempotencyKey: `sms-${data.id}`,
+    }).catch(() => undefined);
+  }
   return { id: data.id as string, to, from, segments: sent.segments, billedCents: sent.billedCents };
 }
 

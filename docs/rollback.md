@@ -1,3 +1,7 @@
+# Platform plans and usage billing
+
+Pre-merge `main` is `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. Flags stay off unless exactly `on`. Migration `migrations/202701080006_platform_plans.sql` is not applied by deploy. To roll this back, revert the squash-merge or deploy `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. If the migration was applied, run Actions → "Apply platform plans migration" with `direction=rollback` after the code is no longer deployed.
+
 # Horse lookup timeout and empty research
 
 Pre-merge `main` is `f5d07dfde4fa467d131d7726def651b2148088b5`. Each Gemini or xAI lookup call times out on its own after it starts, default 90 seconds. A Gemini timeout or a grounded reply with no final text falls through to xAI web search. Grounded Gemini search does not send thinkingConfig. Jobs that failed with timeout, empty research, or HTTP 402 retry with the existing backoff. No migration.

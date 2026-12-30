@@ -4,6 +4,10 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
 import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
+import { usageBillingOn } from "./plans/flags";
+import { requirePlan } from "./plans/gates";
+import { assertUsageAllowed, recordUsage, UsageCapError } from "./plans/usage";
+import { readPlan } from "./plans/store";
 import type { User } from "../types";
 
 /**
@@ -783,6 +787,15 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
 }
 
 async function meter(user: User, feature: StayblzAiFeature, tokens: { inputTokens: number; outputTokens: number }, model: string, complimentary: boolean) {
+  if (!complimentary) await requirePlan(user.id, "free", "Stayblz AI");
+  if (usageBillingOn() && !complimentary) {
+    try {
+      await assertUsageAllowed(user.id, "ai", 1);
+    } catch (error) {
+      if (error instanceof UsageCapError) throw new BillingError(402, "USAGE_CAP", error.message, { kind: "ai", usage: error.snapshot, upgradePath: "/billing/plans" });
+      throw error;
+    }
+  }
   const pricing = stayblzAiPricing();
   const prior = await periodRows(user.id);
   if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
@@ -802,6 +815,16 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
     if (schemaMissing(error)) throw new StayblzAiUnavailable();
     warnOnce("stayblz-ai-meter", "[stayblz-ai] a run could not be metered.");
     throw new StayblzAiUnavailable();
+  }
+  if (!complimentary) {
+    const plan = await readPlan(user.id);
+    await recordUsage({
+      accountId: user.id,
+      kind: "ai",
+      quantity: 1,
+      idempotencyKey: `ai-${user.id}-${feature}-${Date.now()}`,
+      stripeCustomerId: plan?.stripe_customer_id,
+    }).catch(() => undefined);
   }
   const again = await periodRows(user.id);
   const period = usageFrom(again.rows, complimentary, pricing.includedCredits);

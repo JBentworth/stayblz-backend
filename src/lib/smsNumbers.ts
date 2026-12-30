@@ -21,6 +21,8 @@ import { barnTextingOn, seedSmsPool, smsSelfServeNumbersOn } from "./smsPool";
 export { smsSelfServeNumbersOn };
 
 export function smsNumberMonthlyCents() {
+  // Fold the $5 number fee into the plan allowance while platform plans are on, so a barn is not billed twice.
+  if ((process.env.BILLING_PLANS_ENABLED ?? "").trim() === "on") return 0;
   const raw = Number(process.env.SMS_NUMBER_MONTHLY_CENTS ?? 500);
   return Number.isInteger(raw) && raw >= 0 && raw <= 100_000 ? raw : 500;
 }

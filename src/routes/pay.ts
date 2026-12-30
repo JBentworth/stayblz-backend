@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
-import { canPayOnline, checkPayment, payInvoice, savedMethod, startGuestBankPayment, type InvoiceJson } from "../lib/billing/engine";
+import { canPayOnline, checkPayment, ensureCustomer, payInvoice, savedMethod, startGuestBankPayment, type InvoiceJson } from "../lib/billing/engine";
 import { guestAchOn } from "../lib/features";
 import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
@@ -185,6 +185,30 @@ router.post(
       body: b,
     });
     const result = await payInvoice({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, channel, method, key: input.key(b.key) });
+    if (b.saveMethod === true && user && method.kind === "token" && result.payment.status !== "failed") {
+      try {
+        const customerRef = await ensureCustomer({ id: user.id, email: user.email, displayName: user.displayName });
+        const saved = await paymentProvider().saveMethod({ customerRef, token: method.token, type: method.type });
+        if (saved.ok) {
+          const d = saved.details;
+          await supabase.from("billing_methods").insert({
+            account_id: user.id,
+            type: method.type,
+            provider: paymentProvider().name,
+            provider_ref: saved.ref,
+            brand: d.brand.slice(0, 20),
+            last4: d.last4,
+            exp_month: method.type === "card" ? d.expMonth : null,
+            exp_year: method.type === "card" ? d.expYear : null,
+            bank_name: d.bankName.slice(0, 80),
+            holder_name: "",
+            test: !paymentProvider().live,
+          });
+        }
+      } catch {
+        /* Paying the bill still succeeded. Saving can be retried from Payment methods. */
+      }
+    }
     const meta = feeRequestMeta(req);
     await storeFeeAcceptance({
       paymentId: result.payment.id,

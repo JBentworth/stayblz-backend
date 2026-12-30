@@ -434,17 +434,26 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async startSetup({ customerRef, type }) {
       if (!isId(CUSTOMER, customerRef)) throw new Error("not a Stripe customer");
+      const walletsOn = (process.env.BILLING_PLANS_ENABLED ?? "").trim() === "on";
       // This Stripe SDK names the list allowed_payment_method_types. A US bank uses the same
       // Financial Connections setup the browser finishes with collectBankAccountForSetup.
+      // When platform plans are on, omit the allowlist so Payment Element can offer Apple Pay, Google Pay, Link, and ACH.
       const setup = await stripe.setupIntents.create(
-        type === "bank"
+        walletsOn
           ? {
               customer: customerRef,
               usage: "off_session",
-              allowed_payment_method_types: ["us_bank_account"],
+              automatic_payment_methods: { enabled: true },
               payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
             }
-          : { customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] },
+          : type === "bank"
+            ? {
+                customer: customerRef,
+                usage: "off_session",
+                allowed_payment_method_types: ["us_bank_account"],
+                payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
+              }
+            : { customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] },
       );
       return { clientSecret: setup.client_secret };
     },

@@ -4,6 +4,8 @@ import { supabase } from "../lib/supabase";
 import { paymentProvider, type ProviderEvent } from "../lib/billing/provider";
 import { WebhookRejected } from "../lib/billing/errors";
 import { handleProviderEvent } from "../lib/billing/events";
+import { handlePlanStripeEvent, verifyPlanWebhook } from "../lib/plans/webhooks";
+import { billingPlansOn } from "../lib/plans/flags";
 
 /**
  * POST /api/billing/webhook/:provider: the payment processor tells Stayblz what happened (payments that cleared or
@@ -32,6 +34,15 @@ router.post(
       return res.status(400).json({ error: "Invalid webhook." });
     }
     if (typeof event?.id !== "string" || event.id.length < 3 || event.id.length > 200) return res.status(400).json({ error: "Invalid webhook." });
+    if (billingPlansOn() && provider.name === "stripe") {
+      try {
+        const rawEvent = verifyPlanWebhook(raw, typeof req.headers["stripe-signature"] === "string" ? req.headers["stripe-signature"] : undefined);
+        const planDone = await handlePlanStripeEvent(rawEvent);
+        if (planDone.handled && event.kind === "ignored") return res.json({ received: true });
+      } catch {
+        return res.status(400).json({ error: "Invalid webhook." });
+      }
+    }
     // A test-mode event sent to a live server (or the reverse) is never applied.
     if (event.test !== !provider.live) return res.json({ received: true, ignored: "mode" });
     const ref =

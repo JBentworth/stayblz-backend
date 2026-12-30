@@ -60,6 +60,7 @@ import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
+import planRoutes from "./routes/plans";
 import stableBillingRoutes from "./routes/stableBilling";
 import { quickbooksCallback } from "./routes/quickbooksImport";
 import featureConsentRoutes from "./routes/featureConsents";
@@ -423,6 +424,7 @@ app.use("/api/workspace/virtual", requireAuth, requireStable, virtualRouter("sta
 // Processor webhooks (no sign-in: signature-checked) come before /api/billing, which needs a signed-in person.
 app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
+app.use("/api/plans", planRoutes);
 app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, featureConsentRoutes);
 // Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
