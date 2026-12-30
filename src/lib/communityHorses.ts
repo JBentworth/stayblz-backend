@@ -449,8 +449,8 @@ export async function loadOwners(horse: { id: string; owner_id: string; owner_sh
       ? (await listPendingEmailInvites(horse.id)).map((invite) => ({
           id: invite.id,
           inviteId: invite.id,
-          email: invite.email,
-          name: `Invited · ${invite.email}`,
+          email: invite.email || null,
+          name: invite.email ? `Invited · ${invite.email}` : `Invited · ${invite.phone}`,
           lead: false,
           status: "pending" as const,
           shareBps: invite.shareBps,

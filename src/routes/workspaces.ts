@@ -19,10 +19,13 @@ import { forgetStableMembership } from "../middleware/stable";
 import { authLimit } from "../middleware/authLimits";
 import { invitesByEmailOn } from "../lib/features";
 import {
+  barnInviteText,
   barnInviteUrl,
   deliverInviteChannels,
   emailBarnInvite,
+  normalizeInviteEmail,
   normalizeInvitePhone,
+  verifiedAccountPhone,
 } from "../lib/invitesByEmail";
 import { schemaMissing } from "../lib/schemaGap";
 
@@ -48,7 +51,7 @@ async function barnName(stableId: string) {
 }
 
 async function sendBarnInviteMail(input: {
-  email: string;
+  email: string | null;
   phone: string | null;
   inviterId: string;
   inviterFallback: string;
@@ -56,12 +59,51 @@ async function sendBarnInviteMail(input: {
   token: string;
 }) {
   const [inviter, barn] = await Promise.all([inviterDisplay(input.inviterId, input.inviterFallback), barnName(input.stableId)]);
+  const url = barnInviteUrl(input.token);
   return deliverInviteChannels({
     email: input.email,
     phone: input.phone,
-    sendEmail: () => emailBarnInvite({ to: input.email, inviter, barn, token: input.token }),
-    textBody: `${inviter} invited you to join ${barn} on Stayblz: ${barnInviteUrl(input.token)}`,
+    sendEmail: () => emailBarnInvite({ to: input.email!, inviter, barn, token: input.token }),
+    textBody: barnInviteText({ barn, inviter, url }),
+    stableId: input.stableId,
   });
+}
+
+async function invitationMatchesUser(invitation: { email?: string | null; phone?: string | null }, user: AuthenticatedRequest["user"]) {
+  const email = (user.email ?? "").toLowerCase();
+  if (invitation.email && email && invitation.email.toLowerCase() === email) return true;
+  if (!invitesByEmailOn() || !invitation.phone) return false;
+  const phone = await verifiedAccountPhone(user.id);
+  return !!phone && invitation.phone === phone;
+}
+
+async function acceptBarnInviteRow(input: {
+  invitation: { id: string; stable_id: string; email: string | null; phone: string | null; role: string; invited_by: string; expires_at: string; accepted_at: string | null };
+  user: AuthenticatedRequest["user"];
+}) {
+  const invitation = input.invitation;
+  if (invitation.accepted_at || Date.parse(invitation.expires_at) <= Date.now()) return null;
+  if (!(await invitationMatchesUser(invitation, input.user))) return null;
+  const { data: inviter } = await supabase
+    .from("stable_memberships")
+    .select("role")
+    .eq("stable_id", invitation.stable_id)
+    .eq("user_id", invitation.invited_by)
+    .maybeSingle();
+  if (!inviter || !["owner", "manager"].includes(inviter.role) || (invitation.role === "manager" && inviter.role !== "owner")) return null;
+  const { error: memberError } = await supabase.from("stable_memberships").upsert(
+    {
+      stable_id: invitation.stable_id,
+      user_id: input.user.id,
+      display_name: input.user.displayName,
+      role: invitation.role,
+    },
+    { onConflict: "stable_id,user_id" },
+  );
+  if (memberError) throw memberError;
+  const { error } = await supabase.from("stable_invitations").update({ accepted_at: new Date().toISOString() }).eq("id", invitation.id).is("accepted_at", null);
+  if (error) throw error;
+  return invitation.stable_id;
 }
 const failure = (res: any) =>
   res
@@ -139,16 +181,37 @@ router.post(
     const token = req.body?.token;
     if (user.passwordSetupRequired)
       return res.status(403).json({ error: "Complete password setup first." });
-    if (
-      typeof token !== "string" ||
-      !/^[a-f0-9]{64}$/.test(token) ||
-      !user.email
-    )
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) || (!user.email && !invitesByEmailOn()))
       return res
         .status(400)
         .json({ error: "This invitation cannot be accepted." });
     const hash = createHash("sha256").update(token).digest("hex");
-    const { data: invite } = await supabase.from("stable_invitations").select("invited_by").eq("token_hash", hash).maybeSingle();
+    const inviteLookup = invitesByEmailOn()
+      ? await supabase
+          .from("stable_invitations")
+          .select("id,stable_id,email,phone,role,invited_by,expires_at,accepted_at")
+          .eq("token_hash", hash)
+          .maybeSingle()
+      : await supabase.from("stable_invitations").select("invited_by,email").eq("token_hash", hash).maybeSingle();
+    const invite = inviteLookup.data;
+    if (invitesByEmailOn() && invite && (await invitationMatchesUser(invite, user)) && String(invite.email ?? "").toLowerCase() !== String(user.email ?? "").toLowerCase()) {
+      try {
+        const stableId = await acceptBarnInviteRow({ invitation: invite as any, user });
+        if (!stableId)
+          return res.status(400).json({
+            error: "This invitation is expired, already used, revoked, or addressed to a different email.",
+          });
+        dropWorkspaceReads(stableId);
+        forgetUserKey(user.id, "workspaces");
+        res.json({ stableId });
+        stableAlerts.joined(stableId, user.id, invite.invited_by ?? null);
+        return;
+      } catch {
+        return failure(res);
+      }
+    }
+    if (!user.email)
+      return res.status(400).json({ error: "This invitation cannot be accepted." });
     const { data, error } = await supabase.rpc("accept_stable_invitation", {
       p_user: user.id,
       p_email: user.email.toLowerCase(),
@@ -179,16 +242,32 @@ router.get(
   "/my-invitations",
   asyncRoute(async (req, res) => {
     const email = myEmail(req);
-    if (!email) return res.json({ invitations: [] });
-    const { data, error } = await supabase
-      .from("stable_invitations")
-      .select("id,stable_id,role,invited_by,expires_at,member_stables(name)")
-      .eq("email", email)
-      .is("accepted_at", null)
-      .gt("expires_at", new Date().toISOString())
-      .order("created_at", { ascending: false });
+    const phone = invitesByEmailOn() ? await verifiedAccountPhone((req as AuthenticatedRequest).user.id) : null;
+    if (!email && !phone) return res.json({ invitations: [] });
+    const listed = invitesByEmailOn()
+      ? await supabase
+          .from("stable_invitations")
+          .select("id,stable_id,role,invited_by,expires_at,email,phone,member_stables(name)")
+          .is("accepted_at", null)
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false })
+          .limit(200)
+      : await supabase
+          .from("stable_invitations")
+          .select("id,stable_id,role,invited_by,expires_at,member_stables(name)")
+          .eq("email", email)
+          .is("accepted_at", null)
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false });
+    const { data, error } = listed;
     if (error) return failure(res);
-    const rows = (data ?? []).filter((r: any) => r.member_stables);
+    const rows = (data ?? []).filter((r: any) => {
+      if (!r.member_stables) return false;
+      if (!invitesByEmailOn()) return true;
+      const emailMatch = !!email && String(r.email ?? "").toLowerCase() === email;
+      const phoneMatch = !!phone && r.phone === phone;
+      return emailMatch || phoneMatch;
+    });
     let inviters: any[] = [];
     if (rows.length) {
       const found = await supabase
@@ -238,24 +317,45 @@ router.post(
     const email = myEmail(req);
     if (user.passwordSetupRequired)
       return res.status(403).json({ error: "Complete password setup first." });
-    if (!isUuid(req.params.id) || !email)
+    if (!isUuid(req.params.id) || (!email && !invitesByEmailOn()))
       return res
         .status(400)
         .json({ error: "This invitation cannot be accepted." });
-    const { data: invitation, error: lookup } = await supabase
-      .from("stable_invitations")
-      .select("token_hash,invited_by")
-      .eq("id", req.params.id)
-      .eq("email", email)
-      .is("accepted_at", null)
-      .maybeSingle();
-    if (lookup) return failure(res);
+    const lookup = invitesByEmailOn()
+      ? await supabase
+          .from("stable_invitations")
+          .select("id,stable_id,email,phone,role,token_hash,invited_by,expires_at,accepted_at")
+          .eq("id", req.params.id)
+          .is("accepted_at", null)
+          .maybeSingle()
+      : await supabase
+          .from("stable_invitations")
+          .select("token_hash,invited_by")
+          .eq("id", req.params.id)
+          .eq("email", email)
+          .is("accepted_at", null)
+          .maybeSingle();
+    const invitation = lookup.data;
+    if (lookup.error) return failure(res);
     const invalid = () =>
       res.status(400).json({
         error:
           "This invitation is expired, already used, revoked, or addressed to a different email.",
       });
     if (!invitation) return invalid();
+    if (invitesByEmailOn() && (await invitationMatchesUser(invitation as any, user)) && String((invitation as any).email ?? "").toLowerCase() !== email) {
+      try {
+        const stableId = await acceptBarnInviteRow({ invitation: invitation as any, user });
+        if (!stableId) return invalid();
+        res.json({ stableId });
+        if (typeof stableId === "string") stableAlerts.joined(stableId, user.id, invitation.invited_by ?? null);
+        return;
+      } catch {
+        return failure(res);
+      }
+    }
+    if (String((invitation as any).email ?? "").toLowerCase() !== email && !invitesByEmailOn()) return invalid();
+    if (invitesByEmailOn() && String((invitation as any).email ?? "").toLowerCase() !== email) return invalid();
     // The existing RPC re-checks email, expiry, one-time use and inviter role.
     const { data, error } = await supabase.rpc("accept_stable_invitation", {
       p_user: user.id,
@@ -419,14 +519,25 @@ router.post(
   (req, res, next) => (invitesByEmailOn() ? barnInviteLimit(req, res, next) : next()),
   asyncRoute(async (req, res) => {
     const { stable, user } = scope(req);
-    let email;
-    try {
-      email = text(req.body?.email, 254).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Error();
-    } catch {
-      return res
-        .status(400)
-        .json({ error: "Enter the teammate’s account email." });
+    let email = "";
+    let phone: string | null = null;
+    if (invitesByEmailOn()) {
+      const parsedPhone = normalizeInvitePhone(req.body?.phone);
+      if (!parsedPhone.ok) return res.status(400).json({ error: "Enter a valid US phone number, or leave phone blank." });
+      phone = parsedPhone.phone;
+      const rawEmail = typeof req.body?.email === "string" ? req.body.email : "";
+      email = rawEmail.trim() ? normalizeInviteEmail(rawEmail) ?? "" : "";
+      if (rawEmail.trim() && !email) return res.status(400).json({ error: "Enter a valid email address." });
+      if (!email && !phone) return res.status(400).json({ error: "Enter the teammate’s email or a US phone number." });
+    } else {
+      try {
+        email = text(req.body?.email, 254).toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Error();
+      } catch {
+        return res
+          .status(400)
+          .json({ error: "Enter the teammate’s account email." });
+      }
     }
     const role = req.body?.role ?? "member";
     if (
@@ -436,16 +547,10 @@ router.post(
       return res
         .status(403)
         .json({ error: "Only the stable owner can invite a manager." });
-    let phone: string | null = null;
-    if (invitesByEmailOn()) {
-      const parsed = normalizeInvitePhone(req.body?.phone);
-      if (!parsed.ok) return res.status(400).json({ error: "Enter a valid US phone number, or leave phone blank." });
-      phone = parsed.phone;
-    }
     const token = randomBytes(32).toString("hex");
     const insert: Record<string, unknown> = {
       stable_id: stable.id,
-      email,
+      email: email || null,
       role,
       invited_by: user.id,
       token_hash: createHash("sha256").update(token).digest("hex"),
@@ -515,7 +620,7 @@ router.post(
     if (error) return failure(res);
     dropWorkspaceReads(stable.id);
     const delivery = await sendBarnInviteMail({
-      email: invitation.email,
+      email: invitation.email || null,
       phone: invitation.phone ?? null,
       inviterId: user.id,
       inviterFallback: user.displayName,
@@ -523,7 +628,7 @@ router.post(
       token,
     });
     res.json({ invitation: data, token, delivery });
-    stableAlerts.invited(stable.id, invitation.email, user.id, invitation.role, invitation.id);
+    if (invitation.email) stableAlerts.invited(stable.id, invitation.email, user.id, invitation.role, invitation.id);
   }),
 );
 router.post(

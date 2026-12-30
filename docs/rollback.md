@@ -1838,3 +1838,9 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 `migrations/202612120004_billing_dispute_transfers.down.sql`
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
+
+# Invites by email and text
+
+Pre-merge `main` is `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. Barn team invites and horse co-owner invites can email and text people who are not on Stayblz yet, behind `FEATURE_INVITES_BY_EMAIL=on`. Texts use the Stayblz pool when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both `on`. Flag off keeps today's routes. Migration `202701080003_invites_by_email.sql` is additive and is not applied by deploy. pm2 stays fork mode, 1 instance.
+
+To roll this back, set `FEATURE_INVITES_BY_EMAIL` off with Actions → "Turn off invites by email", revert the squash-merge, or deploy `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. If the migration was applied, run `migrations/202701080003_invites_by_email.down.sql` after the code rollback. Rollback SHA: `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`.

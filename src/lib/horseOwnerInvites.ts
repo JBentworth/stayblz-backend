@@ -12,11 +12,14 @@ import {
   deliverInviteChannels,
   emailHorseOwnerInvite,
   emailHorseOwnerMemberInvite,
+  horseInvitePhotoUrl,
+  horseInviteText,
   horseInviteUrl,
   INVITE_TOKEN_RE,
   invitesByEmailOn,
   normalizeInviteEmail,
   normalizeInvitePhone,
+  verifiedAccountPhone,
 } from "./invitesByEmail";
 import { siteOrigin } from "./site";
 
@@ -59,6 +62,18 @@ async function activeAccountByEmail(email: string) {
   return data?.id ? { id: data.id as string } : null;
 }
 
+async function activeAccountByPhone(phone: string | null) {
+  if (!phone) return null;
+  const { data, error } = await supabase
+    .from("accounts")
+    .select("id,status,phone_verified_at")
+    .eq("phone_e164", phone)
+    .eq("status", "active")
+    .maybeSingle();
+  if (error) throw error;
+  return data?.id && data.phone_verified_at ? { id: data.id as string } : null;
+}
+
 async function coOwnerCount(horseId: string) {
   const [{ count: members, error: memberError }, pending] = await Promise.all([
     supabase.from("owner_horse_members").select("account_id", { count: "exact", head: true }).eq("horse_id", horseId),
@@ -96,7 +111,7 @@ export async function listPendingEmailInvites(horseId: string): Promise<EmailOwn
   }
   return (data ?? []).map((row) => ({
     id: row.id as string,
-    email: row.email as string,
+    email: (row.email as string | null) ?? "",
     phone: (row.phone as string | null) ?? null,
     shareBps: (row.share_bps as number | null) ?? null,
     invitedAt: row.created_at as string,
@@ -131,24 +146,31 @@ async function inviteMember(input: {
   });
 }
 
+async function horsePhotoUrl(horseId: string, token: string) {
+  const { data } = await supabase.from("owner_horses").select("cover_image_id").eq("id", horseId).maybeSingle();
+  return data?.cover_image_id ? horseInvitePhotoUrl(token) : null;
+}
+
 async function sendHorseInviteMail(input: {
-  email: string;
+  email: string | null;
   phone: string | null;
   inviterId: string;
+  horseId: string;
   horseName: string;
   token: string;
   memberLink?: boolean;
 }) {
   const inviter = await inviterName(input.inviterId);
   const url = input.memberLink ? `${siteOrigin()}/account/horses#invites` : horseInviteUrl(input.token);
+  const photoUrl = await horsePhotoUrl(input.horseId, input.token);
   return deliverInviteChannels({
     email: input.email,
     phone: input.phone,
     sendEmail: () =>
       input.memberLink
-        ? emailHorseOwnerMemberInvite({ to: input.email, inviter, horse: clipName(input.horseName) })
-        : emailHorseOwnerInvite({ to: input.email, inviter, horse: clipName(input.horseName), token: input.token }),
-    textBody: `${inviter} invited you to co-own ${clipName(input.horseName)} on Stayblz: ${url}`,
+        ? emailHorseOwnerMemberInvite({ to: input.email!, inviter, horse: clipName(input.horseName), photoUrl })
+        : emailHorseOwnerInvite({ to: input.email!, inviter, horse: clipName(input.horseName), token: input.token, photoUrl }),
+    textBody: horseInviteText({ horse: clipName(input.horseName), inviter, url }),
   });
 }
 
@@ -160,12 +182,13 @@ export async function inviteCoOwnerByEmail(input: {
   phone?: unknown;
   shareBps: number | null;
 }) {
-  const email = normalizeInviteEmail(input.email);
-  if (!email) throw new InviteError(400, "invalid_email", "Enter a valid email address.");
+  const email = input.email === undefined || input.email === null || input.email === "" ? null : normalizeInviteEmail(input.email);
+  if (input.email && !email) throw new InviteError(400, "invalid_email", "Enter a valid email address.");
   const phone = normalizeInvitePhone(input.phone);
   if (!phone.ok) throw new InviteError(400, "invalid_phone", "Enter a valid US phone number, or leave phone blank.");
+  if (!email && !phone.phone) throw new InviteError(400, "invalid_email", "Enter an email address or a US phone number.");
 
-  const member = await activeAccountByEmail(email);
+  const member = email ? await activeAccountByEmail(email) : await activeAccountByPhone(phone.phone);
   if (member) {
     if ((await coOwnerCount(input.horse.id)) >= MAX_COOWNERS)
       throw new InviteError(409, "coowner_limit", `A horse can have up to ${MAX_COOWNERS} co-owners.`);
@@ -175,6 +198,7 @@ export async function inviteCoOwnerByEmail(input: {
       email,
       phone: phone.phone,
       inviterId: input.invitedBy,
+      horseId: input.horse.id,
       horseName: input.horse.name,
       token,
       memberLink: true,
@@ -206,6 +230,7 @@ export async function inviteCoOwnerByEmail(input: {
     email,
     phone: phone.phone,
     inviterId: input.invitedBy,
+    horseId: input.horse.id,
     horseName: input.horse.name,
     token,
   });
@@ -250,9 +275,10 @@ export async function resendEmailInvite(input: { horse: { id: string; name: stri
     .eq("status", "pending");
   if (error) throw error;
   const delivery = await sendHorseInviteMail({
-    email: row.email as string,
+    email: (row.email as string | null) ?? null,
     phone: (row.phone as string | null) ?? null,
     inviterId: input.invitedBy,
+    horseId: input.horse.id,
     horseName: input.horse.name,
     token,
   });
@@ -299,19 +325,44 @@ async function markInviteAccepted(inviteId: string, accountId: string) {
 export async function claimHorseOwnerInvitesForAccount(accountId: string, email: string | null | undefined) {
   if (!invitesByEmailOn()) return;
   const normalized = normalizeInviteEmail(email ?? "");
-  if (!normalized) return;
+  const phone = await verifiedAccountPhone(accountId);
+  if (!normalized && !phone) return;
   try {
-    const { data, error } = await supabase
-      .from("horse_owner_invitations")
-      .select("id,horse_id,share_bps,invited_by,expires_at,status")
-      .eq("email", normalized)
-      .eq("status", "pending");
-    if (error) {
-      if (inviteSchemaMissing(error)) return;
-      throw error;
+    const queries = [];
+    if (normalized) {
+      queries.push(
+        supabase
+          .from("horse_owner_invitations")
+          .select("id,horse_id,share_bps,invited_by,expires_at,status")
+          .eq("email", normalized)
+          .eq("status", "pending"),
+      );
+    }
+    if (phone) {
+      queries.push(
+        supabase
+          .from("horse_owner_invitations")
+          .select("id,horse_id,share_bps,invited_by,expires_at,status")
+          .eq("phone", phone)
+          .eq("status", "pending"),
+      );
+    }
+    const results = await Promise.all(queries);
+    const rows = [];
+    const seen = new Set<string>();
+    for (const result of results) {
+      if (result.error) {
+        if (inviteSchemaMissing(result.error)) return;
+        throw result.error;
+      }
+      for (const row of result.data ?? []) {
+        if (seen.has(row.id as string)) continue;
+        seen.add(row.id as string);
+        rows.push(row);
+      }
     }
     const now = Date.now();
-    for (const row of data ?? []) {
+    for (const row of rows) {
       if (Date.parse(row.expires_at as string) <= now) continue;
       const { data: horse } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", row.horse_id).maybeSingle();
       if (!horse || horse.owner_id === accountId) {
@@ -348,27 +399,47 @@ export async function previewHorseOwnerInvite(token: unknown) {
     .maybeSingle();
   if (error || !data || data.status !== "pending" || Date.parse(data.expires_at as string) <= Date.now()) return { valid: false as const };
   const [{ data: horse }, inviter] = await Promise.all([
-    supabase.from("owner_horses").select("id,name,breed").eq("id", data.horse_id).maybeSingle(),
+    supabase.from("owner_horses").select("id,name,breed,cover_image_id").eq("id", data.horse_id).maybeSingle(),
     inviterName(data.invited_by as string),
   ]);
   if (!horse) return { valid: false as const };
   return {
     valid: true as const,
-    horse: { id: horse.id, name: horse.name, breed: horse.breed },
+    horse: {
+      id: horse.id,
+      name: horse.name,
+      breed: horse.breed,
+      photoUrl: horse.cover_image_id && typeof token === "string" ? horseInvitePhotoUrl(token) : null,
+    },
     invitedBy: inviter,
     shareBps: (data.share_bps as number | null) ?? null,
+    cta: "Join this horse",
+    joinUrl: typeof token === "string" ? horseInviteUrl(token) : null,
   };
 }
 
-/** Signed-in accept by token. Email must match. Becomes an accepted co-owner with the stored share. */
+export async function horseInviteCover(token: unknown) {
+  if (!invitesByEmailOn() || typeof token !== "string" || !INVITE_TOKEN_RE.test(token)) return null;
+  const { data } = await supabase
+    .from("horse_owner_invitations")
+    .select("horse_id,status,expires_at")
+    .eq("token_hash", hashToken(token))
+    .maybeSingle();
+  if (!data || data.status !== "pending" || Date.parse(data.expires_at as string) <= Date.now()) return null;
+  const { data: horse } = await supabase.from("owner_horses").select("id,cover_image_id").eq("id", data.horse_id).maybeSingle();
+  if (!horse?.cover_image_id) return null;
+  return { horseId: horse.id as string, imageId: horse.cover_image_id as string };
+}
+
+/** Signed-in accept by token. Email or verified phone must match. Becomes an accepted co-owner with the stored share. */
 export async function acceptHorseOwnerInviteByToken(input: { token: unknown; accountId: string; email: string | null | undefined }) {
   if (typeof input.token !== "string" || !INVITE_TOKEN_RE.test(input.token))
     throw new InviteError(400, "invalid_invitation", "This invitation cannot be accepted.");
   const email = normalizeInviteEmail(input.email ?? "");
-  if (!email) throw new InviteError(400, "invalid_invitation", "This invitation cannot be accepted.");
+  const phone = await verifiedAccountPhone(input.accountId);
   const { data, error } = await supabase
     .from("horse_owner_invitations")
-    .select("id,horse_id,email,share_bps,invited_by,status,expires_at")
+    .select("id,horse_id,email,phone,share_bps,invited_by,status,expires_at")
     .eq("token_hash", hashToken(input.token))
     .maybeSingle();
   if (error) {
@@ -377,7 +448,9 @@ export async function acceptHorseOwnerInviteByToken(input: { token: unknown; acc
   }
   if (!data || data.status !== "pending" || Date.parse(data.expires_at as string) <= Date.now())
     throw new InviteError(400, "invalid_invitation", "This invitation is expired, already used, revoked, or addressed to a different email.");
-  if (normalizeInviteEmail(data.email) !== email)
+  const emailMatch = !!email && normalizeInviteEmail(data.email) === email;
+  const phoneMatch = !!phone && data.phone === phone;
+  if (!emailMatch && !phoneMatch)
     throw new InviteError(400, "invalid_invitation", "This invitation is expired, already used, revoked, or addressed to a different email.");
 
   const { data: horse } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", data.horse_id).maybeSingle();

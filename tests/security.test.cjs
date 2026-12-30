@@ -116,7 +116,9 @@ const PUBLIC_ROUTES = [
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
   'GET /api/public/client-invites/:token',
-  'GET /api/public/horse-owner-invites/:token', // co-owner invite preview: horse name and inviter only. The token is the permission.
+  'GET /api/public/horse-owner-invites/:token', // co-owner invite preview: horse name, photo, inviter, and CTA. The token is the permission.
+  'GET /api/public/horse-owner-invites/:token/photo', // cover photo for a pending co-owner invite. The token is the permission.
+  'GET /api/public/horse-owner-invites/barn/:token', // barn invite preview: barn name, inviter, and CTA. The token is the permission.
   // Horse handoff claim link: the recipient opens it from a text or email before signing in.
   'GET /api/public/handoffs/:token',
   'GET /api/public/handoffs/:token/horses/:horseId/photo',

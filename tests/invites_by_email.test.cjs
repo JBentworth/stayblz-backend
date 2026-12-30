@@ -9,6 +9,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const mail = require("../dist/lib/transactionalEmail");
+const sms = require("../dist/lib/sms");
 const { invitesByEmailOn } = require("../dist/lib/features");
 const { sendInviteText } = require("../dist/lib/invitesByEmail");
 
@@ -39,7 +40,14 @@ before(async () => {
 
 after(async () => {
   mail.useTransactionalEmailFetch(null);
+  sms.useSmsFetch(null);
   delete process.env.FEATURE_INVITES_BY_EMAIL;
+  delete process.env.FEATURE_SMS;
+  delete process.env.FEATURE_SMS_SELF_SERVE_NUMBERS;
+  delete process.env.SMS_POOL_NUMBERS;
+  delete process.env.TELNYX_API_KEY;
+  delete process.env.TELNYX_MESSAGING_PROFILE_ID;
+  delete process.env.TELNYX_PUBLIC_KEY;
   delete process.env.EMAIL_PROVIDER;
   delete process.env.RESEND_API_KEY;
   delete process.env.EMAIL_FROM;
@@ -103,7 +111,7 @@ test("flag is off unless FEATURE_INVITES_BY_EMAIL is exactly on", () => {
   assert.equal(invitesByEmailOn(), true);
 });
 
-test("text hook stays unavailable until the pool sender lands", async () => {
+test("text hook stays unavailable until the invite and pool flags are on", async () => {
   assert.equal(await sendInviteText({ phone: "+15055550100", body: "invite" }), "texting_unavailable");
 });
 
@@ -148,7 +156,7 @@ test("barn invite emails the invitee and can be resent", async () => {
   assert.equal(invited.data.delivery.text, "texting_unavailable");
   assert.equal(sent.length, 1);
   assert.match(sent[0].body.subject, /Ann Archer invited you to join Mail Barn on Stayblz/);
-  assert.match(sent[0].body.html, /Open the invite/);
+  assert.match(sent[0].body.html, /Join this barn/);
   const firstToken = tokenFromMail("barn");
   assert.equal(firstToken, invited.data.token);
 
@@ -198,6 +206,8 @@ test("co-owner invite for a non-member, signup with the same email, accept, shar
   assert.equal(preview.status, 200);
   assert.equal(preview.data.valid, true);
   assert.equal(preview.data.horse.name, "Shared Star");
+  assert.equal(preview.data.cta, "Join this horse");
+  assert.equal(preview.data.invitedBy, "Ann Archer");
   assert.equal(preview.data.email, undefined);
 
   const dana = "d4444444-4444-4444-8444-444444444444";
@@ -268,4 +278,89 @@ test("token misuse, expiry, wrong email, and permissions are rejected", async ()
   const cancelled = await call(ann, `/api/community/horses/${horseId}/owner-invites/${caseyInvite.inviteId}/cancel`, { body: {} });
   assert.equal(cancelled.status, 200);
   assert.equal(cancelled.data.owners.some((o) => o.email === "casey@example.test"), false);
+});
+
+test("barn invite texts from the pool and can be accepted by verified phone", async () => {
+  enableMail();
+  process.env.FEATURE_SMS = "on";
+  process.env.FEATURE_SMS_SELF_SERVE_NUMBERS = "on";
+  process.env.TELNYX_API_KEY = "test-key";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.TELNYX_PUBLIC_KEY = "dGVzdA==";
+  process.env.SMS_POOL_NUMBERS = "+15055551001";
+  const texts = [];
+  sms.useSmsFetch(async (url, init) => {
+    texts.push(JSON.parse(String(init.body)));
+    return { ok: true, json: async () => ({ data: { id: "msg_invite" } }) };
+  });
+
+  const createdStable = await call(ann, "/api/workspaces", { body: { name: "Text Barn" } });
+  const barn = createdStable.data.stable.id;
+  const invited = await call(ann, "/api/workspaces/invitations", {
+    stableId: barn,
+    body: { phone: "5055550144", role: "member" },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal(invited.data.delivery.text, "sent");
+  assert.equal(texts.length, 1);
+  assert.match(texts[0].text, /^Text Barn:/);
+  assert.match(texts[0].text, /Reply STOP to opt out/);
+  assert.match(texts[0].text, /stableInvite=/);
+  assert.equal(texts[0].from, "+15055551001");
+
+  const preview = await call(null, `/api/public/horse-owner-invites/barn/${invited.data.token}`);
+  assert.equal(preview.data.valid, true);
+  assert.equal(preview.data.barn.name, "Text Barn");
+  assert.equal(preview.data.cta, "Join this barn");
+
+  const pat = "f6666666-6666-4666-8666-666666666666";
+  await addPerson(pat, "pat.phone@example.test", "Pat");
+  await db.query("update accounts set phone_e164=$2, phone_verified_at=now() where id=$1", [pat, "+15055550144"]);
+  const mine = await call(pat, "/api/workspaces/my-invitations");
+  assert.equal(mine.status, 200, JSON.stringify(mine.data));
+  assert.equal(mine.data.invitations.length, 1);
+  const accepted = await call(pat, `/api/workspaces/my-invitations/${mine.data.invitations[0].id}/accept`, { body: {} });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.stableId, barn);
+
+  const memberInvite = await call(pat, "/api/workspaces/invitations", {
+    stableId: barn,
+    body: { email: "nope@example.test", role: "manager" },
+  });
+  assert.equal(memberInvite.status, 403);
+});
+
+test("co-owner invite by phone texts the link and claims on verified phone", async () => {
+  enableMail();
+  process.env.FEATURE_SMS = "on";
+  process.env.FEATURE_SMS_SELF_SERVE_NUMBERS = "on";
+  process.env.TELNYX_API_KEY = "test-key";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.TELNYX_PUBLIC_KEY = "dGVzdA==";
+  process.env.SMS_POOL_NUMBERS = "+15055551001";
+  const texts = [];
+  sms.useSmsFetch(async (_url, init) => {
+    texts.push(JSON.parse(String(init.body)));
+    return { ok: true, json: async () => ({ data: { id: "msg_horse" } }) };
+  });
+  const created = await call(ann, "/api/community/horses", {
+    body: { name: "Phone Star", breed: "Thoroughbred", status: "racing", visibility: "private" },
+  });
+  const horseId = created.data.horse.id;
+  const invited = await call(ann, `/api/community/horses/${horseId}/owners/email`, { body: { phone: "5055550177", shareBps: 2000 } });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal(invited.data.delivery.text, "sent");
+  assert.equal(invited.data.delivery.email, "skipped");
+  assert.match(texts[0].text, /^Stayblz:/);
+  assert.match(texts[0].text, /Reply STOP to opt out/);
+
+  const lee = "a7777777-7777-4777-8777-777777777777";
+  await addPerson(lee, "lee.phone@example.test", "Lee");
+  await db.query("update accounts set phone_e164=$2, phone_verified_at=now() where id=$1", [lee, "+15055550177"]);
+  const pending = await call(lee, "/api/community/horse-invites");
+  assert.equal(pending.data.invites.length, 1);
+  assert.equal(pending.data.invites[0].shareBps, 2000);
+  const accepted = await call(lee, `/api/community/horse-invites/${horseId}/accept`, { body: {} });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.horse.role, "coowner");
 });
