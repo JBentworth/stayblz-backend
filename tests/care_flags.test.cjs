@@ -101,6 +101,8 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     barnAssistant: false,
     quickbooksImport: false,
     stakesUpcomingPast: false,
+    horsePublicLookupV2: false,
+    horseCareerSummary: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

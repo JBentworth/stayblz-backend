@@ -1,0 +1,427 @@
+/**
+ * Stored career summaries and cited public profile facts for owner horses.
+ * Owner-entered rows win over public_web. Unknown stays null.
+ */
+import { supabase } from "./supabase";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
+import { auctionNameKey } from "./auction/facts";
+import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
+import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
+import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+
+type Row = Record<string, any>;
+
+export type CareerSummaryView = {
+  starts: number | null;
+  wins: number | null;
+  seconds: number | null;
+  thirds: number | null;
+  earningsCents: number | null;
+  peakFigure: number | null;
+  peakFigureSource: string | null;
+  source: string | null;
+  citations: unknown[];
+  status: LookupStatus | "unknown";
+};
+
+const SOURCE_RANK: Record<string, number> = { owner: 4, catalog: 3, licensed: 2, public_web: 1 };
+
+function missing(error: { code?: string; message?: string } | null, key: string) {
+  if (error && schemaMissing(error)) {
+    warnOnce(key, `${key} is not on this database yet.`);
+    return true;
+  }
+  return !!error;
+}
+
+export async function loadCareerSummaries(ids: string[]) {
+  const map = new Map<string, Row>();
+  if (!ids.length || !horseCareerSummaryOn()) return map;
+  const { data, error } = await supabase.from("horse_career_summaries").select("*").in("owner_horse_id", ids);
+  if (missing(error, "horse_career_summaries")) return map;
+  for (const row of data ?? []) {
+    const current = map.get(row.owner_horse_id);
+    if (!current || (SOURCE_RANK[row.source_kind] ?? 0) >= (SOURCE_RANK[current.source_kind] ?? 0)) map.set(row.owner_horse_id, row);
+  }
+  return map;
+}
+
+export async function loadPublicProfiles(ids: string[]) {
+  const map = new Map<string, Row>();
+  if (!ids.length || !horsePublicLookupV2On()) return map;
+  const { data, error } = await supabase.from("horse_public_profiles").select("*").in("owner_horse_id", ids);
+  if (missing(error, "horse_public_profiles")) return map;
+  for (const row of data ?? []) map.set(row.owner_horse_id, row);
+  return map;
+}
+
+export async function loadSeasons(horseId: string) {
+  if (!horseCareerSummaryOn()) return [];
+  const { data, error } = await supabase.from("horse_career_seasons").select("*").eq("owner_horse_id", horseId).order("year");
+  if (missing(error, "horse_career_seasons")) return [];
+  const byYear = new Map<number, Row>();
+  for (const row of data ?? []) {
+    const current = byYear.get(row.year);
+    if (!current || (SOURCE_RANK[row.source_kind] ?? 0) >= (SOURCE_RANK[current.source_kind] ?? 0)) byYear.set(row.year, row);
+  }
+  return [...byYear.values()].map((row) => ({
+    year: row.year,
+    age: row.age,
+    starts: row.starts,
+    wins: row.wins,
+    seconds: row.seconds,
+    thirds: row.thirds,
+    earningsCents: row.earnings_cents,
+    peakFigure: row.peak_figure,
+    source: row.source_kind,
+    citations: row.citations ?? [],
+  }));
+}
+
+export async function loadHighlights(horseId: string) {
+  if (!horseCareerSummaryOn()) return { highlights: [] as Row[], stakes: [] as Row[] };
+  const { data, error } = await supabase.from("horse_career_highlights").select("*").eq("owner_horse_id", horseId);
+  if (missing(error, "horse_career_highlights")) return { highlights: [], stakes: [] };
+  const highlights = (data ?? []).filter((row) => row.kind === "highlight").map((row) => ({
+    text: row.text, source: row.source_kind, citations: row.citations ?? [],
+  }));
+  const stakes = (data ?? []).filter((row) => row.kind === "stakes").map((row) => ({
+    race: row.race, grade: row.grade, track: row.track, date: row.race_date, finish: row.finish,
+    source: row.source_kind, citations: row.citations ?? [],
+  }));
+  return { highlights, stakes };
+}
+
+export function summaryView(row: Row | undefined, status: LookupStatus | "unknown" = "unknown"): CareerSummaryView {
+  if (!row) {
+    return { starts: null, wins: null, seconds: null, thirds: null, earningsCents: null, peakFigure: null, peakFigureSource: null, source: null, citations: [], status };
+  }
+  return {
+    starts: row.starts ?? null,
+    wins: row.wins ?? null,
+    seconds: row.seconds ?? null,
+    thirds: row.thirds ?? null,
+    earningsCents: row.earnings_cents ?? null,
+    peakFigure: row.peak_figure ?? null,
+    peakFigureSource: row.peak_figure_source ?? null,
+    source: row.source_label || row.source_kind,
+    citations: row.citations ?? [],
+    status: row.starts == null ? "unknown" : "found",
+  };
+}
+
+export async function mergeCareerStarts(horse: { name?: string | null; formfav_name?: string | null }, summary: CareerSummaryView): Promise<CareerSummaryView> {
+  const name = String(horse.formfav_name || horse.name || "").trim();
+  if (!name) return summary;
+  const named = await supabase.from("horse_career_starts").select("finish_position,race_date,horse_name").ilike("horse_name", name).limit(500);
+  const data = named.data ?? [];
+  if (named.error || !data.length) return summary;
+  if (summary.starts != null && summary.starts >= data.length) return summary;
+  const starts = data.length;
+  const wins = data.filter((row) => row.finish_position === 1).length;
+  const seconds = data.filter((row) => row.finish_position === 2).length;
+  const thirds = data.filter((row) => row.finish_position === 3).length;
+  return {
+    ...summary,
+    starts,
+    wins,
+    seconds,
+    thirds,
+    source: summary.source ?? "Stored career starts",
+    status: "found",
+  };
+}
+
+export function applySummaryToStats(
+  stats: { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null },
+  summary: CareerSummaryView | null,
+): { starts: number | null; wins: number | null; places: number | null; shows: number | null; earnings_cents: number | null; last_race: string | null } {
+  if (!horseCareerSummaryOn()) return stats;
+  if (summary && summary.starts != null) {
+    return {
+      starts: summary.starts,
+      wins: summary.wins ?? 0,
+      places: summary.seconds ?? 0,
+      shows: summary.thirds ?? 0,
+      earnings_cents: summary.earningsCents ?? stats.earnings_cents,
+      last_race: stats.last_race,
+    };
+  }
+  if (stats.starts > 0) return stats;
+  return { starts: null, wins: null, places: null, shows: null, earnings_cents: null, last_race: stats.last_race };
+}
+
+export async function horsePageExtras(horseId: string, horse: Row) {
+  if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
+  const [summaries, profiles, seasons, marks, job] = await Promise.all([
+    loadCareerSummaries([horseId]),
+    loadPublicProfiles([horseId]),
+    loadSeasons(horseId),
+    loadHighlights(horseId),
+    horsePublicLookupV2On()
+      ? supabase.from("horse_public_lookup_jobs").select("status,reason").eq("owner_horse_id", horseId).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  let summary = summaryView(summaries.get(horseId), "unknown");
+  summary = await mergeCareerStarts(horse, summary);
+  const profile = profiles.get(horseId);
+  const pending = job.data?.status === "pending" || job.data?.status === "running";
+  if (summary.starts == null && pending) summary = { ...summary, status: "pending" };
+  const sales = Array.isArray(profile?.sales) ? profile.sales : [];
+  const catalog = profile?.catalog && typeof profile.catalog === "object" ? profile.catalog : { url: null, sale: null, hip: null, book: null, session: null };
+  return {
+    careerSummary: horseCareerSummaryOn() ? summary : undefined,
+    seasons: horseCareerSummaryOn() ? seasons : undefined,
+    stakes: horseCareerSummaryOn() ? marks.stakes : undefined,
+    highlights: horseCareerSummaryOn() ? marks.highlights : undefined,
+    sales: horsePublicLookupV2On() ? sales : undefined,
+    catalog: horsePublicLookupV2On() ? catalog : undefined,
+    identity: horsePublicLookupV2On() ? profile?.identity ?? emptyFacts().identity : undefined,
+    pedigree: horsePublicLookupV2On() ? profile?.pedigree ?? emptyFacts().pedigree : undefined,
+    sire: horsePublicLookupV2On() ? profile?.sire_details ?? emptyFacts().sireDetails : undefined,
+    produce: horsePublicLookupV2On() ? profile?.produce ?? [] : undefined,
+    covering: horsePublicLookupV2On() ? profile?.covering ?? emptyFacts().covering : undefined,
+    trainers: horsePublicLookupV2On() ? profile?.trainers ?? [] : undefined,
+    racingOwners: horsePublicLookupV2On() ? profile?.racing_owners ?? [] : undefined,
+    about: horsePublicLookupV2On() ? profile?.about ?? emptyFacts().about : undefined,
+    photos: horsePublicLookupV2On() ? profile?.photos ?? [] : undefined,
+    lookupStatus: horsePublicLookupV2On() ? (pending ? "pending" : summary.status) : undefined,
+  };
+}
+
+function blank(value: unknown) {
+  return value == null || value === "";
+}
+
+export async function saveLookupFacts(horse: Row, facts: HorseLookupFacts, sourceKind: "public_web" | "catalog" | "owner" = "public_web") {
+  const horseId = String(horse.id);
+  const existing = await supabase.from("horse_career_summaries").select("source_kind").eq("owner_horse_id", horseId).maybeSingle();
+  if (!missing(existing.error, "horse_career_summaries") && existing.data?.source_kind !== "owner") {
+    await supabase.from("horse_career_summaries").upsert({
+      owner_horse_id: horseId,
+      starts: facts.career.starts,
+      wins: facts.career.wins,
+      seconds: facts.career.seconds,
+      thirds: facts.career.thirds,
+      earnings_cents: facts.career.earningsCents,
+      peak_figure: facts.career.peakFigure,
+      peak_figure_source: facts.career.peakFigureSource,
+      first_race_year: facts.career.firstRaceYear,
+      last_race_year: facts.career.lastRaceYear,
+      source_kind: sourceKind,
+      source_label: sourceKind === "catalog" ? "Sale catalog" : "Public web",
+      citations: facts.career.citations,
+      season_mismatch: facts.seasonMismatch,
+      fetched_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    if (facts.seasons.length) {
+      await supabase.from("horse_career_seasons").upsert(
+        facts.seasons.map((row) => ({
+          owner_horse_id: horseId,
+          year: row.year,
+          age: row.age,
+          starts: row.starts,
+          wins: row.wins,
+          seconds: row.seconds,
+          thirds: row.thirds,
+          earnings_cents: row.earningsCents,
+          peak_figure: row.peakFigure,
+          source_kind: sourceKind,
+          citations: row.citations,
+          fetched_at: new Date().toISOString(),
+        })),
+        { onConflict: "owner_horse_id,year,source_kind" },
+      );
+    }
+    await supabase.from("horse_career_highlights").delete().eq("owner_horse_id", horseId).eq("source_kind", sourceKind);
+    const marks = [
+      ...facts.stakes.map((row) => ({
+        owner_horse_id: horseId, kind: "stakes", race: row.race, grade: row.grade, track: row.track, race_date: row.date,
+        finish: row.finish, text: [row.finish === 1 ? "Won" : row.finish ? `Finished ${row.finish}` : "Placed", row.race].filter(Boolean).join(" "),
+        source_kind: sourceKind, citations: row.citations, fetched_at: new Date().toISOString(),
+      })),
+      ...facts.highlights.map((row) => ({
+        owner_horse_id: horseId, kind: "highlight", race: null, grade: null, track: null, race_date: null, finish: null,
+        text: row.text, source_kind: sourceKind, citations: row.citations, fetched_at: new Date().toISOString(),
+      })),
+    ];
+    if (marks.length) await supabase.from("horse_career_highlights").insert(marks);
+  }
+
+  const profile = await supabase.from("horse_public_profiles").select("source_kind").eq("owner_horse_id", horseId).maybeSingle();
+  if (!missing(profile.error, "horse_public_profiles") && profile.data?.source_kind !== "owner") {
+    let sireDetails = facts.sireDetails;
+    if (facts.identity.sire) {
+      const stallion = await supabase.from("stallions").select("id").ilike("name", facts.identity.sire).limit(1);
+      if ((stallion.data ?? []).length) sireDetails = { ...sireDetails, about: sireDetails.about, citations: sireDetails.citations };
+    }
+    await supabase.from("horse_public_profiles").upsert({
+      owner_horse_id: horseId,
+      identity: facts.identity,
+      pedigree: facts.pedigree,
+      sire_details: sireDetails,
+      produce: facts.produce,
+      covering: facts.covering,
+      trainers: facts.trainers,
+      racing_owners: facts.racingOwners,
+      about: facts.about,
+      photos: facts.photos,
+      sales: facts.sales,
+      catalog: facts.catalog,
+      source_kind: sourceKind,
+      citations: facts.identity.citations,
+      fetched_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+  }
+
+  if (facts.catalog.url && facts.catalog.hip && facts.identity.sire && facts.identity.dam) {
+    const saleCode = facts.catalog.url.match(/\/sales\/([^/]+)\//i)?.[1] ?? "catalog";
+    await supabase.from("auction_hip_index").upsert({
+      house: facts.catalog.url.includes("keeneland") ? "keeneland" : facts.catalog.url.includes("fasig") ? "fasig" : "obs",
+      sale_code: saleCode.slice(0, 40),
+      sale_name: (facts.catalog.sale || "Sale catalog").slice(0, 160),
+      sale_date: null,
+      hip: facts.catalog.hip,
+      sire: facts.identity.sire,
+      dam: facts.identity.dam,
+      sire_key: auctionNameKey(facts.identity.sire),
+      dam_key: auctionNameKey(facts.identity.dam),
+      foaling_year: facts.identity.foalYear,
+      sex: facts.identity.sex ?? "",
+      color: facts.identity.color ?? "",
+      consignor: "",
+      catalog_url: facts.catalog.url,
+      source_url: facts.catalog.url,
+      registered_name: facts.identity.name ?? "",
+      name_key: auctionNameKey(facts.identity.name ?? ""),
+    }, { onConflict: "house,sale_code,hip" });
+  }
+}
+
+export type FillReport = { field: string; status: "filled" | "skipped"; reason: string; value?: unknown };
+
+export async function fillEmptyHorseFields(horse: Row, facts: HorseLookupFacts): Promise<{ horse: Row; report: FillReport[] }> {
+  const report: FillReport[] = [];
+  const patch: Record<string, unknown> = {};
+  const consider = (field: string, column: string, value: unknown, current: unknown) => {
+    if (blank(value)) {
+      report.push({ field, status: "skipped", reason: "unknown" });
+      return;
+    }
+    if (!blank(current)) {
+      report.push({ field, status: "skipped", reason: "owner_entered", value: current });
+      return;
+    }
+    patch[column] = value;
+    report.push({ field, status: "filled", reason: "blank", value });
+  };
+  consider("sex", "sex", normalizeSex(facts.identity.sex), horse.sex);
+  consider("color", "color", facts.identity.color ? normalizeHorseColor(facts.identity.color) : null, horse.color);
+  consider("foaledYear", "foaled_year", facts.identity.foalYear, horse.foaled_year);
+  consider("sire", "sire", facts.identity.sire, horse.sire);
+  consider("dam", "dam", facts.identity.dam, horse.dam);
+  consider("damSire", "dam_sire", facts.identity.damsire ?? facts.pedigree.damsire, horse.dam_sire);
+  consider("stateBred", "state_bred", stateCodeFromFoaledIn(facts.identity.bredIn) ?? (typeof facts.identity.bredIn === "string" && /^[A-Za-z]{2}$/.test(facts.identity.bredIn) ? facts.identity.bredIn.toUpperCase() : null), horse.state_bred);
+  consider("trainer", "trainer", facts.trainers[0]?.name ?? null, horse.trainer);
+  consider("registry", "registry", facts.identity.registry, horse.registry);
+  consider("registrationNumber", "registration_number", facts.identity.registrationNumber, horse.registration_number);
+  consider("inFoalTo", "in_foal_to", facts.covering.inFoalTo, horse.in_foal_to);
+  consider("coverDate", "cover_date", facts.covering.coverDate, horse.cover_date);
+  consider("description", "description", facts.about.text, horse.description);
+  if (!Object.keys(patch).length) return { horse, report };
+  const updated = await supabase.from("owner_horses").update(patch).eq("id", horse.id).select("*").maybeSingle();
+  return { horse: updated.data ?? { ...horse, ...patch }, report };
+}
+
+export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill") {
+  if (!horsePublicLookupV2On()) return;
+  const name = String(horse.name ?? "").trim();
+  if (!name || /^pending\b/i.test(name)) return;
+  const year = horse.foaled_year == null ? null : Number(horse.foaled_year);
+  if (year && new Date().getUTCFullYear() - year < 2) return;
+  const job = await supabase.from("horse_public_lookup_jobs").upsert({
+    owner_horse_id: horse.id,
+    status: "pending",
+    reason: trigger,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "owner_horse_id" });
+  if (job.error && schemaMissing(job.error)) {
+    warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
+    return;
+  }
+  void runHorseLookupJob(horse, trigger).catch((error) => {
+    console.warn("[horse-public-lookup] job failed", error instanceof Error ? error.message : "unknown");
+  });
+}
+
+export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill") {
+  await supabase.from("horse_public_lookup_jobs").upsert({
+    owner_horse_id: horse.id,
+    status: "running",
+    started_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "owner_horse_id" });
+  const retired = ["retired", "breeding"].includes(String(horse.status ?? ""));
+  const result = await lookupHorsePublic(
+    {
+      name: String(horse.name ?? ""),
+      sire: horse.sire,
+      dam: horse.dam,
+      damsire: horse.dam_sire,
+      year: horse.foaled_year,
+      sex: horse.sex,
+      color: horse.color,
+      breed: horse.breed,
+    },
+    { ownerHorseId: horse.id, trigger: trigger === "fill" ? "fill" : trigger, retired },
+  );
+  if (result.status === "found" || result.status === "partial") {
+    await saveLookupFacts(horse, result.facts, "public_web");
+    if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
+  }
+  const retry = result.status === "error";
+  await supabase.from("horse_public_lookup_jobs").upsert({
+    owner_horse_id: horse.id,
+    status: result.status,
+    reason: result.reason,
+    attempts: retry ? 1 : 0,
+    next_retry_at: retry ? new Date(Date.now() + 15 * 60_000).toISOString() : null,
+    finished_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "owner_horse_id" });
+  return result;
+}
+
+export async function ownerEditSummary(horseId: string, body: Record<string, unknown>) {
+  const num = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
+  const row = {
+    owner_horse_id: horseId,
+    starts: num(body.starts),
+    wins: num(body.wins),
+    seconds: num(body.seconds),
+    thirds: num(body.thirds),
+    earnings_cents: num(body.earningsCents),
+    peak_figure: num(body.peakFigure),
+    peak_figure_source: typeof body.peakFigureSource === "string" ? body.peakFigureSource.slice(0, 80) : null,
+    source_kind: "owner",
+    source_label: "Owner-entered",
+    citations: [{ label: "Owner-entered", url: null }],
+    updated_at: new Date().toISOString(),
+    fetched_at: new Date().toISOString(),
+  };
+  const saved = await supabase.from("horse_career_summaries").upsert(row);
+  if (saved.error) throw saved.error;
+  return summaryView(row, "found");
+}
+
+export function needsPublicFill(horse: Row, summary: CareerSummaryView | null, profile: Row | undefined) {
+  if (!horsePublicLookupV2On()) return false;
+  if (summary?.starts == null) return true;
+  if (!profile) return true;
+  return false;
+}
+
+export type { HorsePublicLookupResult };

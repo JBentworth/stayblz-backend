@@ -1,3 +1,9 @@
+# Horse public lookup, career summaries, and Keeneland catalog coverage
+
+Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070001_horse_public_lookup.sql`, `202701070002_horse_web_lookup_billing.sql`, `202701070003_keeneland_catalog_loader.sql`, and `202701070004_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
+
+To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `305553af4935a676f2b294a30761166dfa81a851`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `305553af4935a676f2b294a30761166dfa81a851`.
+
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.

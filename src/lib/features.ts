@@ -85,7 +85,25 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    horsePublicLookupV2: horsePublicLookupV2On(),
+    horseCareerSummary: horseCareerSummaryOn(),
   };
+}
+
+/**
+ * On unless the value is exactly "off". The owner ordered this live without a flag flip.
+ * Unset, empty, "OFF", and every other value stay on. Set FEATURE_HORSE_PUBLIC_LOOKUP_V2=off to restore the earlier lookup.
+ */
+export function horsePublicLookupV2On() {
+  return (process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 ?? "").trim() !== "off";
+}
+
+/**
+ * On unless the value is exactly "off". Career summaries replace a blank 0 on the horse page.
+ * Set FEATURE_HORSE_CAREER_SUMMARY=off to restore the earlier stats.
+ */
+export function horseCareerSummaryOn() {
+  return (process.env.FEATURE_HORSE_CAREER_SUMMARY ?? "").trim() !== "off";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
