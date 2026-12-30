@@ -13,6 +13,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const mail = require("../dist/lib/transactionalEmail");
+const store = require("../dist/lib/collectionsStore");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -236,4 +237,92 @@ test("collections stays hidden until the flag is exactly on, and a manager only 
   });
   assert.equal(promised.status, 201);
   process.env.FEATURE_AI_COLLECTIONS = "";
+});
+
+test("autopilot emails the invoice pay link once, and a failed history write does not resend", async () => {
+  const invoiceId = "f6666666-6666-4666-8666-666666666666";
+  const today = math.denverToday(new Date("2026-12-30T18:00:00.000Z"));
+  await db.query(
+    `insert into billing_invoices (id, issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
+     values ($1, 'stable', $2, 'stable', 'open', 'A-3', $3, 18000, 0, $4, '{"name":"Ada","email":"ada@example.test"}')`,
+    [invoiceId, stableA, clientA, today],
+  );
+  await db.query(
+    `insert into billing_collection_settings (stable_id, autopilot, email_opt_in, email_opt_in_by, email_opt_in_at)
+     values ($1, true, true, $2, now())
+     on conflict (stable_id) do update set autopilot = true, email_opt_in = true, email_opt_in_by = $2, email_opt_in_at = now()`,
+    [stableA, ann],
+  );
+  process.env.EMAIL_PROVIDER = "resend";
+  process.env.RESEND_API_KEY = "re_test_not_a_real_key";
+  process.env.EMAIL_FROM = "Stayblz <no-reply@stayblz-app.com>";
+  process.env.TRANSACTIONAL_EMAIL_LIVE = "on";
+  const mailed = [];
+  mail.useTransactionalEmailFetch(async (url, init) => {
+    mailed.push(JSON.parse(String(init.body)));
+    return { ok: true, status: 200, json: async () => ({ id: "email_auto" }) };
+  });
+  const now = new Date("2026-12-30T18:00:00.000Z");
+  const first = await store.runAutopilot(stableA, now, ann);
+  assert.equal(first.sent.includes(invoiceId), true, JSON.stringify(first));
+  assert.equal(mailed.length, 1);
+  assert.deepEqual(mailed[0].to, ["ada@example.test"]);
+  assert.match(mailed[0].text, /Hi Ada,/);
+  assert.equal((mailed[0].text.match(/Hi Ada,/g) || []).length, 1);
+  assert.match(mailed[0].html, /Pay this invoice/);
+  assert.match(mailed[0].text, /https?:\/\/[^/\s]+\/pay\/[A-Za-z0-9_-]+/);
+  assert.equal(/Pay: \/pay\//.test(mailed[0].text), false);
+  assert.equal(mailed[0].html.includes("Open Stayblz"), false);
+  const token = (await db.query("select pay_token from billing_invoices where id=$1", [invoiceId])).rows[0].pay_token;
+  assert.equal(typeof token, "string");
+  assert.match(mailed[0].html, new RegExp("/pay/" + token));
+
+  const again = await store.runAutopilot(stableA, now, ann);
+  assert.equal(again.sent.includes(invoiceId), false);
+  assert.equal(mailed.length, 1);
+
+  await db.query("delete from billing_collection_events where invoice_id=$1", [invoiceId]);
+  await db.query("delete from billing_collection_autopilot_claims where invoice_id=$1", [invoiceId]);
+  await db.query("create or replace function fail_collection_event() returns trigger language plpgsql as $$ begin raise exception 'history failed'; end; $$");
+  await db.query("create trigger fail_collection_event before insert on billing_collection_events for each row execute function fail_collection_event()");
+  const lostHistory = await store.runAutopilot(stableA, now, ann);
+  await db.query("drop trigger fail_collection_event on billing_collection_events");
+  assert.equal(lostHistory.sent.includes(invoiceId), true, JSON.stringify(lostHistory));
+  assert.equal(mailed.length, 2);
+  const retry = await store.runAutopilot(stableA, now, ann);
+  assert.equal(retry.sent.includes(invoiceId), false);
+  assert.equal(retry.skipped.some((row) => row.invoiceId === invoiceId && row.reason === "already_sent"), true);
+  assert.equal(mailed.length, 2);
+
+  await db.query("delete from billing_collection_autopilot_claims where invoice_id=$1", [invoiceId]);
+  await db.query("alter table billing_collection_events rename to billing_collection_events_hold");
+  const lookupFailed = await store.runAutopilot(stableA, now, ann);
+  await db.query("alter table billing_collection_events_hold rename to billing_collection_events");
+  assert.equal(lookupFailed.sent.includes(invoiceId), false);
+  assert.equal(lookupFailed.skipped.some((row) => row.invoiceId === invoiceId && row.reason === "lookup_failed"), true);
+  assert.equal(mailed.length, 2);
+
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  mail.useTransactionalEmailFetch(async (url, init) => {
+    mailed.push(JSON.parse(String(init.body)));
+    await held;
+    return { ok: true, status: 200, json: async () => ({ id: "email_race" }) };
+  });
+  await db.query("delete from billing_collection_events where invoice_id=$1", [invoiceId]);
+  const racing = Promise.all([store.runAutopilot(stableA, now, ann), store.runAutopilot(stableA, now, ann)]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  release();
+  const raced = await racing;
+  const sentCount = raced.filter((row) => row.sent.includes(invoiceId)).length;
+  assert.equal(sentCount, 1);
+  assert.equal(mailed.length, 3);
+
+  mail.useTransactionalEmailFetch(null);
+  delete process.env.EMAIL_PROVIDER;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.TRANSACTIONAL_EMAIL_LIVE;
 });

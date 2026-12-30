@@ -38,6 +38,7 @@ import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
+import { serviceDay } from "../lib/billing/serviceDay";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -676,7 +677,7 @@ const chargeOut = (c: Record<string, unknown>) => ({
   quantity: Number(c.quantity),
   unit: Number(c.unit_cents),
   amount: Number(c.amount_cents),
-  serviceOn: c.service_on ? String(c.service_on).slice(0, 10) : c.service_on,
+  serviceOn: serviceDay(c.service_on) ?? c.service_on,
   status: c.status,
   billedAt: c.billed_at,
 });

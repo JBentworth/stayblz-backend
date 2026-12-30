@@ -1,9 +1,3 @@
-# Collections autopilot email opt-in
-
-Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. Manual Collections Send stays on #489's confirmed delivery. Autopilot emails only after `email_opt_in` is stored. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
-
-To roll this back, revert the squash-merge, or deploy `305553af4935a676f2b294a30761166dfa81a851`. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback. Rollback SHA: `305553af4935a676f2b294a30761166dfa81a851`.
-
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
@@ -71,6 +65,12 @@ To roll this back, revert the squash-merge, or deploy `e433daf6296e753ac1cd43b97
 Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. `GET /api/ai/status` now includes `usage.byFeature`, which is why the `/ai` meter can show the per-feature split. `GET /api/ai/usage` adds aggregate `outcomes`, and admin or superadmin also get `platform.outcomes`. Members see only their own counts. Notes and prompts are not stored. No migration. Existing AI routes stay. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+
+# Collections autopilot email opt-in
+
+Manual Collections Send stays on #489's confirmed delivery. Autopilot emails only after `email_opt_in` is stored, and the email uses the invoice pay link. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Hand-run: Actions → "Apply collections autopilot email migration". Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback, or Actions → "Apply collections autopilot email migration" with `direction` rollback.
 
 # Horse-follow and care notification links
 

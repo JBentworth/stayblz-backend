@@ -6,3 +6,15 @@ alter table public.billing_collection_settings
   add column if not exists email_opt_in boolean not null default false,
   add column if not exists email_opt_in_by uuid,
   add column if not exists email_opt_in_at timestamptz;
+
+-- One durable claim per invoice per Denver day so a send that left but was not recorded
+-- cannot email or text the same invoice again on the next hourly run.
+create table if not exists public.billing_collection_autopilot_claims (
+  stable_id uuid not null,
+  invoice_id uuid not null,
+  sent_on date not null,
+  created_at timestamptz not null default now(),
+  primary key (stable_id, invoice_id, sent_on)
+);
+
+notify pgrst, 'reload schema';

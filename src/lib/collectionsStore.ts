@@ -278,6 +278,48 @@ export async function answerQuestion(stableId: string, question: string, complet
   return { answer: polished.usedModel ? polished.text : fallback };
 }
 
+const autopilotInflight = new Set<string>();
+
+function schemaMissing(error: { code?: string; message?: string } | null | undefined) {
+  const message = String(error?.message ?? "");
+  return error?.code === "42P01" || error?.code === "PGRST205" || /does not exist|schema cache|Could not find the table/i.test(message);
+}
+
+function uniqueViolation(error: { code?: string; message?: string } | null | undefined) {
+  return error?.code === "23505" || /duplicate key|unique/i.test(String(error?.message ?? ""));
+}
+
+async function alreadySentToday(stableId: string, invoiceId: string, today: string) {
+  const start = `${today}T00:00:00.000Z`;
+  const { data, error } = await supabase
+    .from("billing_collection_events")
+    .select("id,created_at")
+    .eq("stable_id", stableId)
+    .eq("invoice_id", invoiceId)
+    .eq("kind", "sent")
+    .gte("created_at", start)
+    .limit(8);
+  if (error) return { sent: false, error: true };
+  const sent = ((data ?? []) as Row[]).some((row) => denverToday(new Date(text(row.created_at))) === today);
+  return { sent, error: false };
+}
+
+async function claimAutopilotSend(stableId: string, invoiceId: string, today: string) {
+  const { error } = await supabase.from("billing_collection_autopilot_claims").insert({
+    stable_id: stableId,
+    invoice_id: invoiceId,
+    sent_on: today,
+  });
+  if (!error) return "claimed" as const;
+  if (uniqueViolation(error)) return "already" as const;
+  if (schemaMissing(error)) return "missing" as const;
+  return "error" as const;
+}
+
+async function releaseAutopilotClaim(stableId: string, invoiceId: string, today: string) {
+  await supabase.from("billing_collection_autopilot_claims").delete().eq("stable_id", stableId).eq("invoice_id", invoiceId).eq("sent_on", today);
+}
+
 export async function runAutopilot(stableId: string, now = new Date(), actorId?: string | null) {
   const today = denverToday(now);
   const hour = denverHour(now);
@@ -293,84 +335,92 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
       if (invoice.status === "open" && balanceCents(invoice) > 0) skipped.push({ invoiceId: invoice.id, reason: decision.reason || "skipped" });
       continue;
     }
-    const draft = draftFromFacts({
-      tone: daysOverdue(invoice.dueOn, today) >= 30 ? "final" : daysOverdue(invoice.dueOn, today) >= 7 ? "firm" : "friendly",
-      clientName: invoice.clientName,
-      invoices: [{ number: invoice.number || "Invoice", dueOn: invoice.dueOn, balanceCents: balanceCents(invoice), payPath: invoice.payPath }],
-    });
-    // Autopilot records a chase event. It emails only after this barn stores a fresh opt-in.
-    let channel = "email";
-    if (smsAvailable()) {
-      const phone = await clientPhone(stableId, invoice.clientId);
-      const payer = actorId || (await stableOwner(stableId));
-      if (phone && payer) {
-        try {
-          await textClient({ stableId, accountId: payer, clientId: invoice.clientId, invoiceId: invoice.id, text: draft.body });
-          channel = "sms";
-        } catch (error) {
-          if (error instanceof BillingError && (error.code === "FEATURE_CONSENT_REQUIRED" || error.code === "PAYMENT_METHOD_REQUIRED")) {
-            channel = "email";
-          } else if (error instanceof SmsError) {
-            skipped.push({ invoiceId: invoice.id, reason: error.code });
-            continue;
-          } else throw error;
-        }
-      }
-    }
     const todayKey = `${stableId}:${invoice.id}:${today}`;
     if (autopilotInflight.has(todayKey)) {
       skipped.push({ invoiceId: invoice.id, reason: "send_in_progress" });
       continue;
     }
-    if (await alreadySentToday(stableId, invoice.id, today)) {
-      skipped.push({ invoiceId: invoice.id, reason: "already_sent" });
-      continue;
-    }
     autopilotInflight.add(todayKey);
+    let claimed = false;
     try {
+      const already = await alreadySentToday(stableId, invoice.id, today);
+      if (already.error) {
+        skipped.push({ invoiceId: invoice.id, reason: "lookup_failed" });
+        continue;
+      }
+      if (already.sent) {
+        skipped.push({ invoiceId: invoice.id, reason: "already_sent" });
+        continue;
+      }
+      const claim = await claimAutopilotSend(stableId, invoice.id, today);
+      if (claim === "already") {
+        skipped.push({ invoiceId: invoice.id, reason: "already_sent" });
+        continue;
+      }
+      if (claim === "error") {
+        skipped.push({ invoiceId: invoice.id, reason: "claim_failed" });
+        continue;
+      }
+      claimed = claim === "claimed";
+      await ensureOpenPayTokens(stableId, [invoice]);
+      const draft = draftFromFacts({
+        tone: daysOverdue(invoice.dueOn, today) >= 30 ? "final" : daysOverdue(invoice.dueOn, today) >= 7 ? "firm" : "friendly",
+        clientName: invoice.clientName,
+        invoices: [{ number: invoice.number || "Invoice", dueOn: invoice.dueOn, balanceCents: balanceCents(invoice), payPath: invoice.payPath }],
+      });
+      const body = withPayLinks(draft.body, [invoice]);
+      // Autopilot records a chase event. It emails only after this barn stores a fresh opt-in.
+      let channel = "email";
+      if (smsAvailable()) {
+        const phone = await clientPhone(stableId, invoice.clientId);
+        const payer = actorId || (await stableOwner(stableId));
+        if (phone && payer) {
+          try {
+            await textClient({ stableId, accountId: payer, clientId: invoice.clientId, invoiceId: invoice.id, text: body });
+            channel = "sms";
+          } catch (error) {
+            if (error instanceof BillingError && (error.code === "FEATURE_CONSENT_REQUIRED" || error.code === "PAYMENT_METHOD_REQUIRED")) {
+              channel = "email";
+            } else if (error instanceof SmsError) {
+              if (claimed) await releaseAutopilotClaim(stableId, invoice.id, today);
+              skipped.push({ invoiceId: invoice.id, reason: error.code });
+              continue;
+            } else throw error;
+          }
+        }
+      }
       if (channel === "email" && settings.emailOptIn && settings.emailOptInReady) {
         const delivery = await deliverAutopilotEmail({
           stableId,
           clientId: invoice.clientId,
-          subject: draft.subject,
-          body: draft.body,
+          invoiceId: invoice.id,
         });
         if (!delivery.delivered) {
+          if (claimed) await releaseAutopilotClaim(stableId, invoice.id, today);
           skipped.push({ invoiceId: invoice.id, reason: delivery.deliveryNote || "email_failed" });
           continue;
         }
       }
-      await addEvent({
-        stableId,
-        clientId: invoice.clientId,
-        invoiceId: invoice.id,
-        kind: "sent",
-        channel,
-        amountCents: balanceCents(invoice),
-        body: draft.body,
-        actorId,
-      });
+      try {
+        await addEvent({
+          stableId,
+          clientId: invoice.clientId,
+          invoiceId: invoice.id,
+          kind: "sent",
+          channel,
+          amountCents: balanceCents(invoice),
+          body,
+          actorId,
+        });
+      } catch {
+        console.error("[collections] history was not recorded after the autopilot send");
+      }
       sent.push(invoice.id);
     } finally {
       autopilotInflight.delete(todayKey);
     }
   }
   return { sent, skipped };
-}
-
-const autopilotInflight = new Set<string>();
-
-async function alreadySentToday(stableId: string, invoiceId: string, today: string) {
-  const start = `${today}T00:00:00.000Z`;
-  const { data } = await supabase
-    .from("billing_collection_events")
-    .select("id,created_at")
-    .eq("stable_id", stableId)
-    .eq("invoice_id", invoiceId)
-    .eq("kind", "sent")
-    .gte("created_at", start)
-    .limit(8);
-  return ((data ?? []) as Row[]).some((row) => denverToday(new Date(text(row.created_at))) === today);
 }
 
 async function clientPhone(stableId: string, clientId: string) {
