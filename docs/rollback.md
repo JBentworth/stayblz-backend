@@ -1839,8 +1839,8 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
 
-# Invites by email and text
+## Server feature flags (`ops/server-flags.env`)
 
-Pre-merge `main` is `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. Barn team invites and horse co-owner invites can email and text people who are not on Stayblz yet, behind `FEATURE_INVITES_BY_EMAIL=on`. Texts use the Stayblz pool when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both `on`. Flag off keeps today's routes. Migration `202701100001_invites_by_email.sql` is additive and is not applied by deploy. The earlier `202701080003` name is not used, because BE #518 already uses `202701080003_new_member_notifications`. pm2 stays fork mode, 1 instance.
+`ops/server-flags.env` is the desired production value of each listed `FEATURE_*` or `ENABLE_*` flag. A merge to `main` that changes that file runs Apply server flags after Deploy to EC2 finishes. The workflow can also be run by hand.
 
-To roll this back, set `FEATURE_INVITES_BY_EMAIL` off with Actions → "Turn off invites by email", revert the squash-merge, or deploy `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. If the migration was applied, run `migrations/202701100001_invites_by_email.down.sql` after the code rollback. Rollback SHA: `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`.
+To roll a flag back, set its value to `off` in `ops/server-flags.env` and merge that change. The apply workflow writes `off` into the server `.env`, reloads pm2 with `--update-env`, saves pm2, checks `/api/health`, and prints `/api/features`.
