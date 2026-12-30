@@ -19,6 +19,8 @@ import memberMessages from "./routes/memberMessages";
 import watchlistRoutes from "./routes/watchlist";
 import adminRoutes from "./routes/admin";
 import jamesonAdminRoutes from "./routes/jamesonAdmin";
+import contentReportRoutes from "./routes/contentReports";
+import appleIapRoutes from "./routes/appleIap";
 import personalMessages from "./routes/personalMessages";
 import myRacingRoutes from "./routes/myRacing";
 import { virtualRouter } from "./routes/virtualStayblz";
@@ -326,6 +328,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/me", accountDeletionRoutes);
+app.use("/api", contentReportRoutes);
+app.use("/api", appleIapRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);

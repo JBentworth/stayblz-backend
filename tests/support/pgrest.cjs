@@ -518,6 +518,8 @@ const MIGRATIONS = [
   "202701070002_sms_self_serve_numbers.sql",
   // Not applied to production. Signed-in account deletion. The routes answer 503 until this is applied.
   "202701050001_account_deletion.sql",
+  // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
+  "202701080001_app_store_readiness.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

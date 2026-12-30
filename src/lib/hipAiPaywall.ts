@@ -287,7 +287,7 @@ async function setHipCredits(userId: string, credits: number) {
 export async function hipAiOffer(userId: string, hipId: string, saleId = ""): Promise<HipAiOffer> {
   const viewer = viewerOf(userId);
   const prices = await hipAiPrices();
-  const monthPass = (memory.monthPasses.get(userId) ?? 0) > Date.now();
+  const monthPass = (memory.monthPasses.get(userId) ?? 0) > Date.now() || (await appleHipMonth(userId));
   const unlocked = (await hasEntitlement(userId, hipId)) || monthPass || (saleId ? memory.salePasses.has(`${userId}:${saleId}`) : false);
   const verified = verifiedOf(viewer);
   const limit = await promisedHipAiFreeLookups(userId);
@@ -387,6 +387,26 @@ export async function undoHipAiPurchase(userId: string, hipId: string) {
   await setHipCredits(userId, hipCreditsOf(userId) + 1);
   const offer = await hipAiOffer(userId, hipId);
   return { ok: true as const, balanceCents: offer.balanceCents, hipCredits: offer.hipCredits };
+}
+
+async function appleHipMonth(userId: string) {
+  try {
+    const { appleEntitlementActive } = await import("./appleIap.js");
+    return appleEntitlementActive(userId, "hip.month");
+  } catch {
+    return false;
+  }
+}
+
+/** Apple in-app purchase: unlock one hip without a Stripe charge. */
+export async function grantHipAiPaidLook(userId: string, hipId: string) {
+  if (!userId || !hipId) return;
+  await grantEntitlement(userId, hipId, "paid");
+}
+
+/** Apple in-app purchase: monthly Analyze Hip pass. */
+export function grantHipAiMonthPass(userId: string, untilMs: number) {
+  memory.monthPasses.set(userId, untilMs);
 }
 
 export async function buyHipAiPack(userId: string, reference: string) {
