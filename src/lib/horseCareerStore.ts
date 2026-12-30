@@ -152,7 +152,40 @@ export function applySummaryToStats(
   return { starts: null, wins: null, places: null, shows: null, earnings_cents: null, last_race: stats.last_race };
 }
 
-export async function horsePageExtras(horseId: string, horse: Row) {
+export function sireFactsPresent(details: unknown) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return false;
+  const row = details as Row;
+  const offspring = Array.isArray(row.notableOffspring) ? row.notableOffspring : [];
+  return !!(row.name || row.studFee || row.location || row.about || offspring.length);
+}
+
+export function pageSireFields(horse: Row, details: unknown) {
+  const sire = typeof horse.sire === "string" && horse.sire.trim() ? horse.sire : horse.sire ?? null;
+  if (!horsePublicLookupV2On() || !sireFactsPresent(details)) return { sire };
+  return { sire, sireFacts: details };
+}
+
+export type HorsePageExtras = {
+  careerSummary?: CareerSummaryView;
+  seasons?: unknown;
+  stakes?: unknown;
+  highlights?: unknown;
+  sales?: unknown;
+  catalog?: unknown;
+  identity?: unknown;
+  pedigree?: unknown;
+  sire?: string | null;
+  sireFacts?: unknown;
+  produce?: unknown;
+  covering?: unknown;
+  trainers?: unknown;
+  racingOwners?: unknown;
+  about?: unknown;
+  photos?: unknown;
+  lookupStatus?: string;
+};
+
+export async function horsePageExtras(horseId: string, horse: Row): Promise<HorsePageExtras> {
   if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
   const [summaries, profiles, seasons, marks, job] = await Promise.all([
     loadCareerSummaries([horseId]),
@@ -170,7 +203,8 @@ export async function horsePageExtras(horseId: string, horse: Row) {
   if (summary.starts == null && pending) summary = { ...summary, status: "pending" };
   const sales = Array.isArray(profile?.sales) ? profile.sales : [];
   const catalog = profile?.catalog && typeof profile.catalog === "object" ? profile.catalog : { url: null, sale: null, hip: null, book: null, session: null };
-  return {
+  const sireFields = pageSireFields(horse, profile?.sire_details);
+  const extras = {
     careerSummary: horseCareerSummaryOn() ? summary : undefined,
     seasons: horseCareerSummaryOn() ? seasons : undefined,
     stakes: horseCareerSummaryOn() ? marks.stakes : undefined,
@@ -179,7 +213,7 @@ export async function horsePageExtras(horseId: string, horse: Row) {
     catalog: horsePublicLookupV2On() ? catalog : undefined,
     identity: horsePublicLookupV2On() ? profile?.identity ?? emptyFacts().identity : undefined,
     pedigree: horsePublicLookupV2On() ? profile?.pedigree ?? emptyFacts().pedigree : undefined,
-    sire: horsePublicLookupV2On() ? profile?.sire_details ?? emptyFacts().sireDetails : undefined,
+    sire: sireFields.sire,
     produce: horsePublicLookupV2On() ? profile?.produce ?? [] : undefined,
     covering: horsePublicLookupV2On() ? profile?.covering ?? emptyFacts().covering : undefined,
     trainers: horsePublicLookupV2On() ? profile?.trainers ?? [] : undefined,
@@ -188,6 +222,8 @@ export async function horsePageExtras(horseId: string, horse: Row) {
     photos: horsePublicLookupV2On() ? profile?.photos ?? [] : undefined,
     lookupStatus: horsePublicLookupV2On() ? (pending ? "pending" : summary.status) : undefined,
   };
+  if (sireFields.sireFacts) return { ...extras, sireFacts: sireFields.sireFacts };
+  return extras;
 }
 
 function blank(value: unknown) {

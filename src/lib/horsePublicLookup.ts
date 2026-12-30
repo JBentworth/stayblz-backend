@@ -53,6 +53,8 @@ let activeCalls = 0;
 let lastCallAt = 0;
 const slotWaiters: Array<() => void> = [];
 let peakCalls = 0;
+let geminiOpenUntil = 0;
+let geminiCircuit: "payment_required" | "quota" | null = null;
 
 export function setHorsePublicLookupFetch(fn: HorsePublicLookupFetch | null) {
   fetcher = fn;
@@ -71,6 +73,36 @@ export function resetHorsePublicLookupForTests() {
   lastCallAt = 0;
   slotWaiters.length = 0;
   peakCalls = 0;
+  geminiOpenUntil = 0;
+  geminiCircuit = null;
+}
+
+export function geminiCooloffMs() {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_GEMINI_COOLDOWN_MS);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 24 * 60 * 60 * 1000 ? Math.floor(raw) : 60 * 60 * 1000;
+}
+
+export function lookupProviderStatus() {
+  if (geminiCircuit && geminiOpenUntil > Date.now()) return { gemini: geminiCircuit };
+  return { gemini: "ok" as const };
+}
+
+function tripGemini(status: "payment_required" | "quota") {
+  geminiCircuit = status;
+  geminiOpenUntil = Date.now() + geminiCooloffMs();
+}
+
+function geminiCircuitOpen() {
+  if (geminiOpenUntil > Date.now() && geminiCircuit) return geminiCircuit;
+  geminiCircuit = null;
+  geminiOpenUntil = 0;
+  return null;
+}
+
+function quotaError(status: number, body: string) {
+  if (status === 402) return "payment_required" as const;
+  if (status !== 403) return null;
+  return /quota|billing|payment|resource_exhausted|exceeded/i.test(body) ? "quota" as const : null;
 }
 
 export function lookupThrottlePeakForTests() {
@@ -280,6 +312,12 @@ function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citati
 async function callGemini(model: string, prompt: string, grounded: boolean, thinking: boolean, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> | null }> {
   const key = geminiKey();
   if (!key) return { status: 0, body: null };
+  const blockedStatus = () => {
+    const open = geminiCircuitOpen();
+    return open ? (open === "quota" ? 403 : 402) : null;
+  };
+  const early = blockedStatus();
+  if (early) return { status: early, body: null };
   const endpoint = `${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const payload = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: prompt }] }],
@@ -288,18 +326,35 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
   });
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const response = await withProviderSlot(() => send()(endpoint, {
-        method: "POST",
-        signal,
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
-        body: payload,
-      }));
+      const response = await withProviderSlot(async () => {
+        const blocked = blockedStatus();
+        if (blocked) return new Response("", { status: blocked });
+        const live = await send()(endpoint, {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
+          body: payload,
+        });
+        if (live.status === 402 || live.status === 403) {
+          const detail = await live.clone().text().catch(() => "");
+          const quota = quotaError(live.status, detail);
+          if (quota) tripGemini(quota);
+        }
+        return live;
+      });
       if (response.status === 429) {
         console.warn(`[horse-public-lookup] Gemini returned HTTP 429 for ${model}`);
         if (attempt < 3) await sleep(retryDelayMs(attempt));
         continue;
       }
       if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        const blocked = quotaError(response.status, detail);
+        if (blocked) {
+          tripGemini(blocked);
+          if (detail) console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
+          return { status: response.status, body: null };
+        }
         console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
         return { status: response.status, body: null };
       }
@@ -433,7 +488,7 @@ async function researchTopic(query: HorseLookupQuery, topic: "career" | "sales" 
     if (!("error" in gemini)) return gemini;
     const xai = await xaiResearch(prompt, signal);
     if (!("error" in xai)) return xai;
-    if (gemini.error.startsWith("gemini_http_429")) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
+    if (/^gemini_http_(429|402|403)$/.test(gemini.error)) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
     return { error: gemini.error === "no_grounding" ? xai.error : gemini.error };
   });
 }
