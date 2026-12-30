@@ -1,8 +1,8 @@
 # Post-deploy live reads
 
-Pre-merge `main` is `e402493dac384557b8bbe91bced6f8425a51022d`. Cold stallion filters answer from the shared directory tables while runner counts load, and catalog warm-up fills the common filtered pages. Claim-board warm-up scores the shared Top 20 pool so a picks miss does not rescore the board. Horse-career page parses yield so they do not hold the event loop. Started-race picks filtering from `#491` stays. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Cold stallion filters answer from the shared directory tables while runner counts load, and catalog warm-up fills the common filtered pages. Claim-board warm-up scores the shared Top 20 pool so a picks miss does not rescore the board. Horse-career page parses yield so they do not hold the event loop. Started-race picks filtering from `#491` stays. No migration. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `e402493dac384557b8bbe91bced6f8425a51022d`. Rollback SHA: `e402493dac384557b8bbe91bced6f8425a51022d`.
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Client horse save with blank age or saddlecloth
 
