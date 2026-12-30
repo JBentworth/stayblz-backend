@@ -521,7 +521,7 @@ const MIGRATIONS = [
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
   // Not applied to production. Community new-member notifications, batching, and the New members preference.
-  "202701070007_new_member_notifications.sql",
+  "202701070008_new_member_notifications.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
