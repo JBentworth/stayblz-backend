@@ -54,9 +54,13 @@ jobs:
           HOST: ${{ secrets.EC2_HOST }}
           USER_NAME: ${{ secrets.EC2_USER }}
           KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-dist-${{ github.run_id }}-${{ github.run_attempt }}.tgz
         run: |
           key=$(mktemp); printf '%s\n' "$KEY" > "$key"; chmod 600 "$key"
-          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$RUNNER_TEMP/dist.tgz" "$USER_NAME@$HOST:/tmp/stayblz-dist.tgz"
+          # A leftover /tmp/stayblz-dist.tgz owned by another user makes scp fail with "write remote: Failure".
+          # Remove it when this user can, and upload the build to a unique file in the home directory.
+          ssh -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$USER_NAME@$HOST" "rm -f /tmp/stayblz-dist.tgz \"\$HOME/$REMOTE_TGZ\" || true"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$RUNNER_TEMP/dist.tgz" "$USER_NAME@$HOST:$REMOTE_TGZ"
           rm -f "$key"
 
       - name: Deploy over SSH
@@ -101,9 +105,10 @@ jobs:
             # so a failed deploy never leaves half-new files under the live API (pm2 would start them on its next restart).
             rm -rf dist-next
             mkdir dist-next
-            run tar -xzf /tmp/stayblz-dist.tgz -C dist-next --strip-components=1
+            ARCHIVE="$HOME/stayblz-dist-${{ github.run_id }}-${{ github.run_attempt }}.tgz"
+            run tar -xzf "$ARCHIVE" -C dist-next --strip-components=1
             if [ ! -f dist-next/index.js ]; then echo "== FAILED: the build has no index.js" >> "$LOG"; tail -n 30 "$LOG"; exit 1; fi
-            rm -f /tmp/stayblz-dist.tgz
+            rm -f "$ARCHIVE" /tmp/stayblz-dist.tgz
             rm -rf dist-old
             if [ -d dist ]; then mv dist dist-old; fi
             mv dist-next dist
