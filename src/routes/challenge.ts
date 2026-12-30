@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
@@ -40,6 +41,17 @@ import { supabase } from "../lib/supabase";
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
 const esignJson = express.json({ limit: CHALLENGE_ESIGN_JSON_LIMIT });
+// CodeQL only recognizes express-rate-limit as a rate limiter on authorized routes.
+const adminConsoleLimit = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 120,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
 
 function queryFlag(value: unknown) {
   if (typeof value !== "string") return false;
@@ -667,6 +679,7 @@ router.post(
 
 router.get(
   "/admin/overview",
+  adminConsoleLimit,
   requireChallengeAdminConsole,
   asyncRoute(async (req, res) => {
     try {
@@ -685,6 +698,7 @@ router.get(
 
 router.get(
   "/admin/slots",
+  adminConsoleLimit,
   requireChallengeAdminConsole,
   asyncRoute(async (req, res) => {
     try {
@@ -703,6 +717,7 @@ router.get(
 
 router.get(
   "/admin/nominations",
+  adminConsoleLimit,
   requireChallengeAdminConsole,
   asyncRoute(async (req, res) => {
     try {
@@ -728,6 +743,7 @@ router.get(
 
 router.get(
   "/admin/audit-log",
+  adminConsoleLimit,
   requireChallengeAdminConsole,
   asyncRoute(async (req, res) => {
     try {
@@ -752,6 +768,7 @@ router.get(
 
 router.post(
   "/admin/sync/run",
+  adminConsoleLimit,
   requireChallengeAdminConsole,
   asyncRoute(async (req, res) => {
     try {
