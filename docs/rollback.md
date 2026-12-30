@@ -1,8 +1,8 @@
-# New member notifications
+# Pregnancy duplicate guard and soft delete
 
-Pre-merge `main` is `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. When a new member finishes sign-up with a display name, every other eligible member can get one in-app alert inviting them to connect or follow. Joins batch for about 10 minutes. Each member gets at most one of these alerts per hour. Push follows the **New members** preference and stays quiet from 9 PM to 7 AM in the member's time zone (Mountain Time if unknown). `GET /api/community/new-members` lists recent new members with connect and follow state. Connect still uses `POST /api/messages/people/friends/:id/request`. Follow still uses `POST /api/community/people/:id/follow`. Migration `migrations/202701080003_new_member_notifications.sql` is additive and is not applied by deploy. Pair: `migrations/202701080003_new_member_notifications.down.sql`. `FEATURE_NEW_MEMBER_NOTIFICATIONS` is on only when it is exactly `on`. Unset, `off`, `ON`, or `true` keep the feature hidden. Turn it on with Actions → "Turn on new member notifications". Admin "New member" alerts stay as they are. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
 
-To roll the new routes back without reverting code, unset `FEATURE_NEW_MEMBER_NOTIFICATIONS` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. If the migration was applied, run `migrations/202701080003_new_member_notifications.down.sql` after the code rollback. Rollback SHA: `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`.
+To roll this back, turn `FEATURE_PREGNANCY_DELETE` off and revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the previous API is deployed.
 
 # Horse lookup timeout and empty research
 
@@ -17,6 +17,7 @@ Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups r
 To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
 
 # Update server env App Store flags
+
 
 `feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
 
@@ -1837,3 +1838,9 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 `migrations/202612120004_billing_dispute_transfers.down.sql`
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
+
+# New member notifications
+
+Pre-merge `main` is `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. When a new member finishes sign-up with a display name, every other eligible member can get one in-app alert inviting them to connect or follow. Joins batch for about 10 minutes. Each member gets at most one of these alerts per hour. Push follows the **New members** preference and stays quiet from 9 PM to 7 AM in the member's time zone (Mountain Time if unknown). `GET /api/community/new-members` lists recent new members with connect and follow state. Connect still uses `POST /api/messages/people/friends/:id/request`. Follow still uses `POST /api/community/people/:id/follow`. Migration `migrations/202701080003_new_member_notifications.sql` is additive and is not applied by deploy. Pair: `migrations/202701080003_new_member_notifications.down.sql`. `FEATURE_NEW_MEMBER_NOTIFICATIONS` is on only when it is exactly `on`. Unset, `off`, `ON`, or `true` keep the feature hidden. Turn it on with Actions → "Turn on new member notifications". Admin "New member" alerts stay as they are. pm2 stays fork mode, 1 instance.
+
+To roll the new routes back without reverting code, unset `FEATURE_NEW_MEMBER_NOTIFICATIONS` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. If the migration was applied, run `migrations/202701080003_new_member_notifications.down.sql` after the code rollback. Rollback SHA: `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`.

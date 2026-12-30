@@ -95,12 +95,18 @@ export function featureFlags() {
     appleIap: appleIapOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
+    pregnancyDelete: pregnancyDeleteOn(),
   };
 }
 
 /** Off unless the value is exactly "on". Community new-member alerts stay quiet otherwise. */
 export function newMemberNotificationsOn() {
   return (process.env.FEATURE_NEW_MEMBER_NOTIFICATIONS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
+export function pregnancyDeleteOn() {
+  return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
