@@ -364,9 +364,9 @@ router.put("/horses/:horseId/nominations/:raceId", asyncRoute(async (req, res) =
   }
 }));
 
-router.get("/horses/:horseId/payments/:deadlineId/quote", asyncRoute(async (req, res) => {
+router.post("/horses/:horseId/payments/:deadlineId/quote", asyncRoute(async (req, res) => {
   try {
-    const state = typeof req.query.billingState === "string" ? req.query.billingState : null;
+    const state = typeof req.body?.billingState === "string" ? req.body.billingState : null;
     res.json(await nominations.quoteNominationPayment(me(req).id, req.params.horseId, req.params.deadlineId, state));
   } catch (err) {
     fail(res, err);
