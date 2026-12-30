@@ -1,3 +1,7 @@
+# Deploy upload path
+
+The production deploy uploads the API build to a unique file in the server home directory instead of `/tmp/stayblz-dist.tgz`. Reverting restores the `/tmp` upload. A leftover `/tmp` file owned by another user can make that upload fail again.
+
 # App Store readiness
 
 Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
