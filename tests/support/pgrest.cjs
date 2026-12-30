@@ -110,11 +110,11 @@ class Query {
     return this;
   }
   maybeSingle() {
-    this.one = true;
+    this.one = "maybe";
     return this;
   }
   single() {
-    this.one = true;
+    this.one = "single";
     return this;
   }
   insert(data) {
@@ -237,6 +237,20 @@ class Query {
             ])
           ).rows[0];
         }
+      if (this.one === "maybe" && rows.length > 1) {
+        return {
+          data: null,
+          error: { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned" },
+          count: rows.length,
+        };
+      }
+      if (this.one === "single" && rows.length !== 1) {
+        return {
+          data: null,
+          error: { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned" },
+          count: rows.length,
+        };
+      }
       return {
         data: this.one ? (rows[0] ?? null) : rows,
         error: null,
@@ -525,6 +539,8 @@ const MIGRATIONS = [
   "202701070007_horse_lookup_jobs_racing.sql",
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
+  // Not applied to production. Soft-delete columns for duplicate pregnancy cleanup.
+  "202701080002_pregnancy_soft_delete.sql",
   // Not applied to production. Stayblz Barn View cameras, bridges, AI events, and access grants.
   "202701090001_barn_view.sql",
 ];
