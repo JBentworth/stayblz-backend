@@ -28,7 +28,7 @@ import {
   stableHorseSex,
 } from "./claimGamePolish";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
-import { reconcileTagMultiples } from "./claimPickScore";
+import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { ensurePedigreeCacheLoaded, pedigreeCacheIsLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
@@ -192,6 +192,9 @@ export interface BoardEntry {
   profileCareer?: import("./claimPickEnrich").ProfileCareerFact | null;
   stayblzScore?: number | null;
   overallScore?: number | null;
+  record?: string | null;
+  careerStarts?: number | null;
+  ageAndRunway?: import("./claimPickScore").ClaimPickCard["ageAndRunway"];
   commercialValueEstimate?: import("./claimPickScore").ClaimPickCard["commercialValueEstimate"];
   salesHistory?: ClaimValue["salesHistory"] | null;
   salesHistoryText?: string | null;
@@ -2389,11 +2392,17 @@ function searchMatches(entry: BoardEntry, search: string) {
   return false;
 }
 
-function entryClassDrop(entry: BoardEntry) {
-  const purse = entry.purse ?? entry.value?.race.purseAmount ?? null;
-  const price = entry.claimingPrice ?? entry.value?.race.claimingPrice ?? null;
+export function entryClassDrop(entry: {
+  purse?: number | null;
+  claimingPrice?: number | null;
+  raceConditions?: string | null;
+  raceType?: string | null;
+  value?: { race?: { purseAmount?: number | null; claimingPrice?: number | null; conditions?: string | null; restrictions?: string | null } | null } | null;
+}) {
+  const purse = entry.purse ?? entry.value?.race?.purseAmount ?? null;
+  const price = entry.claimingPrice ?? entry.value?.race?.claimingPrice ?? null;
   if (purse != null && price != null && price > 0 && purse >= price * 2) return true;
-  const conditions = `${entry.raceConditions ?? ""} ${entry.raceType ?? ""} ${entry.value?.race.conditions ?? ""} ${entry.value?.race.restrictions ?? ""}`;
+  const conditions = `${entry.raceConditions ?? ""} ${entry.raceType ?? ""} ${entry.value?.race?.conditions ?? ""} ${entry.value?.race?.restrictions ?? ""}`;
   return CLASS_DROP.test(conditions);
 }
 
@@ -2524,6 +2533,9 @@ const REQUIREMENT_FIELDS = new Set([
   "purse",
   "stayblzScore",
   "overallScore",
+  "record",
+  "careerStarts",
+  "ageAndRunway",
 ]);
 
 function salesHistoryTextFor(sales: ClaimValue["salesHistory"] | null | undefined) {
@@ -2550,12 +2562,27 @@ function boardSaleFields(entry: BoardEntry) {
   };
 }
 
+export function boardCareerFields(entry: BoardEntry) {
+  const record = pickBestCareerRecord(
+    typeof entry.record === "string" ? entry.record : null,
+    entry.value?.record,
+    entry.profileCareer?.record,
+  );
+  const careerStarts = careerStartsCount(record) ?? (typeof entry.careerStarts === "number" ? entry.careerStarts : null);
+  return { record, careerStarts };
+}
+
 function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
   const score = entryStayblzScore(entry);
   if (score != null) {
     next.stayblzScore = score;
     next.overallScore = typeof entry.overallScore === "number" ? entry.overallScore : (entry.pickCard?.overallScore ?? score);
   }
+  const career = boardCareerFields(entry);
+  next.record = career.record;
+  next.careerStarts = career.careerStarts;
+  if (entry.pickCard?.ageAndRunway) next.ageAndRunway = entry.pickCard.ageAndRunway;
+  else if (entry.ageAndRunway) next.ageAndRunway = entry.ageAndRunway;
   const fields = boardSaleFields(entry);
   next.commercialValueEstimate = fields.commercialValueEstimate;
   next.salesHistory = fields.salesHistory;
@@ -2630,6 +2657,8 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
       isLongLayoff: layoff.isLongLayoff ?? layoff.isLongLayoffForEntry ?? null,
     };
   }
+  const career = boardCareerFields(entry);
+  if (!value.record && career.record) value.record = career.record;
   next.value = value;
   preserveBoardScoreFields(entry, next);
   return next as BoardEntry;
@@ -2651,8 +2680,11 @@ let careerAttachHold: Promise<void> | null = null;
 export function holdClaimCareerAttach(hold: Promise<void> | null) {
   careerAttachHold = hold;
 }
-const BOARD_TTL_MS = 60_000;
-const BOARD_STALE_MS = 10 * 60_000;
+/** Shared board stays fresh for 5 minutes. Rebuilds used to run every 60s and stall the 903 MB host. */
+export const CLAIM_BOARD_TTL_MS = 5 * 60_000;
+const BOARD_TTL_MS = CLAIM_BOARD_TTL_MS;
+const BOARD_STALE_MS = 30 * 60_000;
+export const CLAIM_BOARD_WARM_MS = 5 * 60_000;
 const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
 const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
 const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
@@ -2762,7 +2794,7 @@ function presentedCacheOn() {
 }
 
 function presentedKey(userId: string, filters: BoardFilters) {
-  return `${userId}|${JSON.stringify(filters)}`;
+  return `${userId}|${claimGameValuationCacheTag()}|${JSON.stringify(filters)}`;
 }
 
 function stampPresentedBoard(body: PresentedBoard) {
@@ -2926,7 +2958,7 @@ async function readWatchRows(userId: string) {
 }
 
 function boardCacheKey(today: string, through: string, reportId: string | null) {
-  return `${today}|${through}|${reportId ?? ""}`;
+  return `${today}|${through}|${reportId ?? ""}|${claimGameValuationCacheTag()}`;
 }
 
 /** A warmed 14-day board answers every shorter window. Longer windows keep their own build. */
@@ -3012,7 +3044,9 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
   }
   await settleBoardEntries(entries);
   await applyDamBlackTypeFromCacheAsync(entries);
+  await yieldLoop();
   propagateDamBlackType(entries);
+  await yieldLoop();
   void warmDamBlackTypeCache().catch(() => undefined);
   if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) {
     await enrichClaimPickCards(entries);
@@ -3116,6 +3150,74 @@ async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: stri
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+const CLAIM_COUNTRY_CODES = new Set(["IRE", "GB", "USA", "UAE", "AUS", "NZ", "JPN", "ARG", "BRZ", "CHI", "SAF", "GER", "ITY", "CAN", "FR", "KY", "NY", "PA", "MD", "FL", "CA", "LA", "ON"]);
+
+function splitClaimCountry(value: string | null | undefined) {
+  const text = (value ?? "").trim();
+  if (!text.endsWith(")")) return { name: text, code: null as string | null };
+  const open = text.lastIndexOf("(");
+  if (open <= 0) return { name: text, code: null as string | null };
+  const code = text.slice(open + 1, -1).trim().toUpperCase();
+  if (!CLAIM_COUNTRY_CODES.has(code)) return { name: text, code: null as string | null };
+  const name = text.slice(0, open).trimEnd();
+  return name ? { name, code } : { name: text, code: null as string | null };
+}
+
+function claimCountryCode(value: string | null | undefined) {
+  return splitClaimCountry(value).code;
+}
+
+function foldClaimIdentity(value: string | null | undefined) {
+  return splitClaimCountry(value).name.replace(/\s+/g, " ").toLowerCase();
+}
+
+function claimCountryCodesConflict(left: string | null | undefined, right: string | null | undefined) {
+  const leftCode = claimCountryCode(left);
+  const rightCode = claimCountryCode(right);
+  return !!leftCode && !!rightCode && leftCode !== rightCode;
+}
+
+/**
+ * Read a scored card already sitting on the in-memory Claim Game board.
+ * Does not restore a snapshot, rebuild the board, or start a career-start load.
+ * Name and code must match. A known sire or dam must agree. Two different scores are a miss.
+ * A trailing country code is ignored. Other parentheticals stay.
+ * Two explicit country codes that differ do not match.
+ */
+export function peekCachedClaimPickCard(input: {
+  name: string;
+  code: "gallops" | "harness";
+  sire?: string | null;
+  dam?: string | null;
+}): import("./claimPickScore").ClaimPickCard | null {
+  const wantName = foldClaimIdentity(input.name);
+  if (!wantName) return null;
+  const wantSire = foldClaimIdentity(input.sire);
+  const wantDam = foldClaimIdentity(input.dam);
+  const cards: import("./claimPickScore").ClaimPickCard[] = [];
+  for (const slot of boardCache.values()) {
+    for (const entry of slot.entries) {
+      if (foldClaimIdentity(entry.horseName) !== wantName) continue;
+      if (claimCountryCodesConflict(input.name, entry.horseName)) continue;
+      const code = entry.formfavCode === "harness" ? "harness" : entry.formfavCode === "gallops" ? "gallops" : null;
+      if (code !== input.code) continue;
+      if (wantSire && entry.sire && (foldClaimIdentity(entry.sire) !== wantSire || claimCountryCodesConflict(input.sire, entry.sire))) continue;
+      if (wantDam && entry.dam && (foldClaimIdentity(entry.dam) !== wantDam || claimCountryCodesConflict(input.dam, entry.dam))) continue;
+      const card = entry.pickCard;
+      if (card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7) cards.push(card);
+    }
+  }
+  if (!cards.length) return null;
+  const scores = new Set(cards.map((card) => card.stayblzScore));
+  if (scores.size !== 1) return null;
+  return cards[0];
+}
+
+/** Tests seed the in-memory board. Production reads only fill it from a build or snapshot restore. */
+export function seedClaimGameBoardCacheForTest(entries: BoardEntry[]) {
+  boardCache.set("test-claim-game-board", { at: Date.now(), generation: 0, entries, reportOnly: false });
 }
 
 async function peekSharedBoard(today: string, through: string, reportId: string | null) {
@@ -3286,11 +3388,14 @@ export async function loadPicksBoard(userId: string) {
       entries,
       generation: shared.generation,
     });
+  } else {
+    entries = entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
   }
   return {
     today,
     through,
     entries,
+    sharedEntries: shared.entries,
     briefs: overlay.briefsResult.rows,
     overlay,
     builtAt: shared.at,
@@ -3359,7 +3464,7 @@ export function startClaimBoardWarm() {
   // racing, and Challenge warm-ups are not stuck behind a 4-minute Claim Game pass.
   const first = setTimeout(run, 22_000);
   if (typeof first.unref === "function") first.unref();
-  const timer = setInterval(run, 60_000);
+  const timer = setInterval(run, CLAIM_BOARD_WARM_MS);
   if (typeof timer.unref === "function") timer.unref();
   return true;
 }
@@ -3854,7 +3959,9 @@ async function buildSharedBoard(
   await fillMissingBlackTypeText(all);
   await new Promise<void>((resolve) => setImmediate(resolve));
   await applyDamBlackTypeFromCacheAsync(all);
+  await yieldLoop();
   propagateDamBlackType(all);
+  await yieldLoop();
   await settleBoardEntries(all);
   await enrichClaimPickCards(all);
   await stampBoardScores(all);
@@ -3884,13 +3991,20 @@ function entryNeedsCareerCards(entry: BoardEntry) {
 
 async function stampBoardScores(entries: BoardEntry[]) {
   if (boardNeedsPickCards(entries) || entries.some((entry) => entryNeedsCareerCards(entry))) await enrichClaimPickCards(entries);
+  let stamped = 0;
   for (const entry of entries) {
+    await yieldEvery(++stamped);
     const card = entry.pickCard;
     if (card && typeof card.stayblzScore === "number") {
       entry.stayblzScore = card.stayblzScore;
       entry.overallScore = typeof card.overallScore === "number" ? card.overallScore : card.stayblzScore;
       if (card.commercialValueEstimate) entry.commercialValueEstimate = card.commercialValueEstimate;
+      if (card.ageAndRunway) entry.ageAndRunway = card.ageAndRunway;
     }
+    const career = boardCareerFields(entry);
+    entry.record = career.record;
+    entry.careerStarts = career.careerStarts;
+    if (entry.value && !entry.value.record && career.record) entry.value.record = career.record;
     if (entry.value?.salesHistory) entry.salesHistory = entry.value.salesHistory;
     if (entry.value?.earningsUsd != null) entry.earningsUsd = entry.value.earningsUsd;
     const fields = boardSaleFields(entry);

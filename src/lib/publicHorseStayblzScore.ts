@@ -107,7 +107,9 @@ export function scoreInputFromPublicFacts(input: {
 }): ClaimPickScoreInput {
   const history = input.history ?? null;
   const claim = input.claim ?? null;
-  const claimEntry = claim?.entries[0] ?? null;
+  const claimEntry = (claim?.entries ?? []).find((entry) => entry.record || entry.earningsUsd != null || entry.ownBlackType.text || entry.salesHistory?.maxSalePriceUsd)
+    ?? claim?.entries[0]
+    ?? null;
   const tag = claimingTag(history, claim);
   const career = history ? startsFromHistory(history) : [];
   const starts = input.starts ?? history?.careerStats?.starts ?? null;
@@ -180,6 +182,7 @@ export function stayblzFromHistory(history: {
   scoreBreakdown?: unknown;
   factorsAvailableCount?: number;
   factorsTotalCount?: number;
+  ageAndRunway?: StayblzPublic["ageAndRunway"];
 } | null | undefined): StayblzPublic | null {
   if (!history || typeof history.stayblzScore !== "number") return null;
   return {
@@ -195,5 +198,6 @@ export function stayblzFromHistory(history: {
     scoreBreakdown: history.scoreBreakdown as StayblzPublic["scoreBreakdown"],
     factorsAvailableCount: history.factorsAvailableCount ?? 0,
     factorsTotalCount: 7,
+    ...(history.ageAndRunway ? { ageAndRunway: history.ageAndRunway } : {}),
   };
 }

@@ -276,10 +276,20 @@ export function sportingLifeProfileUrl(horseId: string | number): string {
 }
 
 export function parseNextData(html: string): Record<string, unknown> | null {
-  const match = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-  if (!match?.[1]) return null;
+  const marker = html.search(/id=["']__NEXT_DATA__["']/i);
+  let raw: string | null = null;
+  if (marker >= 0) {
+    const open = html.indexOf(">", marker);
+    const close = open >= 0 ? html.indexOf("</script>", open + 1) : -1;
+    if (open >= 0 && close > open) raw = html.slice(open + 1, close);
+  }
+  if (!raw) {
+    const match = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+    raw = match?.[1] ?? null;
+  }
+  if (!raw) return null;
   try {
-    const parsed = JSON.parse(match[1]);
+    const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
