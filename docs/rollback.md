@@ -1,6 +1,6 @@
 # Jameson feedback webhook
 
-Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. No migration.
+Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. No migration.
 
 To roll this back, revert the squash-merge, or deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
 
