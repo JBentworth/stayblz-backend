@@ -98,7 +98,7 @@ export const CLAIM_PICK_CARD_VERSION_LEGACY = 2;
 export const CLAIM_PICK_CARD_VERSION_V2 = 3;
 
 /** Bump when Claim Game card enrichment or scoring inputs change so cached snapshots rebuild. */
-export const CLAIM_PICK_CARD_VERSION = 3;
+export const CLAIM_PICK_CARD_VERSION = 2;
 
 /** Current card version. Reads the valuation flag at call time so a reload can turn V2 on or off. */
 export function claimPickCardVersion() {
