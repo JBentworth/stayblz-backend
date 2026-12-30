@@ -409,4 +409,23 @@ router.get(
   }),
 );
 
+router.post(
+  "/horse-public-backfill",
+  requireRole("admin"),
+  asyncRoute(async (_req, res) => {
+    const { backfillOwnerHorses } = await import("../lib/horsePublicBackfill.js");
+    res.json(await backfillOwnerHorses(50));
+  }),
+);
+
+router.post(
+  "/keeneland-catalog-load",
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    const { loadKeenelandCatalogs } = await import("../lib/auction/keenelandCatalogLoader.js");
+    const code = typeof req.body?.saleCode === "string" ? req.body.saleCode : undefined;
+    res.json(await loadKeenelandCatalogs(code ? [code] : undefined));
+  }),
+);
+
 export default router;

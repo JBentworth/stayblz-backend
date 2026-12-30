@@ -860,6 +860,8 @@ router.post(
         void backfill().catch(() => undefined);
       }
     }
+    const { enqueueHorseLookup } = await import("../lib/horseCareerStore.js");
+    void enqueueHorseLookup(data, "create");
     await suggestIndexForOwnerHorse({ id: data.id as string, name: String(data.name), breed: String(data.breed ?? "") }).catch(() => undefined);
     await rememberAuctionMatch("owner_horse", data.id);
     if (featureOn("auctionArchive")) await notifySearchAlerts(String(data.name), `/community/horses/${data.id}`).catch(() => undefined);

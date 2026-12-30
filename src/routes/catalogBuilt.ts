@@ -26,6 +26,26 @@ function nameOf(value: unknown): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
 
+async function ownerMayOpenOwnCatalog(req: Request, name: string, sire: string, dam: string) {
+  const viewer = (req as Partial<AuthenticatedRequest>).user?.id ?? "";
+  if (!viewer) return false;
+  const horseId = nameOf(req.query.horseId);
+  let query = supabase.from("owner_horses").select("id,owner_id,name,sire,dam");
+  if (isUuid(horseId)) query = query.eq("id", horseId);
+  else if (name.length >= 2) query = query.ilike("name", name);
+  else return false;
+  const { data, error } = await query.limit(5);
+  if (error || !data?.length) return false;
+  for (const horse of data) {
+    if (sire && horse.sire && horse.sire.toLowerCase() !== sire.toLowerCase()) continue;
+    if (dam && horse.dam && horse.dam.toLowerCase() !== dam.toLowerCase()) continue;
+    if (viewer === horse.owner_id) return true;
+    const access = await horseAccess(horse, viewer);
+    if (access && (access.role === "lead" || access.role === "coowner")) return true;
+  }
+  return false;
+}
+
 /** The horse's note for its owner, an accepted co-owner, or someone with an active care grant. Anyone else gets null. */
 async function privateNote(viewer: string, ownerId: string, horseId: string, name: string): Promise<string | null> {
   if (!viewer || !isUuid(ownerId)) return null;
@@ -151,7 +171,10 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
     return res.json({ privateNote: note });
   }
   // Paid pages are opened from their sale, where the payment is checked.
-  if (catalogPaywallOn()) return res.status(403).json({ error: "Open this catalog page from its sale.", code: "catalog_paywall" });
+  // The owner or co-owner of a horse may open that horse's own catalog page.
+  if (catalogPaywallOn() && !(await ownerMayOpenOwnCatalog(req, name, sire, dam))) {
+    return res.status(403).json({ error: "Open this catalog page from its sale.", code: "catalog_paywall" });
+  }
   const yearNum = Number(req.query.year);
   const year = Number.isInteger(yearNum) && yearNum >= 1980 && yearNum <= 2100 ? yearNum : null;
   try {

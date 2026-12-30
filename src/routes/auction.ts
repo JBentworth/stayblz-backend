@@ -184,6 +184,33 @@ async function historyFor(column: "horse_id" | "stallion_id" | "owner_horse_id",
   const salesOut = (data ?? [])
     .map((row: any) => historyItem(row, sales.get(row.sale_id), houses.get(sales.get(row.sale_id)?.house_id ?? "")))
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.id.localeCompare(a.id));
+  if (column === "owner_horse_id") {
+    const { horsePublicLookupV2On } = await import("../lib/features.js");
+    if (horsePublicLookupV2On()) {
+      const profile = await supabase.from("horse_public_profiles").select("sales").eq("owner_horse_id", id).maybeSingle();
+      const extra = Array.isArray(profile.data?.sales) ? profile.data.sales : [];
+      for (const row of extra) {
+        if (!row || typeof row !== "object") continue;
+        const sale = row as { sale?: string; year?: number; hip?: string; price?: number; buyer?: string; consignor?: string };
+        if (salesOut.some((have: { hip?: string; sale?: { name?: string } }) => String(have.hip ?? "") === String(sale.hip ?? "") && String(have.sale?.name ?? "") === String(sale.sale ?? ""))) continue;
+        salesOut.push({
+          id: `public:${sale.hip ?? ""}:${sale.year ?? ""}`,
+          saleName: sale.sale ?? "",
+          house: null,
+          date: sale.year ? `${sale.year}-01-01` : null,
+          hip: sale.hip ?? "",
+          hipId: null,
+          status: sale.price != null ? "sold" : "out",
+          price: sale.price ?? null,
+          currency: "USD",
+          buyer: sale.buyer ?? "",
+          consignor: sale.consignor ?? "",
+          source: "public_web",
+          sourceUrl: null,
+        });
+      }
+    }
+  }
   res.json({ [column === "horse_id" ? "horseId" : column === "stallion_id" ? "stallionId" : "ownerHorseId"]: id, sales: salesOut });
 }
 
