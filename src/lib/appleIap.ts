@@ -2,6 +2,7 @@ import { createPublicKey, createVerify, X509Certificate } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { appleProductById, type AppleProduct } from "./appleIapCatalog";
+import { appleIapOn } from "./features";
 import { buyHipAiPack, buyHipAiSalePass } from "./hipAiPaywall";
 
 /** Apple Root CA - G3. StoreKit 2 signed transactions chain to this certificate. */
@@ -136,6 +137,7 @@ export function readAppleTransaction(jws: string): AppleTransaction {
 }
 
 export async function appleEntitlementActive(accountId: string, entitlement: string) {
+  if (!appleIapOn()) return false;
   const { data, error } = await supabase
     .from("apple_iap_entitlements")
     .select("expires_at")
