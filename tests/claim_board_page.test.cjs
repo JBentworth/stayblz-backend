@@ -15,7 +15,7 @@ const pedigree = require("../dist/lib/claimPedigreeEnrich");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 
-let database, db, server, origin, admin, today, soon, later, fillyYear;
+let database, db, server, origin, admin, today, soon, later;
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -23,7 +23,8 @@ before(async () => {
   today = require("../dist/lib/appTime").utahToday();
   soon = game.addDays(today, 2);
   later = game.addDays(today, 10);
-  fillyYear = Number(soon.slice(0, 4)) - 3;
+  // Age is race year minus foaled year. A filly stays a filly through age 4, so keep these three at 3.
+  const fillyFoaled = Number(soon.slice(0, 4)) - 3;
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-board@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-board@example.test", "Jay", "Admin"]);
   admin = auth.createSession({ id: jay, username: "jay-board@example.test", displayName: "Jay Admin", role: "admin", email: "jay-board@example.test" });
@@ -74,7 +75,7 @@ before(async () => {
   await entry("gulfstream", soon, 1, { key: "gallops|form dam filly", name: "Form Dam Filly", sire: "Form Sire", dam: "Stakes Mare", trainer: "Form Trainer", jockey: "Form Jockey" });
   await db.query(
     "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Form Dam Filly', 'filly', 'Form Sire', 'Stakes Mare', 'Broodmare Sire', $1)",
-    [fillyYear],
+    [fillyFoaled],
   );
 
   for (let race = 1; race <= 12; race += 1) {
@@ -104,10 +105,10 @@ before(async () => {
   )).rows[0].id;
   const horse = (await db.query(
     "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Race Dam Filly', 'filly', 'Race Sire', 'Stakes Mare', 'Broodmare Sire', $1) returning id",
-    [fillyYear],
+    [fillyFoaled],
   )).rows[0].id;
   await db.query("insert into racing_runners (race_id, horse_id, program_number, post_position, claiming_price, morning_line) values ($1, $2, '3', 3, 15000, '5-2')", [race, horse]);
-  await db.query("insert into racing_horses (name, sex, sire, dam, foaled_year) values ('Ahead Dam Filly', 'filly', 'Ahead Sire', 'Stakes Mare', $1)", [fillyYear]);
+  await db.query("insert into racing_horses (name, sex, sire, dam, foaled_year) values ('Ahead Dam Filly', 'filly', 'Ahead Sire', 'Stakes Mare', $1)", [fillyFoaled]);
 
   await db.query(
     `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
