@@ -1,7 +1,8 @@
 /**
  * Completeness and confidence checklist for a generated catalog page.
- * A page is ready only when identity matches, required sections are present,
- * no unknown placeholders remain, and every line has a stored source.
+ * An official recreation is ready only when its lines match the printed PDF with 0 differences.
+ * A Stayblz-generated page needs a full sire paragraph, 1st dam with known produce, 2nd dam,
+ * and a race or produce record.
  */
 import {
   PLACEHOLDER,
@@ -11,17 +12,19 @@ import {
   type GeneratedCatalogPage,
   type HorseIdentity,
 } from "./model";
+import { flattenBlocks, lineDiff } from "./printed";
 
 function section(page: GeneratedCatalogPage, id: string) {
-  return page.sections.find((row) => row.id === id && row.lines.some((line) => line.text.trim()));
+  const blocks = page.blocks?.length ? page.blocks : page.sections;
+  return blocks.find((row) => row.id === id && row.lines.some((line) => line.text.trim()));
 }
 
-function printedHas(page: GeneratedCatalogPage, pattern: RegExp): boolean {
-  return pattern.test(page.printedText || page.sections.map((row) => row.lines.map((line) => line.text).join("\n")).join("\n"));
+function blocksOf(page: GeneratedCatalogPage) {
+  return page.blocks?.length ? page.blocks : page.sections;
 }
 
 function lineSourcesOk(page: GeneratedCatalogPage): boolean {
-  const lines = page.sections.flatMap((row) => row.lines).filter((line) => line.text.trim());
+  const lines = blocksOf(page).flatMap((row) => row.lines).filter((line) => line.text.trim());
   if (!lines.length) return false;
   return lines.every((line) => {
     const source = line.source;
@@ -40,9 +43,28 @@ function hasPlaceholder(page: GeneratedCatalogPage): boolean {
     page.header.name,
     page.header.consignor,
     ...page.bracket.map((row) => row.name),
-    ...page.sections.flatMap((row) => row.lines.map((line) => line.text)),
+    ...blocksOf(page).flatMap((row) => row.lines.map((line) => line.text)),
   ];
   return bits.some((text) => PLACEHOLDER.test(text));
+}
+
+function sireText(page: GeneratedCatalogPage): string {
+  return section(page, "sire")?.lines.map((line) => line.text).join(" ") ?? "";
+}
+
+function fullSireParagraph(page: GeneratedCatalogPage): boolean {
+  const text = sireText(page).replace(/\s+/g, " ").trim();
+  if (!/^By\s+\S+/i.test(text)) return false;
+  if (page.kind === "official_recreation") return text.length >= 40;
+  return text.length >= 80 && !/^By\s+[A-Z0-9'’.\- ]+\.?$/i.test(text);
+}
+
+function firstDamProduceOk(page: GeneratedCatalogPage): boolean {
+  const dam = section(page, "dam-1");
+  if (!dam) return false;
+  if (page.kind === "official_recreation") return dam.lines.length > 0;
+  const produce = dam.lines.filter((line) => line.kind === "entry" || line.indent > 0);
+  return produce.every((line) => !!line.source?.label?.trim());
 }
 
 function sireIsBold(page: GeneratedCatalogPage): boolean {
@@ -52,14 +74,14 @@ function sireIsBold(page: GeneratedCatalogPage): boolean {
   return spans.length > 0 && spans.every((span) => span.bold);
 }
 
+export function officialLineDiff(page: GeneratedCatalogPage) {
+  return lineDiff(flattenBlocks(blocksOf(page)), page.printedLines ?? []);
+}
+
 export function validateCatalogPage(page: GeneratedCatalogPage, expected: HorseIdentity): CatalogValidation {
   const reasons: string[] = [];
   const official = page.kind === "official_recreation";
-  const printedSecond = official ? printedHas(page, /\b2nd dam\b/i) : true;
-  const printedThird = official ? printedHas(page, /\b3rd dam\b/i) : true;
-  const printedFooter = official ? printedHas(page, /\bHip No\.?\b/i) || !!page.header.hip : true;
-  const printedRace = printedHas(page, /\bRace Record\b/i);
-  const printedProduce = printedHas(page, /\bProduce Record\b/i);
+  const diff = official ? officialLineDiff(page) : { differences: 0, missing: [], extra: [], changed: [] };
 
   const identitySire = namesMatch(page.identity.sire, expected.sire);
   const identityDam = namesMatch(page.identity.dam, expected.dam);
@@ -86,31 +108,37 @@ export function validateCatalogPage(page: GeneratedCatalogPage, expected: HorseI
   if (!page.identity.dam) reasons.push("Page identity dam is missing.");
   if (page.identity.foalYear == null) reasons.push("Page identity foal year is missing.");
 
+  const printed = (page.printedLines ?? []).join("\n") || page.printedText || "";
   const checklist: CatalogChecklist = {
     identityName: identityName && !!page.identity.name,
     identitySire: identitySire && !!page.identity.sire,
     identityDam: identityDam && !!page.identity.dam,
     identityFoalYear: identityFoalYear,
-    header: !!(page.header.name || page.header.sale || page.header.printed.length),
-    pedigree: page.bracket.filter((row) => row.name.trim()).length >= 2 || (!!page.identity.sire && !!page.identity.dam),
+    header: !!(page.header.name || page.header.sale || page.header.printed.length || section(page, "header")),
+    pedigree: page.bracket.filter((row) => row.name.trim()).length >= 2 || !!section(page, "pedigree") || (!!page.identity.sire && !!page.identity.dam),
     sireParagraph: !!section(page, "sire"),
     firstDam: !!section(page, "dam-1"),
-    secondDam: printedSecond ? !!section(page, "dam-2") : true,
-    thirdDam: printedThird ? !!section(page, "dam-3") : true,
+    secondDam: official ? (!/\b2nd dam\b/i.test(printed) || !!section(page, "dam-2")) : !!section(page, "dam-2"),
+    thirdDam: official ? (!/\b3rd dam\b/i.test(printed) || !!section(page, "dam-3")) : true,
     raceOrProduce: official
-      ? (!printedRace || !!section(page, "race")) && (!printedProduce || !!section(page, "produce"))
+      ? (!/\bRace Record\b/i.test(printed) || !!section(page, "race")) && (!/\bProduce Record\b/i.test(printed) || !!section(page, "produce"))
       : !!(section(page, "race") || section(page, "produce")),
-    footer: printedFooter ? !!(page.header.hip || section(page, "footer") || page.header.printed.some((line) => /hip/i.test(line))) : true,
+    footer: official ? (!/\bHip No\.?\b/i.test(printed) || !!page.header.hip || !!section(page, "footer")) : true,
     noPlaceholders: !hasPlaceholder(page),
     sourcesPresent: lineSourcesOk(page),
     blackTypeCited: official ? page.emphasisKnown : true,
     emphasisKnown: official ? page.emphasisKnown : true,
+    lineDiffZero: official ? diff.differences === 0 && (page.printedLines?.length ?? 0) > 0 : true,
+    fullSireParagraph: fullSireParagraph(page),
+    firstDamProduce: firstDamProduceOk(page),
   };
 
   if (!checklist.header) reasons.push("Sale-book header is missing.");
   if (!checklist.pedigree) reasons.push("Pedigree box is missing.");
   if (!checklist.sireParagraph) reasons.push("Sire paragraph is missing.");
+  if (!checklist.fullSireParagraph) reasons.push("The full sire paragraph is missing.");
   if (!checklist.firstDam) reasons.push("1st dam is missing.");
+  if (!checklist.firstDamProduce) reasons.push("1st dam produce is missing a source.");
   if (!checklist.secondDam) reasons.push("2nd dam is missing.");
   if (!checklist.thirdDam) reasons.push("3rd dam is missing.");
   if (!checklist.raceOrProduce) reasons.push("Race record or produce record is missing.");
@@ -119,6 +147,9 @@ export function validateCatalogPage(page: GeneratedCatalogPage, expected: HorseI
   if (!checklist.sourcesPresent) reasons.push("One or more lines have no stored source.");
   if (official && !checklist.emphasisKnown) reasons.push("Black type was not read from the printed catalog fonts.");
   if (official && checklist.sireParagraph && !sireIsBold(page)) reasons.push("The sire paragraph is not bold as printed.");
+  if (official && !checklist.lineDiffZero) {
+    reasons.push(`Official recreation differs from the printed PDF on ${diff.differences} line${diff.differences === 1 ? "" : "s"}.`);
+  }
 
   const unique = [...new Set(reasons)];
   if (conflict) return { status: "conflict", reasons: unique, checklist };

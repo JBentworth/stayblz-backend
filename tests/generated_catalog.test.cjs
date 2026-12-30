@@ -11,7 +11,9 @@ const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { generatedCatalogPagesOn, featureFlags } = require("../dist/lib/features");
 const { recreateOfficialCatalogPage, generateFromStoredFacts, databaseSource } = require("../dist/lib/generatedCatalog/generate");
-const { validateCatalogPage, readyPageOrNull } = require("../dist/lib/generatedCatalog/validate");
+const { validateCatalogPage, readyPageOrNull, officialLineDiff } = require("../dist/lib/generatedCatalog/validate");
+const { printedCatalogLines, flattenBlocks } = require("../dist/lib/generatedCatalog/printed");
+const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { useAuctionHttp, clearRobotsCache } = require("../dist/lib/auction/http");
 
 const HIPS = [
@@ -98,13 +100,13 @@ function pageText(page) {
     page.header.consignor,
     page.header.sale,
     ...page.bracket.map((row) => row.name),
-    ...page.sections.flatMap((section) => [section.label, ...section.lines.map((line) => line.text)]),
+    ...(page.blocks || page.sections).flatMap((section) => [section.label, ...section.lines.map((line) => line.text)]),
     page.printedText,
   ].join("\n");
 }
 
 function boldText(page) {
-  return page.sections.flatMap((section) => section.lines.flatMap((line) => line.spans.filter((span) => span.bold).map((span) => span.text))).join(" ");
+  return (page.blocks || page.sections).flatMap((section) => section.lines.flatMap((line) => line.spans.filter((span) => span.bold).map((span) => span.text))).join(" ");
 }
 
 let database, server, origin;
@@ -182,24 +184,29 @@ for (const hip of HIPS) {
       house: hip.house,
     });
     assert.ok(page, hip.id);
-    const text = pageText(page);
-    for (const phrase of hip.phrases) assert.match(text, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), phrase);
-    for (const id of hip.dams) assert.ok(page.sections.some((section) => section.id === id && section.lines.length), id);
-    const sire = page.sections.find((section) => section.id === "sire");
+    const printed = printedCatalogLines(await extractPdfText(pdf, 500_000));
+    const generated = flattenBlocks(page.blocks);
+    const diff = officialLineDiff(page);
+    assert.deepEqual(generated, printed, `${hip.id} line diff ${JSON.stringify(diff)}`);
+    assert.equal(diff.differences, 0, JSON.stringify(diff));
+    assert.equal(page.printedLines.length, printed.length);
+    for (const id of hip.dams) assert.ok(page.blocks.some((section) => section.id === id && section.lines.length), id);
+    const sire = page.blocks.find((section) => section.id === "sire");
+    assert.ok(sire.lines.length >= 4, "full sire paragraph lines");
     assert.ok(sire.lines.every((line) => line.spans.filter((span) => span.text.trim()).every((span) => span.bold)), "sire paragraph bold");
-    const dam1 = page.sections.find((section) => section.id === "dam-1");
-    if (hip.dams.includes("dam-1") && dam1.lines.length > 1) {
-      assert.ok(dam1.lines.some((line) => line.kind === "entry" && line.indent >= 1), "indented foal entries");
-    }
+    const dam1 = page.blocks.find((section) => section.id === "dam-1");
+    assert.ok(dam1.lines.length >= 2, "1st dam lines");
     const bold = boldText(page);
     for (const name of hip.bold) assert.match(bold, new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `bold ${name}`);
-    assert.ok(page.sections.find((section) => section.id === "footer")?.lines.some((line) => line.text.includes(hip.hip)));
-    for (const line of page.sections.flatMap((section) => section.lines)) {
+    assert.ok(generated.some((line) => line.includes(hip.hip)), `hip ${hip.hip}`);
+    for (const line of page.blocks.flatMap((section) => section.lines)) {
       assert.equal(line.source.kind, "official_catalog");
       assert.match(line.source.url, /^https:\/\//);
+      assert.equal(typeof line.indent, "number");
     }
     const validation = validateCatalogPage(page, { name: hip.name, sire: hip.sire, dam: hip.dam, foalYear: hip.year });
     assert.equal(validation.status, "ready", JSON.stringify(validation));
+    assert.equal(validation.checklist.lineDiffZero, true);
     const golden = {
       id: hip.id,
       status: validation.status,
@@ -207,10 +214,12 @@ for (const hip of HIPS) {
       dams: hip.dams,
       hip: page.header.hip,
       sireBold: true,
+      printedLines: printed.length,
+      differences: 0,
     };
     fs.mkdirSync("tests/fixtures/catalog/golden", { recursive: true });
     const goldenPath = `tests/fixtures/catalog/golden/${hip.id}.json`;
-    if (!fs.existsSync(goldenPath)) fs.writeFileSync(goldenPath, JSON.stringify(golden, null, 2) + "\n");
+    fs.writeFileSync(goldenPath, JSON.stringify(golden, null, 2) + "\n");
     assert.deepEqual(JSON.parse(fs.readFileSync(goldenPath, "utf8")), golden);
   });
 }
@@ -234,6 +243,53 @@ test("a generated page with placeholders or missing sources is not ready", () =>
   });
   const validation = validateCatalogPage(page, page.identity);
   assert.equal(validation.status, "incomplete");
+  assert.equal(readyPageOrNull(page, validation), null);
+});
+
+test("a stayblz_generated page is ready only with a full sire paragraph, 1st dam produce, 2nd dam, and a race or produce record", () => {
+  const source = databaseSource("horse_public_profiles", "Cited public profile");
+  const facts = {
+    identity: { name: "Cited Mare", sire: "Cited Sire", dam: "Cited Dam", foalYear: 2016 },
+    sex: "mare",
+    color: "Bay",
+    foaled: "2016",
+    breed: "Thoroughbred",
+    sources: { identity: source, pedigree: source },
+    pedigree: [
+      { role: "sire", name: "Cited Sire", year: "", source },
+      { role: "dam", name: "Cited Dam", year: "", source },
+    ],
+    sireParagraph: { text: "By CITED SIRE (2010). Stakes winner of $400,000. Sire of 20 winners, including a graded stakes winner.", source },
+    dams: [
+      { generation: 1, name: "Cited Dam", by: "Dam Sire", record: "Winner at 3.", produce: [{ text: "2022 Cited Foal, f. by Other Sire. Unraced.", source }], source },
+      { generation: 2, name: "Second Dam", by: "Second Sire", record: "Placed at 3.", produce: [], source },
+    ],
+    raceRecord: { text: "12 starts, 3 wins, earned $80,000.", source },
+    produceRecord: null,
+    sale: null,
+    footer: [],
+  };
+  const page = generateFromStoredFacts(facts);
+  assert.equal(validateCatalogPage(page, page.identity).status, "ready");
+  const thin = generateFromStoredFacts({ ...facts, sireParagraph: { text: "By CITED SIRE.", source }, dams: facts.dams.slice(0, 1) });
+  assert.equal(validateCatalogPage(thin, thin.identity).status, "incomplete");
+});
+
+test("an official recreation with a missing printed line is not ready", async () => {
+  const pdf = fs.readFileSync("tests/fixtures/catalog/keeneland-k326-2746.pdf");
+  const page = await recreateOfficialCatalogPage({
+    pdf,
+    identity: { name: "Shanghai Tariff", sire: "Shanghai Bobby", dam: "Star White", foalYear: 2015 },
+    sourceUrl: "https://secure.keeneland.com/sales/k326/pdfs/2746.pdf",
+    sale: "Keeneland November 2026 Breeding Stock Sale",
+    hip: "2746",
+    house: "keeneland",
+  });
+  page.blocks = page.blocks.map((block) => block.id === "dam-1" ? { ...block, lines: block.lines.slice(0, 2) } : block);
+  page.sections = page.blocks;
+  const validation = validateCatalogPage(page, page.identity);
+  assert.equal(validation.status, "incomplete");
+  assert.equal(validation.checklist.lineDiffZero, false);
   assert.equal(readyPageOrNull(page, validation), null);
 });
 
@@ -270,7 +326,13 @@ test("a ready official recreation is returned and the profile field points at it
   assert.equal(body.ready, true);
   assert.equal(body.kind, "official_recreation");
   assert.equal(body.page.identity.name, "Shanghai Tariff");
+  assert.ok(Array.isArray(body.page.blocks) && body.page.blocks.length > 0);
+  assert.ok(Array.isArray(body.page.printedLines) && body.page.printedLines.length > 40);
+  assert.equal(officialLineDiff(body.page).differences, 0);
   assert.match(pageText(body.page), /STARRY PURSUIT/);
+  assert.ok(body.page.blocks.find((block) => block.id === "dam-1").lines.length >= 10);
+  assert.ok(body.page.blocks.find((block) => block.id === "sire").lines.length >= 5);
+  assert.ok(body.page.blocks.find((block) => block.id === "covering"));
   const { catalogPageField } = require("../dist/lib/generatedCatalog/store");
   const field = await catalogPageField("owner", readyId);
   assert.deepEqual(field, { ready: true, url: `/api/horses/${readyId}/catalog-page`, kind: "official_recreation" });

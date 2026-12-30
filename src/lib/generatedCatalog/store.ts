@@ -111,7 +111,9 @@ export async function generateAndStore(kind: HorseKind, horseId: string, options
         identity: inputs.identity,
         header: { name: inputs.identity.name, sex: "", color: "", foaled: "", consignor: inputs.official.consignor ?? "", sale: inputs.official.sale, hip: inputs.official.hip, barn: "", printed: [] },
         bracket: [],
+        blocks: [],
         sections: [],
+        printedLines: [],
         officialUrl: inputs.official.sourceUrl,
         printedText: "",
         emphasisKnown: false,
@@ -167,7 +169,11 @@ export async function readReadyCatalogPage(kind: HorseKind, horseId: string): Pr
   let current = await latestCatalogPage(kind, horseId);
   if (!current) current = await generateAndStore(kind, horseId);
   if (!current) return { ok: false, status: "missing", reasons: ["No catalog page is stored for this horse."] };
-  const ready = readyPageOrNull(current.page, { status: current.status, reasons: current.reasons, checklist: current.checklist as never });
+  const fresh = validateCatalogPage(current.page, current.page.identity);
+  if (fresh.status !== "ready" || current.status !== "ready") {
+    return { ok: false, status: fresh.status === "ready" ? current.status : fresh.status, reasons: fresh.reasons.length ? fresh.reasons : current.reasons };
+  }
+  const ready = readyPageOrNull(current.page, fresh);
   if (!ready) return { ok: false, status: current.status, reasons: current.reasons };
   return { ok: true, page: ready, kind: current.kind, version: current.version };
 }

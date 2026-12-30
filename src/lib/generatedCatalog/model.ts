@@ -52,7 +52,11 @@ export type GeneratedCatalogPage = {
     printed: string[];
   };
   bracket: { role: string; name: string; year: string }[];
+  /** Sale-book blocks in printed order. The frontend renders these lines exactly. */
+  blocks: CatalogSection[];
   sections: CatalogSection[];
+  /** Canonical printed lines. Official recreations must match these with 0 differences. */
+  printedLines: string[];
   officialUrl: string | null;
   printedText: string;
   emphasisKnown: boolean;
@@ -75,6 +79,9 @@ export type CatalogChecklist = {
   sourcesPresent: boolean;
   blackTypeCited: boolean;
   emphasisKnown: boolean;
+  lineDiffZero: boolean;
+  fullSireParagraph: boolean;
+  firstDamProduce: boolean;
 };
 
 export type CatalogValidation = {

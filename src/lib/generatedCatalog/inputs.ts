@@ -239,9 +239,7 @@ async function storedFacts(horse: HorseRecord, hip: Row | null): Promise<StoredC
   const sireSource = citationSource(profile?.sire_details?.citations ?? profile?.citations, identitySource);
   const sireParagraph = sireAbout
     ? { text: sireAbout.startsWith("By ") ? sireAbout : `By ${horse.sire.toUpperCase()}. ${sireAbout}`, source: sireSource }
-    : horse.sire
-      ? { text: `By ${horse.sire.toUpperCase()}.`, source: identitySource }
-      : null;
+    : null;
 
   const produceRows = Array.isArray(profile?.produce) ? profile.produce : [];
   const dams: StoredDam[] = [];
@@ -349,6 +347,7 @@ export async function loadCatalogInputs(kind: HorseKind, id: string): Promise<Ca
     officialUrl: official?.sourceUrl ?? null,
     facts,
     inputHash: hashInputs({
+      parser: "printed-lines-1",
       identity,
       hip: hip ? { house: hip.house, sale: hip.sale_code, hip: hip.hip, url: hip.catalog_url } : null,
       facts: {

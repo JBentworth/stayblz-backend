@@ -11,6 +11,7 @@ import { catalogBoldSpans } from "./fonts";
 import { parseQhPage } from "../auction/qhParse";
 import { buildQhOwn } from "../auction/qhPage";
 import { isQhHouse } from "../auction/qhHouses";
+import { blocksFromPrintedPdf, flattenBlocks, printedCatalogLines } from "./printed";
 import {
   namesMatch,
   type CatalogLine,
@@ -182,7 +183,9 @@ function pageFromBuilt(
       printed: built.header.printed ?? [],
     },
     bracket: built.bracket,
+    blocks: sections,
     sections,
+    printedLines: printedCatalogLines(printedText),
     officialUrl: input.sourceUrl,
     printedText,
     emphasisKnown,
@@ -262,8 +265,14 @@ export async function recreateOfficialCatalogPage(input: OfficialCatalogInput): 
 
   const fonts = pdf ? ((await catalogBoldSpans(pdf).catch(() => null)) ?? (await catalogFontSpans(pdf).catch(() => null))) : null;
   built = applyBlackType(built, fonts);
-  const emphasisKnown = built.emphasisKnown === true && built.status !== "emphasis-unknown";
-  return pageFromBuilt(built, input, text, printedYear, emphasisKnown);
+  const source = officialSource(input.sourceUrl, `${input.sale || "Sale catalog"} · Hip ${input.hip}`);
+  const parsed = await blocksFromPrintedPdf(text, pdf, source);
+  const page = pageFromBuilt(built, input, text, printedYear, parsed.emphasisKnown || (built.emphasisKnown === true && built.status !== "emphasis-unknown"));
+  page.blocks = parsed.blocks;
+  page.sections = parsed.blocks;
+  page.printedLines = parsed.printedLines;
+  page.printedText = parsed.printedLines.join("\n");
+  return page;
 }
 
 function textLine(text: string, source: CatalogSource, kind: CatalogLine["kind"] = "lead", indent = 0, bold = false): CatalogLine {
@@ -300,10 +309,11 @@ export function generateFromStoredFacts(facts: StoredCatalogFacts): GeneratedCat
   }
 
   if (facts.sireParagraph?.text.trim()) {
+    const sireLines = facts.sireParagraph.text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
     sections.push({
       id: "sire",
       label: "Sire",
-      lines: [textLine(facts.sireParagraph.text, facts.sireParagraph.source, "lead", 0, true)],
+      lines: sireLines.map((line) => textLine(line, facts.sireParagraph!.source, "lead", 0, true)),
     });
   }
 
@@ -355,9 +365,11 @@ export function generateFromStoredFacts(facts: StoredCatalogFacts): GeneratedCat
       printed: headerLines.map((line) => line.text),
     },
     bracket,
+    blocks: sections,
     sections,
+    printedLines: flattenBlocks(sections),
     officialUrl: facts.sale?.source.url ?? null,
-    printedText: sections.flatMap((section) => section.lines.map((line) => line.text)).join("\n"),
+    printedText: flattenBlocks(sections).join("\n"),
     emphasisKnown: true,
   };
 }
