@@ -1,8 +1,14 @@
 # Generated catalog pages
 
-Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080001_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080001_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080001_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080001_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
 
-To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run `migrations/202701080001_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run `migrations/202701080001_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 
 # Jameson feedback webhook
 

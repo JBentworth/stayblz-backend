@@ -146,6 +146,11 @@ async function startLightSchedulers() {
     if (startGeneratedCatalogJobs()) console.log('Generated catalog page jobs on.');
   }
 
+  later(4_000, async () => {
+    const { startJamesonBackfill } = await import('./lib/jamesonBackfill.js');
+    if (startJamesonBackfill()) console.log('Jameson feedback backfill on.');
+  });
+
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');
     enqueueWarmJob('formfav-index-start', async () => {
