@@ -28,6 +28,7 @@
     "push:keys": "node scripts/push-keys.cjs",
     "challenge:seed": "node scripts/challenge-seed.cjs",
     "plans:stripe": "npm run build && node scripts/create-stripe-plans.cjs",
+    "billing:e2e:stripe-test": "node scripts/billing-e2e-stripe-test.cjs",
     "plans:stripe:live": "npm run build && node scripts/create-stripe-plans.cjs --live --confirm-live"
   },
   "dependencies": {
