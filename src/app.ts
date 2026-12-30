@@ -44,6 +44,7 @@ import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
 import registryAccountRoutes from "./routes/registryAccount";
 import featureRoutes from "./routes/features";
+import generatedCatalogRoutes, { generatedCatalogHealth, generatedCatalogPage } from "./routes/generatedCatalog";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
 import nominationMailRoutes, { nominationMailAdminRoutes } from "./routes/nominationMail";
@@ -160,6 +161,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
     time: new Date().toISOString(),
   });
 });
+app.get("/api/health/generated-catalog-pages", generatedCatalogHealth);
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );
@@ -444,6 +446,8 @@ app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
+app.use("/api/horses", generatedCatalogRoutes);
+app.get("/api/public/racing/horses/:id/catalog-page", ...generatedCatalogPage);
 app.post("/api/horses/:horseId/catalog-hips/:hipId/confirm", ...horseCatalogConfirm);
 app.post("/api/horses/:horseId/catalog-hips/:hipId/dismiss", ...horseCatalogDismiss);
 app.post("/api/horses/:horseId/catalog-hips/:hipId/unlink", ...horseCatalogUnlink);

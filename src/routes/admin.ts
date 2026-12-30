@@ -419,6 +419,15 @@ router.post(
 );
 
 router.post(
+  "/generated-catalog-backfill",
+  requireRole("admin"),
+  asyncRoute(async (_req, res) => {
+    const { backfillGeneratedCatalogPages } = await import("../lib/generatedCatalog/jobs.js");
+    res.json(await backfillGeneratedCatalogPages(50));
+  }),
+);
+
+router.post(
   "/keeneland-catalog-load",
   requireRole("admin"),
   asyncRoute(async (req, res) => {

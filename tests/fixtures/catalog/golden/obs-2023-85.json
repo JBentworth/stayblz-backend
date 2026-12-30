@@ -1,0 +1,17 @@
+{
+  "id": "obs-2023-85",
+  "status": "ready",
+  "identity": {
+    "name": "Unnamed 2021 colt",
+    "sire": "Into Mischief",
+    "dam": "Stormy Sunday",
+    "foalYear": 2021
+  },
+  "dams": [
+    "dam-1",
+    "dam-2",
+    "dam-3"
+  ],
+  "hip": "85",
+  "sireBold": true
+}

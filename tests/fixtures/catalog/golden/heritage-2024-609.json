@@ -1,0 +1,17 @@
+{
+  "id": "heritage-2024-609",
+  "status": "ready",
+  "identity": {
+    "name": "Gunsumoke",
+    "sire": "JESS GOOD CANDY SI 96",
+    "dam": "SUMOKIN SI 103",
+    "foalYear": 2023
+  },
+  "dams": [
+    "dam-1",
+    "dam-2",
+    "dam-3"
+  ],
+  "hip": "609",
+  "sireBold": true
+}

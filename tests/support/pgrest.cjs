@@ -520,6 +520,7 @@ const MIGRATIONS = [
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
+  "202701080001_generated_catalog_pages.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

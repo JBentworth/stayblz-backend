@@ -4,11 +4,12 @@
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
+import { generatedCatalogPagesOn, horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
 import { auctionNameKey, hostAllowed } from "./auction/facts";
 import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
 import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
 import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { catalogPageField } from "./generatedCatalog/store";
 
 type Row = Record<string, any>;
 
@@ -153,7 +154,8 @@ export function applySummaryToStats(
 }
 
 export async function horsePageExtras(horseId: string, horse: Row) {
-  if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
+  const catalogPage = generatedCatalogPagesOn() ? await catalogPageField("owner", horseId) : undefined;
+  if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return catalogPage ? { catalogPage } : {};
   const [summaries, profiles, seasons, marks, job] = await Promise.all([
     loadCareerSummaries([horseId]),
     loadPublicProfiles([horseId]),
@@ -187,6 +189,7 @@ export async function horsePageExtras(horseId: string, horse: Row) {
     about: horsePublicLookupV2On() ? profile?.about ?? emptyFacts().about : undefined,
     photos: horsePublicLookupV2On() ? profile?.photos ?? [] : undefined,
     lookupStatus: horsePublicLookupV2On() ? (pending ? "pending" : summary.status) : undefined,
+    catalogPage: generatedCatalogPagesOn() ? await catalogPageField("owner", horseId) : undefined,
   };
 }
 

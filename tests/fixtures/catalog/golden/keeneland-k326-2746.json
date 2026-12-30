@@ -1,0 +1,16 @@
+{
+  "id": "keeneland-k326-2746",
+  "status": "ready",
+  "identity": {
+    "name": "Shanghai Tariff",
+    "sire": "Shanghai Bobby",
+    "dam": "Star White",
+    "foalYear": 2015
+  },
+  "dams": [
+    "dam-1",
+    "dam-2"
+  ],
+  "hip": "2746",
+  "sireBold": true
+}

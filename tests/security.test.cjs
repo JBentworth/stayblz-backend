@@ -55,6 +55,9 @@ const PUBLIC_ROUTES = [
   'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
   'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'GET /api/health', // uptime check (Render + the website's offline notice)
+  'GET /api/health/generated-catalog-pages', // ready/incomplete/conflict counts only. No horse facts.
+  'GET /api/horses/:id/catalog-page', // ready generated catalog page only. Not-ready pages 404. Off unless FEATURE_GENERATED_CATALOG_PAGES is exactly on.
+  'GET /api/public/racing/horses/:id/catalog-page', // same ready catalog page for a racing horse.
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
   'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event

@@ -1,3 +1,9 @@
+# Generated catalog pages
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080001_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080001_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
+
+To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run `migrations/202701080001_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+
 # Jameson feedback webhook
 
 Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.

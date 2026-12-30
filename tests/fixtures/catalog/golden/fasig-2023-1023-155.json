@@ -1,0 +1,17 @@
+{
+  "id": "fasig-2023-1023-155",
+  "status": "ready",
+  "identity": {
+    "name": "Unnamed 2022 filly",
+    "sire": "Omaha Beach",
+    "dam": "Blenheim Palace",
+    "foalYear": 2022
+  },
+  "dams": [
+    "dam-1",
+    "dam-2",
+    "dam-3"
+  ],
+  "hip": "155",
+  "sireBold": true
+}

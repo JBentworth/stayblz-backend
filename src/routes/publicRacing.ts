@@ -16,6 +16,8 @@ import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 import { sexRestrictionOf, withSexRestriction } from '../lib/sexRestriction';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
+import { generatedCatalogPagesOn } from '../lib/features';
+import { catalogPageField } from '../lib/generatedCatalog/store';
 
 const router = Router();
 export const kinds = [
@@ -575,7 +577,13 @@ for (const [path, fn, what] of [
     if (data !== undefined) {
       if (fn === 'racing_day') res.json({ day: decorateDay(data as Json) });
       else if (fn === 'racing_race') res.json({ ...(data as Json), race: decorateRace((data as Json).race) });
-      else if (fn === 'racing_horse' || fn === 'racing_person') res.json(decorateStarts(data as Json));
+      else if (fn === 'racing_horse' || fn === 'racing_person') {
+        const body = decorateStarts(data as Json);
+        if (fn === 'racing_horse' && generatedCatalogPagesOn() && body && typeof body === 'object' && body.horse && typeof body.horse === 'object') {
+          (body.horse as Json).catalogPage = await catalogPageField('racing', id);
+        }
+        res.json(body);
+      }
       else res.json(data);
     }
   });

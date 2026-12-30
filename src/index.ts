@@ -141,6 +141,10 @@ async function startLightSchedulers() {
     const { startHorsePublicBackfill } = await import('./lib/horsePublicBackfill.js');
     if (startHorsePublicBackfill()) console.log('Horse public lookup backfill on.');
   }
+  {
+    const { startGeneratedCatalogJobs } = await import('./lib/generatedCatalog/jobs.js');
+    if (startGeneratedCatalogJobs()) console.log('Generated catalog page jobs on.');
+  }
 
   later(15_000, async () => {
     const { enqueueWarmJob } = await import('./lib/bootQueue.js');

@@ -1,0 +1,17 @@
+{
+  "id": "fasig-2020-1026-98",
+  "status": "ready",
+  "identity": {
+    "name": "Unnamed 2019 colt",
+    "sire": "Speightstown",
+    "dam": "Holiday Blues",
+    "foalYear": 2019
+  },
+  "dams": [
+    "dam-1",
+    "dam-2",
+    "dam-3"
+  ],
+  "hip": "98",
+  "sireBold": true
+}

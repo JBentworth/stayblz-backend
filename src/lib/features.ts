@@ -89,7 +89,13 @@ export function featureFlags() {
     jameson: jamesonOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
+    generatedCatalogPages: generatedCatalogPagesOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Generated catalog pages stay hidden otherwise. */
+export function generatedCatalogPagesOn() {
+  return (process.env.FEATURE_GENERATED_CATALOG_PAGES ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
