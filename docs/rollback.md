@@ -1,8 +1,14 @@
 # Horsemen's Hub and groups
 
-Pre-merge `main` is `add0e1f7`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701080004_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701080004_horsemen_hub.down.sql`. Migration `migrations/202701080005_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080005_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+Pre-merge `main` is `e9e899c6`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701080004_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701080004_horsemen_hub.down.sql`. Migration `migrations/202701080005_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080005_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
 
-To roll this back, revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `add0e1f7`.
+To roll this back, revert the squash-merge, or deploy `e9e899c6`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `e9e899c6`.
+
+# Pregnancy duplicate guard and soft delete
+
+Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
+
+To roll this back, turn `FEATURE_PREGNANCY_DELETE` off and revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the previous API is deployed.
 
 # Horse lookup timeout and empty research
 
@@ -17,6 +23,7 @@ Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups r
 To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
 
 # Update server env App Store flags
+
 
 `feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
 

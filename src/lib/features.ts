@@ -96,6 +96,7 @@ export function featureFlags() {
     horseCareerSummary: horseCareerSummaryOn(),
     horsemenHub: horsemenHubOn(),
     horsemenVideo: horsemenVideoOn(),
+    pregnancyDelete: pregnancyDeleteOn(),
   };
 }
 
@@ -107,6 +108,11 @@ export function horsemenHubOn() {
 /** Off unless the value is exactly "on". Group video calls stay hidden otherwise. */
 export function horsemenVideoOn() {
   return horsemenHubOn() && (process.env.FEATURE_HORSEMEN_VIDEO ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
+export function pregnancyDeleteOn() {
+  return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

@@ -53,8 +53,10 @@ Public client reports stay closed until staff creates a share. The token is the 
 | POST | `/foaling-billing/stays/:id/depart` | owner/manager; `{ departedOn?, billRemaining? }` | `{ billed, days, stay, charge }` |
 | POST | `/foaling-billing/services` | owner/manager; `{ memberHorseId, presetId?, category?, description?, label?, amountCents?, unitCents?, quantity?, serviceOn?, billingClientId?, boardingStayId? }` | `201 { charge }` |
 | GET | `/foaling-billing/charges` | owner/manager; `?memberHorseId=` | `{ charges }` |
-| GET/POST | `/pregnancies` | POST also sets the carrying mare `in_foal` unless she is already `foal_watch` | `{ pregnancies }` / `{ pregnancy }` |
-| GET/PATCH | `/pregnancies/:id` | PATCH accepts `conceptionDate`, `stallionId`, `stallionName`, `breedDates`, `expectedFoalingDate`, `foalWatchStartDate` | `{ pregnancy, watchLogs, foaling }` |
+| GET/POST | `/pregnancies` | POST also sets the carrying mare `in_foal` unless she is already `foal_watch`. A second active pregnancy for the same mare, stallion name (case and whitespace insensitive), and conception date answers `409` `{ code: "pregnancy_exists", existingId, pregnancy }`. Optional `Idempotency-Key` returns the first create with `200 { pregnancy, deduplicated: true }`. | `{ pregnancies }` / `{ pregnancy }` |
+| GET/PATCH | `/pregnancies/:id` | PATCH accepts `conceptionDate`, `stallionId`, `stallionName`, `breedDates`, `expectedFoalingDate`, `foalWatchStartDate`. Deleted rows are hidden. | `{ pregnancy, watchLogs, foaling }` |
+| DELETE | `/pregnancies/:id` | Hidden unless `FEATURE_PREGNANCY_DELETE` is exactly `on`. Mare owner, co-owner, or barn admin. Sets `deleted_at` and `deleted_by`. | `{ pregnancy, deleted: true }` |
+| POST | `/pregnancies/:id/restore` | Same flag and permission. Clears `deleted_at`. | `{ pregnancy, restored: true }` |
 | GET/POST | `/pregnancies/:id/watch-logs` | | `{ watchLogs }` / `{ watchLog }` |
 | POST | `/pregnancies/:id/foal` | foaling fields | `{ foaling }` |
 | POST | `/foalings/:id/create-foal` | `{ name? }` | `{ horse, foaling }` |
