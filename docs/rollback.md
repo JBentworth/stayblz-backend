@@ -1,3 +1,9 @@
+# Jameson product-feedback assistant
+
+Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. Group owners and platform admins in a group chat can turn Jameson on. Customer messages in those chats are captured for admin review. Progress posts happen only after an admin confirms. Migration `migrations/202701070001_jameson_feedback.sql` adds `jameson_channels` and `jameson_feedback`. Pair: `migrations/202701070001_jameson_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Jameson feedback migration". Until it is applied, writes answer `503` `schema_pending`. `FEATURE_JAMESON=off` hides the feature. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `305553af4935a676f2b294a30761166dfa81a851`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
