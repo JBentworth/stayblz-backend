@@ -230,8 +230,16 @@ test("an association can announce, record dues, and start a paddock call", async
   const marked = await call(owner, `/api/horsemen/groups/${id}/dues/${rider}`, { body: { paid: true, note: "Check 104" } });
   assert.equal(marked.status, 200, JSON.stringify(marked.data));
   const dues = await call(owner, `/api/horsemen/groups/${id}`);
-  assert.equal(dues.data.dues.members.find((row) => row.id === rider).paid, true);
+  const riderDues = dues.data.dues.members.find((row) => row.id === rider);
+  assert.equal(riderDues.paid, true);
+  assert.equal(riderDues.status, "paid");
+  assert.ok(riderDues.paidAt);
+  assert.equal(dues.data.dues.paidCount, 1);
   assert.equal(dues.data.dues.onlinePay, false);
+  const undone = await call(owner, `/api/horsemen/groups/${id}/dues/${rider}`, { body: { paid: false } });
+  assert.equal(undone.status, 200, JSON.stringify(undone.data));
+  const afterUndo = await call(owner, `/api/horsemen/groups/${id}`);
+  assert.equal(afterUndo.data.dues.members.find((row) => row.id === rider).paid, false);
   const callStart = await call(owner, `/api/horsemen/groups/${id}/call`, { body: {} });
   assert.equal(callStart.status, 201, JSON.stringify(callStart.data));
   assert.match(callStart.data.code, /^[a-z]{4}-[a-z]{4}$/);

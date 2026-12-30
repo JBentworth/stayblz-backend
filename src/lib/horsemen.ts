@@ -770,37 +770,72 @@ function duesPeriod(interval: string | null) {
   return year;
 }
 
+function duesDueOn(interval: string | null, period: string) {
+  if (interval === "monthly" && /^\d{4}-\d{2}$/.test(period)) {
+    const year = Number(period.slice(0, 4));
+    const month = Number(period.slice(5, 7));
+    return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  }
+  return `${period.slice(0, 4)}-01-31`;
+}
+
+function duesStatus(paid: boolean, interval: string | null, period: string) {
+  if (paid) return "paid" as const;
+  const today = new Date().toISOString().slice(0, 10);
+  return today > duesDueOn(interval, period) ? "overdue" as const : "unpaid" as const;
+}
+
 async function duesFor(group: { id: string; dues_amount_cents?: number | null; dues_interval?: string | null }, userId: string, admin: boolean) {
-  const period = duesPeriod(group.dues_interval ?? null);
+  const interval = group.dues_interval ?? null;
+  const period = duesPeriod(interval);
   const paid = await supabase.from("horsemen_dues_payments").select("account_id,paid_at,note").eq("group_id", group.id).eq("period", period);
   if (paid.error) throw paid.error;
-  const paidIds = new Set((paid.data ?? []).map((row) => row.account_id));
-  const mine = paidIds.has(userId);
+  const paidAt = new Map((paid.data ?? []).map((row) => [row.account_id, row.paid_at as string]));
+  const mine = paidAt.has(userId);
+  const note = "Dues are recorded when an admin marks them paid. Online pay links are not set up for associations yet.";
   if (!admin) {
     return {
       amountCents: group.dues_amount_cents ?? null,
-      interval: group.dues_interval ?? null,
+      interval,
       period,
+      dueOn: duesDueOn(interval, period),
       paid: mine,
+      paidAt: paidAt.get(userId) ?? null,
+      status: duesStatus(mine, interval, period),
       onlinePay: false,
-      onlinePayNote: "Dues are recorded when an admin marks them paid. Online pay links are not set up for associations yet.",
+      onlinePayNote: note,
     };
   }
   const members = await supabase.from("horsemen_group_members").select("account_id").eq("group_id", group.id).eq("status", "active");
   if (members.error) throw members.error;
   const names = await namesFor((members.data ?? []).map((row) => row.account_id));
-  return {
-    amountCents: group.dues_amount_cents ?? null,
-    interval: group.dues_interval ?? null,
-    period,
-    paid: mine,
-    onlinePay: false,
-    onlinePayNote: "Dues are recorded when an admin marks them paid. Online pay links are not set up for associations yet.",
-    members: (members.data ?? []).map((row) => ({
+  const rows = (members.data ?? []).map((row) => {
+    const isPaid = paidAt.has(row.account_id);
+    return {
       id: row.account_id,
       name: names.get(row.account_id)?.name ?? "Member",
-      paid: paidIds.has(row.account_id),
-    })),
+      paid: isPaid,
+      paidAt: paidAt.get(row.account_id) ?? null,
+      status: duesStatus(isPaid, interval, period),
+      amountCents: group.dues_amount_cents ?? null,
+    };
+  });
+  const paidCount = rows.filter((row) => row.paid).length;
+  const amount = group.dues_amount_cents ?? 0;
+  return {
+    amountCents: group.dues_amount_cents ?? null,
+    interval,
+    period,
+    dueOn: duesDueOn(interval, period),
+    paid: mine,
+    paidAt: paidAt.get(userId) ?? null,
+    status: duesStatus(mine, interval, period),
+    paidCount,
+    memberCount: rows.length,
+    outstandingCents: Math.max(0, rows.length - paidCount) * amount,
+    onlinePay: false,
+    onlinePayNote: note,
+    members: rows,
   };
 }
 
