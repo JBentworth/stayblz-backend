@@ -1,3 +1,9 @@
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

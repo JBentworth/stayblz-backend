@@ -90,6 +90,7 @@ test("foaling billing is owner/manager only and writes Barn Office charges", asy
   assert.equal(started.data.stay.dayRateCents, 4500);
   assert.equal(started.data.stay.collarNumber, null);
   assert.equal(started.data.stay.photoUrl, null);
+  assert.equal(started.data.stay.settleFloor, null);
 
   const duplicate = await call("/api/workspace/reproduction/foaling-billing/stays", {
     as: owner,
@@ -104,6 +105,8 @@ test("foaling billing is owner/manager only and writes Barn Office charges", asy
   assert.ok(overview.data.presets.some((row) => row.id === "foaling_fee" && row.unitCents === 50000));
   assert.ok(overview.data.presets.some((row) => row.id === "custom_service" && row.custom === true));
   assert.ok(overview.data.stays[0].unbilledDays >= 1);
+  assert.equal(overview.data.canSettle, true);
+  assert.equal(overview.data.stays[0].settleFloor, null);
 
   const billed = await call(`/api/workspace/reproduction/foaling-billing/stays/${stayId}/bill-through`, {
     as: owner,
@@ -122,6 +125,7 @@ test("foaling billing is owner/manager only and writes Barn Office charges", asy
   assert.equal(billed.data.charge.status, "unbilled");
   assert.match(billed.data.charge.description, /Foaling board — Wyoming Ranch \(Mar 1–Mar 31, 31 days\)/);
   assert.equal(billed.data.stay.billedThrough, "2026-03-31");
+  assert.equal(billed.data.stay.settleFloor, "2026-03-31");
 
   const again = await call(`/api/workspace/reproduction/foaling-billing/stays/${stayId}/bill-through`, {
     as: owner,
@@ -189,4 +193,261 @@ test("foaling billing is owner/manager only and writes Barn Office charges", asy
   assert.equal(departAgain.status, 200, JSON.stringify(departAgain.data));
   assert.equal(departAgain.data.billed, false);
   assert.equal(departAgain.data.days, 0);
+});
+
+function addDays(day, delta) {
+  return new Date(Date.parse(day + "T00:00:00Z") + delta * 86400000).toISOString().slice(0, 10);
+}
+
+test("foaling board days can be marked settled without a Barn Office charge", async () => {
+  const created = await call("/api/workspaces", { as: owner, json: { name: "Wyoming Settle" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const settleStable = created.data.stable.id;
+  await db.query("insert into stable_memberships(stable_id,user_id,display_name,role) values($1,$2,'Milo Test','member')", [settleStable, member]);
+  const horse = await call("/api/inventory", {
+    as: owner,
+    stable: settleStable,
+    json: { breed: "Quarter Horse", horseName: "August Mare", ownership: "client", clientName: "Riley Board" },
+  });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  const settleHorse = horse.data.item.id;
+  const settleClient = (await db.query("insert into billing_clients (stable_id, name) values ($1, 'Riley Board') returning id", [settleStable])).rows[0].id;
+
+  const denied = await call("/api/workspace/reproduction/foaling-billing/stays", {
+    as: member,
+    stable: settleStable,
+    json: { memberHorseId: settleHorse, dayRateCents: 4000, arrivedOn: "2026-08-15", settledThrough: "2026-11-30" },
+  });
+  assert.equal(denied.status, 403);
+
+  const beforeArrival = await call("/api/workspace/reproduction/foaling-billing/stays", {
+    as: owner,
+    stable: settleStable,
+    json: { memberHorseId: settleHorse, dayRateCents: 4000, arrivedOn: "2026-08-15", settledThrough: "2026-08-14" },
+  });
+  assert.equal(beforeArrival.status, 400);
+
+  const started = await call("/api/workspace/reproduction/foaling-billing/stays", {
+    as: owner,
+    stable: settleStable,
+    json: {
+      memberHorseId: settleHorse,
+      dayRateCents: 4000,
+      billingClientId: settleClient,
+      arrivedOn: "2026-08-15",
+      settledThrough: "2026-11-30",
+    },
+  });
+  assert.equal(started.status, 201, JSON.stringify(started.data));
+  const settleStay = started.data.stay.id;
+  assert.equal(started.data.stay.arrivedOn, "2026-08-15");
+  assert.equal(started.data.stay.billedThrough, "2026-11-30");
+  assert.equal(started.data.stay.settleFloor, null);
+  assert.equal(started.data.stay.unbilledFrom, "2026-12-01");
+
+  const chargesAfterCreate = await db.query("select count(*)::int as n from billing_charges where boarding_stay_id = $1", [settleStay]);
+  assert.equal(chargesAfterCreate.rows[0].n, 0);
+  const invoicesAfterCreate = await db.query("select count(*)::int as n from billing_invoices where stable_id = $1", [settleStable]);
+  assert.equal(invoicesAfterCreate.rows[0].n, 0);
+
+  const memberSettle = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: member,
+    stable: settleStable,
+    json: { throughDate: "2026-12-15", expectedBilledThrough: "2026-11-30" },
+  });
+  assert.equal(memberSettle.status, 403);
+
+  const stale = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-15", expectedBilledThrough: null },
+  });
+  assert.equal(stale.status, 409);
+  assert.match(stale.data.error, /billed-through date changed/);
+
+  const tooFar = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: addDays(new Date().toISOString().slice(0, 10), 367), expectedBilledThrough: "2026-11-30" },
+  });
+  assert.equal(tooFar.status, 400);
+
+  const movedBack = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-10-31", expectedBilledThrough: "2026-11-30" },
+  });
+  assert.equal(movedBack.status, 200, JSON.stringify(movedBack.data));
+  assert.equal(movedBack.data.days, 0);
+  assert.equal(movedBack.data.stay.billedThrough, "2026-10-31");
+  assert.equal(movedBack.data.stay.arrivedOn, "2026-08-15");
+  assert.equal(movedBack.data.stay.settleFloor, null);
+
+  const cleared = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: null, expectedBilledThrough: "2026-10-31" },
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+  assert.equal(cleared.data.days, 0);
+  assert.equal(cleared.data.stay.billedThrough, null);
+
+  const settled = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-11-30", expectedBilledThrough: null },
+  });
+  assert.equal(settled.status, 200, JSON.stringify(settled.data));
+  assert.equal(settled.data.days, 108);
+  assert.equal(settled.data.stay.billedThrough, "2026-11-30");
+  assert.equal(settled.data.stay.settleFloor, null);
+
+  const service = await call("/api/workspace/reproduction/foaling-billing/services", {
+    as: owner,
+    stable: settleStable,
+    json: {
+      memberHorseId: settleHorse,
+      presetId: "custom_service",
+      label: "Night check board watch",
+      amountCents: 4000,
+      category: "board",
+      boardingStayId: settleStay,
+      serviceOn: "2026-12-10",
+    },
+  });
+  assert.equal(service.status, 201, JSON.stringify(service.data));
+
+  const lookalike = await call("/api/workspace/reproduction/foaling-billing/services", {
+    as: owner,
+    stable: settleStable,
+    json: {
+      memberHorseId: settleHorse,
+      presetId: "custom_service",
+      label: "Foaling board — extra hay",
+      amountCents: 1500,
+      category: "board",
+      boardingStayId: settleStay,
+      serviceOn: "2026-12-12",
+    },
+  });
+  assert.equal(lookalike.status, 201, JSON.stringify(lookalike.data));
+
+  const overview = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });
+  assert.equal(overview.status, 200, JSON.stringify(overview.data));
+  assert.equal(overview.data.canSettle, true);
+  assert.equal(overview.data.stays[0].settleFloor, null);
+  assert.equal(overview.data.stays[0].billedThrough, "2026-11-30");
+
+  const billed = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/bill-through`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-15" },
+  });
+  assert.equal(billed.status, 200, JSON.stringify(billed.data));
+  assert.equal(billed.data.billed, true);
+  assert.equal(billed.data.days, 15);
+  assert.equal(billed.data.charge.category, "board");
+  assert.equal(billed.data.stay.billedThrough, "2026-12-15");
+  assert.equal(billed.data.stay.settleFloor, "2026-12-15");
+
+  const belowFloor = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-01", expectedBilledThrough: "2026-12-15" },
+  });
+  assert.equal(belowFloor.status, 400);
+
+  const clearCharged = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: null, expectedBilledThrough: "2026-12-15" },
+  });
+  assert.equal(clearCharged.status, 400);
+
+  const prepaid = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2027-01-31", expectedBilledThrough: "2026-12-15" },
+  });
+  assert.equal(prepaid.status, 200, JSON.stringify(prepaid.data));
+  assert.equal(prepaid.data.days, 47);
+  assert.equal(prepaid.data.stay.billedThrough, "2027-01-31");
+  assert.equal(prepaid.data.stay.settleFloor, "2026-12-15");
+
+  const backToFloor = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-15", expectedBilledThrough: "2027-01-31" },
+  });
+  assert.equal(backToFloor.status, 200, JSON.stringify(backToFloor.data));
+  assert.equal(backToFloor.data.days, 0);
+  assert.equal(backToFloor.data.stay.billedThrough, "2026-12-15");
+
+  const prepaidAgain = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2027-01-31", expectedBilledThrough: "2026-12-15" },
+  });
+  assert.equal(prepaidAgain.status, 200, JSON.stringify(prepaidAgain.data));
+
+  const chargesBeforeCheckout = await db.query("select count(*)::int as n from billing_charges where boarding_stay_id = $1 and category = 'board' and description like 'Foaling board — %'", [settleStay]);
+  const departed = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/depart`, {
+    as: owner,
+    stable: settleStable,
+    json: { departedOn: "2026-12-20", billRemaining: true },
+  });
+  assert.equal(departed.status, 200, JSON.stringify(departed.data));
+  assert.equal(departed.data.stay.departedOn, "2026-12-20");
+  assert.equal(departed.data.stay.billedThrough, "2026-12-20");
+  assert.equal(departed.data.billed, false);
+  assert.equal(departed.data.days, 0);
+  const chargesAfterCheckout = await db.query("select count(*)::int as n from billing_charges where boarding_stay_id = $1 and category = 'board' and description like 'Foaling board — %'", [settleStay]);
+  assert.equal(chargesAfterCheckout.rows[0].n, chargesBeforeCheckout.rows[0].n);
+
+  const closed = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-20", expectedBilledThrough: "2026-12-20" },
+  });
+  assert.equal(closed.status, 400);
+
+  const billedHorse = await call("/api/inventory", {
+    as: owner,
+    stable: settleStable,
+    json: { breed: "Quarter Horse", horseName: "Prepaid Billed Mare", ownership: "client", clientName: "Riley Board" },
+  });
+  assert.equal(billedHorse.status, 201, JSON.stringify(billedHorse.data));
+  const billedStayStart = await call("/api/workspace/reproduction/foaling-billing/stays", {
+    as: owner,
+    stable: settleStable,
+    json: { memberHorseId: billedHorse.data.item.id, dayRateCents: 4000, arrivedOn: "2026-12-01" },
+  });
+  assert.equal(billedStayStart.status, 201, JSON.stringify(billedStayStart.data));
+  const billedStay = billedStayStart.data.stay.id;
+  const futureBill = await call(`/api/workspace/reproduction/foaling-billing/stays/${billedStay}/bill-through`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2027-01-15" },
+  });
+  assert.equal(futureBill.status, 200, JSON.stringify(futureBill.data));
+  const earlyDepart = await call(`/api/workspace/reproduction/foaling-billing/stays/${billedStay}/depart`, {
+    as: owner,
+    stable: settleStable,
+    json: { departedOn: "2026-12-20", billRemaining: false },
+  });
+  assert.equal(earlyDepart.status, 400);
+
+  await db.query("delete from billing_charges where id = $1", [futureBill.data.charge.id]);
+  const afterDelete = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });
+  const deletedStay = afterDelete.data.stays.find((row) => row.id === billedStay);
+  assert.equal(deletedStay.settleFloor, null);
+  assert.equal(deletedStay.billedThrough, "2027-01-15");
+  const rolled = await call(`/api/workspace/reproduction/foaling-billing/stays/${billedStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-10", expectedBilledThrough: "2027-01-15" },
+  });
+  assert.equal(rolled.status, 200, JSON.stringify(rolled.data));
+  assert.equal(rolled.data.stay.billedThrough, "2026-12-10");
+  assert.equal(rolled.data.stay.settleFloor, null);
 });

@@ -31,6 +31,7 @@ export const stayCreate = z.object({
   locationName: z.string().trim().min(1).max(120).optional(),
   notes: z.string().max(4000).nullable().optional(),
   reproMareId: UUID.nullable().optional(),
+  settledThrough: DAY.optional(),
 });
 
 export const stayPatch = z.object({
@@ -43,6 +44,11 @@ export const stayPatch = z.object({
 
 export const billThroughBody = z.object({
   throughDate: DAY.optional(),
+});
+
+export const settleBody = z.object({
+  throughDate: DAY.nullable(),
+  expectedBilledThrough: DAY.nullable(),
 });
 
 export const departBody = z.object({
@@ -94,6 +100,39 @@ export function dayText(value: unknown) {
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : null;
 }
 
+export function validDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Clients sometimes prepay; allow a settled-through date about a year ahead. */
+export function maxSettleDate(today = todayUtc()) {
+  return addDays(today, 366);
+}
+
+export function settleDateProblem(arrivedOn: string, throughDate: string, today = todayUtc()) {
+  if (!validDay(throughDate)) return "Give a through date as YYYY-MM-DD.";
+  if (throughDate < arrivedOn) return "Settled-through cannot be before arrival.";
+  if (throughDate > maxSettleDate(today)) return "Settled-through cannot be more than a year ahead.";
+  return null;
+}
+
+export function newlySettledDays(arrivedOn: string, previousBilledThrough: string | null, throughDate: string | null) {
+  if (!throughDate) return 0;
+  const start = previousBilledThrough ? addDays(previousBilledThrough, 1) : arrivedOn;
+  return inclusiveDays(start, throughDate);
+}
+
+/** Board charges written by bill-through. Logged services on the same stay do not match. */
+export const BOARD_CHARGE_DESCRIPTION = /^Foaling board — .+ \([A-Z][a-z]{2} \d{1,2}–[A-Z][a-z]{2} \d{1,2}, \d+ days?\)$/;
+
+export function isStayBoardCharge(row: { category?: unknown; description?: unknown; boarding_stay_id?: unknown }) {
+  return String(row.category ?? "") === "board"
+    && Boolean(row.boarding_stay_id)
+    && BOARD_CHARGE_DESCRIPTION.test(String(row.description ?? ""));
+}
+
 export function collarNumber(inventory: unknown) {
   const row = inventory && typeof inventory === "object" ? (inventory as Record<string, unknown>) : {};
   for (const key of ["collarNumber", "collar", "halterNumber", "saddlecloth"]) {
@@ -134,6 +173,7 @@ export function stayOut(row: Record<string, unknown>, extra: Record<string, unkn
     unbilledFrom: window.days ? window.start : null,
     unbilledThrough: window.days ? window.end : null,
     ...extra,
+    settleFloor: extra.settleFloor ?? null,
   };
 }
 
@@ -208,6 +248,58 @@ export async function billStayThrough(stableId: string, stayId: string, throughD
     p_through: throughDate,
     p_created_by: userId,
   });
+}
+
+export async function loadSettleFloors(stableId: string, stayIds: string[]) {
+  const floors = new Map<string, string>();
+  const unique = [...new Set(stayIds.filter(Boolean))];
+  if (!unique.length) return { floors, error: null as { code?: string; message?: string } | null };
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100);
+    for (let from = 0; ; from += 1000) {
+      const page = await supabase
+        .from("billing_charges")
+        .select("id,boarding_stay_id,category,description,service_on")
+        .eq("stable_id", stableId)
+        .in("boarding_stay_id", chunk)
+        .order("id")
+        .range(from, from + 999);
+      if (page.error) return { floors, error: page.error };
+      const rows = (page.data ?? []) as Record<string, unknown>[];
+      for (const row of rows) {
+        if (!isStayBoardCharge(row)) continue;
+        const stayId = String(row.boarding_stay_id);
+        const day = dayText(row.service_on);
+        if (!day) continue;
+        const previous = floors.get(stayId);
+        if (!previous || day > previous) floors.set(stayId, day);
+      }
+      if (rows.length < 1000) break;
+    }
+  }
+  return { floors, error: null as { code?: string; message?: string } | null };
+}
+
+export async function settleFloorForStay(stableId: string, stayId: string) {
+  const loaded = await loadSettleFloors(stableId, [stayId]);
+  return { floor: loaded.floors.get(stayId) ?? null, error: loaded.error };
+}
+
+/** Conditional update so settle cannot race past a concurrent bill-through. */
+export async function settleStayThrough(
+  stableId: string,
+  stayId: string,
+  throughDate: string | null,
+  expectedBilledThrough: string | null,
+) {
+  let query = supabase
+    .from("repro_boarding_stays")
+    .update({ billed_through: throughDate, updated_at: new Date().toISOString() })
+    .eq("id", stayId)
+    .eq("stable_id", stableId)
+    .is("departed_on", null);
+  query = expectedBilledThrough ? query.eq("billed_through", expectedBilledThrough) : query.is("billed_through", null);
+  return query.select("*").maybeSingle();
 }
 
 export function rpcStayMissing(error: { message?: string } | null | undefined) {

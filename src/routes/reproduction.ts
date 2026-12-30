@@ -76,15 +76,22 @@ import {
   departBody,
   horseLabel,
   horsePhotoUrl,
+  loadSettleFloors,
   loadStay,
+  newlySettledDays,
   openStayForHorse,
   resolveFoalingClient,
   rpcStayMissing,
   serviceCreate,
+  settleBody,
+  settleDateProblem,
+  settleFloorForStay,
+  settleStayThrough,
   stayCreate,
   stayOut,
   stayPatch,
   todayUtc,
+  validDay,
 } from "../lib/reproFoalingBilling";
 
 const staff = Router();
@@ -1600,8 +1607,9 @@ async function enrichStays(stableId: string, rows: Record<string, unknown>[]) {
     ? await supabase.from("billing_clients").select("id,name").eq("stable_id", stableId).in("id", clientIds)
     : { data: [] as { id: string; name: string }[], error: null };
   const clientName = new Map((clients.data ?? []).map((row) => [String(row.id), String(row.name)]));
+  const floors = await loadSettleFloors(stableId, rows.map((row) => String(row.id)));
   return {
-    error: clients.error,
+    error: clients.error ?? floors.error,
     stays: rows.map((row) => {
       const horse = horses.get(String(row.member_horse_id));
       const inventory = horse?.inventory;
@@ -1610,6 +1618,7 @@ async function enrichStays(stableId: string, rows: Record<string, unknown>[]) {
         collarNumber: collarNumber(inventory),
         photoUrl: horsePhotoUrl(String(row.member_horse_id), inventory),
         clientName: row.billing_client_id ? clientName.get(String(row.billing_client_id)) ?? null : null,
+        settleFloor: floors.floors.get(String(row.id)) ?? null,
       });
     }),
   };
@@ -1648,6 +1657,7 @@ staff.get(
       stays: enriched.stays,
       charges: ((charges.data ?? []) as Record<string, unknown>[]).map(chargeOut),
       presets: FOALING_SERVICE_PRESETS,
+      canSettle: true,
     });
   }),
 );
@@ -1664,6 +1674,12 @@ staff.post(
       const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
       if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
       if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const arrivedOn = parsed.data.arrivedOn ?? todayUtc();
+    if (parsed.data.arrivedOn && !validDay(parsed.data.arrivedOn)) return bad(res, "Give an arrival date as YYYY-MM-DD.");
+    if (parsed.data.settledThrough) {
+      const problem = settleDateProblem(arrivedOn, parsed.data.settledThrough);
+      if (problem) return bad(res, problem);
     }
     const open = await openStayForHorse(st(req).id, horse.id as string);
     if (open.error) return boardingMissing(res, open.error) ? undefined : unavailable(res);
@@ -1690,8 +1706,9 @@ staff.post(
         repro_mare_id: reproMareId,
         location_name: parsed.data.locationName ?? "Wyoming Ranch",
         billing_client_id: billingClientId,
-        arrived_on: parsed.data.arrivedOn ?? todayUtc(),
+        arrived_on: arrivedOn,
         day_rate_cents: parsed.data.dayRateCents,
+        billed_through: parsed.data.settledThrough ?? null,
         notes: parsed.data.notes ?? null,
         created_by: me(req).id,
       })
@@ -1785,6 +1802,61 @@ staff.post(
 );
 
 staff.post(
+  "/foaling-billing/stays/:id/settle",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    const parsed = settleBody.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give a through date as YYYY-MM-DD or null, and the stay's current billed-through date.");
+    if (parsed.data.throughDate && !validDay(parsed.data.throughDate)) return bad(res, "Give a through date as YYYY-MM-DD.");
+    if (parsed.data.expectedBilledThrough && !validDay(parsed.data.expectedBilledThrough)) {
+      return bad(res, "Give the current billed-through date as YYYY-MM-DD or null.");
+    }
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    if (current.data.departed_on) return bad(res, "Only an open boarding stay can be settled.");
+    const arrived = String(current.data.arrived_on).slice(0, 10);
+    const billed = current.data.billed_through ? String(current.data.billed_through).slice(0, 10) : null;
+    if (parsed.data.expectedBilledThrough !== billed) {
+      return res.status(409).json({ error: "This stay's billed-through date changed. Reload and try again.", code: "billed_through_changed" });
+    }
+    if (parsed.data.throughDate) {
+      const problem = settleDateProblem(arrived, parsed.data.throughDate);
+      if (problem) return bad(res, problem);
+    }
+    const floorRead = await settleFloorForStay(st(req).id, req.params.id);
+    if (floorRead.error) return boardingMissing(res, floorRead.error) ? undefined : unavailable(res);
+    const nextThrough = parsed.data.throughDate;
+    if (floorRead.floor && (nextThrough == null || nextThrough < floorRead.floor)) {
+      return bad(res, "Settled days cannot move back past board already charged in Stayblz.");
+    }
+    const updated = await settleStayThrough(st(req).id, req.params.id, nextThrough, parsed.data.expectedBilledThrough);
+    if (updated.error) return boardingMissing(res, updated.error) ? undefined : unavailable(res);
+    if (!updated.data) {
+      const latest = await loadStay(st(req).id, req.params.id);
+      if (latest.error) return boardingMissing(res, latest.error) ? undefined : unavailable(res);
+      if (!latest.data) return notFound(res, "That boarding stay");
+      if (latest.data.departed_on) return bad(res, "Only an open boarding stay can be settled.");
+      return res.status(409).json({ error: "This stay's billed-through date changed. Reload and try again.", code: "billed_through_changed" });
+    }
+    if (nextThrough == null || (billed != null && nextThrough < billed) || (billed == null && nextThrough != null && nextThrough < arrived)) {
+      const after = await settleFloorForStay(st(req).id, req.params.id);
+      if (after.error) return boardingMissing(res, after.error) ? undefined : unavailable(res);
+      const saved = updated.data.billed_through ? String(updated.data.billed_through).slice(0, 10) : null;
+      if (after.floor && (saved == null || saved < after.floor)) {
+        await settleStayThrough(st(req).id, req.params.id, billed, saved);
+        return bad(res, "Settled days cannot move back past board already charged in Stayblz.");
+      }
+    }
+    const days = newlySettledDays(arrived, billed, nextThrough);
+    const enriched = await enrichStays(st(req).id, [updated.data as Record<string, unknown>]);
+    if (enriched.error) return boardingMissing(res, enriched.error) ? undefined : unavailable(res);
+    res.json({ stay: enriched.stays[0], days });
+  }),
+);
+
+staff.post(
   "/foaling-billing/stays/:id/depart",
   asyncRoute(async (req, res) => {
     if (!foalingBillingOnly(req, res)) return;
@@ -1798,15 +1870,28 @@ staff.post(
     const arrived = String(current.data.arrived_on).slice(0, 10);
     const billed = current.data.billed_through ? String(current.data.billed_through).slice(0, 10) : null;
     if (departedOn < arrived) return bad(res, "Departure cannot be before arrival.");
-    if (billed && departedOn < billed) return bad(res, "Departure cannot be before days already billed.");
+    let billedThrough = billed;
+    if (billed && departedOn < billed) {
+      const floorRead = await settleFloorForStay(st(req).id, req.params.id);
+      if (floorRead.error) return boardingMissing(res, floorRead.error) ? undefined : unavailable(res);
+      if (floorRead.floor && departedOn < floorRead.floor) return bad(res, "Departure cannot be before days already billed.");
+      billedThrough = departedOn;
+    }
+    const patch: Record<string, unknown> = { departed_on: departedOn, updated_at: new Date().toISOString() };
+    if (billedThrough !== billed) patch.billed_through = billedThrough;
     const updated = await supabase
       .from("repro_boarding_stays")
-      .update({ departed_on: departedOn, updated_at: new Date().toISOString() })
+      .update(patch)
       .eq("id", req.params.id)
       .eq("stable_id", st(req).id)
       .select("*")
       .maybeSingle();
-    if (updated.error) return boardingMissing(res, updated.error) ? undefined : unavailable(res);
+    if (updated.error) {
+      if (String(updated.error.code) === "23514" || /billed_through|departed_on/i.test(String(updated.error.message ?? ""))) {
+        return bad(res, "Departure cannot be before days already billed.");
+      }
+      return boardingMissing(res, updated.error) ? undefined : unavailable(res);
+    }
     if (!updated.data) return notFound(res, "That boarding stay");
     const billRemaining = parsed.data.billRemaining !== false;
     if (!billRemaining) {
