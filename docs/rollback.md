@@ -1,8 +1,14 @@
 # Supreme Q separate QH and TB programs
 
-Pre-merge `main` is `2aaa4966`. Supreme Q Racing Challenge now runs Quarter Horse and Thoroughbred as separate programs. Pools, Founding 50 waves, rankings, quarter locks, and payouts stay inside one breed. Migration `migrations/202701070007_challenge_breed_programs.sql` is additive and is not applied by deploy. Pair: `migrations/202701070007_challenge_breed_programs.down.sql`. Apply or undo by hand with Actions → "Apply Challenge migrations". Until it is applied, QH Challenge reads keep working and TB money paths stay on the earlier shared tables. Stripe stays test mode only. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Supreme Q Racing Challenge now runs Quarter Horse and Thoroughbred as separate programs. Pools, Founding 50 waves, rankings, quarter locks, and payouts stay inside one breed. Migration `migrations/202701070007_challenge_breed_programs.sql` is additive and is not applied by deploy. Pair: `migrations/202701070007_challenge_breed_programs.down.sql`. Apply or undo by hand with Actions → "Apply Challenge migrations". Until it is applied, QH Challenge reads keep working and TB money paths stay on the earlier shared tables. Stripe stays test mode only. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `2aaa4966`. If the migration was applied, run the rollback direction after the previous API is deployed.
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
+# Jameson feedback webhook
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`.
 
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
