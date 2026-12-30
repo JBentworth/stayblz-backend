@@ -87,6 +87,7 @@ export function featureFlags() {
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
+    accountDeletion: accountDeletionOn(),
   };
 }
 
@@ -95,6 +96,11 @@ export function jamesonOn() {
   const raw = (process.env.FEATURE_JAMESON ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
+}
+
+/** Off unless the value is exactly "on". Signed-in account deletion stays hidden otherwise. */
+export function accountDeletionOn() {
+  return (process.env.FEATURE_ACCOUNT_DELETION ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
