@@ -1,3 +1,9 @@
+# Catalog pages free
+
+Pre-merge `main` is `54214ebbf84331597293395f3451667c649ac045`. Catalog pages open free. `ops/server-flags.env` sets `FEATURE_CATALOG_PAYWALL=off`, and Apply server flags writes that value after deploy. With the flag off, `GET /api/features` reports `catalogPaywall: false`, catalog pages return without Stripe, and the paid checkout code stays behind the flag. No migration.
+
+To roll this back, set `FEATURE_CATALOG_PAYWALL=on` in `ops/server-flags.env` and let Apply server flags run, or redeploy `54214ebbf84331597293395f3451667c649ac045`. Turning the paywall back on would show Unlock again. Rollback SHA: `54214ebbf84331597293395f3451667c649ac045`.
+
 # Pregnancy duplicate guard and soft delete
 
 Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.

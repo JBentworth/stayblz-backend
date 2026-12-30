@@ -470,6 +470,46 @@ describe("catalog paywall", { concurrency: false }, () => {
     process.env.FEATURE_CATALOG_PAYWALL = "";
   });
 
+  test("with the paywall off, a catalog page opens free and unlock does not call Stripe", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "";
+    resetCatalogSlots();
+    const calls = [];
+    useCatalogStripe({
+      authorize: async () => {
+        calls.push("authorize");
+        return { id: "pi_off", clientSecret: "pi_off_secret", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => ({ id, clientSecret: `${id}_secret`, status: "requires_capture" }),
+      capture: async () => {
+        calls.push("capture");
+      },
+      cancel: async () => {
+        calls.push("cancel");
+      },
+      refund: async () => {
+        calls.push("refund");
+      },
+    });
+    const page = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page");
+    const shown = await page.json();
+    assert.equal(shown.state, "page");
+    assert.equal(shown.charged, false);
+    const unlock = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const opened = await unlock.json();
+    assert.equal(unlock.status, 200, JSON.stringify(opened));
+    assert.equal(opened.state, "page");
+    assert.equal(opened.charged, false);
+    assert.deepEqual(calls, []);
+    const features = await fetch(origin + "/api/features");
+    const flags = await features.json();
+    assert.equal(flags.catalogPaywall, false);
+    useCatalogStripe(null);
+  });
+
   test("the lookup flag hides the new route", async () => {
     process.env.FEATURE_CATALOG_LOOKUP = "off";
     const hidden = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page");
