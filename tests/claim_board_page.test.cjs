@@ -15,7 +15,7 @@ const pedigree = require("../dist/lib/claimPedigreeEnrich");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 
-let database, db, server, origin, admin, today, soon, later, fillyFoaled;
+let database, db, server, origin, admin, today, soon, later;
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -23,8 +23,8 @@ before(async () => {
   today = require("../dist/lib/appTime").utahToday();
   soon = game.addDays(today, 2);
   later = game.addDays(today, 10);
-  // Age is race year minus foal year. Keep these fillies 4 so a January race does not turn them into mares.
-  fillyFoaled = Number(soon.slice(0, 4)) - 4;
+  // Age is race year minus foaled year. A filly stays a filly through age 4, so keep these three at 3.
+  const fillyFoaled = Number(soon.slice(0, 4)) - 3;
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-board@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-board@example.test", "Jay", "Admin"]);
   admin = auth.createSession({ id: jay, username: "jay-board@example.test", displayName: "Jay Admin", role: "admin", email: "jay-board@example.test" });
