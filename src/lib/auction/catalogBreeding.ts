@@ -81,7 +81,7 @@ export async function breedingFromCatalogUrl(
   url: string,
   source: { sale: string; hip: string; officialUrl: string; asOf?: string },
 ): Promise<CatalogBreedingStatus | null> {
-  if (!url.includes("digital.fasigtipton.com")) return null;
+  if (!fasigDigitalUrl(url)) return null;
   const cached = breedingCache.get(url);
   if (cached && Date.now() - cached.at < 10 * 60_000) return cached.value;
   const file = await catalogGet(url, 15_000);
@@ -147,6 +147,7 @@ function pageJson(body: string): any {
   if (!attr) return null;
   try {
     return JSON.parse(attr[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+
   } catch {
     return null;
   }
@@ -166,12 +167,39 @@ function day(value: unknown): string {
   return iso?.[1] ?? "";
 }
 
+function fasigDigitalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === "digital.fasigtipton.com";
+  } catch {
+    return false;
+  }
+}
+
 function plain(value: unknown): string {
-  return clean(value)
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, " ");
+  let text = String(value ?? "");
+  for (let pass = 0; pass < 4; pass++) {
+    const next = text
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/p>/gi, "\n")
+      .replace(/<[^>]*>/g, "");
+    if (next === text) break;
+    text = next;
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const next = text
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&");
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
