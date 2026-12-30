@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid } from "../middleware/stable";
 import { horsemenHubOn } from "../lib/features";
 import {
+  addAnnouncement,
   addEvent,
   addPoll,
   addPost,
@@ -15,8 +16,11 @@ import {
   joinGroup,
   leaveGroup,
   listGroups,
+  markDues,
   myHorsesForHub,
   readGroup,
+  saveDues,
+  startCall,
   saveListing,
   schemaPending,
   setMemberRole,
@@ -208,6 +212,58 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       res.json(await myHorsesForHub(user(req).id));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/groups/:id/announcements",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Group not found." });
+    try {
+      const result = await addAnnouncement(user(req).id, req.params.id, req.body?.body);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.put(
+  "/groups/:id/dues",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Group not found." });
+    try {
+      const result = await saveDues(user(req).id, req.params.id, req.body ?? {});
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/groups/:id/dues/:userId",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id) || !isUuid(req.params.userId)) return res.status(404).json({ error: "Member not found." });
+    try {
+      const result = await markDues(user(req).id, req.params.id, req.params.userId, req.body?.paid !== false, req.body?.note);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/groups/:id/call",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Group not found." });
+    try {
+      const result = await startCall(user(req).id, req.params.id);
+      res.status(result.status).json(result.body);
     } catch (error) {
       fail(res, error);
     }

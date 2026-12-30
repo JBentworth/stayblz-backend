@@ -7,9 +7,10 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202701070007_horsemen_hub.sql"];
-const ROLLBACK = ["202701070007_horsemen_hub.down.sql"];
+const APPLY = ["202701070007_horsemen_hub.sql", "202701080002_horsemen_associations.sql"];
+const ROLLBACK = ["202701080002_horsemen_associations.down.sql", "202701070007_horsemen_hub.down.sql"];
 const TABLES = [
+  "horsemen_dues_payments",
   "horsemen_group_events",
   "horsemen_group_members",
   "horsemen_group_poll_options",

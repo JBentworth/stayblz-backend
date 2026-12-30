@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
-import { horsemenHubOn } from "./features";
+import { horsemenHubOn, horsemenVideoOn } from "./features";
+import { newCode } from "./paddock";
+import { notify } from "./notify";
 
 /**
  * Horsemen's Hub: discover groups, join communities, tag regional horse supply.
@@ -56,7 +58,7 @@ let schemaReady: boolean | null = null;
 export async function horsemenSchemaReady() {
   if (!horsemenHubOn()) return false;
   if (schemaReady === true) return true;
-  const { error } = await supabase.from("horsemen_groups").select("id").limit(1);
+  const { error } = await supabase.from("horsemen_groups").select("id,kind").limit(1);
   if (!error) {
     schemaReady = true;
     return true;
@@ -109,6 +111,14 @@ function groupCard(row: any, mine?: { role: string; status: string } | null) {
     track: row.track,
     discipline: row.discipline,
     interest: row.interest,
+    kind: row.kind === "association" ? "association" : "group",
+    verified: row.verified === true,
+    about: row.about || "",
+    contactEmail: row.contact_email || "",
+    contactPhone: row.contact_phone || "",
+    website: row.website || "",
+    duesAmountCents: row.dues_amount_cents ?? null,
+    duesInterval: row.dues_interval || null,
     memberCount: row.member_count,
     lastActivityAt: row.last_activity_at,
     conversationId: row.conversation_id,
@@ -255,6 +265,9 @@ export async function createGroup(user: { id: string; displayName: string }, bod
   const name = clean(body.name, 80);
   if (!name) return { status: 400, body: { error: "Enter a group name." } };
   const visibility = body.visibility === "private" ? "private" : "public";
+  const kind = body.kind === "association" ? "association" : "group";
+  const duesAmount = body.duesAmountCents === "" || body.duesAmountCents == null ? NaN : Number(body.duesAmountCents);
+  const duesInterval = body.duesInterval === "monthly" || body.duesInterval === "annual" ? body.duesInterval : null;
   const { data: chat, error: chatError } = await supabase
     .from("personal_conversations")
     .insert({
@@ -278,6 +291,13 @@ export async function createGroup(user: { id: string; displayName: string }, bod
       track: clean(body.track, 80),
       discipline: oneOf(body.discipline, DISCIPLINES, ""),
       interest: oneOf(body.interest, INTERESTS, ""),
+      kind,
+      about: kind === "association" ? clean(body.about ?? body.description, 2000) : "",
+      contact_email: kind === "association" ? clean(body.contactEmail, 160) : "",
+      contact_phone: kind === "association" ? clean(body.contactPhone, 40) : "",
+      website: kind === "association" ? clean(body.website, 200) : "",
+      dues_amount_cents: kind === "association" && Number.isInteger(duesAmount) && duesAmount >= 0 ? duesAmount : null,
+      dues_interval: kind === "association" ? duesInterval : null,
       conversation_id: chat.id,
       created_by: user.id,
       member_count: 1,
@@ -303,16 +323,52 @@ export async function readGroup(userId: string, groupId: string) {
   if (error) throw error;
   if (!group) return { status: 404, body: { error: "Group not found." } };
   const membership = await membershipOf(groupId, userId);
+  const associationOpen = group.kind === "association" && group.visibility === "public";
   if (group.visibility === "private" && membership?.status !== "active") {
     return {
       status: 200,
       body: {
         group: { ...groupCard(group, membership), conversationId: null },
         posts: [],
+        announcements: [],
         events: [],
         polls: [],
         members: [],
         requests: [],
+        dues: null,
+      },
+    };
+  }
+  if (associationOpen && membership?.status !== "active") {
+    const officers = await supabase.from("horsemen_group_members").select("*").eq("group_id", groupId).eq("status", "active");
+    if (officers.error) throw officers.error;
+    const officerRows = (officers.data ?? []).filter((row) => row.role === "owner" || row.role === "admin");
+    const names = await namesFor(officerRows.map((row) => row.account_id));
+    const notes = await supabase.from("horsemen_group_posts").select("*").eq("group_id", groupId).eq("kind", "announcement").order("created_at", { ascending: false }).limit(12);
+    if (notes.error) throw notes.error;
+    const authors = await namesFor((notes.data ?? []).map((row) => row.author_id));
+    return {
+      status: 200,
+      body: {
+        group: { ...groupCard(group, membership), conversationId: null },
+        posts: [],
+        announcements: (notes.data ?? []).map((row) => ({
+          id: row.id,
+          body: row.body,
+          createdAt: row.created_at,
+          authorName: authors.get(row.author_id)?.name ?? "Admin",
+          pinned: true,
+        })),
+        events: [],
+        polls: [],
+        members: officerRows.map((row) => ({
+          id: row.account_id,
+          name: names.get(row.account_id)?.name ?? "Officer",
+          role: row.role,
+          city: names.get(row.account_id)?.city ?? "",
+        })),
+        requests: [],
+        dues: null,
       },
     };
   }
@@ -340,14 +396,23 @@ export async function readGroup(userId: string, groupId: string) {
   return {
     status: 200,
     body: {
-      group: groupCard(group, membership),
+      group: { ...groupCard(group, membership), callCode: active && horsemenVideoOn() ? group.call_code || null : null },
       posts: active
-        ? (posts.data ?? []).map((row) => ({
+        ? (posts.data ?? []).filter((row) => row.kind !== "announcement").map((row) => ({
             id: row.id,
             body: row.body,
             createdAt: row.created_at,
             authorId: row.author_id,
             authorName: people.get(row.author_id)?.name ?? "Member",
+          }))
+        : [],
+      announcements: active
+        ? (posts.data ?? []).filter((row) => row.kind === "announcement").map((row) => ({
+            id: row.id,
+            body: row.body,
+            createdAt: row.created_at,
+            authorName: people.get(row.author_id)?.name ?? "Admin",
+            pinned: row.pinned !== false,
           }))
         : [],
       events: active
@@ -357,8 +422,11 @@ export async function readGroup(userId: string, groupId: string) {
             startsAt: row.starts_at,
             location: row.location,
             notes: row.notes,
+            callCode: horsemenVideoOn() ? row.call_code || null : null,
           }))
         : [],
+      dues: active && group.kind === "association" ? await duesFor(group, userId, canManage(membership)) : null,
+      videoOn: horsemenVideoOn(),
       polls: active
         ? (polls.data ?? []).map((poll) => {
             const pollOptions = (options.data ?? []).filter((option) => option.poll_id === poll.id);
@@ -487,7 +555,7 @@ export async function addPost(userId: string, groupId: string, body: unknown) {
   if (!(await requireActive(userId, groupId))) return { status: 403, body: { error: "Join the group to post." } };
   const text = clean(body, 2000);
   if (!text) return { status: 400, body: { error: "Write a post first." } };
-  const { data, error } = await supabase.from("horsemen_group_posts").insert({ group_id: groupId, author_id: userId, body: text }).select("*").single();
+  const { data, error } = await supabase.from("horsemen_group_posts").insert({ group_id: groupId, author_id: userId, body: text, kind: "note" }).select("*").single();
   if (error) throw error;
   await touchGroup(groupId);
   return { status: 201, body: { post: { id: data.id, body: data.body, createdAt: data.created_at, authorId: userId } } };
@@ -508,12 +576,13 @@ export async function addEvent(userId: string, groupId: string, body: Record<str
       location: clean(body.location, 160),
       notes: clean(body.notes, 800),
       created_by: userId,
+      call_code: horsemenVideoOn() ? await openCall(userId, groupId, title, startsAt) : null,
     })
     .select("*")
     .single();
   if (error) throw error;
   await touchGroup(groupId);
-  return { status: 201, body: { event: { id: data.id, title: data.title, startsAt: data.starts_at, location: data.location, notes: data.notes } } };
+  return { status: 201, body: { event: { id: data.id, title: data.title, startsAt: data.starts_at, location: data.location, notes: data.notes, callCode: data.call_code || null } } };
 }
 
 export async function addPoll(userId: string, groupId: string, body: Record<string, unknown>) {
@@ -692,4 +761,153 @@ export async function browseInventory(userId: string, query: Record<string, unkn
     ages: AGE_BANDS,
     sexes: SEX_BANDS,
   };
+}
+
+function duesPeriod(interval: string | null) {
+  const now = new Date();
+  const year = String(now.getUTCFullYear());
+  if (interval === "monthly") return `${year}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  return year;
+}
+
+async function duesFor(group: { id: string; dues_amount_cents?: number | null; dues_interval?: string | null }, userId: string, admin: boolean) {
+  const period = duesPeriod(group.dues_interval ?? null);
+  const paid = await supabase.from("horsemen_dues_payments").select("account_id,paid_at,note").eq("group_id", group.id).eq("period", period);
+  if (paid.error) throw paid.error;
+  const paidIds = new Set((paid.data ?? []).map((row) => row.account_id));
+  const mine = paidIds.has(userId);
+  if (!admin) {
+    return {
+      amountCents: group.dues_amount_cents ?? null,
+      interval: group.dues_interval ?? null,
+      period,
+      paid: mine,
+      onlinePay: false,
+      onlinePayNote: "Dues are recorded when an admin marks them paid. Online pay links are not set up for associations yet.",
+    };
+  }
+  const members = await supabase.from("horsemen_group_members").select("account_id").eq("group_id", group.id).eq("status", "active");
+  if (members.error) throw members.error;
+  const names = await namesFor((members.data ?? []).map((row) => row.account_id));
+  return {
+    amountCents: group.dues_amount_cents ?? null,
+    interval: group.dues_interval ?? null,
+    period,
+    paid: mine,
+    onlinePay: false,
+    onlinePayNote: "Dues are recorded when an admin marks them paid. Online pay links are not set up for associations yet.",
+    members: (members.data ?? []).map((row) => ({
+      id: row.account_id,
+      name: names.get(row.account_id)?.name ?? "Member",
+      paid: paidIds.has(row.account_id),
+    })),
+  };
+}
+
+async function memberIds(groupId: string, hostId: string) {
+  const { data, error } = await supabase.from("horsemen_group_members").select("account_id").eq("group_id", groupId).eq("status", "active");
+  if (error) throw error;
+  return (data ?? []).map((row) => row.account_id).filter((id) => id !== hostId).slice(0, 50);
+}
+
+async function openCall(hostId: string, groupId: string, title: string, startsAt?: string) {
+  const invitees = await memberIds(groupId, hostId);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = newCode();
+    const { error } = await supabase.from("paddock_meetings").insert({
+      code,
+      title: title.slice(0, 100),
+      host_id: hostId,
+      scheduled_for: startsAt && Number.isFinite(Date.parse(startsAt)) ? new Date(startsAt).toISOString() : null,
+      duration_minutes: 60,
+      access: "ask",
+      guests_allowed: false,
+      invitee_ids: invitees,
+    });
+    if (!error) return code;
+    if ((error as { code?: string }).code !== "23505") throw error;
+  }
+  throw new Error("call");
+}
+
+export async function addAnnouncement(userId: string, groupId: string, body: unknown) {
+  const membership = await requireActive(userId, groupId);
+  if (!canManage(membership)) return { status: 403, body: { error: "Only an owner or admin can post an announcement." } };
+  const { data: group } = await supabase.from("horsemen_groups").select("kind,name").eq("id", groupId).maybeSingle();
+  if (!group || group.kind !== "association") return { status: 400, body: { error: "Announcements are for associations." } };
+  const text = clean(body, 2000);
+  if (!text) return { status: 400, body: { error: "Write the announcement first." } };
+  const { data, error } = await supabase
+    .from("horsemen_group_posts")
+    .insert({ group_id: groupId, author_id: userId, body: text, kind: "announcement", pinned: true })
+    .select("*")
+    .single();
+  if (error) throw error;
+  const members = await supabase.from("horsemen_group_members").select("account_id").eq("group_id", groupId).eq("status", "active");
+  if (members.error) throw members.error;
+  notify({
+    kind: "horsemen_announce",
+    to: (members.data ?? []).map((row) => row.account_id),
+    actor: userId,
+    title: `${group.name} announcement`,
+    body: text.slice(0, 180),
+    link: `/horsemen/groups/${groupId}`,
+    ref: `horsemen-announce:${data.id}`,
+  });
+  await touchGroup(groupId);
+  return { status: 201, body: { announcement: { id: data.id, body: data.body, createdAt: data.created_at, pinned: true } } };
+}
+
+export async function saveDues(userId: string, groupId: string, body: Record<string, unknown>) {
+  const membership = await requireActive(userId, groupId);
+  if (!canManage(membership)) return { status: 403, body: { error: "Only an owner or admin can set dues." } };
+  const { data: group } = await supabase.from("horsemen_groups").select("kind").eq("id", groupId).maybeSingle();
+  if (!group || group.kind !== "association") return { status: 400, body: { error: "Dues are for associations." } };
+  const amount = Number(body.amountCents);
+  const interval = body.interval === "monthly" ? "monthly" : body.interval === "annual" ? "annual" : null;
+  if (!Number.isInteger(amount) || amount < 0 || !interval) return { status: 400, body: { error: "Enter a dues amount and choose annual or monthly." } };
+  const { error } = await supabase.from("horsemen_groups").update({ dues_amount_cents: amount, dues_interval: interval, updated_at: new Date().toISOString() }).eq("id", groupId);
+  if (error) throw error;
+  return { status: 200, body: { amountCents: amount, interval } };
+}
+
+export async function markDues(userId: string, groupId: string, targetId: string, paid: boolean, note: unknown) {
+  const membership = await requireActive(userId, groupId);
+  if (!canManage(membership)) return { status: 403, body: { error: "Only an owner or admin can record dues." } };
+  const { data: group } = await supabase.from("horsemen_groups").select("kind,dues_interval").eq("id", groupId).maybeSingle();
+  if (!group || group.kind !== "association") return { status: 400, body: { error: "Dues are for associations." } };
+  const target = await membershipOf(groupId, targetId);
+  if (!target || target.status !== "active") return { status: 404, body: { error: "That member is not in the group." } };
+  const period = duesPeriod(group.dues_interval ?? "annual");
+  if (!paid) {
+    const removed = await supabase.from("horsemen_dues_payments").delete().eq("group_id", groupId).eq("account_id", targetId).eq("period", period);
+    if (removed.error) throw removed.error;
+    return { status: 200, body: { paid: false, period } };
+  }
+  const write = await supabase.from("horsemen_dues_payments").upsert({
+    group_id: groupId,
+    account_id: targetId,
+    period,
+    paid_at: new Date().toISOString(),
+    method: "offline",
+    note: clean(note, 200),
+    recorded_by: userId,
+  }, { onConflict: "group_id,account_id,period" });
+  if (write.error) throw write.error;
+  return { status: 200, body: { paid: true, period } };
+}
+
+export async function startCall(userId: string, groupId: string) {
+  if (!horsemenVideoOn()) return { status: 404, body: { error: "Group video calls are off.", code: "horsemen_video_off" } };
+  if (!(await requireActive(userId, groupId))) return { status: 403, body: { error: "Join the group to start a call." } };
+  const { data: group } = await supabase.from("horsemen_groups").select("name,call_code").eq("id", groupId).maybeSingle();
+  if (!group) return { status: 404, body: { error: "Group not found." } };
+  if (group.call_code) {
+    const existing = await supabase.from("paddock_meetings").select("code").eq("code", group.call_code).maybeSingle();
+    if (existing.data?.code) return { status: 200, body: { code: existing.data.code, path: `/paddock/${existing.data.code}` } };
+  }
+  const code = await openCall(userId, groupId, group.name);
+  const saved = await supabase.from("horsemen_groups").update({ call_code: code }).eq("id", groupId);
+  if (saved.error) throw saved.error;
+  return { status: 201, body: { code, path: `/paddock/${code}` } };
 }

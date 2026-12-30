@@ -198,6 +198,49 @@ test("a private group waits for the owner, and an ordinary chat still stops at 3
   assert.match(String(added.error?.message ?? added.error ?? ""), /conversation_full/);
 });
 
+test("an association can announce, record dues, and start a paddock call", async () => {
+  process.env.FEATURE_HORSEMEN_VIDEO = "on";
+  const created = await call(owner, "/api/horsemen/groups", {
+    body: {
+      name: "WABRA",
+      kind: "association",
+      description: "Washington breeders.",
+      about: "Official association for Washington breeders.",
+      visibility: "public",
+      region: "Mountain West",
+      contactEmail: "office@example.test",
+      website: "https://example.test",
+      duesAmountCents: 7500,
+      duesInterval: "annual",
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.group.kind, "association");
+  const id = created.data.group.id;
+  const joined = await call(rider, `/api/horsemen/groups/${id}/join`, { body: {} });
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+  const blocked = await call(rider, `/api/horsemen/groups/${id}/announcements`, { body: { body: "Members cannot announce." } });
+  assert.equal(blocked.status, 403);
+  const posted = await call(owner, `/api/horsemen/groups/${id}/announcements`, { body: { body: "Annual meeting is in March." } });
+  assert.equal(posted.status, 201, JSON.stringify(posted.data));
+  const page = await call(rider, `/api/horsemen/groups/${id}`);
+  assert.equal(page.status, 200, JSON.stringify(page.data));
+  assert.equal(page.data.announcements[0].body, "Annual meeting is in March.");
+  assert.equal(page.data.group.contactEmail, "office@example.test");
+  const marked = await call(owner, `/api/horsemen/groups/${id}/dues/${rider}`, { body: { paid: true, note: "Check 104" } });
+  assert.equal(marked.status, 200, JSON.stringify(marked.data));
+  const dues = await call(owner, `/api/horsemen/groups/${id}`);
+  assert.equal(dues.data.dues.members.find((row) => row.id === rider).paid, true);
+  assert.equal(dues.data.dues.onlinePay, false);
+  const callStart = await call(owner, `/api/horsemen/groups/${id}/call`, { body: {} });
+  assert.equal(callStart.status, 201, JSON.stringify(callStart.data));
+  assert.match(callStart.data.code, /^[a-z]{4}-[a-z]{4}$/);
+  process.env.FEATURE_HORSEMEN_VIDEO = "off";
+  const hidden = await call(owner, `/api/horsemen/groups/${id}/call`, { body: {} });
+  assert.equal(hidden.status, 404);
+  process.env.FEATURE_HORSEMEN_VIDEO = "on";
+});
+
 test("the hub stays hidden when the flag is off", async () => {
   process.env.FEATURE_HORSEMEN_HUB = "off";
   const hidden = await call(owner, "/api/horsemen/hub");

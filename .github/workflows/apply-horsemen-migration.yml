@@ -1,8 +1,8 @@
 # Applies the Horsemen hub SQL migration on the API server. Run by hand:
 # Actions → "Apply Horsemen hub migration" → Run workflow.
 #
-# Default direction is apply: 202701070007.
-# direction=rollback runs 202701070007.down.
+# Default direction is apply: 202701070007, then 202701080002.
+# direction=rollback runs 202701080002.down, then 202701070007.down.
 # Both directions are safe to re-run. Apply uses IF NOT EXISTS.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -47,9 +47,11 @@ jobs:
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
           cp migrations/202701070007_horsemen_hub.sql "$stage/"
           cp migrations/202701070007_horsemen_hub.down.sql "$stage/"
+          cp migrations/202701080002_horsemen_associations.sql "$stage/"
+          cp migrations/202701080002_horsemen_associations.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-horsemen-sql.cjs" apply "$stage/202701070007_horsemen_hub.sql"; then
+          if node "$stage/apply-horsemen-sql.cjs" apply "$stage/202701070007_horsemen_hub.sql" "$stage/202701080002_horsemen_associations.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -139,9 +141,11 @@ jobs:
             unset url raw value
             if [ "$DIRECTION" = "apply" ]; then
               node "$work/apply-horsemen-sql.cjs" apply \
-                "$work/202701070007_horsemen_hub.sql"
+                "$work/202701070007_horsemen_hub.sql" \
+                "$work/202701080002_horsemen_associations.sql"
             else
               node "$work/apply-horsemen-sql.cjs" rollback \
+                "$work/202701080002_horsemen_associations.down.sql" \
                 "$work/202701070007_horsemen_hub.down.sql"
             fi
             unset DATABASE_URL

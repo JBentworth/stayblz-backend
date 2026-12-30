@@ -526,6 +526,8 @@ const MIGRATIONS = [
   "202701070007_horsemen_hub.sql",
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
+  // Not applied to production. Association pages, announcements, dues, and group calls.
+  "202701080002_horsemen_associations.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

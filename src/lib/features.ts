@@ -95,12 +95,18 @@ export function featureFlags() {
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
     horsemenHub: horsemenHubOn(),
+    horsemenVideo: horsemenVideoOn(),
   };
 }
 
 /** Off unless the value is exactly "on". Horsemen's Hub and groups stay hidden otherwise. */
 export function horsemenHubOn() {
   return (process.env.FEATURE_HORSEMEN_HUB ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Group video calls stay hidden otherwise. */
+export function horsemenVideoOn() {
+  return horsemenHubOn() && (process.env.FEATURE_HORSEMEN_VIDEO ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

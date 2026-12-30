@@ -110,6 +110,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     horsePublicLookupV2: false,
     horseCareerSummary: false,
     horsemenHub: false,
+    horsemenVideo: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
