@@ -1,8 +1,8 @@
 # Collections autopilot email opt-in
 
-Pre-merge `main` is `e402493dac384557b8bbe91bced6f8425a51022d`. Manual Collections Send stays on #489's confirmed delivery. Autopilot emails only after `email_opt_in` is stored. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Manual Collections Send stays on #489's confirmed delivery. Autopilot emails only after `email_opt_in` is stored. Migration `202701070001_collections_autopilot_email.sql` is additive and is not applied by deploy. Until it is applied, autopilot does not email. Texting is unchanged. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `e402493dac384557b8bbe91bced6f8425a51022d`. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback. Rollback SHA: `e402493dac384557b8bbe91bced6f8425a51022d`.
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. If the migration was applied, run `migrations/202701070001_collections_autopilot_email.down.sql` after the code rollback. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Client horse save with blank age or saddlecloth
 
