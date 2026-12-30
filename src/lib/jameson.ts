@@ -139,14 +139,15 @@ function ackText(authorName: string) {
 }
 
 /** One Jameson reply to the captured message. Never throws. Skips if that reply is already there. */
-async function acknowledgeFeedback(opts: {
+export async function acknowledgeFeedback(opts: {
   kind: ChatKind;
   conversationId: string;
   messageId: string;
   authorId: string;
   authorName: string;
+  body?: string;
 }) {
-  if (!jamesonAutoAckOn()) return;
+  if (!opts.body && !jamesonAutoAckOn()) return;
   try {
     const messages = opts.kind === "team" ? "member_messages" : "personal_messages";
     const conversations = opts.kind === "team" ? "member_conversations" : "personal_conversations";
@@ -158,7 +159,8 @@ async function acknowledgeFeedback(opts: {
       .eq("sender", "Jameson")
       .limit(1);
     if (existing.error || (existing.data ?? []).length > 0) return;
-    const text = ackText(opts.authorName);
+    const text = (opts.body ?? ackText(opts.authorName)).trim();
+    if (!text) return;
     const insert = await supabase
       .from(messages)
       .insert({
