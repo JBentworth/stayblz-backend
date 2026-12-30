@@ -14,11 +14,12 @@ import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 import {
-  issuePayToken,
   payPreviewMessageColumnReady,
   preferShortPayToken,
   readPayPreviewMessage,
+  replacePayToken,
   sanitizePayPreviewMessage,
+  withSharePayToken,
 } from "../lib/billing/payToken";
 import collectionsRoutes from "./collections";
 import barnAssistantRoutes from "./barnAssistant";
@@ -803,8 +804,9 @@ router.post(
 router.get(
   "/invoices/:id",
   handle(async (req, res) => {
-    const invoice = await rpc<{ test?: boolean } | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
-    if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+    const loaded = await rpc<({ test?: boolean; id?: string; payToken?: string; status?: string }) | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    if (!loaded) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+    const invoice = await withSharePayToken(loaded, st(req).id);
     const payments = Array.isArray((invoice as { payments?: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments)
       ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
       : [];
@@ -845,7 +847,7 @@ router.put(
     if (raw.clientId !== undefined && current.clientId && raw.clientId !== current.clientId) {
       throw new BillingError(400, "client_locked", "The client on a sent invoice can't be changed.");
     }
-    const invoice = await rpc<Record<string, unknown>>(supabase, "billing_invoice_edit", {
+    const edited = await rpc<Record<string, unknown> & { id?: string; payToken?: string; status?: string }>(supabase, "billing_invoice_edit", {
       p_stable: st(req).id,
       p_actor: me(req).id,
       p_invoice: id(req),
@@ -854,6 +856,7 @@ router.put(
       p_due_on: input.date(raw.dueOn, { label: "Due date" }),
       p_updated_at: expectedUpdatedAt(raw),
     });
+    const invoice = await withSharePayToken(edited, st(req).id);
     const edit = invoiceEditState(invoice, true);
     res.json({ invoice: { ...invoice, canEdit: edit.canEdit, editBlockedReason: edit.editBlockedReason } });
   }),
@@ -966,10 +969,7 @@ router.post(
 router.post(
   "/invoices/:id/link",
   handle(async (req, res) => {
-    const token = await issuePayToken();
-    const { data, error } = await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "open").select("id").maybeSingle();
-    if (error) throw error;
-    if (!data) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
+    const token = await replacePayToken(id(req), st(req).id);
     res.json({ payToken: token });
   }),
 );

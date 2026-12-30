@@ -3,6 +3,7 @@
  * automatic reminder must not go out. Imported and held invoices are excluded unless the
  * barn turns that on. A paid invoice, or any recorded payment, stops the chase.
  */
+import { readableDueDay } from "./sms";
 
 export type CollectionInvoice = {
   id: string;
@@ -214,7 +215,7 @@ export function draftFromFacts(input: {
   lateFeeCents?: number | null;
 }) {
   const lines = input.invoices.map((invoice) => {
-    const due = invoice.dueOn ? `due ${invoice.dueOn.slice(0, 10)}` : "due on receipt";
+    const due = invoice.dueOn ? `due ${readableDueDay(invoice.dueOn)}` : "due on receipt";
     const link = invoice.payPath ? ` Pay: ${invoice.payPath}` : "";
     return `${invoice.number} · ${due} · ${money(invoice.balanceCents)}.${link}`;
   });

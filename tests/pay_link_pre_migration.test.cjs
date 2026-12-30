@@ -16,7 +16,7 @@ let db, database, server, origin, stable;
 const FACEBOOK = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 before(async () => {
-  database = await installDatabase(supabase, { skip: ["202701010006_short_pay_links.sql"] });
+  database = await installDatabase(supabase, { skip: ["202701010006_short_pay_links.sql", "202701070001_legacy_pay_token.sql"] });
   db = database.db;
   await db.query("insert into auth.users(id,email) values($1,$2)", [ben, "ben@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [ben, "ben@example.test", "Ben", "Bishop"]);

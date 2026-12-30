@@ -512,6 +512,8 @@ const MIGRATIONS = [
   "202701010007_pay_preview_message.sql",
   // Not applied to production. Lets owners and managers edit an open unpaid invoice.
   "202701060001_billing_invoice_edit.sql",
+  // Not applied to production. Keeps a previously shared 64-character pay link working beside a short alias.
+  "202701070001_legacy_pay_token.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -29,7 +29,7 @@ import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "./transactionalEmail";
-import { isPayToken, issuePayToken } from "./billing/payToken";
+import { isPayToken, sharePayToken } from "./billing/payToken";
 import { siteOrigin } from "./site";
 
 type Row = Record<string, unknown>;
@@ -325,23 +325,9 @@ function validEmail(value: unknown) {
 
 async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice[]) {
   for (const invoice of invoices) {
-    if (invoice.status !== "open" || invoice.payPath) continue;
-    const token = await issuePayToken();
-    const { data } = await supabase
-      .from("billing_invoices")
-      .update({ pay_token: token, updated_at: new Date().toISOString() })
-      .eq("id", invoice.id)
-      .eq("stable_id", stableId)
-      .eq("status", "open")
-      .is("pay_token", null)
-      .select("pay_token")
-      .maybeSingle();
-    if (isPayToken(data?.pay_token)) {
-      invoice.payPath = `/pay/${data.pay_token}`;
-      continue;
-    }
-    const { data: stored } = await supabase.from("billing_invoices").select("pay_token").eq("id", invoice.id).eq("stable_id", stableId).maybeSingle();
-    if (isPayToken(stored?.pay_token)) invoice.payPath = `/pay/${stored.pay_token}`;
+    if (invoice.status !== "open") continue;
+    const token = await sharePayToken(invoice.id, stableId);
+    if (isPayToken(token)) invoice.payPath = `/pay/${token}`;
   }
 }
 

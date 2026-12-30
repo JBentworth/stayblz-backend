@@ -6,7 +6,7 @@
 import { supabase } from "./supabase";
 import { BillingError, rpc } from "./billing/errors";
 import type { InvoiceJson } from "./billing/engine";
-import { isPayToken, issuePayToken } from "./billing/payToken";
+import { sharePayToken } from "./billing/payToken";
 import {
   deliverInvoiceEmail,
   deliverInvoiceReminder,
@@ -53,10 +53,6 @@ function validEmail(value: unknown) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 254 ? raw : "";
 }
 
-function validToken(value: unknown) {
-  return isPayToken(value) ? value : "";
-}
-
 export async function resolveClientEmail(stableId: string, invoice: { billTo?: { email?: string }; clientId?: string | null }) {
   const onInvoice = validEmail(invoice.billTo?.email);
   if (onInvoice) return onInvoice;
@@ -87,40 +83,11 @@ async function loadInvoice(stableId: string, invoiceId: string): Promise<Invoice
   return invoice;
 }
 
-async function storedPayToken(stableId: string, invoiceId: string) {
-  const { data, error } = await supabase.from("billing_invoices").select("pay_token,status").eq("id", invoiceId).eq("stable_id", stableId).maybeSingle();
-  if (error) throw error;
-  return { token: validToken(data?.pay_token), status: typeof data?.status === "string" ? data.status : "" };
-}
-
 async function ensurePayToken(stableId: string, invoice: InvoiceMail) {
-  const existing = validToken(invoice.payToken);
-  if (existing) return existing;
-  const current = await storedPayToken(stableId, invoice.id);
-  if (current.token) {
-    invoice.payToken = current.token;
-    return current.token;
-  }
-  const token = await issuePayToken();
-  const { data, error } = await supabase
-    .from("billing_invoices")
-    .update({ pay_token: token, updated_at: new Date().toISOString() })
-    .eq("id", invoice.id)
-    .eq("stable_id", stableId)
-    .eq("status", "open")
-    .is("pay_token", null)
-    .select("pay_token")
-    .maybeSingle();
-  if (error) throw error;
-  const saved = validToken(data?.pay_token);
-  if (saved) {
-    invoice.payToken = saved;
-    return saved;
-  }
-  const raced = await storedPayToken(stableId, invoice.id);
-  if (raced.token) {
-    invoice.payToken = raced.token;
-    return raced.token;
+  const token = await sharePayToken(invoice.id, stableId);
+  if (token) {
+    invoice.payToken = token;
+    return token;
   }
   throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
 }

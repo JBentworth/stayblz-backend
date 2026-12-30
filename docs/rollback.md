@@ -1,3 +1,9 @@
+# Short pay links beside a previously shared long token
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Barn reads and sends hand out a 22-character pay link. A previously shared 64-character link keeps working for the same invoice after migration `migrations/202701070001_legacy_pay_token.sql` (down: `migrations/202701070001_legacy_pay_token.down.sql`). Deploy does not apply it. Apply or undo it by hand with Actions → "Apply legacy pay token migration" (`direction=apply` or `direction=rollback`). Until it is applied, stored long tokens are still reused and lookup still matches `pay_token` only. Invoice texts use a readable due date and keep the first-text opt-out line. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. If the migration was applied, run Actions → "Apply legacy pay token migration" with `direction=rollback` first so previously shared 64-character tokens are restored onto `pay_token`. Short aliases handed out after the migration stop working. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

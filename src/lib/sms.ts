@@ -138,8 +138,19 @@ export async function sendSms(input: { to: string; from: string; text: string; p
   }
 }
 
+/** Calendar day as Dec 29. A missing date stays "on receipt". */
+export function readableDueDay(value: unknown): string {
+  if (value == null || value === "") return "on receipt";
+  const day = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return String(value);
+  const date = new Date(`${day}T12:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
+}
+
 export function invoiceSmsText(input: { barn: string; number: string; amount: string; due: string; payUrl: string | null; includeStop: boolean }) {
-  const lines = [`${input.barn}: invoice ${input.number} for ${input.amount} is due ${input.due}.`];
+  const due = input.due === "on receipt" ? "on receipt" : readableDueDay(input.due);
+  const lines = [`Hi from ${input.barn}. Invoice ${input.number} for ${input.amount} is due ${due}.`];
   if (input.payUrl) lines.push(`Pay: ${input.payUrl}`);
   if (input.includeStop) lines.push("Reply STOP to opt out.");
   return lines.join(" ");

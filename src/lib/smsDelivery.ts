@@ -3,7 +3,7 @@
  * A missing number, an opt-out, or no card on file stops the send. Nothing is shared across barns.
  */
 import { supabase } from "./supabase";
-import { issuePayToken } from "./billing/payToken";
+import { sharePayToken } from "./billing/payToken";
 import { siteOrigin } from "./site";
 import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
@@ -176,11 +176,8 @@ export async function textInvoice(input: { stableId: string; accountId: string; 
     phone = client?.phone ?? "";
   }
   if (!phone && invoice.bill_to && typeof invoice.bill_to === "object") phone = String((invoice.bill_to as { phone?: string }).phone ?? "");
-  let token = typeof invoice.pay_token === "string" ? invoice.pay_token : "";
-  if (!token) {
-    token = await issuePayToken();
-    await supabase.from("billing_invoices").update({ pay_token: token, updated_at: new Date().toISOString() }).eq("id", invoice.id).eq("stable_id", input.stableId);
-  }
+  const token = await sharePayToken(invoice.id, input.stableId);
+  if (!token) throw new SmsError(409, "invoice_not_open", "Send the invoice before texting it.");
   const dueCents = Math.max(0, Number(invoice.total_cents) - Number(invoice.amount_paid_cents));
   const amount = (dueCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
   const due = invoice.due_on ? String(invoice.due_on).slice(0, 10) : "on receipt";

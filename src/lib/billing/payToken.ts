@@ -45,14 +45,127 @@ export async function shortPayLinksReady(): Promise<boolean> {
   return !schemaMissing(error as { code?: string; message?: string });
 }
 
+/** True once migration 202701070001 has added pay_token_legacy. */
+export async function legacyPayAliasReady(): Promise<boolean> {
+  const read = await supabase.from("billing_invoices").select("pay_token_legacy").limit(1);
+  if (read.error) {
+    if (schemaMissing(read.error as { code?: string; message?: string })) return false;
+    throw read.error;
+  }
+  const row = Array.isArray(read.data) ? read.data[0] : read.data;
+  // The test adapter selects every column, so a missing field means the migration is not applied.
+  if (row && !("pay_token_legacy" in row)) return false;
+  return true;
+}
+
 /** Short token after the migration; otherwise a working 64-character token. */
 export async function issuePayToken(): Promise<string> {
   return (await shortPayLinksReady()) ? newPayToken() : legacyPayToken();
 }
 
+function uniqueViolation(error: { code?: string; message?: string } | null | undefined) {
+  const code = String(error?.code ?? "");
+  const message = String(error?.message ?? "");
+  return code === "23505" || /duplicate key|unique constraint/i.test(message);
+}
+
+type TokenRow = {
+  id?: string;
+  stable_id?: string | null;
+  status?: string | null;
+  pay_token?: string | null;
+  pay_token_legacy?: string | null;
+};
+
+async function readTokenRow(invoiceId: string, stableId?: string | null): Promise<TokenRow | null> {
+  const alias = await legacyPayAliasReady();
+  const columns = alias ? "id,stable_id,status,pay_token,pay_token_legacy" : "id,stable_id,status,pay_token";
+  let query = supabase.from("billing_invoices").select(columns).eq("id", invoiceId);
+  if (stableId) query = query.eq("stable_id", stableId);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw error;
+  return (data as TokenRow | null) ?? null;
+}
+
+async function writeShortAlias(invoiceId: string, legacy: string, stableId?: string | null): Promise<string> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const next = newPayToken();
+    // Keep updated_at unchanged. Invoice edit treats that timestamp as the
+    // concurrency token, and handing out a short link is not a barn edit.
+    let query = supabase
+      .from("billing_invoices")
+      .update({ pay_token: next, pay_token_legacy: legacy })
+      .eq("id", invoiceId)
+      .eq("pay_token", legacy)
+      .is("pay_token_legacy", null);
+    if (stableId) query = query.eq("stable_id", stableId);
+    const { data, error } = await query.select("pay_token").maybeSingle();
+    if (error && uniqueViolation(error as { code?: string; message?: string })) continue;
+    if (error) throw error;
+    if (typeof data?.pay_token === "string" && SHORT_PAY_TOKEN.test(data.pay_token)) return data.pay_token;
+    const raced = await readTokenRow(invoiceId, stableId);
+    if (typeof raced?.pay_token === "string" && SHORT_PAY_TOKEN.test(raced.pay_token)) return raced.pay_token;
+    if (typeof raced?.pay_token === "string" && raced.pay_token) return raced.pay_token;
+  }
+  return legacy;
+}
+
+async function mintMissingToken(invoiceId: string, stableId?: string | null): Promise<string> {
+  const token = await issuePayToken();
+  let query = supabase
+    .from("billing_invoices")
+    .update({ pay_token: token })
+    .eq("id", invoiceId)
+    .eq("status", "open")
+    .is("pay_token", null);
+  if (stableId) query = query.eq("stable_id", stableId);
+  const { data, error } = await query.select("pay_token").maybeSingle();
+  if (error && uniqueViolation(error as { code?: string; message?: string })) {
+    const raced = await readTokenRow(invoiceId, stableId);
+    return typeof raced?.pay_token === "string" ? raced.pay_token : "";
+  }
+  if (error) throw error;
+  if (typeof data?.pay_token === "string" && data.pay_token) return data.pay_token;
+  const raced = await readTokenRow(invoiceId, stableId);
+  return typeof raced?.pay_token === "string" ? raced.pay_token : "";
+}
+
+/**
+ * Token the barn should copy, text, email, or remind with. After the alias
+ * migration, a stored 64-character token stays valid and a stable short token
+ * is added. Before that migration, the stored token is returned unchanged.
+ */
+export async function sharePayToken(invoiceId: string, stableId?: string | null): Promise<string> {
+  const row = await readTokenRow(invoiceId, stableId);
+  if (!row) return "";
+  const status = String(row.status ?? "");
+  if (status !== "open" && status !== "paid") return "";
+  const current = typeof row.pay_token === "string" ? row.pay_token : "";
+  if (SHORT_PAY_TOKEN.test(current)) return current;
+  if (!current) {
+    if (status !== "open") return "";
+    return mintMissingToken(invoiceId, stableId);
+  }
+  if (!LEGACY_PAY_TOKEN.test(current)) return isPayToken(current) ? current : "";
+  if (!(await shortPayLinksReady()) || !(await legacyPayAliasReady())) return current;
+  return writeShortAlias(invoiceId, current, stableId);
+}
+
+/** Put the share token on a barn invoice payload without changing other fields. */
+export async function withSharePayToken<T extends { id?: string; payToken?: string; status?: string }>(
+  invoice: T,
+  stableId: string,
+): Promise<T> {
+  if (!invoice?.id) return invoice;
+  const token = await sharePayToken(invoice.id, stableId);
+  if (!token) return invoice;
+  return { ...invoice, payToken: token };
+}
+
 /**
  * After Save and send, swap the SQL 64-character token for a short one when the
- * migration is present. If the swap fails, keep the working 64-character token.
+ * short-link migration is present. That SQL token was never handed out. If the
+ * swap fails, keep the working 64-character token.
  */
 export async function preferShortPayToken(invoiceId: string, current: string | null | undefined): Promise<string> {
   const token = typeof current === "string" ? current : "";
@@ -69,6 +182,26 @@ export async function preferShortPayToken(invoiceId: string, current: string | n
     .maybeSingle();
   if (error || !data) return token;
   return next;
+}
+
+/** New pay link. Clears the legacy alias when that column exists, so both old links stop. */
+export async function replacePayToken(invoiceId: string, stableId: string): Promise<string> {
+  const token = await issuePayToken();
+  const alias = await legacyPayAliasReady();
+  const patch = alias
+    ? { pay_token: token, pay_token_legacy: null, updated_at: new Date().toISOString() }
+    : { pay_token: token, updated_at: new Date().toISOString() };
+  const { data, error } = await supabase
+    .from("billing_invoices")
+    .update(patch)
+    .eq("id", invoiceId)
+    .eq("stable_id", stableId)
+    .eq("status", "open")
+    .select("id")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new BillingError(409, "invoice_not_payable", "Only unpaid invoices have a pay link.");
+  return token;
 }
 
 /** Plain text, one line, at most 80 characters. Empty hides the preview message. */
@@ -136,14 +269,19 @@ export async function payPreviewMessageColumnReady(): Promise<boolean> {
  * balance, due date, status, barn name, and the barn preview message. Does not
  * load client details, line items, or the memo, and does not change the invoice.
  */
+async function previewInvoiceByToken(token: string) {
+  const columns = "number,status,total_cents,amount_paid_cents,due_on,stable_id";
+  const primary = await supabase.from("billing_invoices").select(columns).eq("pay_token", token).maybeSingle();
+  if (primary.error) throw primary.error;
+  if (primary.data) return primary.data;
+  if (!(await legacyPayAliasReady())) return null;
+  const legacy = await supabase.from("billing_invoices").select(columns).eq("pay_token_legacy", token).maybeSingle();
+  if (legacy.error) throw legacy.error;
+  return legacy.data;
+}
+
 export async function readPayPreview(token: string): Promise<PayPreview | null> {
-  const invoiceRead = await supabase
-    .from("billing_invoices")
-    .select("number,status,total_cents,amount_paid_cents,due_on,stable_id")
-    .eq("pay_token", token)
-    .maybeSingle();
-  if (invoiceRead.error) throw invoiceRead.error;
-  const invoice = invoiceRead.data as
+  const invoice = (await previewInvoiceByToken(token)) as
     | {
         number?: string | null;
         status?: string | null;

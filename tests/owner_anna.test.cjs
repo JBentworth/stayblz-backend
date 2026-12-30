@@ -62,7 +62,11 @@ test("owner Anna stays hidden, then shows only that owner's bill and pay link", 
   assert.match(bills.data.reply, /A-1/);
   assert.doesNotMatch(bills.data.reply, /B-9/);
   const pay = await call(adaToken, "/api/billing/anna/chat", { message: "Pay my bill" });
-  assert.equal(pay.data.payPath, "/pay/" + "a".repeat(64));
+  assert.match(pay.data.payPath, /^\/pay\/[A-Za-z0-9_-]{22}$/);
+  const legacyPay = await fetch(origin + "/api/pay/" + "a".repeat(64));
+  assert.equal(legacyPay.status, 200);
+  const shortPay = await fetch(origin + "/api" + pay.data.payPath);
+  assert.equal(shortPay.status, 200);
   const other = await call(beaToken, "/api/billing/anna/chat", { message: "What do I owe?" });
   assert.match(other.data.reply, /B-9/);
   assert.doesNotMatch(other.data.reply, /A-1/);

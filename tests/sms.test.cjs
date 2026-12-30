@@ -17,8 +17,12 @@ test("phone numbers become E.164 and segments are counted", () => {
   assert.equal(sms.optKeyword("START"), "start");
   assert.equal(sms.optKeyword("hello"), null);
   const text = sms.invoiceSmsText({ barn: "Bishop", number: "BR-1", amount: "$10.00", due: "2026-12-20", payUrl: "https://stayblz-app.com/pay/abc", includeStop: true });
+  assert.match(text, /Hi from Bishop/);
   assert.match(text, /BR-1/);
+  assert.match(text, /due Dec 20/);
+  assert.doesNotMatch(text, /2026-12-20/);
   assert.match(text, /Reply STOP to opt out/);
+  assert.equal(sms.readableDueDay("2026-12-29"), "Dec 29");
 });
 
 test("a Telnyx signature is checked and a wrong key is refused", () => {

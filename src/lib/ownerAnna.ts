@@ -7,6 +7,7 @@ import { supabase } from "./supabase";
 import { BillingError } from "./billing/errors";
 import { money } from "./collectionsMath";
 import { nominationDues } from "./barnAssistantNominations";
+import { sharePayToken } from "./billing/payToken";
 
 type ClientRow = { id: string; stable_id: string; name: string; email: string };
 
@@ -45,7 +46,8 @@ export async function ownerAnnaTurn(userId: string, email: string, message: stri
   if (/\b(pay|payment link)\b/.test(text)) {
     const invoice = open[0];
     if (!invoice) return { reply: "You have no open bill to pay.", payPath: null as string | null, speaker: "Anna" };
-    const payPath = invoice.pay_token ? `/pay/${invoice.pay_token}` : `/billing/invoices/${invoice.id}`;
+    const token = invoice.id ? await sharePayToken(String(invoice.id), invoice.stable_id ? String(invoice.stable_id) : null) : "";
+    const payPath = token ? `/pay/${token}` : `/billing/invoices/${invoice.id}`;
     return { reply: `You can pay invoice ${invoice.number} for ${money(Number(invoice.total_cents) - Number(invoice.amount_paid_cents))}.`, payPath, speaker: "Anna" };
   }
   if (/\bnominat/.test(text)) {
