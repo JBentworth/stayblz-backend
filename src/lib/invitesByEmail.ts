@@ -14,12 +14,26 @@ import { supabase } from "./supabase";
 export { invitesByEmailOn };
 
 export const INVITE_TOKEN_RE = /^[a-f0-9]{64}$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Linear email check. Avoids a backtracking regex on the raw invite address. */
+function looksLikeInviteEmail(email: string) {
+  if (email.length < 3 || email.length > 254) return false;
+  const at = email.indexOf("@");
+  if (at < 1 || at !== email.lastIndexOf("@")) return false;
+  const domain = email.slice(at + 1);
+  const dot = domain.indexOf(".");
+  if (dot < 1 || dot === domain.length - 1) return false;
+  for (let i = 0; i < email.length; i++) {
+    const code = email.charCodeAt(i);
+    if (code <= 32 || code === 127) return false;
+  }
+  return true;
+}
 
 export function normalizeInviteEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
-  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return null;
+  if (!looksLikeInviteEmail(email)) return null;
   return email;
 }
 

@@ -532,7 +532,7 @@ router.post(
     } else {
       try {
         email = text(req.body?.email, 254).toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Error();
+        if (!normalizeInviteEmail(email)) throw Error();
       } catch {
         return res
           .status(400)
