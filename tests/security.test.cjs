@@ -119,6 +119,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/invite-preview',
   // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
   'GET /api/reproduction/share/:token',
+  'GET /api/reproduction/share/:token/preview', // Barn name and report kind only. Read-only; does not increment view_count.
   'GET /api/reproduction/share/:token/media/:mediaId',
   // A barn-issued Foaling Tracker link. The unguessable share token is the permission. Revoked tokens 404.
   'GET /api/reproduction/shared-foaling-tracker/token/:token',

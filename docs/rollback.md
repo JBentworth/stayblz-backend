@@ -16,6 +16,12 @@ Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and manag
 
 To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
 
+# Reproduction share preview
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. `GET /api/reproduction/share/:token/preview` returns `{ barnName, reportType }` for a live share token. `reportType` is `update`, `pregnancy_report`, `foaling_report`, or `mare_check`. The read does not increment `view_count`, consume the token, or send a notification. Missing, expired, and revoked links 404. This entry sits a few below the top. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
 # Horse profile matches a Claim Game card across a country suffix
 
 Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. The in-memory Claim Game card peek ignores a trailing country code. History caching, prefetch, and share reads stay as on main. No migration.

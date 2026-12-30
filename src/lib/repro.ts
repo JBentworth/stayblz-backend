@@ -208,6 +208,30 @@ export function shareIsActive(row: { revoked_at?: string | null; expires_at?: st
   return true;
 }
 
+/** Public preview kinds. Stored `repro_client_shares.report_type` already uses these four names. */
+export const SHARE_PREVIEW_REPORT_TYPES = ["update", "pregnancy_report", "foaling_report", "mare_check"] as const;
+export type SharePreviewReportType = (typeof SHARE_PREVIEW_REPORT_TYPES)[number];
+
+const SHARE_PREVIEW_REPORT_TYPE: Record<string, SharePreviewReportType> = {
+  update: "update",
+  pregnancy_report: "pregnancy_report",
+  foaling_report: "foaling_report",
+  mare_check: "mare_check",
+};
+
+/** Map a stored share report kind onto the public preview enum. Unknown kinds become `update`. */
+export function previewReportType(stored: unknown): SharePreviewReportType {
+  if (typeof stored !== "string") return "update";
+  return SHARE_PREVIEW_REPORT_TYPE[stored] ?? "update";
+}
+
+/** Barn name only. Empty or non-text names fall back to the same label the share read uses. */
+export function previewBarnName(name: unknown): string {
+  if (typeof name !== "string") return "Barn";
+  const clean = name.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return clean ? clean.slice(0, 100) : "Barn";
+}
+
 export async function insertMilestones(input: {
   stableId: string;
   horseId: string;

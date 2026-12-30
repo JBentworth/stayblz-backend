@@ -85,6 +85,7 @@ Foaling board stays live in `repro_boarding_stays`. Day-rate board and one-off f
 | Method | Path | Response |
 | --- | --- | --- |
 | GET | `/api/reproduction/share/:token` | `{ report }` client snapshot; increments `viewCount` |
+| GET | `/api/reproduction/share/:token/preview` | `{ barnName, reportType }` only. Read-only: does not increment `viewCount`. `reportType` is `update`, `pregnancy_report`, `foaling_report`, or `mare_check`. Missing, expired, or revoked tokens 404. |
 | GET | `/api/reproduction/share/:token/media/:mediaId` | image bytes only if that media id is on the share |
 | GET | `/api/reproduction/shared-foaling-tracker` | signed-in client; `{ stables }` with only that client's shared mares |
 | GET | `/api/reproduction/shared-foaling-tracker/token/:token` | `{ stables }` for one active Foaling Tracker token |

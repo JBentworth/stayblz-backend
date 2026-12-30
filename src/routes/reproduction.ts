@@ -5,6 +5,7 @@
 import express, { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { communityStorage } from "../lib/communityStorage";
@@ -54,6 +55,8 @@ import {
   parseBreedDates,
   parseMareReproWrite,
   pregnancyOut,
+  previewBarnName,
+  previewReportType,
   reminderOut,
   resolveBillingClient,
   shareIsActive,
@@ -2578,6 +2581,40 @@ async function loadActiveShare(token: string) {
   if (!data || !shareIsActive(data as { revoked_at?: string | null; expires_at?: string | null })) return { error: "missing" as const };
   return { data };
 }
+
+// Crawler and Vercel-function previews. Same 60 / 10 min visitor cap as pay-link and invite previews.
+const sharePreviewLimit = authLimit("repro-share-preview", 60, 10 * 60_000);
+const sharePreviewLimitLink = authLimit("repro-share-preview-token", 30, 10 * 60_000, (req) => {
+  const token = textParam(req.params.token);
+  return token ? token.slice(0, 80) : null;
+});
+
+function sharePreviewHeaders(res: Response) {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  res.setHeader("Cache-Control", "private, no-store");
+}
+
+// Read-only card fields for /repro/share/:token. Does not increment view_count or load the report.
+publicShare.get(
+  "/:token/preview",
+  sharePreviewLimit,
+  sharePreviewLimitLink,
+  asyncRoute(async (req, res) => {
+    sharePreviewHeaders(res);
+    const loaded = await loadActiveShare(textParam(req.params.token));
+    if ("error" in loaded) {
+      if (loaded.error === "schema") return missingSchema(res, { code: "42P01" });
+      if (loaded.error === "unavailable") return unavailable(res);
+      return notFound(res, "That report");
+    }
+    const share = loaded.data as Record<string, unknown>;
+    const stable = await supabase.from("member_stables").select("name").eq("id", share.stable_id).maybeSingle();
+    res.json({
+      barnName: previewBarnName(stable.data?.name),
+      reportType: previewReportType(share.report_type),
+    });
+  }),
+);
 
 publicShare.get(
   "/:token",
