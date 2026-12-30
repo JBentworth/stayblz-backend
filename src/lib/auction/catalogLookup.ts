@@ -791,6 +791,15 @@ function unlockKey(raw: string | null): string {
   return randomUUID();
 }
 
+function isFasigDigitalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "digital.fasigtipton.com";
+  } catch {
+    return false;
+  }
+}
+
 async function previewWithPrice(preview: ReturnType<typeof previewFor>): Promise<Extract<OpenResult, { state: "preview" }>> {
   const price = await catalogChargeCents();
   return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, cardFeeCents: price.feeCents, totalCents: price.totalCents, currency: "USD" };
@@ -830,7 +839,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
     const note = shown.status === "emphasis-unknown" ? BLACK_TYPE_NOTE : undefined;
     return { state: "page", page: shown, charged: false, ...(note ? { blackTypeNote: note } : {}) };
   }
-  if (row.catalog_url.includes("digital.fasigtipton.com")) {
+  if (isFasigDigitalUrl(row.catalog_url)) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
     if (!own) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page."] };
     const built = own.built && typeof own.built === "object" ? own.built as { status?: string; chargeable?: boolean } : null;
@@ -931,7 +940,7 @@ export async function settleIndexedHip(input: { hipIndexId: string; buyerId: str
   let page: Record<string, unknown> | null = null;
   let pageId: string | null = null;
   let emphasisKnown = true;
-  if (row.catalog_url.includes("digital.fasigtipton.com")) {
+  if (isFasigDigitalUrl(row.catalog_url)) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
     if (!own) {
       if (intent.status === "requires_capture") await catalogStripe().cancel(intent.id).catch(() => undefined);
