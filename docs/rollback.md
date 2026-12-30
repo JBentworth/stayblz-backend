@@ -1,3 +1,9 @@
+# Supreme Q Racing Challenge admin console
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. `GET /api/challenge/admin/overview`, `/slots`, `/nominations`, `/audit-log`, and `POST /api/challenge/admin/sync/run` serve the `/challenge/admin` console. Callers must be a signed-in admin on the Racing Challenge allowlist; everyone else gets `404`. Reads take `breed=QH` or `breed=TB` and default to `QH`. Migration `migrations/202701070008_challenge_admin_audit_log.sql` adds `challenge_admin_audit_log`. Pair: `migrations/202701070008_challenge_admin_audit_log.down.sql`. Deploy does not apply it. Config PATCH, W-9 review, ownership review, lock-and-disburse, and sync triggers write audit rows when the table exists. Stripe stays test-mode only. This change does not apply the migration or touch production data.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run the `.down.sql` after the code rollback. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+
 # Jameson feedback webhook
 
 Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.

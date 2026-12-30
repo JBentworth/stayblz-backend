@@ -3,7 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
-import { parseBreedFilter } from "../lib/challenge/breed";
+import { parseBreedFilter, parseBreedInput } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
 import { loadMySlots, loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
 import { loadChallengeActivity } from "../lib/challenge/activity";
@@ -27,6 +27,15 @@ import {
 import { visitorAddress } from "../lib/clientAddress";
 import { CHALLENGE_ESIGN_JSON_LIMIT, createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
 import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../lib/challenge/w9";
+import { requireChallengeAdminConsole } from "../lib/challenge/adminAccess";
+import { redactW9Audit, writeChallengeAdminAudit } from "../lib/challenge/adminAudit";
+import {
+  loadChallengeAdminAuditLog,
+  loadChallengeAdminNominations,
+  loadChallengeAdminOverview,
+  loadChallengeAdminSlots,
+} from "../lib/challenge/adminConsole";
+import { supabase } from "../lib/supabase";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
@@ -45,6 +54,15 @@ function fail(error: unknown, res: { status: (code: number) => { json: (body: un
 
 function breedFromQuery(value: unknown) {
   return parseBreedFilter(typeof value === "string" ? value : value == null ? undefined : value);
+}
+
+function adminBreedFrom(value: unknown) {
+  return parseBreedInput(typeof value === "string" ? value : value == null ? undefined : value);
+}
+
+function pageNumber(value: unknown, fallback: number) {
+  const n = typeof value === "string" ? Number(value) : typeof value === "number" ? value : fallback;
+  return Number.isFinite(n) ? n : fallback;
 }
 
 router.get(
@@ -325,11 +343,21 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
-      const result = await reviewOwnershipVerification(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      const verificationId = String(req.params.id ?? "");
+      const before = await supabase.from("challenge_ownership_verifications").select("*").eq("id", verificationId).maybeSingle();
+      const result = await reviewOwnershipVerification(user.id, verificationId, (req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "ownership_review",
+        entityType: "ownership_verification",
+        entityId: verificationId,
+        before: before.data ?? null,
+        after: result.verification ?? result,
+      });
       dropChallengeReads();
       res.json(result);
     } catch (error) {
@@ -437,11 +465,21 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
-      const result = await reviewChallengeW9(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      const submissionId = String(req.params.id ?? "");
+      const before = await supabase.from("challenge_w9_submissions").select("*").eq("id", submissionId).maybeSingle();
+      const result = await reviewChallengeW9(user.id, submissionId, (req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "w9_review",
+        entityType: "w9",
+        entityId: submissionId,
+        before: redactW9Audit((before.data ?? null) as Record<string, unknown> | null),
+        after: redactW9Audit((result.w9 ?? null) as Record<string, unknown> | null),
+      });
       dropChallengeReads();
       res.json(result);
     } catch (error) {
@@ -497,11 +535,21 @@ router.patch(
   requireRole("admin"),
   asyncRoute(async (req, res) => {
     try {
+      const user = (req as AuthenticatedRequest).user;
+      const before = await loadPublicFeeConfig();
       const result = await updateChallengeAdminConfig((req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "config_patch",
+        entityType: "challenge_config",
+        entityId: "1",
+        before,
+        after: result,
+      });
       dropChallengeReads();
       res.json(result);
     } catch (error) {
@@ -553,11 +601,26 @@ router.post(
   requireRole("admin"),
   asyncRoute(async (req, res) => {
     try {
+      const user = (req as AuthenticatedRequest).user;
       const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : undefined;
       const source = req.body?.source;
       const period = typeof req.body?.period === "string" ? req.body.period : undefined;
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
+      const before = await supabase
+        .from("challenge_sync_runs")
+        .select("id,source,race_date,created_at")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
       const synced = await syncChallengeNight({ raceDate, source, period, quarter });
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "sync_trigger",
+        entityType: "sync_run",
+        entityId: typeof synced === "object" && synced && "raceDate" in synced ? String(synced.raceDate) : raceDate ?? null,
+        before: before.data ?? null,
+        after: synced,
+      });
       dropChallengeReads();
       res.json(synced);
     } catch (error) {
@@ -573,14 +636,153 @@ router.post(
   requireRole("admin"),
   asyncRoute(async (req, res) => {
     try {
+      const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
+      const breed = adminBreedFrom(req.body?.breed ?? req.query.breed);
+      const before = quarter
+        ? await supabase.from("challenge_quarter_locks").select("*").eq("quarter_id", quarter).maybeSingle()
+        : { data: null };
       const result = await lockAndDisburse(quarter);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "lock_and_disburse",
+        entityType: "quarter_lock",
+        entityId: result.quarter ?? quarter ?? null,
+        breed: breed ?? null,
+        before: before.data ?? null,
+        after: result,
+      });
       dropChallengeReads();
       res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/overview",
+  requireChallengeAdminConsole,
+  asyncRoute(async (req, res) => {
+    try {
+      const breed = adminBreedFrom(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadChallengeAdminOverview(breed));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/slots",
+  requireChallengeAdminConsole,
+  asyncRoute(async (req, res) => {
+    try {
+      const breed = adminBreedFrom(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadChallengeAdminSlots(breed));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/nominations",
+  requireChallengeAdminConsole,
+  asyncRoute(async (req, res) => {
+    try {
+      const breed = adminBreedFrom(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      res.json(
+        await loadChallengeAdminNominations(breed, {
+          crop: typeof req.query.crop === "string" ? req.query.crop : typeof req.query.foalYear === "string" ? req.query.foalYear : undefined,
+          stage: typeof req.query.stage === "string" ? req.query.stage : typeof req.query.ageCategory === "string" ? req.query.ageCategory : undefined,
+          paymentStatus: typeof req.query.paymentStatus === "string" ? req.query.paymentStatus : undefined,
+          status: typeof req.query.status === "string" ? req.query.status : undefined,
+        }),
+      );
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/audit-log",
+  requireChallengeAdminConsole,
+  asyncRoute(async (req, res) => {
+    try {
+      const breed = adminBreedFrom(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      res.json(
+        await loadChallengeAdminAuditLog({
+          breed,
+          page: pageNumber(req.query.page, 1),
+          pageSize: pageNumber(req.query.pageSize, 50),
+        }),
+      );
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/admin/sync/run",
+  requireChallengeAdminConsole,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const breed = adminBreedFrom(req.body?.breed ?? req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : undefined;
+      const source = req.body?.source;
+      const period = typeof req.body?.period === "string" ? req.body.period : undefined;
+      const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
+      const before = await supabase
+        .from("challenge_sync_runs")
+        .select("id,source,race_date,created_at")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const synced = await syncChallengeNight({ raceDate, source, period, quarter });
+      await writeChallengeAdminAudit({
+        actorUserId: user.id,
+        action: "sync_trigger",
+        entityType: "sync_run",
+        entityId: typeof synced === "object" && synced && "raceDate" in synced ? String(synced.raceDate) : raceDate ?? null,
+        breed,
+        before: before.data ?? null,
+        after: synced,
+      });
+      dropChallengeReads();
+      res.json({ breed, ...synced });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

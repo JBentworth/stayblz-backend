@@ -54,6 +54,11 @@ const PUBLIC_ROUTES = [
   'GET /api/challenge/activity', // Supreme Q public activity ticker; headlines and counts only
   'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
   'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
+  'GET /api/challenge/admin/overview', // Racing Challenge admin console; 404 unless the allowlisted admin is signed in
+  'GET /api/challenge/admin/slots', // Racing Challenge admin console; 404 unless the allowlisted admin is signed in
+  'GET /api/challenge/admin/nominations', // Racing Challenge admin console; 404 unless the allowlisted admin is signed in
+  'GET /api/challenge/admin/audit-log', // Racing Challenge admin console; 404 unless the allowlisted admin is signed in
+  'POST /api/challenge/admin/sync/run', // Racing Challenge admin console; 404 unless the allowlisted admin is signed in
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
