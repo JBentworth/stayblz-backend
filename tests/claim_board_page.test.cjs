@@ -23,7 +23,7 @@ before(async () => {
   today = require("../dist/lib/appTime").utahToday();
   soon = game.addDays(today, 2);
   later = game.addDays(today, 10);
-  // Age is race year minus foaled year. Keep these fillies 3 on the race date, including when today+2 is next year.
+  // Age is race year minus foaled year. A filly stays a filly through age 4, so keep these three at 3.
   const fillyFoaled = Number(soon.slice(0, 4)) - 3;
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-board@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-board@example.test", "Jay", "Admin"]);
