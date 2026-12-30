@@ -77,8 +77,11 @@ Payouts to `000111111116` fail (the money returns to the balance).
 - **Bank transfers** are `processing` until they clear; nothing reaches the balance until then; a returned transfer
   makes the bill due again and tells the stable and the payer.
 - **Ledger** (`billing_ledger`, append-only): stable `payment` (+), `fee` (−), `refund` (−), `payout` (−),
-  `payout_reversal` (+); platform `sale`, `fee_income`, `refund`. A stable's balance is the sum of its rows;
-  "available" once `available_at` passes (`payout_delay_days`). Cash/cheques a stable records never touch it.
+  `payout_reversal` (+); platform `sale`, `fee_income`, `refund`. A stable's books are the sum of its rows.
+  Barn Office "available" is the lesser of ledger money whose `available_at` has passed and Stripe's
+  connected-account available balance. Money Stripe still holds is pending, with Stripe's `available_on`
+  when Stripe provides one. A payout is refused before it is started if Stripe cannot pay that amount.
+  Cash/cheques a stable records never touch the payout balance. Contract: `docs/barn-payouts.md`.
 - **Refunds** return the full amount to the payer; Stayblz's fee isn't returned (the processor keeps its cost too).
   Stables refund their clients; admins refund only Stayblz's own sales.
 - **Audit**: every change goes to `billing_events` (append-only). Financial tables have no foreign keys to accounts or
@@ -113,6 +116,10 @@ Payouts to `000111111116` fail (the money returns to the balance).
 watch STAYBLZ TV as before, and plans can still be bought and tested. On: `/api/tv/playback` needs the `tv.watch`
 feature (TV Pass or a free-access grant); staff can always watch. If billing can't be read, TV stays open (fails open
 so paying people are never locked out by an outage).
+
+## Barn Office invoice email
+
+Owners and managers can email an open invoice, send a payment reminder with the pay link, and resend a receipt. See `docs/barn-invoice-email.md` for the routes, bodies, and error codes. Draft Send is unchanged. Autopilot still does not email clients.
 
 ## Stable billing ("Barn office")
 

@@ -3152,14 +3152,39 @@ async function waitForColdBoard(pending: Promise<BoardCacheSlot>, cacheKey: stri
   }
 }
 
-function foldClaimName(value: string | null | undefined) {
-  return (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+const CLAIM_COUNTRY_CODES = new Set(["IRE", "GB", "USA", "UAE", "AUS", "NZ", "JPN", "ARG", "BRZ", "CHI", "SAF", "GER", "ITY", "CAN", "FR", "KY", "NY", "PA", "MD", "FL", "CA", "LA", "ON"]);
+
+function splitClaimCountry(value: string | null | undefined) {
+  const text = (value ?? "").trim();
+  if (!text.endsWith(")")) return { name: text, code: null as string | null };
+  const open = text.lastIndexOf("(");
+  if (open <= 0) return { name: text, code: null as string | null };
+  const code = text.slice(open + 1, -1).trim().toUpperCase();
+  if (!CLAIM_COUNTRY_CODES.has(code)) return { name: text, code: null as string | null };
+  const name = text.slice(0, open).trimEnd();
+  return name ? { name, code } : { name: text, code: null as string | null };
+}
+
+function claimCountryCode(value: string | null | undefined) {
+  return splitClaimCountry(value).code;
+}
+
+function foldClaimIdentity(value: string | null | undefined) {
+  return splitClaimCountry(value).name.replace(/\s+/g, " ").toLowerCase();
+}
+
+function claimCountryCodesConflict(left: string | null | undefined, right: string | null | undefined) {
+  const leftCode = claimCountryCode(left);
+  const rightCode = claimCountryCode(right);
+  return !!leftCode && !!rightCode && leftCode !== rightCode;
 }
 
 /**
  * Read a scored card already sitting on the in-memory Claim Game board.
  * Does not restore a snapshot, rebuild the board, or start a career-start load.
  * Name and code must match. A known sire or dam must agree. Two different scores are a miss.
+ * A trailing country code is ignored. Other parentheticals stay.
+ * Two explicit country codes that differ do not match.
  */
 export function peekCachedClaimPickCard(input: {
   name: string;
@@ -3167,18 +3192,19 @@ export function peekCachedClaimPickCard(input: {
   sire?: string | null;
   dam?: string | null;
 }): import("./claimPickScore").ClaimPickCard | null {
-  const wantName = foldClaimName(input.name);
+  const wantName = foldClaimIdentity(input.name);
   if (!wantName) return null;
-  const wantSire = foldClaimName(input.sire);
-  const wantDam = foldClaimName(input.dam);
+  const wantSire = foldClaimIdentity(input.sire);
+  const wantDam = foldClaimIdentity(input.dam);
   const cards: import("./claimPickScore").ClaimPickCard[] = [];
   for (const slot of boardCache.values()) {
     for (const entry of slot.entries) {
-      if (foldClaimName(entry.horseName) !== wantName) continue;
+      if (foldClaimIdentity(entry.horseName) !== wantName) continue;
+      if (claimCountryCodesConflict(input.name, entry.horseName)) continue;
       const code = entry.formfavCode === "harness" ? "harness" : entry.formfavCode === "gallops" ? "gallops" : null;
       if (code !== input.code) continue;
-      if (wantSire && entry.sire && foldClaimName(entry.sire) !== wantSire) continue;
-      if (wantDam && entry.dam && foldClaimName(entry.dam) !== wantDam) continue;
+      if (wantSire && entry.sire && (foldClaimIdentity(entry.sire) !== wantSire || claimCountryCodesConflict(input.sire, entry.sire))) continue;
+      if (wantDam && entry.dam && (foldClaimIdentity(entry.dam) !== wantDam || claimCountryCodesConflict(input.dam, entry.dam))) continue;
       const card = entry.pickCard;
       if (card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7) cards.push(card);
     }

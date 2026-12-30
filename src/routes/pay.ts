@@ -10,6 +10,7 @@ import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
+import { clientFacingInvoice } from "../lib/invoiceEmail";
 import { isPayToken, readPayPreview } from "../lib/billing/payToken";
 import * as input from "../lib/billing/input";
 
@@ -98,7 +99,7 @@ router.get(
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     const fees = platformFeeConfig();
     res.json({
-      invoice: { ...invoice, livemode: invoice.test === false },
+      invoice: { ...clientFacingInvoice(invoice), livemode: invoice.test === false },
       signedIn: !!signedIn(req),
       canPayOnline: await canPayOnline(invoice),
       processor: paymentProvider().publicConfig(),
@@ -198,7 +199,7 @@ router.post(
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
@@ -220,7 +221,7 @@ router.post(
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
@@ -241,7 +242,7 @@ router.post(
     const testAction = req.body?.testAction === "approve" || req.body?.testAction === "fail" ? req.body.testAction : undefined;
     const result = await checkPayment(own.id as string, testAction ? { testAction } : undefined);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
