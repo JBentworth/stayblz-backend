@@ -1,8 +1,22 @@
 # Horsemen's Hub and groups
 
-Pre-merge `main` is `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Migration `migrations/202701080002_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080002_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+Pre-merge `main` is `f5d07df`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Migration `migrations/202701080002_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080002_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
 
-To roll this back, revert the squash-merge, or deploy `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`.
+To roll this back, revert the squash-merge, or deploy `f5d07df`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `f5d07df`.
+
+# Horse lookup throttle, coverage, and error retry
+
+Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups run at most 2 provider calls at a time, with a short gap between calls. A Gemini HTTP 429 backs off with jitter, then falls back to xAI web search. Model JSON is repaired, the first balanced object is taken, and extraction retries once with a stricter prompt. Page view and backfill queue owner horses, community horses, and racing horses, including a newer horse that has no job yet. Errored jobs retry on a 5-minute schedule until the lookup is filled or confirmed not found. `/api/status` sets `horseLookup.alert` when any job is still in error, and the API logs `[horse-public-lookup] alert`. A Gemini HTTP 402, or a 403 quota error, opens a 1-hour cool-off and later lookups go straight to xAI web search. `horseLookup.gemini` is `payment_required` or `quota` during that cool-off. Horse pages keep the stored sire name on `sire` and put public sire details on `sireFacts` only when those details exist. Migration `migrations/202701070007_horse_lookup_jobs_racing.sql` lets jobs point at a racing horse. Pair: `migrations/202701070007_horse_lookup_jobs_racing.down.sql`. Deploy does not apply it. Until it is applied, owner and community jobs keep using the earlier table, and racing-horse jobs wait.
+
+To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
+
+# Update server env App Store flags
+
+`feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
+
+# Deploy upload path
+
+The production deploy uploads the API build to a unique file in the server home directory instead of `/tmp/stayblz-dist.tgz`. Reverting restores the `/tmp` upload. A leftover `/tmp` file owned by another user can make that upload fail again.
 
 # App Store readiness
 
