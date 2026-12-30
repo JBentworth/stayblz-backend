@@ -69,6 +69,7 @@ export function featureFlags() {
     aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
     sms: smsOn(),
+    smsSelfServeNumbers: smsSelfServeNumbersOn(),
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
@@ -86,7 +87,33 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    jameson: jamesonOn(),
+    horsePublicLookupV2: horsePublicLookupV2On(),
+    horseCareerSummary: horseCareerSummaryOn(),
   };
+}
+
+/** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
+export function jamesonOn() {
+  const raw = (process.env.FEATURE_JAMESON ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/**
+ * On unless the value is exactly "off". The owner ordered this live without a flag flip.
+ * Unset, empty, "OFF", and every other value stay on. Set FEATURE_HORSE_PUBLIC_LOOKUP_V2=off to restore the earlier lookup.
+ */
+export function horsePublicLookupV2On() {
+  return (process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 ?? "").trim() !== "off";
+}
+
+/**
+ * On unless the value is exactly "off". Career summaries replace a blank 0 on the horse page.
+ * Set FEATURE_HORSE_CAREER_SUMMARY=off to restore the earlier stats.
+ */
+export function horseCareerSummaryOn() {
+  return (process.env.FEATURE_HORSE_CAREER_SUMMARY ?? "").trim() !== "off";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
@@ -252,6 +279,11 @@ export function bankLinkOn() {
 /** Off unless the value is exactly "on". Texting stays hidden otherwise. */
 export function smsOn() {
   return (process.env.FEATURE_SMS ?? "").trim() === "on";
+}
+
+/** Off unless both texting and self-serve numbers are exactly "on". */
+export function smsSelfServeNumbersOn() {
+  return smsOn() && (process.env.FEATURE_SMS_SELF_SERVE_NUMBERS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Google sign-in stays hidden otherwise. */

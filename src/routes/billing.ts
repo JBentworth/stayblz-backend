@@ -11,6 +11,7 @@ import { AUTOPAY_MANDATE_VERSION, listUserBillingConsents, recordUserBillingCons
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
 import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
+import { clientFacingInvoice } from "../lib/invoiceEmail";
 import ownerAnnaRoutes from "./ownerAnna";
 
 /**
@@ -405,7 +406,7 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<{ issuer: string; stableId: string | null; test?: boolean } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
-    res.json({ invoice: { ...invoice, livemode: invoice.test === false }, canPayOnline: await canPayOnline(invoice) });
+    res.json({ invoice: { ...clientFacingInvoice(invoice), livemode: invoice.test === false }, canPayOnline: await canPayOnline(invoice) });
   }),
 );
 

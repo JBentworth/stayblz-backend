@@ -94,6 +94,11 @@ test("a barn without its own number cannot text, and STOP stays on that barn", a
   assert.equal(squat.data.code, "staff_assigns_numbers");
   const assigned = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "PUT", json: { from: "+15055550199" } });
   assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
+  const hidden = await call("/api/workspace/billing/sms/number/status", { as: owner, stable: stableA });
+  assert.equal(hidden.status, 404);
+  assert.equal(hidden.data.code, "route_not_found");
+  const selfServeOff = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "POST", json: { accepted: true, termsVersion: "2026-12-17" } });
+  assert.equal(selfServeOff.status, 404);
   const sent = await call(`/api/workspace/billing/invoices/${invoiceA}/sms`, { as: owner, stable: stableA, method: "POST", json: {} });
   assert.equal(sent.status, 201, JSON.stringify(sent.data));
   assert.equal(sent.data.from, "+15055550199");

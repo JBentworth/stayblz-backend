@@ -499,10 +499,10 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   assert.match(sent.data.invoice.number, /^BR-\d{4}$/);
   assert.equal(sent.data.invoice.status, "open");
-  assert.match(sent.data.invoice.payToken, /^[0-9a-f]{64}$/);
+  assert.match(sent.data.invoice.payToken, /^[A-Za-z0-9_-]{22}$/);
   const joeSent = await sb(ben, `/invoices/${joeDraft.id}/send`, { body: {} });
   assert.notEqual(joeSent.data.invoice.number, sent.data.invoice.number, "numbers never repeat");
-  assert.equal((await sb(ben, `/invoices/${eveDraft.id}`, { method: "PUT", body: { clientId: eveDraft.clientId, lines: [{ category: "other", description: "x", quantity: 1, unitCents: 1 }] } })).status, 409, "a sent invoice can't be edited");
+  assert.equal((await sb(ben, `/invoices/${eveDraft.id}`, { method: "PUT", body: { clientId: eveDraft.clientId, lines: [{ category: "other", description: "x", quantity: 1, unitCents: 1 }] } })).status, 400, "a sent invoice needs confirm before it can be edited");
   await billingAlertsSettled();
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='New bill from Bishop Racing'", [eve]), 1);
   // Eve sees it in her Billing page (her account's email matches).

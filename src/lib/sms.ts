@@ -16,6 +16,11 @@ export function useSmsFetch(next: typeof fetch | null) {
   fetchImpl = next ?? globalThis.fetch.bind(globalThis);
 }
 
+/** Shared Telnyx HTTP so tests can mock sends and number orders together. */
+export function smsFetch(input: string, init?: RequestInit) {
+  return fetchImpl(input, init);
+}
+
 /** US 10-digit numbers become +1. Anything else must already look like E.164. */
 export function normalizePhoneE164(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -144,3 +149,15 @@ export function invoiceSmsText(input: { barn: string; number: string; amount: st
   if (input.includeStop) lines.push("Reply STOP to opt out.");
   return lines.join(" ");
 }
+
+/** Pool-mode invoice text. Flag off keeps invoiceSmsText. */
+export function invoiceSmsPoolText(input: { barn: string; number: string; amount: string; payUrl: string | null; includeStop: boolean }) {
+  const lines = [`${input.barn}: Invoice ${input.number} for ${input.amount} is ready.`];
+  if (input.payUrl) lines.push(`Pay: ${input.payUrl}`);
+  if (input.includeStop) lines.push("Reply STOP to opt out.");
+  return lines.join(" ");
+}
+
+export const POOL_UNKNOWN_REPLY =
+  "This number sends messages for barns using Stayblz. Please reply through your link or the Stayblz app.";
+

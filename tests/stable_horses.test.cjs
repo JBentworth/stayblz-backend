@@ -223,3 +223,116 @@ test("a client horse can be linked to a team member: the server checks the team 
   const left = (await call("/api/inventory", { as: owner, stable })).data.items.find((i) => i.id === id);
   assert.deepEqual([left.ownership, left.clientUserId, left.clientName], ["client", null, "Milo Renamed"]);
 });
+
+// Live HorseEditor (stayblz-frontend fbc6b967): a Barn Office client save spreads the form values, so a blank
+// age or saddlecloth goes out as "". Those optional blanks must not block the save.
+test("a Barn Office client horse saves with blank age and saddlecloth, and edits keep the client", async () => {
+  const clientId = (await db.query(
+    "insert into billing_clients(stable_id, name, created_by) values ($1, 'Kayson Turner', $2) returning id",
+    [stable, owner],
+  )).rows[0].id;
+  const otherStable = (await call("/api/workspaces", { as: owner, json: { name: "Other Barn" } })).data.stable.id;
+  const foreignClient = (await db.query(
+    "insert into billing_clients(stable_id, name, created_by) values ($1, 'Other Client', $2) returning id",
+    [otherStable, owner],
+  )).rows[0].id;
+
+  const liveForm = {
+    horseName: "Bakers Kait",
+    breed: "Thoroughbred",
+    age: "",
+    sex: "Mare",
+    status: "Active",
+    ownership: "client",
+    clientName: "Kayson Turner",
+    clientUserId: null,
+    billingClientId: clientId,
+    stable: "Supreme Q Racing",
+    valueUsd: 0,
+    acquiredAt: "2026-12-29",
+    saddlecloth: "",
+  };
+  const created = await call("/api/inventory", { as: owner, stable, json: liveForm });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.item.horseName, "Bakers Kait");
+  assert.equal(created.data.item.age, 0);
+  assert.equal(created.data.item.saddlecloth, 0);
+  assert.equal(created.data.item.ownership, "client");
+  assert.equal(created.data.item.clientName, "Kayson Turner");
+  assert.equal(created.data.item.billingClientId, clientId);
+  assert.equal(created.data.item.clientUserId, null);
+
+  const edited = await call(`/api/inventory/${created.data.item.id}`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { ...liveForm, horseName: "Bakers Kait II", age: null, saddlecloth: null, valueUsd: "" },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.item.horseName, "Bakers Kait II");
+  assert.equal(edited.data.item.age, 0);
+  assert.equal(edited.data.item.saddlecloth, 0);
+  assert.equal(edited.data.item.valueUsd, 0);
+  assert.equal(edited.data.item.billingClientId, clientId);
+  assert.equal(edited.data.item.clientName, "Kayson Turner");
+
+  // Live Edit horse (Dec 29): breed TB, blank age and saddlecloth, Barn Office client, PATCH /api/inventory/:id.
+  const editClient = (await db.query(
+    "insert into billing_clients(stable_id, name, created_by) values ($1, 'Colton Vantassel', $2) returning id",
+    [stable, owner],
+  )).rows[0].id;
+  const existing = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "TB", horseName: "Colton Vantassel", ownership: "client", clientName: "Colton Vantassel", billingClientId: editClient, age: 0, saddlecloth: 0 },
+  });
+  assert.equal(existing.status, 201, JSON.stringify(existing.data));
+  const liveEdit = {
+    horseName: "Colton Vantassel",
+    breed: "TB",
+    age: "",
+    sex: "Not recorded",
+    status: "Resting",
+    ownership: "client",
+    clientName: "Colton Vantassel",
+    clientUserId: null,
+    billingClientId: editClient,
+    stable: "Stable",
+    valueUsd: 0,
+    acquiredAt: "2026-12-26",
+    saddlecloth: "",
+  };
+  const patched = await call(`/api/inventory/${existing.data.item.id}`, { as: owner, stable, method: "PATCH", json: liveEdit });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.item.horseName, "Colton Vantassel");
+  assert.equal(patched.data.item.breed, "TB");
+  assert.equal(patched.data.item.age, 0);
+  assert.equal(patched.data.item.sex, "Not recorded");
+  assert.equal(patched.data.item.status, "Resting");
+  assert.equal(patched.data.item.saddlecloth, 0);
+  assert.equal(patched.data.item.stable, "Stable");
+  assert.equal(patched.data.item.acquiredAt, "2026-12-26");
+  assert.equal(patched.data.item.billingClientId, editClient);
+  assert.equal(patched.data.item.clientName, "Colton Vantassel");
+
+  const missingName = await call("/api/inventory", { as: owner, stable, json: { ...liveForm, horseName: "  " } });
+  assert.equal(missingName.status, 400);
+  assert.match(missingName.data.error, /horse name/i);
+  const badAge = await call("/api/inventory", { as: owner, stable, json: { ...liveForm, age: 51 } });
+  assert.equal(badAge.status, 400);
+  assert.match(badAge.data.error, /age/i);
+  const badCloth = await call(`/api/inventory/${created.data.item.id}`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { ...liveForm, saddlecloth: 100 },
+  });
+  assert.equal(badCloth.status, 400);
+  assert.match(badCloth.data.error, /saddlecloth/i);
+
+  const foreign = await call("/api/inventory", { as: owner, stable, json: { ...liveForm, billingClientId: foreignClient } });
+  assert.equal(foreign.status, 400);
+  assert.equal(foreign.data.code, "client_not_found");
+  await db.query("insert into stable_memberships(stable_id,user_id,display_name,role) values($1,$2,'Milo Test','member')", [stable, member]);
+  assert.equal((await call("/api/inventory", { as: member, stable, json: liveForm })).status, 403);
+});
