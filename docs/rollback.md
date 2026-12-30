@@ -1,12 +1,18 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-30 was `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-30 was `f5d07dfde4fa467d131d7726def651b2148088b5`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202701030006_stall_rentals.sql` is additive and is not applied by deploy. Pair: `migrations/202701030006_stall_rentals.down.sql`. Apply by hand with Actions → "Apply stall rentals migration". If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`. Flag stays off by default. Hand-run: Actions → "Turn on stall rentals" / "Turn off stall rentals".
 
-To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
+To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `f5d07dfde4fa467d131d7726def651b2148088b5`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `f5d07dfde4fa467d131d7726def651b2148088b5`.
+
+# Horse lookup throttle, coverage, and error retry
+
+Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups run at most 2 provider calls at a time, with a short gap between calls. A Gemini HTTP 429 backs off with jitter, then falls back to xAI web search. Model JSON is repaired, the first balanced object is taken, and extraction retries once with a stricter prompt. Page view and backfill queue owner horses, community horses, and racing horses, including a newer horse that has no job yet. Errored jobs retry on a 5-minute schedule until the lookup is filled or confirmed not found. `/api/status` sets `horseLookup.alert` when any job is still in error, and the API logs `[horse-public-lookup] alert`. A Gemini HTTP 402, or a 403 quota error, opens a 1-hour cool-off and later lookups go straight to xAI web search. `horseLookup.gemini` is `payment_required` or `quota` during that cool-off. Horse pages keep the stored sire name on `sire` and put public sire details on `sireFacts` only when those details exist. Migration `migrations/202701070007_horse_lookup_jobs_racing.sql` lets jobs point at a racing horse. Pair: `migrations/202701070007_horse_lookup_jobs_racing.down.sql`. Deploy does not apply it. Until it is applied, owner and community jobs keep using the earlier table, and racing-horse jobs wait.
+
+To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
 
 # Update server env App Store flags
 
