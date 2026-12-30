@@ -43,6 +43,11 @@ import {
   icsiSessionOut,
   ICSI_STATUSES,
   insertMilestones,
+} from "../lib/repro";
+import { notifyFoalingWatch, pregnancyForAlert } from "../lib/reproFoalingAlerts";
+import { billFoalingRecord } from "../lib/reproFoalingCharge";
+import { recipFoalingAlertsOn } from "../lib/features";
+import {
   loadMareFoaling,
   loadMareSummaries,
   loadStableHorse,
@@ -2057,12 +2062,32 @@ staff.post(
     const conception = asDay(b.conceptionDate);
     if (!conception) return bad(res, "Give the conception date.");
     const dates = pregnancyDates(conception);
+    let donorHorseId = asUuid(b.donorHorseId);
+    if (!donorHorseId) {
+      const mareRole = await supabase.from("repro_mares").select("role").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
+      if (mareRole.data?.role === "recip" || mareRole.data?.role === "both") {
+        const transfer = await supabase
+          .from("repro_embryo_transfers")
+          .select("donor_horse_id,id")
+          .eq("stable_id", st(req).id)
+          .eq("recip_horse_id", horse.id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        donorHorseId = (transfer.data?.donor_horse_id as string | null) ?? null;
+        if (!donorHorseId && recipFoalingAlertsOn()) {
+          return bad(res, "Choose the donor mare whose foal this recipient is carrying.");
+        }
+      }
+    } else if (!(await requireHorse(req, res, donorHorseId))) {
+      return;
+    }
     const { data, error } = await supabase
       .from("repro_pregnancies")
       .insert({
         stable_id: st(req).id,
         carrying_horse_id: horse.id,
-        donor_horse_id: asUuid(b.donorHorseId),
+        donor_horse_id: donorHorseId,
         stallion_id: asUuid(b.stallionId),
         stallion_name: clip(b.stallionName, 120),
         cycle_id: asUuid(b.cycleId),
@@ -2200,6 +2225,14 @@ staff.post(
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     if (data.alert_level === "imminent" || data.alert_level === "watching") {
       await supabase.from("repro_pregnancies").update({ status: "foal_watch", updated_at: new Date().toISOString() }).eq("id", pregnancy.data.id);
+      const alertPregnancy = await pregnancyForAlert(st(req).id, pregnancy.data.id as string);
+      if (alertPregnancy) {
+        void notifyFoalingWatch({
+          pregnancy: alertPregnancy,
+          kind: data.alert_level === "imminent" ? "imminent" : "watch",
+          actorId: me(req).id,
+        });
+      }
     }
     res.status(201).json({ watchLog: watchOut(data as Record<string, unknown>) });
   }),
@@ -2242,7 +2275,20 @@ staff.post(
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     await supabase.from("repro_pregnancies").update({ status: "foaled", updated_at: new Date().toISOString() }).eq("id", pregnancy.data.id);
     await supabase.from("repro_mares").update({ reproductive_status: "foaled", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", pregnancy.data.carrying_horse_id);
-    res.status(201).json({ foaling: foalingOut(data as Record<string, unknown>) });
+    const billed = await billFoalingRecord({
+      stableId: st(req).id,
+      userId: me(req).id,
+      foalingId: data.id as string,
+      pregnancy: {
+        carrying_horse_id: pregnancy.data.carrying_horse_id as string,
+        donor_horse_id: (pregnancy.data.donor_horse_id as string | null) ?? null,
+      },
+      foaledAt: String(data.foaled_at),
+    });
+    const alertPregnancy = await pregnancyForAlert(st(req).id, pregnancy.data.id as string);
+    if (alertPregnancy) void notifyFoalingWatch({ pregnancy: alertPregnancy, kind: "foaled", actorId: me(req).id });
+    const foaling = foalingOut({ ...(data as Record<string, unknown>), billing_charge_id: billed?.chargeId ?? data.billing_charge_id });
+    res.status(201).json({ foaling, barnOfficeChargeId: billed?.chargeId ?? null, barnOfficeChargeCreated: billed?.created === true });
   }),
 );
 

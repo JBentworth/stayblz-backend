@@ -6,11 +6,15 @@ import { supabase } from "./supabase";
 import { notify, notifySettled } from "./notify";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { fanOutRecipientChannels, type DeliveryRecipient } from "./reproAlertDelivery";
+import { foalingAlertPeople } from "./reproFoalingAlerts";
+import { recipFoalingAlertsOn } from "./features";
 
 type ReminderRow = {
   id: string;
   stable_id: string;
   member_horse_id: string;
+  pregnancy_id: string | null;
+  reminder_type: string;
   title: string;
   due_at: string;
   notes: string;
@@ -19,7 +23,7 @@ type ReminderRow = {
 export async function runReproReminders(now = Date.now()): Promise<number> {
   const { data, error } = await supabase
     .from("repro_reminders")
-    .select("id,stable_id,member_horse_id,title,due_at,notes")
+    .select("id,stable_id,member_horse_id,pregnancy_id,reminder_type,title,due_at,notes")
     .eq("status", "pending")
     .lte("due_at", new Date(now).toISOString())
     .order("due_at", { ascending: true })
@@ -78,9 +82,21 @@ export async function runReproReminders(now = Date.now()): Promise<number> {
     const body = row.notes || "A reproduction reminder is due.";
     const link = `/reproduction?horse=${row.member_horse_id}`;
     const ref = `repro-reminder:${row.id}`;
+    let to = byStable.get(row.stable_id) ?? [];
+    if (recipFoalingAlertsOn() && row.pregnancy_id && (row.reminder_type === "foal_watch" || /foal/i.test(row.title))) {
+      const pregnancy = await supabase
+        .from("repro_pregnancies")
+        .select("id,stable_id,carrying_horse_id,donor_horse_id")
+        .eq("id", row.pregnancy_id)
+        .maybeSingle();
+      if (pregnancy.data) {
+        const extra = await foalingAlertPeople(pregnancy.data as { id: string; stable_id: string; carrying_horse_id: string; donor_horse_id: string | null });
+        to = [...new Set([...to, ...extra])];
+      }
+    }
     notify({
       kind: "reproduction",
-      to: byStable.get(row.stable_id) ?? [],
+      to,
       actor: null,
       title,
       body,

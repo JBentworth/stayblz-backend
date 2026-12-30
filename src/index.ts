@@ -54,6 +54,7 @@ async function startLightSchedulers() {
     { startChallengeSchedule },
     { startReproReminders },
     { startReproDailySummary },
+    { startFoalRaceUpdates },
   ] = await Promise.all([
     import('./lib/workoutTranscode.js'),
     import('./lib/push.js'),
@@ -90,6 +91,7 @@ async function startLightSchedulers() {
     import('./lib/challenge/sync.js'),
     import('./lib/reproReminders.js'),
     import('./lib/reproDailySummary.js'),
+    import('./lib/foalRaceUpdates.js'),
   ]);
 
   logFfmpeg();
@@ -129,6 +131,7 @@ async function startLightSchedulers() {
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
   if (startReproReminders()) console.log('Reproduction reminders on.');
   if (startReproDailySummary()) console.log('Reproduction daily foaling summaries on.');
+  if (startFoalRaceUpdates()) console.log('Foal race updates on.');
   {
     const { startHorseHandoffReminders } = await import('./lib/horseHandoffs.js');
     if (startHorseHandoffReminders()) console.log('Horse handoff follow-ups on (24h, 72h, 7d until accepted).');

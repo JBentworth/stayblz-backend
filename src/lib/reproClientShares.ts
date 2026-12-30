@@ -131,14 +131,25 @@ async function horsesFor(stableId: string, horseIds: string[]) {
 
 async function pregnanciesFor(stableId: string, horseIds: string[]) {
   if (!horseIds.length) return [] as Row[];
-  const { data } = await supabase
+  const carrying = await supabase
     .from("repro_pregnancies")
     .select("*")
     .eq("stable_id", stableId)
     .in("carrying_horse_id", horseIds)
     .in("status", ["in_foal", "foal_watch", "foaled"])
     .order("created_at", { ascending: false });
-  return (data ?? []) as Row[];
+  const donor = await supabase
+    .from("repro_pregnancies")
+    .select("*")
+    .eq("stable_id", stableId)
+    .in("donor_horse_id", horseIds)
+    .in("status", ["in_foal", "foal_watch", "foaled"])
+    .order("created_at", { ascending: false });
+  const byId = new Map<string, Row>();
+  for (const row of [...((carrying.data ?? []) as Row[]), ...((donor.data ?? []) as Row[])]) {
+    byId.set(String(row.id), row);
+  }
+  return [...byId.values()];
 }
 
 async function cyclesFor(stableId: string, horseIds: string[]) {
@@ -375,11 +386,13 @@ export async function trackerForShares(shares: ShareRow[]) {
       ? ((await supabase.from("repro_mares").select("*").eq("stable_id", stableId).in("id", mareIds)).data ?? []) as Row[]
       : [];
     const horseIds = mareRows.map((row) => String(row.member_horse_id));
-    const horses = await horsesFor(stableId, horseIds);
     const pregnancies = await pregnanciesFor(stableId, horseIds);
+    const carryingIds = pregnancies.map((row) => String(row.carrying_horse_id ?? "")).filter(Boolean);
+    const horses = await horsesFor(stableId, [...horseIds, ...carryingIds]);
     const cycles = await cyclesFor(stableId, horseIds);
-    const reminders = horseIds.length
-      ? (((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", horseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[])
+    const reminderHorseIds = [...new Set([...horseIds, ...carryingIds])];
+    const reminders = reminderHorseIds.length
+      ? (((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", reminderHorseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[])
       : [];
     const checkins = await rowsOrEmpty("repro_foaling_checkins", () =>
       supabase.from("repro_foaling_checkins").select("*").eq("stable_id", stableId).in("repro_mare_id", mareIds).order("checked_in_at", { ascending: false }).limit(200),
@@ -400,14 +413,20 @@ export async function trackerForShares(shares: ShareRow[]) {
     for (const mare of mareRows) {
       const flags = flagsByMare.get(String(mare.id)) ?? { photos: false, shots: false, cameras: false };
       const horse = horses.get(String(mare.member_horse_id));
-      const pregnancy = pregnancies.find((row) => row.carrying_horse_id === mare.member_horse_id) ?? null;
+      const pregnancy =
+        pregnancies.find((row) => row.carrying_horse_id === mare.member_horse_id) ??
+        pregnancies.find((row) => row.donor_horse_id === mare.member_horse_id) ??
+        null;
       const cycle =
         (pregnancy?.cycle_id ? cycles.find((row) => row.id === pregnancy.cycle_id) : null) ??
         cycles.find((row) => row.member_horse_id === mare.member_horse_id) ??
         null;
       const breedDates = Array.isArray(cycle?.breeding_dates) ? (cycle?.breeding_dates as unknown[]).map((item) => dayOut(item)).filter(Boolean) : [];
       let recipIdentifier: string | null = null;
-      if (pregnancy?.embryo_transfer_id || pregnancy?.donor_horse_id) {
+      if (pregnancy?.carrying_horse_id && pregnancy.carrying_horse_id !== mare.member_horse_id) {
+        const recipHorse = horses.get(String(pregnancy.carrying_horse_id));
+        recipIdentifier = recipHorse ? horseName(recipHorse.inventory) : "Recipient mare";
+      } else if (pregnancy?.embryo_transfer_id || pregnancy?.donor_horse_id) {
         recipIdentifier = horseName(horse?.inventory);
       }
       const mareOut: Row = {
@@ -428,7 +447,7 @@ export async function trackerForShares(shares: ShareRow[]) {
       if (typeof mare.foaling_watch_active === "boolean") mareOut.foalingWatchActive = mare.foaling_watch_active;
       if (flags.shots) {
         mareOut.reminders = reminders
-          .filter((row) => row.member_horse_id === mare.member_horse_id && reminderVisible(row))
+          .filter((row) => (row.member_horse_id === mare.member_horse_id || row.pregnancy_id === pregnancy?.id) && reminderVisible(row))
           .map((row) => ({
             id: row.id,
             reminderType: row.reminder_type,

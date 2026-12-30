@@ -89,7 +89,31 @@ export function featureFlags() {
     jameson: jamesonOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
+    foalRaceUpdates: foalRaceUpdatesOn(),
+    recipFoalingAlerts: recipFoalingAlertsOn(),
+    foalingAutoBilling: foalingAutoBillingOn(),
   };
+}
+
+/** Unset means on. Set FEATURE_FOAL_RACE_UPDATES to off to hide progeny race updates. */
+export function foalRaceUpdatesOn() {
+  const raw = (process.env.FEATURE_FOAL_RACE_UPDATES ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/** Unset means on. Set FEATURE_RECIP_FOALING_ALERTS to off to keep the earlier barn-only foaling reminders. */
+export function recipFoalingAlertsOn() {
+  const raw = (process.env.FEATURE_RECIP_FOALING_ALERTS ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/** Unset means on. Set FEATURE_FOALING_AUTO_BILLING to off to keep the manual Bill foaling button only. */
+export function foalingAutoBillingOn() {
+  const raw = (process.env.FEATURE_FOALING_AUTO_BILLING ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

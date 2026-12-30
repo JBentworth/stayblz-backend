@@ -14,6 +14,7 @@ import { withoutSelfParent } from "./parentage";
 import { bumpPeople } from "./chatLive";
 import { groupedPushes, pushSaved, type SavedRacingAlert } from "./racingAlerts";
 import { schemaMissing } from "./schemaGap";
+import { notifyFoalRaceEvents } from "./foalRaceUpdates";
 import type { Target } from "./push";
 
 /**
@@ -409,6 +410,13 @@ async function runSync(): Promise<SyncResult> {
   }
 
   result.events = events.length;
+  if (events.length) {
+    try {
+      await notifyFoalRaceEvents(events);
+    } catch {
+      result.failed++;
+    }
+  }
   if (!events.length) return result;
   try {
     const { data, error } = await supabase.rpc("formfav_notify", { p_events: events });

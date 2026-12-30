@@ -520,6 +520,8 @@ const MIGRATIONS = [
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
+  // Not applied to production. Foal race updates, recip foaling alerts, and automatic foaling charges.
+  "202701080001_foaling_feedback.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
