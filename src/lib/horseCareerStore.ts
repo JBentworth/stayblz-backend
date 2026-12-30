@@ -5,7 +5,7 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
-import { auctionNameKey } from "./auction/facts";
+import { auctionNameKey, hostAllowed } from "./auction/facts";
 import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
 import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
 import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
@@ -280,7 +280,7 @@ export async function saveLookupFacts(horse: Row, facts: HorseLookupFacts, sourc
   if (facts.catalog.url && facts.catalog.hip && facts.identity.sire && facts.identity.dam) {
     const saleCode = facts.catalog.url.match(/\/sales\/([^/]+)\//i)?.[1] ?? "catalog";
     await supabase.from("auction_hip_index").upsert({
-      house: facts.catalog.url.includes("keeneland") ? "keeneland" : facts.catalog.url.includes("fasig") ? "fasig" : "obs",
+      house: hostAllowed(facts.catalog.url, ["keeneland.com"]) ? "keeneland" : hostAllowed(facts.catalog.url, ["fasigtipton.com"]) ? "fasig" : "obs",
       sale_code: saleCode.slice(0, 40),
       sale_name: (facts.catalog.sale || "Sale catalog").slice(0, 160),
       sale_date: null,

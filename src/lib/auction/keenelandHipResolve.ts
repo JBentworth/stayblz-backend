@@ -3,7 +3,7 @@
  * https://secure.keeneland.com/sales/<code>/pdfs/<hip>.pdf
  * Equibase is never requested. A page that does not name this horse is not stored.
  */
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, hostAllowed } from "./facts";
 import { catalogGet } from "./http";
 import { extractPdfText } from "./pdfText";
 import { catalogSubject } from "./catalogBuilt";
@@ -60,7 +60,7 @@ export async function resolveKeenelandHip(saleCode: string, hip: string, saleNam
 }
 
 export async function rememberKeenelandHit(hit: ResolveHit, saleCode: string, consignor = "", sex = "") {
-  if (!hit.officialCatalogUrl.includes("keeneland.com")) return;
+  if (!hostAllowed(hit.officialCatalogUrl, ["keeneland.com"])) return;
   const row = {
     house: "keeneland",
     sale_code: saleCode,

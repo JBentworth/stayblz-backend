@@ -4,7 +4,7 @@
  * Equibase is never requested. A field is omitted when the page does not state it.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, hostAllowed } from "./facts";
 import { catalogGet } from "./http";
 import { crawlBlocked } from "./robots";
 import { extractPdfText } from "./pdfText";
@@ -342,14 +342,8 @@ function hitsFrom(payload: unknown): ResolveHit[] | null {
 export async function rememberExact(hits: ResolveHit[]): Promise<void> {
   for (const hit of hits) {
     if (hit.identity !== "exact" || !hit.officialCatalogUrl.startsWith("https://")) continue;
-    let host = "";
-    try {
-      host = new URL(hit.officialCatalogUrl).hostname;
-    } catch {
-      continue;
-    }
-    if (!host.endsWith("fasigtipton.com") && !host.endsWith("keeneland.com")) continue;
-    if (host.endsWith("keeneland.com")) {
+    if (!hostAllowed(hit.officialCatalogUrl, ["fasigtipton.com", "keeneland.com"])) continue;
+    if (hostAllowed(hit.officialCatalogUrl, ["keeneland.com"])) {
       const { rememberKeenelandHit, keenelandSaleCodeFromUrl } = await import("./keenelandHipResolve.js");
       const saleCode = keenelandSaleCodeFromUrl(hit.officialCatalogUrl);
       if (saleCode) await rememberKeenelandHit(hit, saleCode);
