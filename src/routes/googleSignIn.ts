@@ -6,6 +6,7 @@ import { suspendedMessage } from "../middleware/auth";
 import { visitorAddress } from "../lib/clientAddress";
 import { accountStore } from "../lib/accounts";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
+import { claimHorseOwnerInvitesForAccount } from "../lib/horseOwnerInvites";
 import { deviceLabel } from "../lib/securityAlerts";
 import { googleSignInOn } from "../lib/features";
 import {
@@ -359,6 +360,7 @@ router.post(
       const user = await startSession(res, opened.user, opened.session, remember);
       if (!user) return;
       await keepClientInvite(user.id, body.clientInvite);
+      await claimHorseOwnerInvitesForAccount(user.id, user.email).catch(() => undefined);
       if (googleLinked) await accountStore.record("auth.google_linked", user.id, user.id, { created });
       await accountStore.record("auth.signed_in", user.id, user.id, {
         mfaPending: !!user.mfaPending,

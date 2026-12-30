@@ -95,6 +95,7 @@ export function featureFlags() {
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
     pregnancyDelete: pregnancyDeleteOn(),
+    invitesByEmail: invitesByEmailOn(),
   };
 }
 
@@ -144,6 +145,11 @@ export function horsePublicLookupV2On() {
  */
 export function horseCareerSummaryOn() {
   return (process.env.FEATURE_HORSE_CAREER_SUMMARY ?? "").trim() !== "off";
+}
+
+/** Off unless the value is exactly "on". Email invites for people not yet on Stayblz stay hidden otherwise. */
+export function invitesByEmailOn() {
+  return (process.env.FEATURE_INVITES_BY_EMAIL ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */

@@ -42,6 +42,7 @@ import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, provi
 import clientInviteRoutes from "./routes/clientInvitesPublic";
 import horseHandoffRoutes, { publicHandoffRoutes } from "./routes/horseHandoffs";
 import invitePreviewRoutes from "./routes/invitePreview";
+import horseOwnerInvitePublicRoutes from "./routes/horseOwnerInvitePublic";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
@@ -405,6 +406,7 @@ app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public/client-invites", clientInviteRoutes);
+app.use("/api/public/horse-owner-invites", horseOwnerInvitePublicRoutes);
 app.use("/api/public/handoffs", publicHandoffRoutes);
 app.use("/api/horse-handoffs", horseHandoffRoutes);
 // Member invite preview for /join?ref=<member id>: display name, role label, and up to 4 member-visible horses.

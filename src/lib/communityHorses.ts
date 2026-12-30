@@ -1,6 +1,7 @@
 import { breedConfirmState, latestBreedEvidence } from "./breedConfirm";
 import { isEarningsSummary, statsFromRaces } from "./earningsRecord";
-import { featureOn } from "./features";
+import { featureOn, invitesByEmailOn } from "./features";
+import { listPendingEmailInvites } from "./horseOwnerInvites";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
@@ -412,7 +413,16 @@ export async function coOwnerCounts(ids: string[]) {
   return map;
 }
 
-export type OwnerEntry = { id: string; name: string; lead: boolean; status: "accepted" | "pending"; shareBps: number | null };
+export type OwnerEntry = {
+  id: string;
+  name: string;
+  lead: boolean;
+  status: "accepted" | "pending";
+  shareBps: number | null;
+  email?: string | null;
+  inviteId?: string;
+  kind?: "member" | "email";
+};
 
 /** The lead owner first, then co-owners (pending invites too). Shares and pending invites are for owners only. */
 export async function loadOwners(horse: { id: string; owner_id: string; owner_share_bps?: number | null }): Promise<OwnerEntry[]> {
@@ -435,6 +445,18 @@ export async function loadOwners(horse: { id: string; owner_id: string; owner_sh
       status: m.status as "accepted" | "pending",
       shareBps: m.share_bps ?? null,
     })),
+    ...(invitesByEmailOn()
+      ? (await listPendingEmailInvites(horse.id)).map((invite) => ({
+          id: invite.id,
+          inviteId: invite.id,
+          email: invite.email,
+          name: `Invited · ${invite.email}`,
+          lead: false,
+          status: "pending" as const,
+          shareBps: invite.shareBps,
+          kind: "email" as const,
+        }))
+      : []),
   ];
 }
 

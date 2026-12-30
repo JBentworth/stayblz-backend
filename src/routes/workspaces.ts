@@ -16,6 +16,15 @@ import { stableAlerts } from "../lib/stableAlerts";
 import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { remember, dropFreshPrefix } from "../lib/freshCache";
 import { forgetStableMembership } from "../middleware/stable";
+import { authLimit } from "../middleware/authLimits";
+import { invitesByEmailOn } from "../lib/features";
+import {
+  barnInviteUrl,
+  deliverInviteChannels,
+  emailBarnInvite,
+  normalizeInvitePhone,
+} from "../lib/invitesByEmail";
+import { schemaMissing } from "../lib/schemaGap";
 
 const WORKSPACE_READ = { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 2_500 };
 function dropWorkspaceReads(stableId: string) {
@@ -25,6 +34,35 @@ function dropWorkspaceReads(stableId: string) {
 }
 const router = Router();
 router.use(requireAuth);
+const barnInviteLimit = authLimit("barn-invite", 20, 10 * 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+
+async function inviterDisplay(userId: string, fallback: string) {
+  const { data } = await supabase.from("accounts").select("first_name,last_name").eq("id", userId).maybeSingle();
+  const name = `${data?.first_name ?? ""} ${data?.last_name ?? ""}`.trim();
+  return name || fallback || "A Stayblz member";
+}
+
+async function barnName(stableId: string) {
+  const { data } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
+  return typeof data?.name === "string" && data.name.trim() ? data.name.trim() : "your barn";
+}
+
+async function sendBarnInviteMail(input: {
+  email: string;
+  phone: string | null;
+  inviterId: string;
+  inviterFallback: string;
+  stableId: string;
+  token: string;
+}) {
+  const [inviter, barn] = await Promise.all([inviterDisplay(input.inviterId, input.inviterFallback), barnName(input.stableId)]);
+  return deliverInviteChannels({
+    email: input.email,
+    phone: input.phone,
+    sendEmail: () => emailBarnInvite({ to: input.email, inviter, barn, token: input.token }),
+    textBody: `${inviter} invited you to join ${barn} on Stayblz: ${barnInviteUrl(input.token)}`,
+  });
+}
 const failure = (res: any) =>
   res
     .status(503)
@@ -348,16 +386,25 @@ router.get(
     const stableId = scope(req).stable.id;
     try {
       const body = await remember(`workspace-invites:${stableId}`, WORKSPACE_READ, async () => {
-        const { data, error } = await supabase
-          .from("stable_invitations")
-          .select("id,email,role,expires_at")
-          .eq("stable_id", stableId)
-          .is("accepted_at", null)
-          .gt("expires_at", new Date().toISOString())
-          .order("created_at", { ascending: false })
-          .limit(100);
-        if (error) throw error;
-        return { invitations: data ?? [] };
+        const listed = invitesByEmailOn()
+          ? await supabase
+              .from("stable_invitations")
+              .select("id,email,role,expires_at,phone")
+              .eq("stable_id", stableId)
+              .is("accepted_at", null)
+              .gt("expires_at", new Date().toISOString())
+              .order("created_at", { ascending: false })
+              .limit(100)
+          : await supabase
+              .from("stable_invitations")
+              .select("id,email,role,expires_at")
+              .eq("stable_id", stableId)
+              .is("accepted_at", null)
+              .gt("expires_at", new Date().toISOString())
+              .order("created_at", { ascending: false })
+              .limit(100);
+        if (listed.error) throw listed.error;
+        return { invitations: listed.data ?? [] };
       });
       res.json(body);
     } catch {
@@ -369,6 +416,7 @@ router.post(
   "/invitations",
   requireStable,
   requireStableManager,
+  (req, res, next) => (invitesByEmailOn() ? barnInviteLimit(req, res, next) : next()),
   asyncRoute(async (req, res) => {
     const { stable, user } = scope(req);
     let email;
@@ -388,22 +436,94 @@ router.post(
       return res
         .status(403)
         .json({ error: "Only the stable owner can invite a manager." });
+    let phone: string | null = null;
+    if (invitesByEmailOn()) {
+      const parsed = normalizeInvitePhone(req.body?.phone);
+      if (!parsed.ok) return res.status(400).json({ error: "Enter a valid US phone number, or leave phone blank." });
+      phone = parsed.phone;
+    }
     const token = randomBytes(32).toString("hex");
+    const insert: Record<string, unknown> = {
+      stable_id: stable.id,
+      email,
+      role,
+      invited_by: user.id,
+      token_hash: createHash("sha256").update(token).digest("hex"),
+    };
+    if (invitesByEmailOn() && phone) insert.phone = phone;
+    const inserted = invitesByEmailOn()
+      ? await supabase.from("stable_invitations").insert(insert).select("id,email,role,expires_at,phone").single()
+      : await supabase.from("stable_invitations").insert(insert).select("id,email,role,expires_at").single();
+    const { data, error } = inserted;
+    if (error) {
+      if (invitesByEmailOn() && schemaMissing(error))
+        return res.status(503).json({ error: "Email invites are not available until the invites migration is applied.", code: "schema_pending" });
+      return failure(res);
+    }
+    dropWorkspaceReads(stable.id);
+    if (!invitesByEmailOn()) {
+      res.status(201).json({ invitation: data, token });
+      stableAlerts.invited(stable.id, email, user.id, role, data.id);
+      return;
+    }
+    const delivery = await sendBarnInviteMail({
+      email,
+      phone,
+      inviterId: user.id,
+      inviterFallback: user.displayName,
+      stableId: stable.id,
+      token,
+    });
+    res.status(201).json({ invitation: data, token, delivery });
+    stableAlerts.invited(stable.id, email, user.id, role, data.id);
+  }),
+);
+router.post(
+  "/invitations/:id/resend",
+  requireStable,
+  requireStableManager,
+  barnInviteLimit,
+  asyncRoute(async (req, res) => {
+    if (!invitesByEmailOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    if (!isUuid(req.params.id)) return res.status(400).json({ error: "Invalid invitation." });
+    const { stable, user } = scope(req);
+    let query = supabase
+      .from("stable_invitations")
+      .select("id,email,role,phone,expires_at,accepted_at")
+      .eq("id", req.params.id)
+      .eq("stable_id", stable.id)
+      .is("accepted_at", null);
+    if (stable.role === "manager") query = query.eq("role", "member");
+    const { data: invitation, error: lookup } = await query.maybeSingle();
+    if (lookup) {
+      if (schemaMissing(lookup))
+        return res.status(503).json({ error: "Email invites are not available until the invites migration is applied.", code: "schema_pending" });
+      return failure(res);
+    }
+    if (!invitation) return res.status(404).json({ error: "Invitation not found." });
+    const token = randomBytes(32).toString("hex");
+    const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabase
       .from("stable_invitations")
-      .insert({
-        stable_id: stable.id,
-        email,
-        role,
-        invited_by: user.id,
+      .update({
         token_hash: createHash("sha256").update(token).digest("hex"),
+        expires_at: expires,
       })
-      .select("id,email,role,expires_at")
+      .eq("id", invitation.id)
+      .select("id,email,role,expires_at,phone")
       .single();
     if (error) return failure(res);
     dropWorkspaceReads(stable.id);
-    res.status(201).json({ invitation: data, token });
-    stableAlerts.invited(stable.id, email, user.id, role, data.id);
+    const delivery = await sendBarnInviteMail({
+      email: invitation.email,
+      phone: invitation.phone ?? null,
+      inviterId: user.id,
+      inviterFallback: user.displayName,
+      stableId: stable.id,
+      token,
+    });
+    res.json({ invitation: data, token, delivery });
+    stableAlerts.invited(stable.id, invitation.email, user.id, invitation.role, invitation.id);
   }),
 );
 router.post(

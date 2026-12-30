@@ -34,6 +34,7 @@ import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/pro
 import { invalidPersonNameBody, rejectInvalidPersonName } from "../lib/realPersonName";
 import { signupReferral } from "../lib/referral";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
+import { claimHorseOwnerInvitesForAccount } from "../lib/horseOwnerInvites";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import { noteMemberJoined } from "../lib/alertTriggers";
@@ -181,6 +182,7 @@ router.post(
       const user = await startSession(res, data.user, data.session, remember);
       if (!user) return;
       await keepClientInvite(user.id, req.body?.clientInvite);
+      await claimHorseOwnerInvitesForAccount(user.id, user.email).catch(() => undefined);
       await accountStore.record("auth.signed_in", user.id, user.id, {
         mfaPending: !!user.mfaPending,
         remember,
@@ -286,6 +288,7 @@ router.post(
         const user = await startSession(res, data.user, data.session);
         if (!user) return;
         await keepClientInvite(user.id, clientInvite);
+        await claimHorseOwnerInvitesForAccount(user.id, user.email).catch(() => undefined);
         res.json({ requiresVerification: false, user });
         // Instant sign-up never hits /confirm, so the admins hear about the new member here.
         // SQL still sends the alert once if a later confirm also runs.
@@ -466,6 +469,7 @@ router.post(
       if (user) {
         const meta = result.data.user.user_metadata;
         await keepClientInvite(user.id, req.body?.clientInvite, meta && typeof meta === "object" ? (meta as { client_invite?: unknown }).client_invite : undefined);
+        await claimHorseOwnerInvitesForAccount(user.id, user.email).catch(() => undefined);
         res.json({ user });
         // A confirmed sign-up (or accepted invitation) = a new member: the admins hear about it once
         // (boss, 2026-11-29). Password resets and email changes never count; SQL skips older accounts.

@@ -45,7 +45,15 @@ import { isEarningsSummary, presentPost } from "../lib/earningsRecord";
 import { preserveEnteredParentage } from "../lib/parentage";
 import { fillOwnerHorsePedigree, pedigreeOf } from "../lib/horsePedigree";
 import { horseAlert } from "../lib/horseAlerts";
-import { featureOn } from "../lib/features";
+import { featureOn, invitesByEmailOn } from "../lib/features";
+import {
+  InviteError,
+  acceptHorseOwnerInviteByToken,
+  cancelEmailInvite,
+  claimHorseOwnerInvitesForAccount,
+  inviteCoOwnerByEmail,
+  resendEmailInvite,
+} from "../lib/horseOwnerInvites";
 import { rememberAuctionMatch } from "../lib/auction/match";
 import { fillBlankHorseFields, horseNeedsEnrichment, loadEnrichedHorseFacts, loadPublicHorseFacts } from "../lib/stayblzAiPublicFacts";
 import { notifySearchAlerts, searchCatalog } from "../lib/auction/catalogSearch";
@@ -1773,6 +1781,96 @@ router.post(
   }),
 );
 
+const ownerInviteLimit = authLimit("horse-owner-invite", 20, 10 * 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+
+function inviteFail(res: Response, error: unknown) {
+  if (error instanceof InviteError) return res.status(error.status).json({ error: error.message, code: error.code });
+  return unavailable(res, error as DbError);
+}
+
+/** POST /horses/:id/owners/email {email, phone?, shareBps?} — lead owner invites by email. Hidden unless FEATURE_INVITES_BY_EMAIL=on. */
+router.post(
+  "/horses/:id/owners/email",
+  ownerInviteLimit,
+  asyncRoute(async (req, res) => {
+    if (!invitesByEmailOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    let shareBps;
+    try {
+      shareBps = shareInput(req.body?.shareBps);
+    } catch (error) {
+      return bad(res, error);
+    }
+    const horse = await leadOnly(req, res, "invite co-owners");
+    if (!horse) return;
+    try {
+      const result = await inviteCoOwnerByEmail({
+        horse,
+        invitedBy: me(req).id,
+        email: req.body?.email,
+        phone: req.body?.phone,
+        shareBps,
+      });
+      res.status(201).json(result);
+    } catch (error) {
+      inviteFail(res, error);
+    }
+  }),
+);
+
+/** POST /horses/:id/owner-invites/:inviteId/cancel */
+router.post(
+  "/horses/:id/owner-invites/:inviteId/cancel",
+  asyncRoute(async (req, res) => {
+    if (!invitesByEmailOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    if (!isUuid(req.params.inviteId)) return res.status(400).json({ error: "Invalid invitation." });
+    const horse = await leadOnly(req, res, "invite co-owners");
+    if (!horse) return;
+    try {
+      await cancelEmailInvite(horse.id, req.params.inviteId);
+      res.json({ owners: await ownersView(horse, me(req).id) });
+    } catch (error) {
+      inviteFail(res, error);
+    }
+  }),
+);
+
+/** POST /horses/:id/owner-invites/:inviteId/resend */
+router.post(
+  "/horses/:id/owner-invites/:inviteId/resend",
+  ownerInviteLimit,
+  asyncRoute(async (req, res) => {
+    if (!invitesByEmailOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    if (!isUuid(req.params.inviteId)) return res.status(400).json({ error: "Invalid invitation." });
+    const horse = await leadOnly(req, res, "invite co-owners");
+    if (!horse) return;
+    try {
+      res.json(await resendEmailInvite({ horse, inviteId: req.params.inviteId, invitedBy: me(req).id }));
+    } catch (error) {
+      inviteFail(res, error);
+    }
+  }),
+);
+
+/** POST /horse-owner-invites/accept {token} — signed-in invitee with the matching verified email. */
+router.post(
+  "/horse-owner-invites/accept",
+  asyncRoute(async (req, res) => {
+    if (!invitesByEmailOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    try {
+      const accepted = await acceptHorseOwnerInviteByToken({
+        token: req.body?.token,
+        accountId: me(req).id,
+        email: me(req).email,
+      });
+      const horse = await loadCommunityHorse(me(req).id, accepted.horseId);
+      if (!horse) return notFound(res, "That horse");
+      res.json({ horse, shareBps: accepted.shareBps });
+    } catch (error) {
+      inviteFail(res, error);
+    }
+  }),
+);
+
 /** PATCH /horses/:id/owners/:account {shareBps} — the lead owner sets an owner's share (only owners see shares). */
 router.patch(
   "/horses/:id/owners/:account",
@@ -1882,6 +1980,7 @@ router.get(
     const started = Date.now();
     try {
       const body = await rememberUser(viewer, "horse-invites", async () => {
+        if (invitesByEmailOn()) await claimHorseOwnerInvitesForAccount(viewer, me(req).email);
         const { data: rows, error } = await supabase
           .from("owner_horse_members")
           .select("horse_id,share_bps,invited_by,invited_at")
