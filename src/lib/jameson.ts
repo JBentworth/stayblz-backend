@@ -4,7 +4,7 @@ import { roleRank } from "./accounts";
 import { bumpChat, bumpPeople, membersOf } from "./chatLive";
 import { notifyChat, type ChatKind } from "./chatAlerts";
 import { jamesonOn } from "./features";
-import { notifyFeedbackCreated } from "./jamesonWebhook";
+import { customerFirstName, notifyFeedbackCreated } from "./jamesonWebhook";
 
 /**
  * Jameson: per-chat product-feedback capture and admin-triggered progress posts.
@@ -110,13 +110,89 @@ export async function setChannelEnabled(opts: {
   return { ok: true as const, enabled: opts.enabled };
 }
 
+const OFF = new Set(["off", "false", "0", "no"]);
+
+/** Unset means on. Staff and admin messages are captured unless this is off, false, 0, or no. */
+export function jamesonCaptureStaffOn() {
+  const raw = (process.env.JAMESON_CAPTURE_STAFF ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/** Unset means on. Jameson posts one acknowledgment per new feedback row unless this is off, false, 0, or no. */
+export function jamesonAutoAckOn() {
+  const raw = (process.env.JAMESON_AUTO_ACK ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
 async function authorIsStaff(authorId: string) {
   const { data } = await supabase.from("accounts").select("platform_role").eq("id", authorId).maybeSingle();
   const role = (data as { platform_role?: string } | null)?.platform_role;
   return role === "admin" || role === "superadmin";
 }
 
-/** Capture a customer message after it is saved. Never throws into the send path. */
+function ackText(authorName: string) {
+  const first = customerFirstName(authorName);
+  const thanks = first === "Member" ? "Thanks!" : `Thanks, ${first}!`;
+  return `${thanks} I've logged this for the team and will update you here as it moves.`;
+}
+
+/** One Jameson reply to the captured message. Never throws. Skips if that reply is already there. */
+async function acknowledgeFeedback(opts: {
+  kind: ChatKind;
+  conversationId: string;
+  messageId: string;
+  authorId: string;
+  authorName: string;
+}) {
+  if (!jamesonAutoAckOn()) return;
+  try {
+    const messages = opts.kind === "team" ? "member_messages" : "personal_messages";
+    const conversations = opts.kind === "team" ? "member_conversations" : "personal_conversations";
+    const existing = await supabase
+      .from(messages)
+      .select("id")
+      .eq("conversation_id", opts.conversationId)
+      .eq("reply_to", opts.messageId)
+      .eq("sender", "Jameson")
+      .limit(1);
+    if (existing.error || (existing.data ?? []).length > 0) return;
+    const text = ackText(opts.authorName);
+    const insert = await supabase
+      .from(messages)
+      .insert({
+        conversation_id: opts.conversationId,
+        sender_id: opts.authorId,
+        sender: "Jameson",
+        body: text,
+        client_id: randomUUID(),
+        reply_to: opts.messageId,
+      })
+      .select("id,sent_at")
+      .single();
+    if (insert.error || !insert.data) {
+      console.error("[jameson] acknowledgment could not be posted", { messageId: opts.messageId });
+      return;
+    }
+    await supabase
+      .from(conversations)
+      .update({
+        last_message: text.slice(0, 200),
+        last_message_at: insert.data.sent_at,
+        last_sender_id: opts.authorId,
+      })
+      .eq("id", opts.conversationId);
+    await notifyChat(opts.kind, opts.conversationId, opts.authorId, { type: "message", messageId: insert.data.id });
+    await supabase.from("chat_alerts").update({ actor_name: "Jameson" }).eq("message_id", insert.data.id);
+    bumpChat(opts.kind, opts.conversationId);
+    bumpPeople(membersOf(opts.kind, opts.conversationId).filter((id) => id !== opts.authorId));
+  } catch {
+    console.error("[jameson] acknowledgment could not be posted", { messageId: opts.messageId });
+  }
+}
+
+/** Capture a message after it is saved. Never throws into the send path. Jameson's own posts are never captured. */
 export async function captureFeedback(opts: {
   kind: ChatKind;
   conversationId: string;
@@ -130,7 +206,7 @@ export async function captureFeedback(opts: {
     if (!body) return;
     if ((opts.message.from ?? "") === "Jameson") return;
     if (!(await channelEnabled(opts.kind, opts.conversationId))) return;
-    if (await authorIsStaff(opts.message.senderId)) return;
+    if (!jamesonCaptureStaffOn() && (await authorIsStaff(opts.message.senderId))) return;
     const authorName = (opts.message.from ?? "Member").slice(0, 120);
     const sentAt = opts.message.sentAt ?? new Date().toISOString();
     const path = messagePath(opts.kind, opts.conversationId, opts.message.id, opts.stableId);
@@ -163,6 +239,13 @@ export async function captureFeedback(opts: {
       message: body.slice(0, 4000),
       createdAt: String(saved.data.created_at ?? sentAt),
       messagePath: path,
+    });
+    void acknowledgeFeedback({
+      kind: opts.kind,
+      conversationId: opts.conversationId,
+      messageId: opts.message.id,
+      authorId: opts.message.senderId,
+      authorName,
     });
   } catch {
     /* Capture must never fail a customer's send. */
