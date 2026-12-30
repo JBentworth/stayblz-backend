@@ -1844,3 +1844,9 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 `migrations/202612120004_billing_dispute_transfers.down.sql`
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
+
+## Server feature flags (`ops/server-flags.env`)
+
+`ops/server-flags.env` is the desired production value of each listed `FEATURE_*` or `ENABLE_*` flag. A merge to `main` that changes that file runs Apply server flags after Deploy to EC2 finishes. The workflow can also be run by hand.
+
+To roll a flag back, set its value to `off` in `ops/server-flags.env` and merge that change. The apply workflow writes `off` into the server `.env`, reloads pm2 with `--update-env`, saves pm2, checks `/api/health`, and prints `/api/features`.
