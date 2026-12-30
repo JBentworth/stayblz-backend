@@ -64,6 +64,10 @@ create table if not exists public.sms_number_monthly_charges (
 create index if not exists sms_number_monthly_charges_stable
   on public.sms_number_monthly_charges (stable_id, period_start desc);
 
+create index if not exists billing_clients_stable_phone
+  on public.billing_clients (stable_id, phone)
+  where phone <> '';
+
 alter table public.sms_pool_numbers enable row level security;
 alter table public.sms_pool_routes enable row level security;
 alter table public.sms_pool_opt_outs enable row level security;

@@ -18,6 +18,20 @@ function phoneOf(value: unknown): string | null {
   return null;
 }
 
+/** Look up one barn client by the stored phone forms. Uses stable_id + phone, not a capped scan. */
+async function clientIdForPhone(stableId: string, phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  const variants = [...new Set([phone, national, digits, digits ? `+${digits}` : ""].filter(Boolean))];
+  const { data } = await supabase
+    .from("billing_clients")
+    .select("id")
+    .eq("stable_id", stableId)
+    .in("phone", variants)
+    .limit(1);
+  return (data?.[0]?.id as string | undefined) ?? null;
+}
+
 export const telnyxWebhook = [
   express.raw({ type: () => true, limit: "64kb" }),
   asyncRoute(async (req, res) => {
@@ -100,16 +114,10 @@ export const telnyxWebhook = [
             await sendSms({ to: from, from: pool.from_e164, text: POOL_UNKNOWN_REPLY, profileId: pool.messaging_profile_id }).catch(() => undefined);
           }
           if (route) {
-            const digits = from.replace(/\D/g, "").slice(-10);
-            const { data: client } = await supabase
-              .from("billing_clients")
-              .select("id,phone")
-              .eq("stable_id", route.stable_id)
-              .limit(50);
-            const match = (client ?? []).find((row) => String(row.phone ?? "").replace(/\D/g, "").slice(-10) === digits);
+            const clientId = await clientIdForPhone(route.stable_id, from);
             await supabase.from("sms_messages").insert({
               stable_id: route.stable_id,
-              client_id: match?.id ?? null,
+              client_id: clientId,
               direction: "inbound",
               to_e164: pool.from_e164,
               from_e164: from,

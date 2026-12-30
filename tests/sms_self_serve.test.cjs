@@ -162,6 +162,24 @@ test("two barns texting the same client get different pool numbers, and replies 
   assert.equal(stillB.status, 201, JSON.stringify(stillB.data));
 });
 
+test("an inbound reply still finds the client when the barn has more than 50 clients", async () => {
+  const db = database.db;
+  for (let i = 0; i < 55; i++) {
+    await db.query("insert into billing_clients (stable_id,name,phone) values ($1,$2,$3)", [stableA, `Filler ${i}`, `505555${String(2000 + i).padStart(4, "0")}`]);
+  }
+  const late = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Late Client','5055550199') returning id", [stableA])).rows[0].id;
+  const sent = await call(`/api/workspace/billing/clients/${late}/sms`, { as: ownerA, stable: stableA, method: "POST", json: { body: "Late note." } });
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  const inbound = signed({
+    data: { event_type: "message.received", payload: { id: "in_late", from: { phone_number: "+15055550199" }, to: [{ phone_number: sent.data.from }], text: "Got it" } },
+  });
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: inbound.raw, headers: inbound.headers })).status, 200);
+  const thread = await call(`/api/workspace/billing/clients/${late}/sms`, { as: ownerA, stable: stableA });
+  assert.equal(thread.data.messages.some((row) => row.body === "Got it" && row.direction === "inbound"), true);
+  const stored = await db.query("select client_id from sms_messages where provider_message_id='in_late'");
+  assert.equal(stored.rows[0].client_id, late);
+});
+
 test("a full pool fails closed, unknown replies get the Stayblz auto-reply, and admins can add a number", async () => {
   const db = database.db;
   await db.query("update sms_pool_numbers set status='inactive' where from_e164=$1", ["+15055551002"]);
