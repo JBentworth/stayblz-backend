@@ -5,7 +5,11 @@
 # If care_records_kind_check already allows registration, bill_of_sale, and other, the run skips the SQL.
 # The down file stays in migrations and is not run by this workflow.
 #
-# It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
+# Earlier migrations read DATABASE_URL from the server .env over SSH. No apply workflow uses a
+# DATABASE_URL Actions secret. This run prints whether that secret is set, and does not print the value.
+# Deploy to EC2 uploads to the home directory because writes under /tmp have failed with
+# "scp: write remote: Failure". This workflow uses that same upload path.
+# It prints df -h and does not delete files on the server.
 # It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
 # The server checkout, .env, and flags are left as they are. The API is not reloaded.
 name: Apply care record paper kinds migration
@@ -80,6 +84,31 @@ jobs:
         with:
           node-version: 22
 
+      - name: Check whether a database URL secret is available
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -n "${DATABASE_URL}" ]; then
+            echo "Actions DATABASE_URL: set"
+          else
+            echo "Actions DATABASE_URL: EMPTY"
+          fi
+          echo "This apply still reads DATABASE_URL from the server .env, the same way earlier migrations did."
+
+      - name: Report server disk usage
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          ssh -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$USER_NAME@$HOST" 'echo "Disk usage:"; df -h / /tmp "$HOME"'
+          rm -f "$key"
+
       - name: Pack the SQL runner
         run: |
           set -eu
@@ -102,14 +131,16 @@ jobs:
           HOST: ${{ secrets.EC2_HOST }}
           USER_NAME: ${{ secrets.EC2_USER }}
           KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-care-record-paper-kinds-sql-${{ github.run_id }}.tgz
         run: |
           set -eu
           key=$(mktemp)
           printf '%s\n' "$KEY" > "$key"
           chmod 600 "$key"
+          # Upload to the home directory. Deploy to EC2 already does this because /tmp writes can fail.
           scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
             "$RUNNER_TEMP/care-record-paper-kinds-sql.tgz" \
-            "$USER_NAME@$HOST:/tmp/stayblz-care-record-paper-kinds-sql-${{ github.run_id }}.tgz"
+            "$USER_NAME@$HOST:$REMOTE_TGZ"
           rm -f "$key"
 
       - name: Apply the care record paper kinds migration
@@ -121,8 +152,8 @@ jobs:
           command_timeout: 10m
           script: |
             set -eu
-            archive=/tmp/stayblz-care-record-paper-kinds-sql-${{ github.run_id }}.tgz
-            work=$(mktemp -d /tmp/stayblz-care-record-paper-kinds-sql.XXXXXX)
+            archive="$HOME/stayblz-care-record-paper-kinds-sql-${{ github.run_id }}.tgz"
+            work=$(mktemp -d "$HOME/stayblz-care-record-paper-kinds-sql.XXXXXX")
             cleanup() {
               rm -rf "$work"
               rm -f "$archive"

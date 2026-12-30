@@ -31,7 +31,13 @@ test("the paper kinds migration workflow runs on the migration paths and stays m
   assert.match(text, /migrations\/202701080003_care_record_paper_kinds\.sql/);
   assert.match(text, /migrations\/202701080003_care_record_paper_kinds\.apply/);
   assert.match(text, /sxeienenawvnysnrtgyd/);
+  assert.match(text, /df -h \/ \/tmp "\$HOME"/);
+  assert.match(text, /\$HOST:\$REMOTE_TGZ/);
+  assert.match(text, /archive="\$HOME\/stayblz-care-record-paper-kinds-sql-/);
+  assert.equal(text.includes("/tmp/stayblz-care-record-paper-kinds-sql-"), false);
+  assert.match(text, /Actions DATABASE_URL: EMPTY/);
   assert.equal(text.includes("echo \"$DATABASE_URL\""), false);
   assert.equal(text.includes("echo $DATABASE_URL"), false);
+  assert.equal(text.includes("rm -rf /tmp"), false);
   assert.equal(fs.existsSync(path.join(dir, "202701080003_care_record_paper_kinds.down.sql")), true);
 });
