@@ -506,16 +506,22 @@ const MIGRATIONS = [
   "202612310011_repro_client_foaling_shares.sql",
   // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
   "202701010005_horse_handoffs.sql",
+  // Not applied to production. Short pay-link tokens; existing 64-character links keep working.
+  "202701010006_short_pay_links.sql",
+  // Not applied to production. Per-barn invoice link preview message.
+  "202701010007_pay_preview_message.sql",
   // Not applied to production. Barn texting number reuse, purchase log, and 10DLC status.
   "202701010008_barn_sms_setup.sql",
   // Not applied to production. Per-barn 10DLC registration and texting charges.
   "202701010009_barn_sms_registration.sql",
   // Not applied to production. Texting review notes, resubmission count, and refresh lock.
   "202701010010_barn_sms_review.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
-async function installDatabase(supabase) {
+async function installDatabase(supabase, options = {}) {
   db = new PGlite();
   columnTypes.clear();
   await db.exec(
@@ -524,8 +530,11 @@ async function installDatabase(supabase) {
       // Stand-in for Supabase Storage's bucket list (202611150001_community.sql adds its bucket unconditionally).
       "create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);",
   );
-  for (const file of MIGRATIONS)
+  const skip = new Set(options.skip ?? []);
+  for (const file of MIGRATIONS) {
+    if (skip.has(file)) continue;
     await db.exec(fs.readFileSync("migrations/" + file, "utf8"));
+  }
   const originalFrom = supabase.from;
   const originalRpc = supabase.rpc;
   supabase.from = (table) => new Query(table);

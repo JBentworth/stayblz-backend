@@ -1,3 +1,60 @@
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
+# Barn Office payouts Available vs Stripe
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
+
+# Client horse save with blank age or saddlecloth
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+
+# SB-127, SB-128, SB-129 live performance
+
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
+
+# Barn Office invoice edit
+
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Horse profile matches a Claim Game card across a country suffix
+
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. The in-memory Claim Game card peek ignores a trailing country code. History caching, prefetch, and share reads stay as on main. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
+# Race briefing copy and model runner text
+
+Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
+
+
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
 # Stayblz AI Gemini model name sent to xAI or OpenAI
 
 Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.
@@ -31,6 +88,12 @@ To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_V
 
 Rollback is Actions → "Turn off Claim Game Valuation V2".
 
+# Barn Office invoice email
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `GET /invoices/:id` returns both `emailActions` and the invoice-edit fields `canEdit` and `editBlockedReason`. Pay-token checks and new tokens use main's `isPayToken` and `issuePayToken`. Stored 64-character hex and 22-character base64url pay tokens are reused. These rollback notes sit about 10 entries below the top. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 # Anna live billing answers and assistant speech
 
 Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
@@ -60,6 +123,18 @@ To roll back, revert the squash-merge, or deploy `9b45cd656a7e4d81010ae6c7266e5f
 Pre-merge `main` is `1275d0c7d2220951746b2b0bb2e337bde0de81b2` (duplicate horse handoff fix, #468). Adds a `target` input (`dec11` default, `older-three`) to Actions → "Redact Dec 11 messages preview". `target=older-three` replaces only the Postgres connection string inside the three older `personal_messages` rows `14089f3e-f768-4240-abd9-5d2da4ab8d1d`, `69232b24-49a2-478c-adde-ce9f766dd38d` and `56d7d977-fb84-4a68-9674-c781b599c7af` (conversation `c30cf012-81d6-458f-8c10-8a078c8048f1`) with `[redacted — credential rotated]`, keeping the rest of each message. No app code change, no migration. pm2 stays fork mode, 1 instance.
 
 To roll back the code, revert the squash-merge, or deploy `1275d0c7d2220951746b2b0bb2e337bde0de81b2`. The redaction itself replaces message text and is not undone by reverting code. Rollback SHA: `1275d0c7d2220951746b2b0bb2e337bde0de81b2`.
+
+# Invoice pay-link preview card
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367` after `#491`. This change includes PR #488 short pay links plus the invoice preview card. `GET /api/pay/:token/preview` returns barn name, invoice number, remaining balance in cents, due date, status, and the barn preview message. It does not return client name, contact details, line items, or memo. Barns set `payPreviewMessage` in billing settings. Migration `migrations/202701010007_pay_preview_message.sql` adds `billing_merchants.pay_preview_message`. Pair: `migrations/202701010007_pay_preview_message.down.sql`. PR #488 also needs `migrations/202701010006_short_pay_links.sql` (down: `migrations/202701010006_short_pay_links.down.sql`). Deploy does not apply either file. Apply or undo both by hand with Actions → "Apply pay link preview migrations" (`direction=apply` or `direction=rollback`). Until `007` is applied, previews use `Thank you for your business.` and writes of `payPreviewMessage` answer `503` `schema_pending`. Until `006` is applied, new pay links stay 64-character tokens. `006` does not redefine `billing_invoice_send`. `#494` invoice edit stays: an edited open invoice keeps its pay token. These rollback notes sit about 15 entries below the top.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Apply the down migrations only after this API is no longer deployed, `007` first and then `006`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+# Short invoice pay links
+
+Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters after the migration. Existing 64-character hex links still work. Until the migration is present, this API keeps issuing 64-character tokens and previews fall back. The migration itself still writes 64-character tokens on send, so the currently deployed API keeps working if the migration lands first. Rolling this API back after short links have been sent breaks those short links: the previous API accepts only 64-character tokens. The down file restores 64-character-only lookup; short tokens already stored stop resolving.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
 
 # Horse handoff duplicate sends and slow delivery
 

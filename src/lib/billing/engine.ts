@@ -4,6 +4,8 @@ import { BillingError, rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
+import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
+import { clearPayoutBalanceCache, presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -384,12 +386,12 @@ export async function finishPayment(paymentId: string, outcome: PaymentOutcome):
  * collection). Same key again = the same payment back, never a second charge.
  */
 /** Amount to charge. Null means the invoice balance. A credit-card surcharge is added only after the fee migration. */
-async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>): Promise<number | null> {
+async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>, dueHint?: number | null): Promise<number | null> {
   if (channel === "offline" || channel === "bank") return null;
   if (!(await cardSurchargeReady())) return null;
   const { data: inv } = await supabase.from("billing_invoices").select("issuer,stable_id,total_cents,amount_paid_cents,status").eq("id", invoiceId).maybeSingle();
   if (!inv || inv.issuer !== "stable" || inv.status !== "open") return null;
-  const due = Number(inv.total_cents) - Number(inv.amount_paid_cents);
+  const due = dueHint ?? Number(inv.total_cents) - Number(inv.amount_paid_cents);
   const quote = quoteBarnPayment({
     invoiceCents: due,
     channel,
@@ -399,6 +401,14 @@ async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Re
   });
   snapshot.surchargeCents = quote.cardFeeCents;
   return quote.cardFeeCents > 0 ? quote.totalCents : null;
+}
+
+/** Starts a payment. After the invoice-edit migration, the start also refuses a stale quoted balance. */
+async function startInvoicePayment(args: Record<string, unknown>, expectedDue: number | null) {
+  if (await invoiceEditReady()) {
+    return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start_checked", { ...args, p_expected_due: expectedDue });
+  }
+  return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", args);
 }
 
 export async function payInvoice(opts: {
@@ -412,13 +422,14 @@ export async function payInvoice(opts: {
 }): Promise<PayResult> {
   const provider = paymentProvider();
   const resolved = await resolve(opts.payerId, opts.channel, opts.method);
-  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
+  const expectedDue = await currentInvoiceDue(opts.invoiceId);
+  const start = await startInvoicePayment({
     p_invoice: opts.invoiceId,
     p_payer: opts.payerId,
     p_channel: opts.channel,
     p_method_id: resolved.methodId,
     p_method: resolved.snapshot,
-    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : await chargeAmountFor(opts.invoiceId, opts.channel, resolved.snapshot),
+    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : await chargeAmountFor(opts.invoiceId, opts.channel, resolved.snapshot, expectedDue),
     p_key: opts.key,
     p_actor: opts.actorId,
     p_auto: opts.auto ?? false,
@@ -426,7 +437,7 @@ export async function payInvoice(opts: {
     p_reference: opts.method.kind === "offline" ? opts.method.reference : null,
     p_provider: provider.name,
     p_test: !provider.live,
-  });
+  }, expectedDue);
   if (opts.channel === "offline") {
     void announcePaid(start).catch(() => undefined);
     return withPayFees(start);
@@ -462,7 +473,8 @@ export async function payInvoice(opts: {
 export async function startGuestBankPayment(opts: { invoiceId: string; payerId: string | null; actorId: string | null; key: string }): Promise<PayResult> {
   const provider = paymentProvider();
   if (!provider.startGuestBank) throw new BillingError(409, "guest_ach_unavailable", "Bank pay from this link isn't available yet.");
-  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
+  const expectedDue = await currentInvoiceDue(opts.invoiceId);
+  const start = await startInvoicePayment({
     p_invoice: opts.invoiceId,
     p_payer: opts.payerId,
     p_channel: "bank",
@@ -476,7 +488,7 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
     p_reference: null,
     p_provider: provider.name,
     p_test: !provider.live,
-  });
+  }, expectedDue);
   if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
   const started = start.charge;
   if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
@@ -695,10 +707,24 @@ export async function refundPayment(opts: {
 /** Pays out (all of) a stable's available balance to its payout bank account. */
 export async function payout(opts: { stableId: string; amountCents: number | null; key: string; actorId: string }) {
   const s = await billingSettings();
+  const existing = await supabase.from("billing_payouts").select("id,stable_id,status").eq("idempotency_key", opts.key).maybeSingle();
+  if (existing.data && existing.data.stable_id !== opts.stableId) throw new BillingError(409, "idempotency_conflict", "This request was already used for something else. Refresh and try again.");
+  let amountCents = opts.amountCents;
+  if (!existing.data) {
+    const merchant = await supabase.from("billing_merchants").select("payouts_enabled").eq("stable_id", opts.stableId).maybeSingle();
+    if (merchant.data?.payouts_enabled === true) {
+      const presented = await presentStableBalance(opts.stableId);
+      amountCents = opts.amountCents ?? presented.available;
+      if (amountCents < 100 && (presented.pending > 0 || !presented.processorBalanceKnown || presented.available < 100)) {
+        await requireProcessorAvailable(opts.stableId, Math.max(amountCents, 100));
+      }
+      await requireProcessorAvailable(opts.stableId, amountCents);
+    }
+  }
   const start = await rpc<{ payout: { id: string; status: string; amount_cents: number }; replayed: boolean; destinationRef?: string | null; merchantRef?: string | null; provider?: string }>(
     supabase,
     "billing_payout_start",
-    { p_stable: opts.stableId, p_amount: opts.amountCents, p_key: opts.key, p_actor: opts.actorId },
+    { p_stable: opts.stableId, p_amount: amountCents, p_key: opts.key, p_actor: opts.actorId },
   );
   if (start.replayed && start.payout.status !== "pending") return { payout: start.payout };
   const provider = providerFor(start.provider ?? (start.payout as { provider?: string }).provider, s.mode === "live");
@@ -716,6 +742,7 @@ export async function payout(opts: { stableId: string; amountCents: number | nul
     p_message: result.ok ? null : result.message,
     p_arrives: result.ok ? result.arrivesOn : null,
   });
+  clearPayoutBalanceCache(opts.stableId);
   if (done.payout.status === "paid") {
     const staff = await stableStaff(opts.stableId);
     billingAlert(

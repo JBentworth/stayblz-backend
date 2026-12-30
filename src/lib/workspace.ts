@@ -37,10 +37,27 @@ function number(value: unknown, min: number, max: number, fallback: number) {
     throw new Error("invalid_input");
   return value;
 }
+export class HorseInputError extends Error {}
+const blankHorseField = (value: unknown) => value === undefined || value === null || value === "";
+function horseText(value: unknown, max: number, label: string, fallback?: string): string {
+  if (value === undefined && fallback !== undefined) return fallback;
+  if (typeof value !== "string" || !value.trim()) throw new HorseInputError(`Enter the ${label}.`);
+  const trimmed = value.trim();
+  if (trimmed.length > max) throw new HorseInputError(`The ${label} can be up to ${max} characters.`);
+  return trimmed;
+}
+function horseNumber(value: unknown, min: number, max: number, label: string, fallback: number) {
+  // Live Add a horse sends "" for a blank age or saddlecloth on a client's horse.
+  if (blankHorseField(value)) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max)
+    throw new HorseInputError(`Enter a valid ${label}.`);
+  return value;
+}
 export function horseInput(value: Record<string, unknown>) {
-  const date = text(
+  const date = horseText(
     value.acquiredAt,
     10,
+    "acquired date",
     utahToday(),
   );
   if (
@@ -48,36 +65,36 @@ export function horseInput(value: Record<string, unknown>) {
     !Number.isFinite(Date.parse(date)) ||
     new Date(date).toISOString().slice(0, 10) !== date
   )
-    throw new Error("invalid_input");
+    throw new HorseInputError("Enter a valid acquired date.");
   // Whose horse it is (boss, 2026-11-29: "label a horse in the stable as a client's horse"). Older clients that don't
   // send it save the stable's own horse.
   const ownership = value.ownership === undefined ? "stable" : value.ownership;
-  if (ownership !== "stable" && ownership !== "client") throw new Error("invalid_input");
+  if (ownership !== "stable" && ownership !== "client") throw new HorseInputError("Choose whose horse this is.");
   const rawClient = value.clientName;
-  if (rawClient !== undefined && rawClient !== null && typeof rawClient !== "string") throw new Error("invalid_input");
+  if (rawClient !== undefined && rawClient !== null && typeof rawClient !== "string") throw new HorseInputError("Enter the client's name.");
   // A blank (or spaces-only) client name just means "not added yet".
-  const clientName = ownership === "client" && typeof rawClient === "string" && rawClient.trim() ? text(rawClient, 120) : "";
+  const clientName = ownership === "client" && typeof rawClient === "string" && rawClient.trim() ? horseText(rawClient, 120, "client's name") : "";
   // The client can also be someone on the team (user, 2026-12-01). The route checks membership and sets the name.
   const rawUser = value.clientUserId;
-  if (rawUser !== undefined && rawUser !== null && !isUuid(rawUser)) throw new Error("invalid_input");
-  const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
+  if (rawUser !== undefined && rawUser !== null && rawUser !== "" && !isUuid(rawUser)) throw new HorseInputError("Choose someone on this team.");
+  const clientUserId = ownership === "client" && typeof rawUser === "string" && isUuid(rawUser) ? rawUser.toLowerCase() : null;
   const rawBilling = value.billingClientId;
-  if (rawBilling !== undefined && rawBilling !== null && rawBilling !== "" && !isUuid(rawBilling)) throw new Error("invalid_input");
+  if (rawBilling !== undefined && rawBilling !== null && rawBilling !== "" && !isUuid(rawBilling)) throw new HorseInputError("Choose a Barn Office client.");
   const billingClientId = typeof rawBilling === "string" && isUuid(rawBilling) ? rawBilling.toLowerCase() : rawBilling === undefined ? undefined : null;
   return {
-    horseName: text(value.horseName, 120),
-    breed: text(value.breed, 80),
-    age: number(value.age, 0, 50, 0),
-    sex: text(value.sex, 30, "Not recorded"),
-    status: text(value.status, 40, "Active"),
+    horseName: horseText(value.horseName, 120, "horse name"),
+    breed: horseText(value.breed, 80, "breed"),
+    age: horseNumber(value.age, 0, 50, "age", 0),
+    sex: horseText(value.sex, 30, "sex", "Not recorded"),
+    status: horseText(value.status, 40, "status", "Active"),
     ownership,
     clientName,
     clientUserId,
     billingClientId,
-    stable: text(value.stable, 100, "Stable"),
-    valueUsd: number(value.valueUsd, 0, 1e12, 0),
+    stable: horseText(value.stable, 100, "barn or location label", "Stable"),
+    valueUsd: horseNumber(value.valueUsd, 0, 1e12, "estimated value", 0),
     acquiredAt: date,
-    saddlecloth: number(value.saddlecloth, 0, 99, 0),
+    saddlecloth: horseNumber(value.saddlecloth, 0, 99, "saddlecloth", 0),
     silksColor: "#365b43",
     coatColor: "#704a32",
     maneColor: "#2f261e",
