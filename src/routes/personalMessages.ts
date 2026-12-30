@@ -15,6 +15,8 @@ import chatPeople from "./chatPeople";
 import { notifyPerson } from "../lib/chatAlerts";
 import chatFolders from "./chatFolders";
 import chatSchedule from "./chatSchedule";
+import { requireGroupSize } from "../lib/plans/gates";
+import { BillingError } from "../lib/billing/errors";
 const router = Router();
 router.use(rejectMissingSession);
 router.use(requireAuth);
@@ -317,6 +319,14 @@ router.post(
       return res
         .status(400)
         .json({ error: "Enter the recipient’s account email." });
+    }
+    const { data: chat } = await supabase.from("personal_conversations").select("member_ids,created_by").eq("id", req.params.id).maybeSingle();
+    const nextSize = Array.isArray(chat?.member_ids) ? chat.member_ids.length + 1 : 2;
+    try {
+      await requireGroupSize(user(req).id, nextSize);
+    } catch (gate) {
+      if (gate instanceof BillingError) return res.status(gate.status).json({ error: gate.message, code: gate.code, ...gate.extra });
+      throw gate;
     }
     const token = randomBytes(32).toString("hex");
     const { data, error } = await supabase

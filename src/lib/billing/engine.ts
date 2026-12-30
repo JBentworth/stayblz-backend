@@ -292,7 +292,7 @@ export async function passCardFeesFor(stableId: string | null): Promise<boolean>
 export const GUEST_ACH_REF = "guest_ach";
 
 /** The processor request for a payment SQL has started (same request every time for the same payment). */
-export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequest {
+export function chargeRequest(c: ChargeContext, offSession: boolean, saveForLater = false): ChargeRequest {
   if (!c.methodRef) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
   return {
     idempotencyKey: c.paymentId,
@@ -305,6 +305,7 @@ export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequ
     merchant: c.issuer === "stable" ? { ref: c.merchantRef, feeCents: c.fee, statementName: c.statementName ?? "" } : null,
     description: `Stayblz ${c.issuer === "stable" ? "invoice" : "bill"} ${c.invoiceNumber ?? ""}`.trim(),
     metadata: chargeMetadata(c),
+    saveForLater,
   };
 }
 
@@ -419,6 +420,7 @@ export async function payInvoice(opts: {
   method: PayMethod;
   key: string;
   auto?: boolean;
+  saveForLater?: boolean;
 }): Promise<PayResult> {
   const provider = paymentProvider();
   const resolved = await resolve(opts.payerId, opts.channel, opts.method);
@@ -452,7 +454,7 @@ export async function payInvoice(opts: {
   const context = await lockPlatformFee(started);
   let outcome: ChargeOutcome;
   try {
-    outcome = await provider.charge(chargeRequest(context, opts.auto ?? false));
+    outcome = await provider.charge(chargeRequest(context, opts.auto ?? false, opts.saveForLater === true));
   } catch (error) {
     if (error instanceof BillingError) throw error;
     throw new BillingError(

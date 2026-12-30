@@ -70,6 +70,8 @@ export interface ChargeRequest {
   description: string;
   /** Put these in the processor's metadata so webhooks can find our rows: paymentId, invoiceId, stableId. */
   metadata: Record<string, string>;
+  /** Save this method on the customer for next time. */
+  saveForLater?: boolean;
 }
 
 export type RefundOutcome =

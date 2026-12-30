@@ -15,3 +15,15 @@ export async function requirePlan(accountId: string, minimum: PlanKey, feature: 
     upgradePath: "/billing/plans",
   });
 }
+
+export async function requireGroupSize(accountId: string, nextSize: number) {
+  if (!paywallsOn()) return;
+  const key = livePlanKey(await readPlan(accountId));
+  const allowed = planByKey(key).allowances.groupSize;
+  if (nextSize <= allowed) return;
+  throw new BillingError(402, "PLAN_REQUIRED", `This plan allows groups of up to ${allowed} people. Upgrade to add more.`, {
+    plan: key,
+    allowed,
+    upgradePath: "/billing/plans",
+  });
+}

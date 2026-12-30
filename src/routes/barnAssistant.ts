@@ -8,6 +8,7 @@ import { authLimit } from "../middleware/authLimits";
 import type { StableRequest } from "../middleware/stable";
 import { isUuid } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
+import { requirePlan } from "../lib/plans/gates";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
 import {
@@ -56,6 +57,7 @@ router.post(
   chatLimit,
   asyncRoute(async (req, res) => {
     try {
+      await requirePlan(me(req).id, "barn", "Barn Assistant");
       const message = typeof req.body?.message === "string" ? req.body.message : "";
       const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
       res.json(await runAssistantTurn({ stableId: st(req).id, userId: me(req).id, user: me(req), message, threadId }));

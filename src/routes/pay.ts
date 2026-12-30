@@ -184,7 +184,7 @@ router.post(
       billingState: facts.billingState,
       body: b,
     });
-    const result = await payInvoice({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, channel, method, key: input.key(b.key) });
+    const result = await payInvoice({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, channel, method, key: input.key(b.key), saveForLater: b.saveMethod === true && !!user });
     if (b.saveMethod === true && user && method.kind === "token" && result.payment.status !== "failed") {
       try {
         const customerRef = await ensureCustomer({ id: user.id, email: user.email, displayName: user.displayName });

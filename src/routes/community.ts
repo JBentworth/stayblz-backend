@@ -18,6 +18,8 @@ import { dropMediaLookup, rememberMediaLookup } from "../lib/mediaLookupCache";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
+import { usageBillingOn } from "../lib/plans/flags";
+import { assertUsageAllowed, recordUsage, UsageCapError } from "../lib/plans/usage";
 import {
   HORSE_COLUMNS,
   IMAGE_COLUMNS,
@@ -1227,6 +1229,17 @@ router.post(
       drop();
       return res.status(400).json({ error: "Videos can be up to 3 minutes long.", code: "too_long" });
     }
+    if (usageBillingOn()) {
+      try {
+        await assertUsageAllowed(viewer, "video", Math.max(1, Math.ceil((duration ?? 60) / 60)));
+      } catch (capError) {
+        drop();
+        if (capError instanceof UsageCapError) {
+          return res.status(402).json({ error: capError.message, code: "USAGE_CAP", upgradePath: "/billing/plans" });
+        }
+        throw capError;
+      }
+    }
     let found;
     try {
       found = await editableHorse(req.params.id, viewer);
@@ -1316,6 +1329,17 @@ router.post(
     if (error || !data) {
       await communityStorage.remove([path]).catch(() => undefined);
       return unavailable(res, error);
+    }
+    const minutes = Math.max(1, Math.ceil((duration ?? 60) / 60));
+    if (usageBillingOn()) {
+      try {
+        await assertUsageAllowed(viewer, "video", minutes);
+        await recordUsage({ accountId: viewer, kind: "video", quantity: minutes, idempotencyKey: `video-${data.id}` });
+      } catch (capError) {
+        if (capError instanceof UsageCapError) {
+          return res.status(402).json({ error: capError.message, code: "USAGE_CAP", upgradePath: "/billing/plans" });
+        }
+      }
     }
     tellOwners(horse, viewer, `New video of ${clipName(horse.name)}`, "Another owner added a video. Tap to watch it.", undefined, true);
     res.status(201).json({ image: imageView(data), coverImageId: horse.cover_image_id });

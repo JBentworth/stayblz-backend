@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import { WebhookRejected } from "../billing/errors";
 import { claimStripeEvent, upsertPlan } from "./store";
+import { attachOverageItems } from "./stripeSync";
 import { billingPlansOn } from "./flags";
 import { PLAN_CATALOG, type PlanKey } from "./catalog";
 
@@ -32,6 +33,7 @@ export async function handlePlanStripeEvent(event: Stripe.Event): Promise<{ hand
   if (!billingPlansOn()) return { handled: false, note: "plans off" };
   const interesting = new Set([
     "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
     "customer.subscription.created",
     "customer.subscription.updated",
     "customer.subscription.deleted",
@@ -42,7 +44,7 @@ export async function handlePlanStripeEvent(event: Stripe.Event): Promise<{ hand
   const fresh = await claimStripeEvent(event.id, event.type);
   if (!fresh) return { handled: true, note: "duplicate" };
 
-  if (event.type === "checkout.session.completed") {
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object as Stripe.Checkout.Session;
     const accountId = session.metadata?.accountId || session.client_reference_id;
     const plan = (session.metadata?.plan as PlanKey | undefined) ?? planFromLookup(session.metadata?.lookup);
@@ -56,6 +58,8 @@ export async function handlePlanStripeEvent(event: Stripe.Event): Promise<{ hand
       stripe_subscription_id: typeof session.subscription === "string" ? session.subscription : session.subscription?.id ?? null,
       confirmed_at: new Date().toISOString(),
     });
+    const subId = typeof session.subscription === "string" ? session.subscription : session.subscription?.id;
+    if (subId) await attachOverageItems(subId).catch(() => undefined);
     return { handled: true, note: "checkout" };
   }
 

@@ -143,6 +143,23 @@ test("subscription webhooks are signature-checked and idempotent", async () => {
   assert.equal(handled.note, "duplicate");
 });
 
+test("group size and Barn Assistant read the plan", async () => {
+  const { requireGroupSize } = require("../dist/lib/plans/gates");
+  await db.query("update platform_plan_subscriptions set plan_key='free', status='active' where account_id=$1", [ann]);
+  await assert.rejects(() => requireGroupSize(ann, 9), (error) => error.code === "PLAN_REQUIRED");
+  await db.query("update platform_plan_subscriptions set plan_key='association' where account_id=$1", [ann]);
+  await requireGroupSize(ann, 9);
+  await db.query("update platform_plan_subscriptions set plan_key='pro' where account_id=$1", [ann]);
+  await assert.rejects(() => requirePlan(ann, "barn", "Barn Assistant"), (error) => error.code === "PLAN_REQUIRED");
+});
+
+test("video minutes count toward the monthly meter", async () => {
+  await db.query("update platform_plan_subscriptions set plan_key='pro', status='active' where account_id=$1", [ann]);
+  const snap = await recordUsage({ accountId: ann, kind: "video", quantity: 4, idempotencyKey: "v1" });
+  assert.equal(snap.video.used, 4);
+  assert.equal(snap.video.label, "4 of 30 video minutes this month");
+});
+
 test("free plan checkout stays free and never opens Stripe", async () => {
   await db.query("update platform_plan_prompts set confirmed_at=now() where account_id=$1", [ann]);
   const checkout = await call("/api/plans/checkout", { method: "POST", body: { plan: "free", confirm: true } });

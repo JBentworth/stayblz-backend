@@ -11,6 +11,7 @@ import { barnTextingOn, poolOptedOut, routePoolNumber, smsSelfServeNumbersOn } f
 import { SmsError } from "./smsError";
 import { usageBillingOn } from "./plans/flags";
 import { assertUsageAllowed, recordUsage, UsageCapError } from "./plans/usage";
+import { readPlan } from "./plans/store";
 
 export { SmsError };
 
@@ -140,11 +141,13 @@ export async function deliverText(input: {
   });
   if (billed.error) throw new SmsError(503, "sms_unavailable", "The text was sent but the usage charge could not be recorded.");
   if (usageBillingOn()) {
+    const plan = await readPlan(input.accountId);
     await recordUsage({
       accountId: input.accountId,
       kind: "texts",
       quantity: Math.max(1, sent.segments || 1),
       idempotencyKey: `sms-${data.id}`,
+      stripeCustomerId: plan?.stripe_customer_id,
     }).catch(() => undefined);
   }
   return { id: data.id as string, to, from, segments: sent.segments, billedCents: sent.billedCents };

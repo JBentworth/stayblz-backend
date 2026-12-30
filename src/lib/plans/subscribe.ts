@@ -3,7 +3,7 @@ import { ensureCustomer } from "../billing/engine";
 import { billingPlansOn } from "./flags";
 import { lookupKeyFor, planByKey, priceCents, publicCatalog, type BillingInterval, type PlanKey } from "./catalog";
 import { livePlanKey, markPrompt, readPlan, upsertPlan } from "./store";
-import { planStripe, priceIdFor } from "./stripeSync";
+import { changeSubscriptionPlan, overagePriceIds, planStripe, priceIdFor } from "./stripeSync";
 import { usageSnapshot } from "./usage";
 import { ensureLegacyPrompt } from "./legacy";
 
@@ -52,14 +52,32 @@ export async function startCheckout(opts: {
   }
   const stripe = planStripe();
   if (!stripe) throw new BillingError(503, "billing_unavailable", "Card billing isn't ready yet.");
+  const existing = await readPlan(opts.accountId);
+  if (existing?.stripe_subscription_id && existing.status !== "canceled" && existing.status !== "incomplete") {
+    try {
+      await changeSubscriptionPlan(existing.stripe_subscription_id, plan.key, opts.interval);
+    } catch {
+      throw new BillingError(503, "billing_unavailable", "The plan couldn't be changed. Try Manage plan.");
+    }
+    await upsertPlan({
+      account_id: opts.accountId,
+      plan_key: plan.key,
+      interval: opts.interval,
+      status: "active",
+      confirmed_at: new Date().toISOString(),
+    });
+    return { free: false, url: null as string | null, changed: true, amountCents: priceCents(plan.key, opts.interval) };
+  }
   const customerRef = await ensureCustomer({ id: opts.accountId, email: opts.email, displayName: opts.name });
   const priceId = await priceIdFor(plan.key, opts.interval);
   if (!priceId) throw new BillingError(503, "price_missing", "This plan isn't in Stripe yet. Ask Stayblz to create the test prices.");
+  const overage = await overagePriceIds();
+  const lineItems = [{ price: priceId, quantity: 1 }, ...(overage.text ? [{ price: overage.text }] : []), ...(overage.ai ? [{ price: overage.ai }] : [])];
   const origin = siteOrigin();
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
     customer: customerRef,
-    line_items: [{ price: priceId, quantity: 1 }],
+    line_items: lineItems,
     success_url: `${origin}/billing/plans?checkout=success`,
     cancel_url: `${origin}/billing/plans?checkout=cancel`,
     client_reference_id: opts.accountId,

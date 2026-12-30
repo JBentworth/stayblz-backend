@@ -958,6 +958,7 @@ function paymentParams(request: ChargeRequest): Stripe.PaymentIntentCreateParams
     description: request.description.slice(0, 200),
     metadata: request.metadata,
     ...(request.customerRef ? { customer: request.customerRef } : {}),
+    ...(request.saveForLater && request.customerRef ? { setup_future_usage: "off_session" as const } : {}),
     ...(bank
       ? { off_session: true }
       : {

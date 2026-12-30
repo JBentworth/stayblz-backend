@@ -126,6 +126,49 @@ export async function priceIdFor(plan: PlanKey, interval: BillingInterval) {
   return found.data[0]?.id ?? null;
 }
 
+export async function overagePriceIds() {
+  const stripe = planStripe();
+  if (!stripe) return { text: null as string | null, ai: null as string | null };
+  const [text, ai] = await Promise.all([
+    stripe.prices.list({ lookup_keys: [OVERAGE.lookupText], limit: 1 }),
+    stripe.prices.list({ lookup_keys: [OVERAGE.lookupAi], limit: 1 }),
+  ]);
+  return { text: text.data[0]?.id ?? null, ai: ai.data[0]?.id ?? null };
+}
+
+export async function attachOverageItems(subscriptionId: string) {
+  const stripe = planStripe();
+  if (!stripe) return;
+  const prices = await overagePriceIds();
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+  const have = new Set(sub.items.data.map((item) => item.price.id));
+  const missing = [prices.text, prices.ai].filter((id): id is string => !!id && !have.has(id));
+  if (!missing.length) return;
+  await stripe.subscriptions.update(subscriptionId, {
+    items: [
+      ...sub.items.data.map((item) => ({ id: item.id })),
+      ...missing.map((price) => ({ price })),
+    ],
+    proration_behavior: "none",
+  });
+}
+
+export async function changeSubscriptionPlan(subscriptionId: string, plan: PlanKey, interval: BillingInterval) {
+  const stripe = planStripe();
+  if (!stripe) throw new Error("Stripe is not configured.");
+  const priceId = await priceIdFor(plan, interval);
+  if (!priceId) throw new Error("This plan isn't in Stripe yet.");
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+  const base = sub.items.data.find((item) => item.price.recurring?.usage_type !== "metered") ?? sub.items.data[0];
+  if (!base) throw new Error("This subscription has no plan price.");
+  await stripe.subscriptions.update(subscriptionId, {
+    items: [{ id: base.id, price: priceId }],
+    proration_behavior: "create_prorations",
+    metadata: { ...sub.metadata, plan },
+  });
+  await attachOverageItems(subscriptionId);
+}
+
 export async function reportMeterEvent(opts: { customerId: string; kind: UsageKind; quantity: number; idempotencyKey: string }) {
   const stripe = planStripe();
   if (!stripe?.billing?.meterEvents) return;
