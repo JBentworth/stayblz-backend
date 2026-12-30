@@ -1,8 +1,14 @@
 # Supreme Q Racing Challenge admin console
 
-Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. `GET /api/challenge/admin/overview`, `/slots`, `/nominations`, `/audit-log`, and `POST /api/challenge/admin/sync/run` serve the `/challenge/admin` console. Callers must be a signed-in admin on the Racing Challenge allowlist; everyone else gets `404`. Reads take `breed=QH` or `breed=TB` and default to `QH`. Migration `migrations/202701070008_challenge_admin_audit_log.sql` adds `challenge_admin_audit_log`. Pair: `migrations/202701070008_challenge_admin_audit_log.down.sql`. Deploy does not apply it. Config PATCH, W-9 review, ownership review, lock-and-disburse, and sync triggers write audit rows when the table exists. Stripe stays test-mode only. This change does not apply the migration or touch production data.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. `GET /api/challenge/admin/overview`, `/slots`, `/nominations`, `/audit-log`, and `POST /api/challenge/admin/sync/run` serve the `/challenge/admin` console. Callers must be a signed-in admin on the Racing Challenge allowlist; everyone else gets `404`. Reads take `breed=QH` or `breed=TB` and default to `QH`. Migration `migrations/202701070008_challenge_admin_audit_log.sql` adds `challenge_admin_audit_log`. Pair: `migrations/202701070008_challenge_admin_audit_log.down.sql`. Deploy does not apply it. Config PATCH, W-9 review, ownership review, lock-and-disburse, and sync triggers write audit rows when the table exists. Stripe stays test-mode only. This change does not apply the migration or touch production data.
 
-To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run the `.down.sql` after the code rollback. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the `.down.sql` after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 
 # Jameson feedback webhook
 
