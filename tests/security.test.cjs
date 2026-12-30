@@ -73,6 +73,10 @@ const PUBLIC_ROUTES = [
   'POST /api/auth/session', // start-up "who am I": {user: null} for visitors, renews an expired pass; nothing private
   'GET /api/auth/google/config', // public Google client id only, never the secret. 404 while FEATURE_GOOGLE_SIGNIN is not exactly on.
   'POST /api/auth/google', // Google ID token or auth code. 404 while the flag is off. Does not accept a password.
+  'GET /api/auth/apple/config', // public Apple client id only. 404 while FEATURE_APPLE_SIGNIN is not exactly on.
+  'POST /api/auth/apple', // Apple identity token. 404 while the flag is off. Does not accept a password.
+  'GET /api/iap/products', // public App Store product ids and titles. 404 while FEATURE_APPLE_IAP is not exactly on.
+  'POST /api/iap/notifications', // App Store Server Notifications V2. Signed payload only; grants nothing without a matching purchase.
   'GET /api/auth/passkeys/config', // relying party id and origin only. 404 while FEATURE_PASSKEYS is not exactly on.
   'POST /api/auth/passkeys/login/options', // WebAuthn challenge. No account list. 404 while the flag is off.
   'POST /api/auth/passkeys/login/verify', // device signature check, then the same session cookies as password sign-in.

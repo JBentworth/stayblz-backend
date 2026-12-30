@@ -1,8 +1,14 @@
 # Supreme Q Racing Challenge admin console
 
-Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. `GET /api/challenge/admin/overview`, `/slots`, `/nominations`, `/audit-log`, and `POST /api/challenge/admin/sync/run` serve the `/challenge/admin` console. Callers must be a signed-in admin on the Racing Challenge allowlist; everyone else gets `404`. Reads take `breed=QH` or `breed=TB` and default to `QH`. Migration `migrations/202701070008_challenge_admin_audit_log.sql` adds `challenge_admin_audit_log`. Pair: `migrations/202701070008_challenge_admin_audit_log.down.sql`. Deploy does not apply it. Config PATCH, W-9 review, ownership review, lock-and-disburse, and sync triggers write audit rows when the table exists. Stripe stays test-mode only. This change does not apply the migration or touch production data.
+Pre-merge `main` is `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. `GET /api/challenge/admin/overview`, `/slots`, `/nominations`, `/audit-log`, and `POST /api/challenge/admin/sync/run` serve the `/challenge/admin` console. Callers must be a signed-in admin on the Racing Challenge allowlist; everyone else gets `404`. Reads take `breed=QH` or `breed=TB` and default to `QH`. Migration `migrations/202701070008_challenge_admin_audit_log.sql` adds `challenge_admin_audit_log`. Pair: `migrations/202701070008_challenge_admin_audit_log.down.sql`. Deploy does not apply it. Config PATCH, W-9 review, ownership review, lock-and-disburse, and sync triggers write audit rows when the table exists. Stripe stays test-mode only. This change does not apply the migration or touch production data.
 
-To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the `.down.sql` after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+To roll this back, revert the squash-merge, or deploy `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. If the migration was applied, run the `.down.sql` after the code rollback. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`.
+
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
 
 # Jameson feedback backfill
 
