@@ -1,3 +1,9 @@
+# Barn Office invoice pay-once and multi-recipient send
+
+Pre-merge `main` is `d3bfe57d`. Invoice payments keep one in-flight lock, and collected invoice money cannot exceed the balance after `202701070001_invoice_pay_once.sql`. Multi-recipient invoice email and manual reminders send a separate message to each address. Extra SMS numbers stay off. No production flag is flipped. The migration is not applied by deploy. Apply or undo it with Actions → "Apply invoice pay-once migration" (`direction`: `apply` or `rollback`). Until it is applied, payments still start. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57d`. If the migration was applied, run Actions → "Apply invoice pay-once migration" with `direction=rollback`, or run `migrations/202701070001_invoice_pay_once.down.sql` after the code rollback. Rollback SHA: `d3bfe57d`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

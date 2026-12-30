@@ -172,8 +172,8 @@ function mailFailure(kind: "invoice" | "reminder" | "receipt", reason?: string):
   return { delivered: false, deliveryNote: "The invoice email could not be sent. Share the pay link instead." };
 }
 
-export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<DeliveryResult> {
-  const to = clientEmail(invoice);
+export async function deliverInvoiceEmail(invoice: InvoiceMail, toAddress?: string): Promise<DeliveryResult> {
+  const to = typeof toAddress === "string" && toAddress ? toAddress : clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
   const token = isPayToken(invoice.payToken) ? invoice.payToken : "";
   if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Send it first, then share the link." };
@@ -183,8 +183,8 @@ export async function deliverInvoiceEmail(invoice: InvoiceMail): Promise<Deliver
   return mailFailure("invoice", result.reason);
 }
 
-export async function deliverInvoiceReminder(invoice: InvoiceMail): Promise<DeliveryResult> {
-  const to = clientEmail(invoice);
+export async function deliverInvoiceReminder(invoice: InvoiceMail, toAddress?: string): Promise<DeliveryResult> {
+  const to = typeof toAddress === "string" && toAddress ? toAddress : clientEmail(invoice);
   if (!to) return { delivered: false, deliveryNote: "This client has no email address on file. Share the pay link instead." };
   const token = isPayToken(invoice.payToken) ? invoice.payToken : "";
   if (!token) return { delivered: false, deliveryNote: "This invoice has no pay link yet. Email the invoice first, then send a reminder." };

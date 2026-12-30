@@ -292,7 +292,7 @@ export const GUEST_ACH_REF = "guest_ach";
 
 /** The processor request for a payment SQL has started (same request every time for the same payment). */
 export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequest {
-  if (!c.methodRef) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (!c.methodRef) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
   return {
     idempotencyKey: c.paymentId,
     amountCents: c.amount,
@@ -402,12 +402,33 @@ async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Re
   return quote.cardFeeCents > 0 ? quote.totalCents : null;
 }
 
+/** Paid bills and in-flight payments get a specific code, including before the pay-once migration. */
+async function clarifyPayError(invoiceId: string, error: unknown): Promise<never> {
+  const mapped = error instanceof BillingError ? error : null;
+  const code = mapped?.code ?? "";
+  if (code === "payment_in_progress") {
+    throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
+  }
+  if (code === "invoice_already_paid") throw mapped;
+  if (code === "invoice_not_payable") {
+    const { data } = await supabase.from("billing_invoices").select("status,total_cents,amount_paid_cents").eq("id", invoiceId).maybeSingle();
+    if (data && (data.status === "paid" || (data.status === "open" && Number(data.amount_paid_cents) >= Number(data.total_cents)))) {
+      throw new BillingError(409, "invoice_already_paid", "This invoice is already paid.");
+    }
+  }
+  throw error instanceof Error ? error : mapped ?? error;
+}
+
 /** Starts a payment. After the invoice-edit migration, the start also refuses a stale quoted balance. */
 async function startInvoicePayment(args: Record<string, unknown>, expectedDue: number | null) {
-  if (await invoiceEditReady()) {
-    return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start_checked", { ...args, p_expected_due: expectedDue });
+  try {
+    if (await invoiceEditReady()) {
+      return await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start_checked", { ...args, p_expected_due: expectedDue });
+    }
+    return await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", args);
+  } catch (error) {
+    return clarifyPayError(String(args.p_invoice ?? ""), error);
   }
-  return rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", args);
 }
 
 export async function payInvoice(opts: {
@@ -445,9 +466,9 @@ export async function payInvoice(opts: {
   // always sent with the card/bank it started with (never one chosen later), so the processor sees the same request.
   if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
   const started = start.charge;
-  if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (!started) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
   // A payment started with a processor that's no longer in use can't be finished from here (the sweep reports it).
-  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
   const context = await lockPlatformFee(started);
   let outcome: ChargeOutcome;
   try {
@@ -490,8 +511,8 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
   }, expectedDue);
   if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
   const started = start.charge;
-  if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
-  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (!started) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
+  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
   if (start.replayed && started.providerRef) {
     const current = await checkPayment(started.paymentId);
     return current;

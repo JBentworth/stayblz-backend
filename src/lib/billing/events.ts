@@ -21,7 +21,9 @@ export async function handleProviderEvent(provider: PaymentProvider, event: Prov
       const { data: pay, error } = await query.maybeSingle();
       if (error) throw error;
       if (!pay) return { status: "ignored", note: "unknown payment" };
-      if (pay.status === "succeeded" || pay.status === "failed") return { status: "ignored", note: "already finished" };
+      if (pay.status === "succeeded") return { status: "ignored", note: "already finished" };
+      // A failure we recorded can still be followed by a processor success. Finish applies only the remaining balance.
+      if (pay.status === "failed" && event.outcome.status !== "succeeded") return { status: "ignored", note: "already finished" };
       const result = await finishPayment(pay.id as string, event.outcome);
       if (result.payment.status !== "pending") await afterPayment(result, pay.auto === true);
       return { status: "processed", note: `payment ${result.payment.status}` };

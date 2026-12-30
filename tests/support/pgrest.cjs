@@ -512,6 +512,8 @@ const MIGRATIONS = [
   "202701010007_pay_preview_message.sql",
   // Not applied to production. Lets owners and managers edit an open unpaid invoice.
   "202701060001_billing_invoice_edit.sql",
+  // Not applied to production. Caps collected invoice money at the balance and names an already-paid bill.
+  "202701070001_invoice_pay_once.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

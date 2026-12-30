@@ -33,8 +33,7 @@ import { sanitizeStatementName, statementNameProblem } from "../lib/billing/stat
 import { merchantRefreshAnswer, merchantStatusFresh, refreshMerchantFromProcessor, refreshMerchantIfStale } from "../lib/billing/merchantRefresh";
 import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { withDatabaseDeadline } from "../lib/dbGate";
-import { deliverInvoiceEmail } from "../lib/invoiceEmail";
-import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
+import { deliverIssuedInvoice, emailActionsFor, invoiceMailActivity, parseMailRecipients, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
 
@@ -147,6 +146,7 @@ router.get(
           payPreviewMessage: await readPayPreviewMessage(stableId),
           suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
           processor: p.publicConfig(),
+          invoiceMultiRecipientSend: true,
           // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
           needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
         };
@@ -810,12 +810,14 @@ router.get(
       : [];
     const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
     const emailActions = await emailActionsFor(st(req).id, invoice as InvoiceJson);
+    const mailActivity = await invoiceMailActivity(st(req).id, id(req));
     const view = {
       ...invoice,
       livemode: invoice.test === false,
       displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
       disputeRespondBy: openDispute?.respondBy ?? null,
       emailActions,
+      mailActivity,
     };
     const edit = invoiceEditState(view, await invoiceEditReady());
     res.json({
@@ -877,18 +879,30 @@ router.post(
         invoiceId: current.id,
         action: "email",
         confirm: req.body?.confirm,
+        body: req.body,
       });
-      res.json({ invoice: sent.invoice, delivered: sent.delivered, deliveryNote: sent.deliveryNote, emailActions: sent.emailActions });
+      res.json({ invoice: sent.invoice, delivered: sent.delivered, deliveryNote: sent.deliveryNote, emailActions: sent.emailActions, ...(sent.results ? { results: sent.results } : {}) });
       return;
     }
+    const wantsEmail = req.body?.email !== false;
+    if (wantsEmail) parseMailRecipients(req.body ?? {}, typeof current.billTo?.email === "string" ? current.billTo.email : "");
     const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
     result.invoice.payToken = await preferShortPayToken(result.invoice.id, result.invoice.payToken);
     billingPushSaved(result.notify as never);
     // Email only on this explicit Send. Saving a draft never emails. `{ email: false }` skips mail so the owner can text instead.
-    const wantsEmail = req.body?.email !== false;
     const delivery = wantsEmail
-      ? await deliverInvoiceEmail(result.invoice)
+      ? await deliverIssuedInvoice(result.invoice, req.body ?? {})
       : { delivered: false, deliveryNote: "Email was not requested. Share the pay link, or send a text if texting is on." };
+    if (wantsEmail && delivery.delivered) {
+      const extras = parseMailRecipients(req.body ?? {}, typeof result.invoice.billTo?.email === "string" ? result.invoice.billTo.email : "").extras;
+      await supabase.from("billing_events").insert({
+        actor_id: me(req).id,
+        stable_id: st(req).id,
+        invoice_id: result.invoice.id,
+        event: "invoice.emailed",
+        detail: { delivered: true, action: "email", number: result.invoice.number, recipients: delivery.results ?? [{ email: result.invoice.billTo?.email, delivered: true }], extraRecipients: extras },
+      });
+    }
     // Text only when the owner asks. Saving or sending without sms: true never texts.
     let sms: { delivered: boolean; deliveryNote: string } | undefined;
     if (req.body?.sms === true) {
@@ -905,6 +919,7 @@ router.post(
       delivered: delivery.delivered,
       deliveryNote: delivery.deliveryNote,
       emailActions: await emailActionsFor(st(req).id, result.invoice),
+      ...(delivery.results ? { results: delivery.results } : {}),
       ...(sms ? { sms } : {}),
     });
   }),
@@ -920,6 +935,7 @@ router.post(
       invoiceId: id(req),
       action: "email",
       confirm: req.body?.confirm,
+      body: req.body,
     });
     res.json(sent);
   }),
@@ -935,6 +951,7 @@ router.post(
       invoiceId: id(req),
       action: "remind",
       confirm: req.body?.confirm,
+      body: req.body,
     });
     res.json(sent);
   }),
@@ -1004,10 +1021,12 @@ router.post(
   takeLimit,
   handle(async (req, res) => {
     const b = req.body ?? {};
-    const invoice = await rpc<InvoiceJson | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    const invoice = await rpc<(InvoiceJson & { inFlight?: boolean }) | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
     const channel = b.channel;
     if (!["keyed", "reader", "offline"].includes(channel)) throw new BillingError(400, "invalid_channel", "Choose how the payment was taken.");
+    if (invoice.status === "paid" || invoice.due <= 0) throw new BillingError(409, "invoice_already_paid", "This invoice is already paid.");
+    if (invoice.inFlight) throw new BillingError(409, "payment_in_progress", "Someone else is paying this invoice right now. Wait for that payment to finish.");
     let method;
     if (channel === "offline") {
       const kind = ["cash", "check", "bank_transfer", "other"].includes(b.offlineKind) ? b.offlineKind : null;
