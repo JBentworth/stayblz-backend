@@ -280,6 +280,26 @@ export async function answerQuestion(stableId: string, question: string, complet
 
 const autopilotInflight = new Set<string>();
 
+/** Texting refusals that happen before a message leaves. #490 adds campaign, registration, and client-consent codes. */
+const SMS_PRE_SEND_REFUSAL = new Set([
+  "sms_off",
+  "SMS_NUMBER_REQUIRED",
+  "bad_phone",
+  "opted_out",
+  "PAYMENT_METHOD_REQUIRED",
+  "FEATURE_CONSENT_REQUIRED",
+  "consent_unavailable",
+  "campaign_pending",
+  "texting_not_live",
+  "client_consent_required",
+  "not_found",
+]);
+
+function smsPreSendRefusal(error: unknown) {
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  return SMS_PRE_SEND_REFUSAL.has(code);
+}
+
 function schemaMissing(error: { code?: string; message?: string } | null | undefined) {
   const message = String(error?.message ?? "");
   return error?.code === "42P01" || error?.code === "PGRST205" || /does not exist|schema cache|Could not find the table/i.test(message);
@@ -379,7 +399,7 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
             await textClient({ stableId, accountId: payer, clientId: invoice.clientId, invoiceId: invoice.id, text: body });
             channel = "sms";
           } catch (error) {
-            if (error instanceof BillingError && (error.code === "FEATURE_CONSENT_REQUIRED" || error.code === "PAYMENT_METHOD_REQUIRED")) {
+            if (smsPreSendRefusal(error)) {
               channel = "email";
             } else if (error instanceof SmsError) {
               if (claimed) await releaseAutopilotClaim(stableId, invoice.id, today);

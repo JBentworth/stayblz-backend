@@ -326,3 +326,51 @@ test("autopilot emails the invoice pay link once, and a failed history write doe
   delete process.env.EMAIL_FROM;
   delete process.env.TRANSACTIONAL_EMAIL_LIVE;
 });
+
+test("autopilot emails when the barn has no texting number", async () => {
+  const invoiceId = "a7777777-7777-4777-8777-777777777777";
+  const today = math.denverToday(new Date("2026-12-30T18:00:00.000Z"));
+  await db.query("update billing_clients set phone='8015550100' where id=$1", [clientA]);
+  await db.query("delete from stable_sms_numbers where stable_id=$1", [stableA]);
+  await db.query(
+    `insert into billing_invoices (id, issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
+     values ($1, 'stable', $2, 'stable', 'open', 'A-4', $3, 9000, 0, $4, '{"name":"Ada","email":"ada@example.test"}')`,
+    [invoiceId, stableA, clientA, today],
+  );
+  await db.query(
+    `insert into billing_collection_settings (stable_id, autopilot, email_opt_in, email_opt_in_by, email_opt_in_at)
+     values ($1, true, true, $2, now())
+     on conflict (stable_id) do update set autopilot = true, email_opt_in = true, email_opt_in_by = $2, email_opt_in_at = now()`,
+    [stableA, ann],
+  );
+  process.env.FEATURE_SMS = "on";
+  process.env.TELNYX_API_KEY = "telnyx_test_not_a_real_key";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile_test";
+  process.env.TELNYX_PUBLIC_KEY = "public_test";
+  process.env.EMAIL_PROVIDER = "resend";
+  process.env.RESEND_API_KEY = "re_test_not_a_real_key";
+  process.env.EMAIL_FROM = "Stayblz <no-reply@stayblz-app.com>";
+  process.env.TRANSACTIONAL_EMAIL_LIVE = "on";
+  const mailed = [];
+  mail.useTransactionalEmailFetch(async (url, init) => {
+    mailed.push(JSON.parse(String(init.body)));
+    return { ok: true, status: 200, json: async () => ({ id: "email_no_number" }) };
+  });
+  const result = await store.runAutopilot(stableA, new Date("2026-12-30T18:00:00.000Z"), ann);
+  assert.equal(result.skipped.some((row) => row.invoiceId === invoiceId && row.reason === "SMS_NUMBER_REQUIRED"), false, JSON.stringify(result));
+  assert.equal(result.sent.includes(invoiceId), true, JSON.stringify(result));
+  assert.equal(mailed.length, 1);
+  assert.deepEqual(mailed[0].to, ["ada@example.test"]);
+  assert.match(mailed[0].html, /Pay this invoice/);
+  const texts = await db.query("select count(*)::int as n from sms_messages where stable_id=$1 and client_id=$2", [stableA, clientA]);
+  assert.equal(texts.rows[0].n, 0);
+  mail.useTransactionalEmailFetch(null);
+  delete process.env.FEATURE_SMS;
+  delete process.env.TELNYX_API_KEY;
+  delete process.env.TELNYX_MESSAGING_PROFILE_ID;
+  delete process.env.TELNYX_PUBLIC_KEY;
+  delete process.env.EMAIL_PROVIDER;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.TRANSACTIONAL_EMAIL_LIVE;
+});
