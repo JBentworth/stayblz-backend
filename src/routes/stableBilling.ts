@@ -22,6 +22,7 @@ import {
   sanitizePayPreviewMessage,
 } from "../lib/billing/payToken";
 import collectionsRoutes from "./collections";
+import paymentReminderRoutes from "./paymentReminders";
 import barnAssistantRoutes from "./barnAssistant";
 import quickbooksImportRoutes from "./quickbooksImport";
 import barnDayRateRoutes from "./barnDayRates";
@@ -71,6 +72,7 @@ router.use((req, res, next) => {
   next();
 });
 router.use("/collections", collectionsRoutes);
+router.use("/reminders", paymentReminderRoutes);
 router.use("/assistant", barnAssistantRoutes);
 router.use("/quickbooks", quickbooksImportRoutes);
 router.use("/day-rates", barnDayRateRoutes);

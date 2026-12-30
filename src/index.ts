@@ -40,6 +40,7 @@ async function startLightSchedulers() {
     { startAlertScheduler },
     { startPreRaceAlerts },
     { startCollectionsAutopilot },
+    { startPaymentReminders },
     { startBarnAssistantSchedules },
     { startHubRefresh },
     { startMembershipReminders },
@@ -76,6 +77,7 @@ async function startLightSchedulers() {
     import('./lib/alertScheduler.js'),
     import('./lib/preRaceAlerts.js'),
     import('./lib/collectionsJob.js'),
+    import('./lib/paymentRemindersJob.js'),
     import('./lib/barnAssistantSchedules.js'),
     import('./lib/nominationHubRefresh.js'),
     import('./lib/membershipReminders.js'),
@@ -118,6 +120,7 @@ async function startLightSchedulers() {
   if (startAlertScheduler()) console.log('Engagement alerts on (quiet hours, push cap, win-back, weekly summary).');
   if (startPreRaceAlerts()) console.log('Pre-race alerts on (10-minute followed-horse window).');
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
+  if (startPaymentReminders()) console.log('Payment reminder suggestions on.');
   if (startBarnAssistantSchedules()) console.log('Anna monthly billing schedules on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');

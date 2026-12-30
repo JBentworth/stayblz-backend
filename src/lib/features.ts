@@ -89,6 +89,7 @@ export function featureFlags() {
     jameson: jamesonOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
+    aiPaymentReminders: aiPaymentRemindersOn(),
   };
 }
 
@@ -263,6 +264,11 @@ export function trackPhotoUploadOn() {
 /** Off unless the value is exactly "on". Collections stays hidden otherwise. */
 export function aiCollectionsOn() {
   return (process.env.FEATURE_AI_COLLECTIONS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Suggested payment reminders stay hidden otherwise. */
+export function aiPaymentRemindersOn() {
+  return (process.env.FEATURE_AI_PAYMENT_REMINDERS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Bank linking stays hidden otherwise. */
