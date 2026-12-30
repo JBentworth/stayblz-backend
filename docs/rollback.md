@@ -1,8 +1,20 @@
 # Challenge stud-fee points handicap
 
-Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. Starts keep one bonus pool per breed. After base finish points, class multiplier, and field bonus, points are multiplied by the sire's conception-year advertised stud fee. Missing fees stay 1.0x and are flagged `stud fee needed`. A locked conception-year fee does not change when a later fee is recorded. DQ still scores 0. Migration `migrations/202701070007_challenge_stud_fee_handicap.sql` adds `challenge_stallion_stud_fees` and lock columns. Pair: `migrations/202701070007_challenge_stud_fee_handicap.down.sql`. Deploy does not apply it. This change does not apply the migration or touch production. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Starts keep one bonus pool per breed. After base finish points, class multiplier, and field bonus, points are multiplied by the sire's conception-year advertised stud fee. Missing fees stay 1.0x and are flagged `stud fee needed`. A locked conception-year fee does not change when a later fee is recorded. DQ still scores 0. Migration `migrations/202701070007_challenge_stud_fee_handicap.sql` adds `challenge_stallion_stud_fees` and lock columns. Pair: `migrations/202701070007_challenge_stud_fee_handicap.down.sql`. Deploy does not apply it. This change does not apply the migration or touch production. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`. If the migration was applied, run the down file after the previous API is deployed. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the down file after the previous API is deployed. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
+
+# Jameson feedback webhook
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`.
 
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 

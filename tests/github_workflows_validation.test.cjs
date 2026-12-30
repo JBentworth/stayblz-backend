@@ -148,6 +148,14 @@ test("update-server-env keeps operational inputs and one feature_flags string", 
   }
   assert.equal(inputs.feature_barn_assistant, undefined);
   assert.equal(inputs.feature_track_photo_upload, undefined);
+  assert.match(text, /NEW_JAMESON_WEBHOOK_URL: \$\{\{ secrets\.JAMESON_WEBHOOK_URL \}\}/);
+  assert.match(text, /NEW_JAMESON_WEBHOOK_SECRET: \$\{\{ secrets\.JAMESON_WEBHOOK_SECRET \}\}/);
+  assert.match(text, /\["JAMESON_WEBHOOK_URL", process\.env\.NEW_JAMESON_WEBHOOK_URL\]/);
+  assert.match(text, /\["JAMESON_WEBHOOK_SECRET", process\.env\.NEW_JAMESON_WEBHOOK_SECRET\]/);
+  assert.match(text, /JAMESON_WEBHOOK_URL: set/);
+  assert.match(text, /JAMESON_WEBHOOK_SECRET: set/);
+  assert.doesNotMatch(text, /echo "\$JAMESON_WEBHOOK_SECRET"/);
+  assert.doesNotMatch(text, /echo "\$NEW_JAMESON_WEBHOOK_SECRET"/);
 });
 
 test("feature_flags accepts comma or space separated allowlisted on/off pairs", () => {
