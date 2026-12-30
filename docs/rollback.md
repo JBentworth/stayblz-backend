@@ -1,3 +1,7 @@
+# Catalog produce notes
+
+Pre-merge `main` is `b5803d765a318a8a1edfa75c2222a6e23609e417`. Produce notes decode Fasig entities before stripping tags, so catalog breeding notes stay plain text. To roll back, redeploy `b5803d765a318a8a1edfa75c2222a6e23609e417`. No migration.
+
 # Care record paper kinds
 
 Pre-merge `main` is `80678ee8665b32c9a667a82f3d4ccb54593d9899`. Care records can store registration papers, a bill of sale, and other files. After a squash-merge, git revert `<squash-sha>` removes the routes. Run `migrations/202701080003_care_record_paper_kinds.down.sql` only when no record uses `registration`, `bill_of_sale`, or `other`. Deploy does not apply the migration.
