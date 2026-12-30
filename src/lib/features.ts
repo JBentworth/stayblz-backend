@@ -86,7 +86,15 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    jameson: jamesonOn(),
   };
+}
+
+/** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
+export function jamesonOn() {
+  const raw = (process.env.FEATURE_JAMESON ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
