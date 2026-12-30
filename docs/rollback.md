@@ -4,6 +4,12 @@ Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Followers of a h
 
 To roll this back, turn `FEATURE_RACE_TUNE_IN` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, run the down file only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
+
 # Jameson feedback backfill
 
 Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
