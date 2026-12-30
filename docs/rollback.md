@@ -1,9 +1,3 @@
-# Stayblz Barn View V1
-
-Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Adds Barn View behind `ENABLE_BARN_VIEW === "on"` and additive migration `migrations/202701090001_barn_view.sql` (tables `barn_bridges`, `barn_cameras`, `barn_camera_horses`, `camera_ai_events`, `camera_access_grants`). `202612310011` stays the client foaling shares migration. Deploy does not apply the Barn View file. Pair: `migrations/202701090001_barn_view.down.sql`. Apply by hand with Actions → "Apply Barn View migration". Flag stays off by default. Hand-run: Actions → "Turn on Barn View" / "Turn off Barn View". Routes live at `/api/barn-view` only. Repeat critical alerts keep push, Stayblz message, and SMS, and skip Resend email. Client Foaling Tracker shares still strip stream URLs and credentials; `include_camera_snapshots` stays default false and snapshot-only.
-
-To roll this back, turn `ENABLE_BARN_VIEW` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, the tables can stay unused, or drop only them with the down file (with approval). Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
-
 # Pregnancy duplicate guard and soft delete
 
 Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
@@ -1845,14 +1839,8 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
 
-# Barn View after main `add0e1f7`
+## Server feature flags (`ops/server-flags.env`)
 
-Pre-merge `main` is `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. Barn View stays behind `ENABLE_BARN_VIEW === "on"`. Because `202701030008` sorted before later main migrations, the additive file is `migrations/202701090001_barn_view.sql`. Pair: `migrations/202701090001_barn_view.down.sql`. Deploy does not apply it. Apply by hand with Actions → "Apply Barn View migration". Flag on/off: Actions → "Turn on Barn View" / "Turn off Barn View".
+`ops/server-flags.env` is the desired production value of each listed `FEATURE_*` or `ENABLE_*` flag. A merge to `main` that changes that file runs Apply server flags after Deploy to EC2 finishes. The workflow can also be run by hand.
 
-To roll this back, turn `ENABLE_BARN_VIEW` off with Actions → "Turn off Barn View", deploy `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`, and reload. If the migration was applied, the tables can stay unused, or drop only them with the down file (with approval). Rollback SHA: `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`.
-
-# Barn View after main `e9e899c6`
-
-Pre-merge `main` is `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. Barn View stays behind `ENABLE_BARN_VIEW === "on"`. The additive file stays `migrations/202701090001_barn_view.sql`, after `202701080002_pregnancy_soft_delete.sql`. Pair: `migrations/202701090001_barn_view.down.sql`. Deploy does not apply it.
-
-To roll this back, turn `ENABLE_BARN_VIEW` off with Actions → "Turn off Barn View", deploy `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`, and reload. If the migration was applied, the tables can stay unused, or drop only them with the down file (with approval). Rollback SHA: `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`.
+To roll a flag back, set its value to `off` in `ops/server-flags.env` and merge that change. The apply workflow writes `off` into the server `.env`, reloads pm2 with `--update-env`, saves pm2, checks `/api/health`, and prints `/api/features`.
