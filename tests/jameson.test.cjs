@@ -48,6 +48,16 @@ after(async () => {
   await database.close();
 });
 
+async function waitForFeedback(count) {
+  const start = Date.now();
+  while (Date.now() - start < 2000) {
+    const listed = await call(admin, "/api/admin/jameson/feedback");
+    if (listed.status === 200 && listed.data.items.length >= count) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail("timed out waiting for Jameson feedback");
+}
+
 async function call(user, path, { method, body } = {}) {
   const response = await fetch(origin + path, {
     method: method ?? (body ? "POST" : "GET"),
@@ -100,25 +110,27 @@ test("group owner can turn Jameson on; the thread then reports the blue-pill fla
   assert.equal(outsiderToggle.status, 404);
 });
 
-test("customer messages are captured; staff messages are not; admin can change status and post as Jameson", async () => {
+test("customer and staff messages are captured; Jameson posts are not; admin can change status and post as Jameson", async () => {
   const sent = await call(customer, `/api/messages/${groupId}/messages`, {
     body: { body: "Please add a darker barn calendar.", clientId: crypto.randomUUID() },
   });
   assert.equal(sent.status, 201);
-  await new Promise((r) => setTimeout(r, 50));
+  await waitForFeedback(1);
 
   const staff = await call(admin, `/api/messages/${groupId}/messages`, {
     body: { body: "Thanks, we will look.", clientId: crypto.randomUUID() },
   });
   assert.equal(staff.status, 201);
-  await new Promise((r) => setTimeout(r, 50));
+  await waitForFeedback(2);
 
   const listed = await call(admin, "/api/admin/jameson/feedback");
   assert.equal(listed.status, 200);
-  assert.equal(listed.data.items.length, 1);
-  const item = listed.data.items[0];
+  assert.equal(listed.data.items.length, 2);
+  const item = listed.data.items.find((row) => row.body === "Please add a darker barn calendar.");
+  assert.ok(item);
   assert.equal(item.authorName, "Casey Customer");
   assert.equal(item.body, "Please add a darker barn calendar.");
+  assert.equal(listed.data.items.some((row) => row.authorName === "Jameson"), false);
   assert.equal(item.channelTitle, "Company Improvements");
   assert.equal(item.status, "new");
   assert.match(item.messagePath, new RegExp(`/messages/${groupId}\\?m=`));
@@ -146,10 +158,15 @@ test("customer messages are captured; staff messages are not; admin can change s
   assert.equal(posted.data.item.postedUpdateBody, "This is now planned.");
 
   const thread = await call(customer, `/api/messages/${groupId}`);
-  const jameson = thread.data.conversation.messages.find((m) => m.from === "Jameson");
+  const jameson = thread.data.conversation.messages.find((m) => m.from === "Jameson" && m.body === "This is now planned.");
   assert.ok(jameson);
-  assert.equal(jameson.body, "This is now planned.");
   assert.equal(jameson.replyTo?.id, item.messageId);
+  const acks = thread.data.conversation.messages.filter((m) => m.from === "Jameson" && m.replyTo?.id === item.messageId);
+  assert.equal(acks.length, 2);
+  assert.equal(acks.some((m) => m.body === "Thanks, Casey! I've logged this for the team and will update you here as it moves."), true);
+
+  const afterPost = await call(admin, "/api/admin/jameson/feedback");
+  assert.equal(afterPost.data.items.length, 2);
 });
 
 test("admin can create the Product Feedback chat with Jameson on", async () => {
@@ -166,4 +183,36 @@ test("admin can create the Product Feedback chat with Jameson on", async () => {
   assert.equal(thread.status, 200);
   assert.equal(thread.data.conversation.jamesonEnabled, true);
   assert.equal(thread.data.conversation.title, "Product Feedback");
+});
+
+test("auto-ack can be turned off, and staff capture can be turned off", async () => {
+  process.env.JAMESON_AUTO_ACK = "off";
+  process.env.JAMESON_CAPTURE_STAFF = "off";
+  const before = await call(admin, "/api/admin/jameson/feedback");
+  const count = before.data.items.length;
+
+  const staff = await call(admin, `/api/messages/${groupId}/messages`, {
+    body: { body: "Staff note that should stay out.", clientId: crypto.randomUUID() },
+  });
+  assert.equal(staff.status, 201);
+
+  const quiet = await call(customer, `/api/messages/${groupId}/messages`, {
+    body: { body: "Please keep the ack quiet.", clientId: crypto.randomUUID() },
+  });
+  assert.equal(quiet.status, 201);
+  await waitForFeedback(count + 1);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const listed = await call(admin, "/api/admin/jameson/feedback");
+  assert.equal(listed.data.items.length, count + 1);
+  assert.equal(listed.data.items.some((row) => row.body === "Staff note that should stay out."), false);
+  const item = listed.data.items.find((row) => row.body === "Please keep the ack quiet.");
+  assert.ok(item);
+
+  const thread = await call(owner, `/api/messages/${groupId}`);
+  const ack = thread.data.conversation.messages.find((m) => m.from === "Jameson" && m.replyTo?.id === item.messageId);
+  assert.equal(ack, undefined);
+
+  delete process.env.JAMESON_AUTO_ACK;
+  delete process.env.JAMESON_CAPTURE_STAFF;
 });
