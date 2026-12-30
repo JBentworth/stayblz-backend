@@ -191,21 +191,22 @@ function decodeEntities(text: string): string {
     .replace(/&amp;/gi, "&");
 }
 
-function stripTags(text: string): string {
-  return text
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n")
-    .replace(/<[^>]*>/g, "");
-}
-
 function plain(value: unknown): string {
   let text = String(value ?? "");
   for (let pass = 0; pass < 8; pass++) {
-    const next = stripTags(decodeEntities(text));
+    let next = decodeEntities(text)
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n");
+    for (let strip = 0; strip < 8; strip++) {
+      const stripped = next.replace(/<[^>]*>/g, "");
+      if (stripped === next) break;
+      next = stripped;
+    }
     if (next === text) break;
     text = next;
   }
   return text
+    .replace(/[<>]/g, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{2,}/g, "\n")
     .replace(/[ \t]{2,}/g, " ")

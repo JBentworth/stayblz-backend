@@ -81,6 +81,27 @@ test("Truge entity-encoded paragraphs become clean produce notes", () => {
   assert.ok(facts.produceNotes.every((line) => !/[<>]|<\/?p>/i.test(line)));
 });
 
+test("nested tags left after one strip do not survive in produce notes", () => {
+  const html = `<div data-page="${JSON.stringify({
+    props: {
+      listing: {
+        lot_number: "616",
+        description: "<p>1st foal, Good To Be <scr<script>ipt>Truge, was a winner.</p>",
+        meta: { broodmare_produce: { covering_sire: "Rock Your World", last_service_date: "2026-02-18", last_breeding_status: "pregnant" } },
+      },
+    },
+  }).replace(/"/g, "&quot;")}"></div>`;
+  const facts = breedingFromDigitalBody(html, {
+    sale: "December Digital Sale 2026",
+    hip: "616",
+    officialUrl: "https://digital.fasigtipton.com/sales/entry/8566/truge",
+  });
+  assert.equal(facts.produceNotes.length, 1);
+  assert.match(facts.produceNotes[0], /1st foal, Good To Be/);
+  assert.match(facts.produceNotes[0], /Truge, was a winner\./);
+  assert.ok(facts.produceNotes.every((line) => !/[<>]/.test(line) && !/script/i.test(line)));
+});
+
 test("missing breeding fields stay missing", () => {
   const html = `<div data-page="${JSON.stringify({
     props: { listing: { lot_number: "1", description: "A yearling.", meta: { broodmare_produce: { covering_sire: null, last_service_date: null, last_breeding_status: null } } } },
