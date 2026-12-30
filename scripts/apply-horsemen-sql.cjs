@@ -1,14 +1,14 @@
 // Applies the Horsemen's Hub SQL migration with Node's pg driver.
-// apply: 202701070007_horsemen_hub.sql
-// rollback: 202701070007_horsemen_hub.down.sql
+// apply: 202701080004_horsemen_hub.sql, then 202701080005_horsemen_associations.sql
+// rollback: 202701080005_horsemen_associations.down.sql, then 202701080004_horsemen_hub.down.sql
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202701070007_horsemen_hub.sql", "202701080002_horsemen_associations.sql"];
-const ROLLBACK = ["202701080002_horsemen_associations.down.sql", "202701070007_horsemen_hub.down.sql"];
+const APPLY = ["202701080004_horsemen_hub.sql", "202701080005_horsemen_associations.sql"];
+const ROLLBACK = ["202701080005_horsemen_associations.down.sql", "202701080004_horsemen_hub.down.sql"];
 const TABLES = [
   "horsemen_dues_payments",
   "horsemen_group_events",

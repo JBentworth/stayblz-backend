@@ -522,13 +522,13 @@ const MIGRATIONS = [
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
-  // Not applied to production. Horsemen's Hub, groups, and regional horse listings.
-  "202701070007_horsemen_hub.sql",
   "202701070007_horse_lookup_jobs_racing.sql",
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
+  // Not applied to production. Horsemen's Hub, groups, and regional horse listings.
+  "202701080004_horsemen_hub.sql",
   // Not applied to production. Association pages, announcements, dues, and group calls.
-  "202701080002_horsemen_associations.sql",
+  "202701080005_horsemen_associations.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

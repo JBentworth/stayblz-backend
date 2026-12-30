@@ -1,6 +1,6 @@
 -- Horsemen associations, announcements, dues, and group video calls.
 -- NOT applied to production. Deploy does not apply this file.
--- Additive. Apply only with approval, after 202701070007_horsemen_hub.sql.
+-- Additive. Apply only with approval, after 202701080004_horsemen_hub.sql.
 begin;
 
 alter table public.horsemen_groups
