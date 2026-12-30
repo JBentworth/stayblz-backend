@@ -1,8 +1,14 @@
 # Horsemen's Hub and groups
 
-Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+Pre-merge `main` is `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
 
-To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+To roll this back, revert the squash-merge, or deploy `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`.
+
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
 
 # Jameson feedback backfill
 

@@ -5,6 +5,7 @@ import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
+import accountDeletionRoutes from "./routes/accountDeletion";
 import racingRoutes from "./routes/racing";
 import publicRacingRoutes from "./routes/publicRacing";
 import workspaceRoutes from "./routes/workspaces";
@@ -18,6 +19,8 @@ import memberMessages from "./routes/memberMessages";
 import watchlistRoutes from "./routes/watchlist";
 import adminRoutes from "./routes/admin";
 import jamesonAdminRoutes from "./routes/jamesonAdmin";
+import contentReportRoutes from "./routes/contentReports";
+import appleIapRoutes from "./routes/appleIap";
 import personalMessages from "./routes/personalMessages";
 import myRacingRoutes from "./routes/myRacing";
 import { virtualRouter } from "./routes/virtualStayblz";
@@ -354,6 +357,9 @@ async function catalogCoverageHealth() {
 }
 
 app.use("/api/auth", authRoutes);
+app.use("/api/me", accountDeletionRoutes);
+app.use("/api", contentReportRoutes);
+app.use("/api", appleIapRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);

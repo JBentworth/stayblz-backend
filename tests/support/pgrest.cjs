@@ -516,12 +516,16 @@ const MIGRATIONS = [
   "202701070001_jameson_feedback.sql",
   // Not applied to production. Stayblz pool texting add-on and sticky client routes.
   "202701070002_sms_self_serve_numbers.sql",
+  // Not applied to production. Signed-in account deletion. The routes answer 503 until this is applied.
+  "202701050001_account_deletion.sql",
   "202701070003_horse_public_lookup.sql",
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
   // Not applied to production. Horsemen's Hub, groups, and regional horse listings.
   "202701070007_horsemen_hub.sql",
+  // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
+  "202701080001_app_store_readiness.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
