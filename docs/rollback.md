@@ -1,8 +1,15 @@
+# Barn Office payouts Available vs Stripe
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
 
 # SB-127, SB-128, SB-129 live performance
 
