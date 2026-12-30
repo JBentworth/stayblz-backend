@@ -31,7 +31,7 @@ All routes need a signed-in owner or manager and `X-Stayblz-Stable`.
 - `POST /api/workspace/billing/reminders/:id/dismiss`
 - `POST /api/workspace/billing/reminders/:id/send` `{ "confirm": true }`
 
-Until migration `202701080002_ai_payment_reminders` is applied, writes answer `503` `schema_pending`.
+Until migrations `202701080008_ai_payment_reminders` and `202701080009_ai_payment_reminder_rules` are applied, writes answer `503` `schema_pending`.
 
 ## Setup
 

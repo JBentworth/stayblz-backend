@@ -1,6 +1,6 @@
 -- Reminder rules, pay-link views, and a per-invoice reminder log.
--- Additive. Not applied by deploy. Apply after 202701080002.
--- Does not change payments, fees, or collections autopilot.
+-- Additive. Not applied by deploy. Apply after 202701080008.
+-- Safe to run twice. Does not change payments, fees, or collections autopilot.
 
 alter table public.billing_reminder_settings
   add column if not exists rules jsonb not null default '[]'::jsonb;

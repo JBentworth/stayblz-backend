@@ -1,6 +1,6 @@
 -- Suggested AI payment reminders. Barn staff review every message before it is sent.
 -- Not applied by deploy. Apply by hand with Actions → "Apply AI payment reminders migration".
--- Does not change invoices, payments, fees, or collections autopilot.
+-- Safe to run twice. Does not change invoices, payments, fees, or collections autopilot.
 
 create table if not exists public.billing_reminder_settings (
   stable_id uuid primary key,
@@ -32,9 +32,22 @@ create table if not exists public.billing_reminder_drafts (
 create index if not exists billing_reminder_drafts_stable_pending
   on public.billing_reminder_drafts (stable_id, status, created_at desc);
 
-create unique index if not exists billing_reminder_drafts_one_pending
-  on public.billing_reminder_drafts (stable_id, client_id)
-  where status = 'pending';
+-- Safe to run twice. After 202701080009, pending drafts are unique per invoice,
+-- so this older per-client index is created only while that column is absent.
+do $$
+begin
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'billing_reminder_drafts'
+      and column_name = 'invoice_id'
+  ) then
+    create unique index if not exists billing_reminder_drafts_one_pending
+      on public.billing_reminder_drafts (stable_id, client_id)
+      where status = 'pending';
+  end if;
+end $$;
 
 alter table public.billing_reminder_settings enable row level security;
 alter table public.billing_reminder_drafts enable row level security;

@@ -525,9 +525,9 @@ const MIGRATIONS = [
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
   // Not applied to production. Suggested AI payment reminders, reviewed before send.
-  "202701080002_ai_payment_reminders.sql",
+  "202701080008_ai_payment_reminders.sql",
   // Not applied to production. Reminder rules, pay-link views, and the reminder log.
-  "202701080003_ai_payment_reminder_rules.sql",
+  "202701080009_ai_payment_reminder_rules.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

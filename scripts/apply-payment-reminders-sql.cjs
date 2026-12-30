@@ -5,8 +5,8 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202701080002_ai_payment_reminders.sql", "202701080003_ai_payment_reminder_rules.sql"];
-const ROLLBACK = ["202701080003_ai_payment_reminder_rules.down.sql", "202701080002_ai_payment_reminders.down.sql"];
+const APPLY = ["202701080008_ai_payment_reminders.sql", "202701080009_ai_payment_reminder_rules.sql"];
+const ROLLBACK = ["202701080009_ai_payment_reminder_rules.down.sql", "202701080008_ai_payment_reminders.down.sql"];
 const TABLES = ["billing_reminder_activity", "billing_reminder_drafts", "billing_reminder_settings"];
 const INDEXES = ["billing_reminder_activity_invoice", "billing_reminder_drafts_one_pending_invoice", "billing_reminder_drafts_stable_pending"];
 
