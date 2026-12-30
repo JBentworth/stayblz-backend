@@ -226,6 +226,7 @@ test("foaling board days can be marked settled without a Barn Office charge", as
     json: { memberHorseId: settleHorse, dayRateCents: 4000, arrivedOn: "2026-08-15", settledThrough: "2026-08-14" },
   });
   assert.equal(beforeArrival.status, 400);
+  assert.match(beforeArrival.data.error, /Paid through cannot be before arrival/);
 
   const started = await call("/api/workspace/reproduction/foaling-billing/stays", {
     as: owner,
@@ -263,7 +264,7 @@ test("foaling board days can be marked settled without a Barn Office charge", as
     json: { throughDate: "2026-12-15", expectedBilledThrough: null },
   });
   assert.equal(stale.status, 409);
-  assert.match(stale.data.error, /billed-through date changed/);
+  assert.match(stale.data.error, /paid-through date changed/);
 
   const tooFar = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/settle`, {
     as: owner,
@@ -335,7 +336,7 @@ test("foaling board days can be marked settled without a Barn Office charge", as
   const overview = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });
   assert.equal(overview.status, 200, JSON.stringify(overview.data));
   assert.equal(overview.data.canSettle, true);
-  assert.equal(overview.data.stays[0].settleFloor, null);
+  assert.equal(overview.data.stays[0].settleFloor, "2026-12-12");
   assert.equal(overview.data.stays[0].billedThrough, "2026-11-30");
 
   const billed = await call(`/api/workspace/reproduction/foaling-billing/stays/${settleStay}/bill-through`, {
@@ -436,6 +437,34 @@ test("foaling board days can be marked settled without a Barn Office charge", as
     json: { departedOn: "2026-12-20", billRemaining: false },
   });
   assert.equal(earlyDepart.status, 400);
+
+  const edited = await call(`/api/workspace/billing/charges/${futureBill.data.charge.id}`, {
+    as: owner,
+    stable: settleStable,
+    method: "PATCH",
+    json: {
+      horseId: billedHorse.data.item.id,
+      clientId: settleClient,
+      category: "other",
+      description: "March board",
+      quantity: 1,
+      unitCents: 4000,
+      serviceOn: "2027-01-15",
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.charge.description, "March board");
+  assert.equal(edited.data.charge.category, "other");
+  const afterEdit = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });
+  const editedStay = afterEdit.data.stays.find((row) => row.id === billedStay);
+  assert.equal(editedStay.settleFloor, "2027-01-15");
+  const backPastEdited = await call(`/api/workspace/reproduction/foaling-billing/stays/${billedStay}/settle`, {
+    as: owner,
+    stable: settleStable,
+    json: { throughDate: "2026-12-10", expectedBilledThrough: "2027-01-15" },
+  });
+  assert.equal(backPastEdited.status, 400);
+  assert.match(backPastEdited.data.error, /Paid through cannot move back/);
 
   await db.query("delete from billing_charges where id = $1", [futureBill.data.charge.id]);
   const afterDelete = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });

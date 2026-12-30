@@ -85,6 +85,7 @@ import {
   serviceCreate,
   settleBody,
   settleDateProblem,
+  departStayIfBilledThrough,
   settleFloorForStay,
   settleStayThrough,
   stayCreate,
@@ -1807,19 +1808,19 @@ staff.post(
     if (!foalingBillingOnly(req, res)) return;
     if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
     const parsed = settleBody.safeParse(bodyOf(req));
-    if (!parsed.success) return bad(res, "Give a through date as YYYY-MM-DD or null, and the stay's current billed-through date.");
-    if (parsed.data.throughDate && !validDay(parsed.data.throughDate)) return bad(res, "Give a through date as YYYY-MM-DD.");
+    if (!parsed.success) return bad(res, "Give a paid-through date as YYYY-MM-DD or null, and the stay's current paid-through date.");
+    if (parsed.data.throughDate && !validDay(parsed.data.throughDate)) return bad(res, "Give a paid-through date as YYYY-MM-DD.");
     if (parsed.data.expectedBilledThrough && !validDay(parsed.data.expectedBilledThrough)) {
-      return bad(res, "Give the current billed-through date as YYYY-MM-DD or null.");
+      return bad(res, "Give the current paid-through date as YYYY-MM-DD or null.");
     }
     const current = await loadStay(st(req).id, req.params.id);
     if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
     if (!current.data) return notFound(res, "That boarding stay");
-    if (current.data.departed_on) return bad(res, "Only an open boarding stay can be settled.");
+    if (current.data.departed_on) return bad(res, "Only an open boarding stay can have its paid-through date changed.");
     const arrived = String(current.data.arrived_on).slice(0, 10);
     const billed = current.data.billed_through ? String(current.data.billed_through).slice(0, 10) : null;
     if (parsed.data.expectedBilledThrough !== billed) {
-      return res.status(409).json({ error: "This stay's billed-through date changed. Reload and try again.", code: "billed_through_changed" });
+      return res.status(409).json({ error: "This stay's paid-through date changed. Reload and try again.", code: "billed_through_changed" });
     }
     if (parsed.data.throughDate) {
       const problem = settleDateProblem(arrived, parsed.data.throughDate);
@@ -1829,7 +1830,7 @@ staff.post(
     if (floorRead.error) return boardingMissing(res, floorRead.error) ? undefined : unavailable(res);
     const nextThrough = parsed.data.throughDate;
     if (floorRead.floor && (nextThrough == null || nextThrough < floorRead.floor)) {
-      return bad(res, "Settled days cannot move back past board already charged in Stayblz.");
+      return bad(res, "Paid through cannot move back past board already charged in Stayblz.");
     }
     const updated = await settleStayThrough(st(req).id, req.params.id, nextThrough, parsed.data.expectedBilledThrough);
     if (updated.error) return boardingMissing(res, updated.error) ? undefined : unavailable(res);
@@ -1837,8 +1838,8 @@ staff.post(
       const latest = await loadStay(st(req).id, req.params.id);
       if (latest.error) return boardingMissing(res, latest.error) ? undefined : unavailable(res);
       if (!latest.data) return notFound(res, "That boarding stay");
-      if (latest.data.departed_on) return bad(res, "Only an open boarding stay can be settled.");
-      return res.status(409).json({ error: "This stay's billed-through date changed. Reload and try again.", code: "billed_through_changed" });
+      if (latest.data.departed_on) return bad(res, "Only an open boarding stay can have its paid-through date changed.");
+      return res.status(409).json({ error: "This stay's paid-through date changed. Reload and try again.", code: "billed_through_changed" });
     }
     if (nextThrough == null || (billed != null && nextThrough < billed) || (billed == null && nextThrough != null && nextThrough < arrived)) {
       const after = await settleFloorForStay(st(req).id, req.params.id);
@@ -1846,7 +1847,7 @@ staff.post(
       const saved = updated.data.billed_through ? String(updated.data.billed_through).slice(0, 10) : null;
       if (after.floor && (saved == null || saved < after.floor)) {
         await settleStayThrough(st(req).id, req.params.id, billed, saved);
-        return bad(res, "Settled days cannot move back past board already charged in Stayblz.");
+        return bad(res, "Paid through cannot move back past board already charged in Stayblz.");
       }
     }
     const days = newlySettledDays(arrived, billed, nextThrough);
@@ -1879,20 +1880,19 @@ staff.post(
     }
     const patch: Record<string, unknown> = { departed_on: departedOn, updated_at: new Date().toISOString() };
     if (billedThrough !== billed) patch.billed_through = billedThrough;
-    const updated = await supabase
-      .from("repro_boarding_stays")
-      .update(patch)
-      .eq("id", req.params.id)
-      .eq("stable_id", st(req).id)
-      .select("*")
-      .maybeSingle();
+    const updated = await departStayIfBilledThrough(st(req).id, req.params.id, billed, patch);
     if (updated.error) {
       if (String(updated.error.code) === "23514" || /billed_through|departed_on/i.test(String(updated.error.message ?? ""))) {
         return bad(res, "Departure cannot be before days already billed.");
       }
       return boardingMissing(res, updated.error) ? undefined : unavailable(res);
     }
-    if (!updated.data) return notFound(res, "That boarding stay");
+    if (!updated.data) {
+      const latest = await loadStay(st(req).id, req.params.id);
+      if (latest.error) return boardingMissing(res, latest.error) ? undefined : unavailable(res);
+      if (!latest.data) return notFound(res, "That boarding stay");
+      return res.status(409).json({ error: "This stay's paid-through date changed. Reload and try again.", code: "billed_through_changed" });
+    }
     const billRemaining = parsed.data.billRemaining !== false;
     if (!billRemaining) {
       const enriched = await enrichStays(st(req).id, [updated.data as Record<string, unknown>]);

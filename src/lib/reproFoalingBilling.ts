@@ -112,9 +112,9 @@ export function maxSettleDate(today = todayUtc()) {
 }
 
 export function settleDateProblem(arrivedOn: string, throughDate: string, today = todayUtc()) {
-  if (!validDay(throughDate)) return "Give a through date as YYYY-MM-DD.";
-  if (throughDate < arrivedOn) return "Settled-through cannot be before arrival.";
-  if (throughDate > maxSettleDate(today)) return "Settled-through cannot be more than a year ahead.";
+  if (!validDay(throughDate)) return "Give a paid-through date as YYYY-MM-DD.";
+  if (throughDate < arrivedOn) return "Paid through cannot be before arrival.";
+  if (throughDate > maxSettleDate(today)) return "Paid through cannot be more than a year ahead.";
   return null;
 }
 
@@ -124,13 +124,13 @@ export function newlySettledDays(arrivedOn: string, previousBilledThrough: strin
   return inclusiveDays(start, throughDate);
 }
 
-/** Board charges written by bill-through. Logged services on the same stay do not match. */
-export const BOARD_CHARGE_DESCRIPTION = /^Foaling board — .+ \([A-Z][a-z]{2} \d{1,2}–[A-Z][a-z]{2} \d{1,2}, \d+ days?\)$/;
-
-export function isStayBoardCharge(row: { category?: unknown; description?: unknown; boarding_stay_id?: unknown }) {
-  return String(row.category ?? "") === "board"
-    && Boolean(row.boarding_stay_id)
-    && BOARD_CHARGE_DESCRIPTION.test(String(row.description ?? ""));
+/**
+ * Barn Office can edit an unbilled charge's description, category, and date.
+ * boarding_stay_id is the field that edit leaves in place, so any remaining
+ * charge on the stay is treated as a possible board charge.
+ */
+export function isPossibleStayBoardCharge(row: { boarding_stay_id?: unknown }) {
+  return Boolean(row.boarding_stay_id);
 }
 
 export function collarNumber(inventory: unknown) {
@@ -259,7 +259,7 @@ export async function loadSettleFloors(stableId: string, stayIds: string[]) {
     for (let from = 0; ; from += 1000) {
       const page = await supabase
         .from("billing_charges")
-        .select("id,boarding_stay_id,category,description,service_on")
+        .select("id,boarding_stay_id,service_on")
         .eq("stable_id", stableId)
         .in("boarding_stay_id", chunk)
         .order("id")
@@ -267,7 +267,7 @@ export async function loadSettleFloors(stableId: string, stayIds: string[]) {
       if (page.error) return { floors, error: page.error };
       const rows = (page.data ?? []) as Record<string, unknown>[];
       for (const row of rows) {
-        if (!isStayBoardCharge(row)) continue;
+        if (!isPossibleStayBoardCharge(row)) continue;
         const stayId = String(row.boarding_stay_id);
         const day = dayText(row.service_on);
         if (!day) continue;
@@ -298,6 +298,22 @@ export async function settleStayThrough(
     .eq("id", stayId)
     .eq("stable_id", stableId)
     .is("departed_on", null);
+  query = expectedBilledThrough ? query.eq("billed_through", expectedBilledThrough) : query.is("billed_through", null);
+  return query.select("*").maybeSingle();
+}
+
+/** Checkout update stays tied to the billed_through value that was read. */
+export async function departStayIfBilledThrough(
+  stableId: string,
+  stayId: string,
+  expectedBilledThrough: string | null,
+  patch: Record<string, unknown>,
+) {
+  let query = supabase
+    .from("repro_boarding_stays")
+    .update(patch)
+    .eq("id", stayId)
+    .eq("stable_id", stableId);
   query = expectedBilledThrough ? query.eq("billed_through", expectedBilledThrough) : query.is("billed_through", null);
   return query.select("*").maybeSingle();
 }
