@@ -542,7 +542,7 @@ const MIGRATIONS = [
   // Not applied to production. Soft-delete columns for duplicate pregnancy cleanup.
   "202701080002_pregnancy_soft_delete.sql",
   // Not applied to production. Foal race updates, recip foaling alerts, and automatic foaling charges.
-  "202701080003_foaling_feedback.sql",
+  "202701080007_foaling_feedback.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

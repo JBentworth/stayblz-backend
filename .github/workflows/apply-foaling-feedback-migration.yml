@@ -1,8 +1,8 @@
 # Applies the foaling feedback SQL migration on the API server. Run by hand:
 # Actions → "Apply foaling feedback migration" → Run workflow.
 #
-# Default direction is apply: 202701080003.
-# direction=rollback runs 202701080003.down.
+# Default direction is apply: 202701080007.
+# direction=rollback runs 202701080007.down.
 # Both directions are safe to re-run. Apply uses IF NOT EXISTS.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -45,11 +45,11 @@ jobs:
           mkdir -p "$stage"
           cp scripts/apply-foaling-feedback-sql.cjs "$stage/apply-foaling-feedback-sql.cjs"
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
-          cp migrations/202701080003_foaling_feedback.sql "$stage/"
-          cp migrations/202701080003_foaling_feedback.down.sql "$stage/"
+          cp migrations/202701080007_foaling_feedback.sql "$stage/"
+          cp migrations/202701080007_foaling_feedback.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-foaling-feedback-sql.cjs" apply "$stage/202701080003_foaling_feedback.sql"; then
+          if node "$stage/apply-foaling-feedback-sql.cjs" apply "$stage/202701080007_foaling_feedback.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -139,9 +139,9 @@ jobs:
             unset url raw value
             if [ "$DIRECTION" = "apply" ]; then
               node "$work/apply-foaling-feedback-sql.cjs" apply \
-                "$work/202701080003_foaling_feedback.sql"
+                "$work/202701080007_foaling_feedback.sql"
             else
               node "$work/apply-foaling-feedback-sql.cjs" rollback \
-                "$work/202701080003_foaling_feedback.down.sql"
+                "$work/202701080007_foaling_feedback.down.sql"
             fi
             unset DATABASE_URL

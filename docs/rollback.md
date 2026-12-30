@@ -1,6 +1,6 @@
 # Foal race updates, recipient foaling alerts, and automatic foaling charges
 
-Pre-merge `main` is `e2dc2c85`. Owners see progeny races on My horses. Recipient pregnancies need a donor mare. Foaling watch alerts reach the donor owner and linked client. Recording a foaling writes a Barn Office charge. Flags default on unless `off`. Migration `migrations/202701080003_foaling_feedback.sql` adds the `foal_race` notification kind, race-name indexes, and `repro_foaling_records.auto_billed_at`. Pair: `migrations/202701080003_foaling_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply foaling feedback migration".
+Pre-merge `main` is `e2dc2c85`. Owners see progeny races on My horses. Recipient pregnancies need a donor mare. Foaling watch alerts reach the donor owner and linked client. Recording a foaling writes a Barn Office charge. Flags default on unless `off`. Migration `migrations/202701080007_foaling_feedback.sql` adds the `foal_race` notification kind, race-name indexes, and `repro_foaling_records.auto_billed_at`. Pair: `migrations/202701080007_foaling_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply foaling feedback migration".
 
 To roll this back, revert the squash-merge, or deploy `e2dc2c85`. If the migration was applied, run the rollback direction after the previous API is deployed.
 
