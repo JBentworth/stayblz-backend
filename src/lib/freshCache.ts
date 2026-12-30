@@ -122,6 +122,11 @@ export function clearFreshCache() {
   inflight.clear();
 }
 
+/** Tests: whether a remembered answer is currently stored. */
+export function freshCacheHas(key: string) {
+  return slots.has(key);
+}
+
 export function dropFreshPrefix(prefix: string) {
   for (const key of [...slots.keys()]) {
     if (key.startsWith(prefix)) slots.delete(key);

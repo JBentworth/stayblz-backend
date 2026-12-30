@@ -148,9 +148,23 @@ function refreshRunnerCounts() {
   }
 }
 
+let runnerCountsReadyForTest: boolean | null = null;
+
+/** Tests: pretend the first runner-count scan has or has not finished. */
+export function setRunnerCountsReadyForTest(value: boolean | null) {
+  runnerCountsReadyForTest = value;
+}
+
 /** True once the first runner-count scan has finished. */
 export function runnerCountsReady() {
+  if (runnerCountsReadyForTest != null) return runnerCountsReadyForTest;
   return !!runnerCache;
+}
+
+/** Remember a directory page only after runner counts exist. Tests keep the old remember path unless a test forces the cold state. */
+export function directoryPageCacheReady() {
+  if (runnerCountsReady()) return true;
+  return process.env.NODE_ENV === "test" && runnerCountsReadyForTest == null;
 }
 
 async function publicRunnerCounts(waitForFirst = false) {

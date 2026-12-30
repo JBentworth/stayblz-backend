@@ -22,7 +22,73 @@ test("catalog warm-up fills the stallion queries that timed out after deploy", (
   assert.match(route, /discipline: "racing"/);
   assert.match(route, /page: "1"/);
   assert.match(load, /if \(cacheOn && !waitForFirst\)/);
-  assert.match(route, /runnerCountsReady\(\)/);
+  assert.match(route, /directoryPageCacheReady\(\)/);
+  assert.match(route, /who && q\.saved/);
+  assert.match(route, /"no-store"/);
+});
+
+test("saved and guest directory pages are not cached before runner counts exist", async () => {
+  process.env.FRESH_CACHE = "on";
+  const { installDatabase } = require("./support/pgrest.cjs");
+  const { app } = require("../dist/app");
+  const auth = require("../dist/middleware/auth");
+  const { supabase } = require("../dist/lib/supabase");
+  const stallions = require("../dist/routes/stallionsPublic");
+  const directory = require("../dist/lib/stallionDirectoryLoad");
+  const { searchInput } = require("../dist/lib/stallionInput");
+  const { clearFreshCache, freshCacheHas } = require("../dist/lib/freshCache");
+  const saver = "22222222-2222-4222-8222-222222222222";
+  const database = await installDatabase(supabase);
+  const db = database.db;
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [saver, "saver-precount@example.test"]);
+  await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [
+    saver,
+    "saver-precount@example.test",
+    "saver",
+    "Test",
+  ]);
+  const token = auth.createSession({
+    id: saver,
+    username: "saver-precount@example.test",
+    displayName: "saver",
+    role: "member",
+    email: "saver-precount@example.test",
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    clearFreshCache();
+    directory.clearStallionDirectoryTables();
+    directory.setRunnerCountsReadyForTest(false);
+    const savedQuery = searchInput({ saved: "1" });
+    const guestQuery = searchInput({});
+    await stallions.stallionDirectory(saver, savedQuery);
+    await stallions.stallionDirectory("", guestQuery);
+    assert.equal(freshCacheHas(`stallions:${saver}:${JSON.stringify(savedQuery)}`), false);
+    assert.equal(freshCacheHas(`stallions::${JSON.stringify(guestQuery)}`), false);
+
+    const cold = await fetch(`${origin}/api/public/stallions?saved=1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(cold.status, 200);
+    assert.equal(cold.headers.get("cache-control"), "no-store");
+
+    directory.setRunnerCountsReadyForTest(true);
+    await stallions.stallionDirectory(saver, savedQuery);
+    await stallions.stallionDirectory("", guestQuery);
+    assert.equal(freshCacheHas(`stallions:${saver}:${JSON.stringify(savedQuery)}`), true);
+    assert.equal(freshCacheHas(`stallions::${JSON.stringify(guestQuery)}`), true);
+
+    const warm = await fetch(`${origin}/api/public/stallions`);
+    assert.equal(warm.status, 200);
+    assert.match(String(warm.headers.get("cache-control") || ""), /max-age=60/);
+  } finally {
+    directory.setRunnerCountsReadyForTest(null);
+    auth.destroySession(token);
+    await new Promise((resolve) => server.close(resolve));
+    await database.close();
+  }
 });
 
 test("claim board warm-up scores the shared picks pool before the next miss", () => {

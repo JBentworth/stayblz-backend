@@ -4,7 +4,7 @@ import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { dropFreshPrefix, fillFresh, remember } from "../lib/freshCache";
-import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast, runnerCountsReady, warmPublicRunnerCounts } from "../lib/stallionDirectoryLoad";
+import { clearStallionDirectoryTables, directoryPageCacheReady, directoryViewerFlags, loadStallionDirectoryFast, warmPublicRunnerCounts } from "../lib/stallionDirectoryLoad";
 import { yieldLoop } from "../lib/yieldLoop";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
@@ -135,11 +135,13 @@ export async function stallionDirectory(who: string, q: ReturnType<typeof search
   };
   // The saved-only filter is per viewer. Other queries reuse the guest page, then
   // overlay this viewer's saved/mine flags from the shared tables.
-  if (who && q.saved) {
-    return remember(`stallions:${who}:${queryKey}`, DIRECTORY_CACHE, loadFor(who));
-  }
   // Do not save a page built before runner counts exist. The next read fills the real counts.
-  const shared = runnerCountsReady() || process.env.NODE_ENV === "test"
+  if (who && q.saved) {
+    return directoryPageCacheReady()
+      ? remember(`stallions:${who}:${queryKey}`, DIRECTORY_CACHE, loadFor(who))
+      : loadFor(who)();
+  }
+  const shared = directoryPageCacheReady()
     ? await remember(`stallions::${queryKey}`, DIRECTORY_CACHE, loadFor(""))
     : await loadFor("")();
   if (!who) return shared;
@@ -171,7 +173,13 @@ router.get(
     const who = viewer(req)?.id ?? "";
     try {
       const body = await stallionDirectory(who, q);
-      res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      // A page built before runner counts exist shows 0 runners. Do not let a browser or CDN keep it.
+      res.set(
+        "Cache-Control",
+        directoryPageCacheReady()
+          ? "public, max-age=60, stale-while-revalidate=300"
+          : "no-store",
+      );
       res.set("Vary", "Authorization, Cookie");
       res.json(body);
     } catch (error) {
