@@ -1,6 +1,6 @@
 # Jameson feedback backfill
 
-Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson acknowledgment for each, and sets those rows to planned. A second start does not post again. No migration.
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
 
 To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 

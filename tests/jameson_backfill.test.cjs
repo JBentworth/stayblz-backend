@@ -1,4 +1,4 @@
-// Jameson backfill stores earlier requests once, posts one ack, and sets status to planned.
+// Jameson backfill stores earlier requests once, posts one building reply, and sets status to in progress.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { installDatabase } = require("./support/pgrest.cjs");
@@ -44,7 +44,7 @@ after(async () => {
   await database.close();
 });
 
-test("backfill stores the request once, posts one ack, and marks it planned", async () => {
+test("backfill stores the request once, posts one building reply, and marks it in progress", async () => {
   assert.equal(JAMESON_BACKFILL_MESSAGE_IDS.includes(thanksId), false);
   const first = await backfillJamesonFeedback([requestId]);
   assert.equal(first.skipped, false);
@@ -53,7 +53,7 @@ test("backfill stores the request once, posts one ack, and marks it planned", as
   const rows = await db.query("select message_id, status, author_name from jameson_feedback order by sent_at");
   assert.equal(rows.rows.length, 1);
   assert.equal(rows.rows[0].message_id, requestId);
-  assert.equal(rows.rows[0].status, "planned");
+  assert.equal(rows.rows[0].status, "in_progress");
 
   const acks = await db.query(
     "select body, sender, reply_to from personal_messages where conversation_id=$1 and sender='Jameson'",
@@ -61,7 +61,7 @@ test("backfill stores the request once, posts one ack, and marks it planned", as
   );
   assert.equal(acks.rows.length, 1);
   assert.equal(acks.rows[0].reply_to, requestId);
-  assert.equal(acks.rows[0].body, "Thanks, Jason! I've logged this for the team and will update you here as it moves.");
+  assert.equal(acks.rows[0].body, "Thanks, Jason! We're building this now — I'll update you here as it moves.");
 
   const second = await backfillJamesonFeedback([requestId]);
   assert.equal(second.created, 0);

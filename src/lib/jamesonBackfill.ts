@@ -5,7 +5,7 @@
  */
 import { supabase } from "./supabase";
 import { acknowledgeFeedback, jamesonSchemaReady, messagePath } from "./jameson";
-import { notifyFeedbackCreated } from "./jamesonWebhook";
+import { customerFirstName, notifyFeedbackCreated } from "./jamesonWebhook";
 
 const OFF = new Set(["off", "false", "0", "no"]);
 
@@ -79,7 +79,7 @@ export async function backfillJamesonFeedback(messageIds: readonly string[] = JA
           body: body.slice(0, 4000),
           sent_at: row.sent_at,
           message_path: path,
-          status: "planned",
+          status: "in_progress",
         },
         { onConflict: "kind,message_id", ignoreDuplicates: true },
       )
@@ -117,20 +117,23 @@ export async function backfillJamesonFeedback(messageIds: readonly string[] = JA
       .eq("sender", "Jameson")
       .limit(1);
     const hadAck = (before.data ?? []).length > 0;
+    const first = customerFirstName(String(row.sender ?? "Member"));
+    const thanks = first === "Member" ? "Thanks!" : `Thanks, ${first}!`;
     await acknowledgeFeedback({
       kind: "personal",
       conversationId: row.conversation_id,
       messageId: row.id,
       authorId: row.sender_id,
       authorName: String(row.sender ?? "Member"),
+      body: `${thanks} We're building this now — I'll update you here as it moves.`,
     });
     if (!hadAck) acknowledged += 1;
 
     await supabase
       .from("jameson_feedback")
-      .update({ status: "planned", updated_at: new Date().toISOString() })
+      .update({ status: "in_progress", updated_at: new Date().toISOString() })
       .eq("id", feedbackId)
-      .eq("status", "new");
+      .in("status", ["new", "planned"]);
   }
   console.log("[jameson] backfill", { created, acknowledged });
   return { skipped: false, created, acknowledged };
