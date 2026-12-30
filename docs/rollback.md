@@ -1,8 +1,14 @@
 # Supreme Q Racing Challenge allowlist
 
-Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Challenge HTTP routes except `POST /api/challenge/webhook` answer only for signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS`. Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Everyone else gets `404`. The Stripe webhook and the internal nightly sync stay open. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Challenge HTTP routes except `POST /api/challenge/webhook` answer only for signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS`. Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Everyone else gets `404`. The Stripe webhook and the internal nightly sync stay open. The allowlist check is rate-limited. No migration. pm2 stays fork mode, 1 instance.
 
-To open the Challenge to every signed-in member later, set `RACING_CHALLENGE_ALLOWED_USER_IDS` to the accounts that should keep access, or revert this change. To roll the code back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+To open the Challenge to every signed-in member later, set `RACING_CHALLENGE_ALLOWED_USER_IDS` to the accounts that should keep access, or revert this change. To roll the code back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 
 # Jameson feedback webhook
 
