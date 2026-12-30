@@ -1,24 +1,77 @@
-# Applies the care-record paper kinds SQL migration on the API server. Run by hand:
-# Actions → "Apply care record paper kinds migration" → Run workflow.
+# Applies the care-record paper kinds SQL migration on the API server.
+# Runs after a push to main that changes the migration, its marker, or this workflow, or by hand.
 #
 # Apply runs 202701080003_care_record_paper_kinds.sql.
-# The SQL file is safe to re-run. It drops and recreates the kind check.
+# If care_records_kind_check already allows registration, bill_of_sale, and other, the run skips the SQL.
+# The down file stays in migrations and is not run by this workflow.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
 # It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
 # The server checkout, .env, and flags are left as they are. The API is not reloaded.
-# Adding this workflow does not apply the migration.
 name: Apply care record paper kinds migration
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - migrations/202701080003_care_record_paper_kinds.sql
+      - migrations/202701080003_care_record_paper_kinds.down.sql
+      - migrations/202701080003_care_record_paper_kinds.apply
+      - .github/workflows/apply-care-record-paper-kinds-migration.yml
+      - scripts/apply-care-record-paper-kinds-sql.cjs
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: care-record-paper-kinds-db
   cancel-in-progress: false
 
 jobs:
+  wait-for-deploy:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Wait until Deploy to EC2 finishes for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA}"
+          deadline=$((SECONDS + 2400))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            json=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow=deploy.yml --commit "$sha" --limit 10 --json databaseId,status,conclusion,createdAt)
+            echo "$json"
+            result=$(node -e '
+              const runs = JSON.parse(process.argv[1] || "[]");
+              if (!runs.length) { console.log("missing"); process.exit(0); }
+              runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+              const run = runs[0];
+              if (run.status !== "completed") { console.log("pending"); process.exit(0); }
+              console.log(run.conclusion || "unknown");
+            ' "$json")
+            if [ "$result" = "success" ]; then
+              echo "Deploy to EC2 succeeded for $sha"
+              exit 0
+            fi
+            if [ "$result" != "missing" ] && [ "$result" != "pending" ]; then
+              echo "Deploy to EC2 finished with $result for $sha"
+              exit 1
+            fi
+            sleep 20
+          done
+          echo "Timed out waiting for Deploy to EC2 for $sha"
+          exit 1
+
   apply:
+    needs: [wait-for-deploy]
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.wait-for-deploy.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

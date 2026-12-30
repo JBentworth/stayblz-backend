@@ -43,8 +43,25 @@ function assertChecks(rows) {
   }
 }
 
+function kindsAllowed(rows) {
+  try {
+    assertChecks(rows);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function run(direction, files, client, log = console.log) {
   assertFiles(direction, files);
+  const before = await client.query(CHECK_SQL);
+  const beforeRows = before && Array.isArray(before.rows) ? before.rows : [];
+  if (kindsAllowed(beforeRows)) {
+    log("Paper kinds are already allowed. Skipping apply.");
+    log("Care record kind check:");
+    for (const row of beforeRows) log(String(row.detail));
+    return beforeRows;
+  }
   for (const file of files) {
     const statements = statementsOf(fs.readFileSync(file, "utf8"));
     for (const statement of statements) {
@@ -113,4 +130,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { APPLY, CHECK_SQL, assertChecks, assertFiles, filesFor, run };
+module.exports = { APPLY, CHECK_SQL, assertChecks, assertFiles, filesFor, kindsAllowed, run };
