@@ -933,7 +933,12 @@ test("a horse that matches a race shows on the week, the month, and the calendar
   assert.ok(passed);
   assert.equal(passed.status, "passed");
   assert.equal(passed.date, passedOn);
-  const upcoming = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
+  // today+2 can fall in the next calendar month, so Week Dash is read from its own month.
+  const upcomingBoard = due.slice(0, 7) === passedOn.slice(0, 7)
+    ? monthBoard
+    : await call(`/api/nominations/my-schedule?month=${due.slice(0, 7)}`, tokens.owner);
+  assert.equal(upcomingBoard.status, 200, JSON.stringify(upcomingBoard.data));
+  const upcoming = (upcomingBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
   assert.ok(upcoming);
   assert.equal(upcoming.status, undefined);
   const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
