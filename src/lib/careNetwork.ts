@@ -133,7 +133,7 @@ export function day(value: unknown, label: string, required = false): string | n
 
 export const PROVIDER_TYPES = ["trainer", "vet", "farrier"] as const;
 export const ACCESS_LEVELS = ["view", "edit_records", "edit_records_and_bill"] as const;
-export const RECORD_KINDS = ["exam", "procedure", "xray", "vaccine", "coggins", "health", "shoeing"] as const;
+export const RECORD_KINDS = ["exam", "procedure", "xray", "vaccine", "coggins", "health", "shoeing", "registration", "bill_of_sale", "other"] as const;
 
 export function sendInput(body: Record<string, unknown>) {
   const providerType = body.providerType ?? body.provider_type;

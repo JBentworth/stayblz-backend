@@ -800,7 +800,25 @@ careRecords.get(
     if (!access) return notFound(res);
     const { data, error: listError } = await supabase.from("care_records").select("*").eq("horse_id", horse.id).order("record_on", { ascending: false }).limit(200);
     if (listError) return unavailable(res, listError);
-    res.json({ records: visibleRecords(access, data ?? []).map(recordView) });
+    const visible = visibleRecords(access, data ?? []);
+    const ids = visible.map((row) => row.id);
+    const filesByRecord = new Map<string, { id: string; name: string; type: string; size: number }[]>();
+    if (ids.length) {
+      const { data: files, error: fileError } = await supabase
+        .from("care_record_files")
+        .select("id,record_id,file_name,content_type,size_bytes")
+        .eq("horse_id", horse.id)
+        .in("record_id", ids);
+      if (fileError) return unavailable(res, fileError);
+      for (const file of files ?? []) {
+        const list = filesByRecord.get(file.record_id) ?? [];
+        list.push({ id: file.id, name: file.file_name, type: file.content_type, size: file.size_bytes });
+        filesByRecord.set(file.record_id, list);
+      }
+    }
+    res.json({
+      records: visible.map((row) => ({ ...recordView(row), files: filesByRecord.get(row.id) ?? [] })),
+    });
   }),
 );
 
@@ -957,6 +975,68 @@ careRecords.get(
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Content-Disposition", contentDisposition(file.content_type.startsWith("image/") ? "inline" : "attachment", file.file_name));
     res.end(body);
+  }),
+);
+
+careRecords.patch(
+  "/:id/records/:record",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id) || !isUuid(req.params.record)) return notFound(res, "That record");
+    const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : "";
+    if (notes.length > 4000) return res.status(400).json({ error: "Keep the name under 4000 characters." });
+    const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!horse) return notFound(res, "That record");
+    let access;
+    try {
+      access = await horseAccess(horse, me(req).id);
+    } catch (err) {
+      return unavailable(res, err as { message?: string });
+    }
+    if (!access) return notFound(res, "That record");
+    if (access.role !== "lead") return readOnly(res);
+    const { data, error: updateError } = await supabase
+      .from("care_records")
+      .update({ notes })
+      .eq("id", req.params.record)
+      .eq("horse_id", horse.id)
+      .select("*")
+      .maybeSingle();
+    if (updateError) return unavailable(res, updateError);
+    if (!data) return notFound(res, "That record");
+    res.json({ record: recordView(data) });
+  }),
+);
+
+careRecords.delete(
+  "/:id/records/:record",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id) || !isUuid(req.params.record)) return notFound(res, "That record");
+    const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!horse) return notFound(res, "That record");
+    let access;
+    try {
+      access = await horseAccess(horse, me(req).id);
+    } catch (err) {
+      return unavailable(res, err as { message?: string });
+    }
+    if (!access) return notFound(res, "That record");
+    if (access.role !== "lead") return readOnly(res);
+    const { data: record, error: recordError } = await supabase
+      .from("care_records")
+      .select("id")
+      .eq("id", req.params.record)
+      .eq("horse_id", horse.id)
+      .maybeSingle();
+    if (recordError) return unavailable(res, recordError);
+    if (!record) return notFound(res, "That record");
+    const { data: files, error: fileError } = await supabase.from("care_record_files").select("path").eq("record_id", record.id).eq("horse_id", horse.id);
+    if (fileError) return unavailable(res, fileError);
+    const { error: deleteError } = await supabase.from("care_records").delete().eq("id", record.id).eq("horse_id", horse.id);
+    if (deleteError) return unavailable(res, deleteError);
+    await communityStorage.remove((files ?? []).map((file) => file.path)).catch(() => undefined);
+    res.json({ ok: true });
   }),
 );
 

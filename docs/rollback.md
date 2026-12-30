@@ -1,3 +1,9 @@
+# Care record paper kinds
+
+Pre-merge `main` is `80678ee8665b32c9a667a82f3d4ccb54593d9899`. Care records can store registration papers, a bill of sale, and other files. After a squash-merge, git revert `<squash-sha>` removes the routes. Run `migrations/202701080003_care_record_paper_kinds.down.sql` only when no record uses `registration`, `bill_of_sale`, or `other`. Deploy does not apply the migration.
+
+Rollback SHA: `80678ee8665b32c9a667a82f3d4ccb54593d9899`.
+
 # Catalog breeding facts
 
 Pre-merge `main` is `362fd6464474b235a93f49767ba1f3691b672527`. Breeding facts stay hidden unless `FEATURE_CATALOG_BREEDING_STATUS=on`. To roll back, leave the flag off or redeploy `362fd6464474b235a93f49767ba1f3691b672527`. No migration.
