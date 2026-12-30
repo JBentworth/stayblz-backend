@@ -764,7 +764,15 @@ export async function featureAccess(user: { id: string; role: string }, feature:
     if (user.role === "admin" || user.role === "superadmin") return { allowed: true, reason: "staff" as const, enforced: true };
     const { data, error } = await supabase.rpc("billing_features", { p_account: user.id });
     if (error) throw error;
-    const has = Array.isArray(data) && (data as string[]).includes(feature);
+    let has = Array.isArray(data) && (data as string[]).includes(feature);
+    if (!has) {
+      try {
+        const { appleEntitlementActive } = await import("../appleIap.js");
+        has = await appleEntitlementActive(user.id, feature);
+      } catch {
+        /* Apple purchases stay off until that table exists. */
+      }
+    }
     return { allowed: has, reason: has ? ("subscribed" as const) : ("required" as const), enforced: true };
   } catch {
     // Billing unreachable: don't lock paying people out of what they bought (the paywall is off by default anyway).

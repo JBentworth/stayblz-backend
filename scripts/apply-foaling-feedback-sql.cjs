@@ -1,14 +1,14 @@
 // Applies the foaling feedback SQL migration with Node's pg driver.
-// apply: 202701080001_foaling_feedback.sql
-// rollback: 202701080001_foaling_feedback.down.sql
+// apply: 202701080002_foaling_feedback.sql
+// rollback: 202701080002_foaling_feedback.down.sql
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202701080001_foaling_feedback.sql"];
-const ROLLBACK = ["202701080001_foaling_feedback.down.sql"];
+const APPLY = ["202701080002_foaling_feedback.sql"];
+const ROLLBACK = ["202701080002_foaling_feedback.down.sql"];
 const INDEXES = [
   "formfav_entries_dam_lower",
   "formfav_entries_sire_lower",
