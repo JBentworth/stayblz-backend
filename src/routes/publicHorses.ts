@@ -197,6 +197,8 @@ export function cardJson(card: HorseCard, ref: string | null) {
 export async function sendHorseCard(req: Request, res: Response) {
   const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
   if (!loaded) return missing(res);
+  const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+  void enqueuePublicHorsePageView(req.params.id, loaded.name);
   const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -218,6 +220,8 @@ router.get(
         : Promise.resolve(null);
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
+    const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+    void enqueuePublicHorsePageView(req.params.id, loaded.name);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
@@ -382,6 +386,8 @@ export const racingHorseShare = [
         : Promise.resolve(null);
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
+    const { enqueueRacingHorseByName } = await import("../lib/horseCareerStore.js");
+    void enqueueRacingHorseByName(loaded.name);
     const history = loaded.formfavCode && loaded.name ? await historyWait : null;
     const filled = await fillRaceDataHeader(loaded, history);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
