@@ -4,13 +4,22 @@ import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { computeRacePoints } from "./points";
 import { nudgeSustainingFee } from "./notify";
 import { persistProvisionalPayouts } from "./ranking";
-import { equibaseClient, foldHorseName, type EquibaseResult } from "./equibase";
+import { foldHorseName, type EquibaseResult } from "./equibase";
 import { quarterForDate } from "./quarters";
 import { parseChallengePeriod, periodDateBounds, yearBounds, type ChallengePeriod } from "./period";
-import { loadStayblzStarts, type NominatedHorse, type StayblzRaceStart } from "./stayblz";
-import { utahToday } from "../appTime";
+import { matchNominatedHorse, type NominatedHorse } from "./stayblz";
+import { utahToday, APP_ZONE } from "../appTime";
+import { loadNominatedHorses } from "./nominated";
+import { defaultGatherSources, fetchChallengeSourceStarts } from "./gatherResults";
+import { mergeChallengeStarts } from "./mergeResults";
+import {
+  parseChallengeResultSource,
+  type ChallengeResultSource,
+  type ChallengeSourceOutcome,
+  type NormalizedChallengeStart,
+} from "./resultsProvider";
 
-export type ChallengeSyncSource = "stayblz" | "fixture" | "equibase";
+export type ChallengeSyncSource = "stayblz" | "fixture" | "equibase" | "racing_api" | "merged";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -71,45 +80,6 @@ async function loadMatchIndex(): Promise<HorseMatch[]> {
   });
 }
 
-async function loadNominatedHorses(): Promise<NominatedHorse[]> {
-  const { data: nominations, error } = await supabase
-    .from("challenge_nominations")
-    .select("horse_id,foal_year,registration_number,equibase_horse_id,sire_slot_id")
-    .limit(2000);
-  throwIfMissing(error);
-  const horseIds = (nominations ?? []).map((row) => row.horse_id);
-  const slotIds = [...new Set((nominations ?? []).map((row) => row.sire_slot_id))];
-  const { data: horses, error: horseError } = horseIds.length
-    ? await supabase
-        .from("owner_horses")
-        .select("id,name,foaled_year,sire,registration_number,formfav_key")
-        .in("id", horseIds)
-        .limit(2000)
-    : { data: [], error: null };
-  throwIfMissing(horseError);
-  const { data: slots, error: slotError } = slotIds.length
-    ? await supabase.from("challenge_stallion_slots").select("id,stallion_name").in("id", slotIds).limit(500)
-    : { data: [], error: null };
-  throwIfMissing(slotError);
-  const horseById = new Map((horses ?? []).map((row) => [row.id, row]));
-  const slotById = new Map((slots ?? []).map((row) => [row.id, row]));
-  return (nominations ?? []).flatMap((nomination) => {
-    const horse = horseById.get(nomination.horse_id);
-    if (!horse) return [];
-    return [
-      {
-        horseId: horse.id,
-        horseName: horse.name,
-        foalYear: horse.foaled_year ?? nomination.foal_year,
-        sireName: horse.sire || slotById.get(nomination.sire_slot_id)?.stallion_name || "",
-        registrationNumber: nomination.registration_number || horse.registration_number || null,
-        equibaseHorseId: nomination.equibase_horse_id,
-        formfavKey: horse.formfav_key ?? null,
-      },
-    ];
-  });
-}
-
 export function matchEquibaseResult(result: EquibaseResult, index: HorseMatch[]): HorseMatch | null {
   if (result.equibaseHorseId) {
     const byId = index.find((row) => row.equibaseHorseId && row.equibaseHorseId === result.equibaseHorseId);
@@ -139,7 +109,30 @@ type ScoredStart = {
   speedIndex: number | null;
   chartPdfUrl: string | null;
   isDisqualified: boolean;
+  resultSource: string;
 };
+
+async function writeRaceResult(row: Record<string, unknown>, existingId: string | undefined) {
+  if (existingId) {
+    const { error } = await supabase.from("challenge_race_results").update(row).eq("id", existingId);
+    if (error && schemaMissing(error) && "result_source" in row) {
+      const { result_source: _source, ...without } = row;
+      const retry = await supabase.from("challenge_race_results").update(without).eq("id", existingId);
+      throwIfMissing(retry.error);
+      return;
+    }
+    throwIfMissing(error);
+    return;
+  }
+  const { error } = await supabase.from("challenge_race_results").insert(row);
+  if (error && schemaMissing(error) && "result_source" in row) {
+    const { result_source: _source, ...without } = row;
+    const retry = await supabase.from("challenge_race_results").insert(without);
+    throwIfMissing(retry.error);
+    return;
+  }
+  throwIfMissing(error);
+}
 
 async function upsertScoredStart(start: ScoredStart, rules: Awaited<ReturnType<typeof loadChallengeConfig>>["rules"]) {
   const breakdown = computeRacePoints(
@@ -188,15 +181,10 @@ async function upsertScoredStart(start: ScoredStart, rules: Awaited<ReturnType<t
     points_awarded: breakdown.pointsAwarded,
     chart_pdf_url: start.chartPdfUrl,
     is_disqualified: start.isDisqualified,
+    result_source: start.resultSource,
   };
 
-  if (existing?.id) {
-    const { error } = await supabase.from("challenge_race_results").update(row).eq("id", existing.id);
-    throwIfMissing(error);
-  } else {
-    const { error } = await supabase.from("challenge_race_results").insert(row);
-    throwIfMissing(error);
-  }
+  await writeRaceResult(row, existing?.id);
 }
 
 async function recordSyncRun(input: {
@@ -206,15 +194,26 @@ async function recordSyncRun(input: {
   matched: number;
   upserted: number;
   unmatched: number;
+  status?: string;
+  detail?: string | null;
 }) {
-  const { error } = await supabase.from("challenge_sync_runs").insert({
+  const row = {
     race_date: input.raceDate,
     source: input.source,
     fetched: input.fetched,
     matched: input.matched,
     upserted: input.upserted,
     unmatched: input.unmatched,
-  });
+    status: input.status ?? "ok",
+    detail: input.detail ?? null,
+  };
+  const { error } = await supabase.from("challenge_sync_runs").insert(row);
+  if (error && schemaMissing(error)) {
+    const { status: _status, detail: _detail, ...without } = row;
+    const retry = await supabase.from("challenge_sync_runs").insert(without);
+    throwIfMissing(retry.error);
+    return;
+  }
   throwIfMissing(error);
 }
 
@@ -224,52 +223,47 @@ async function refreshQuarters(quarters: string[]) {
   }
 }
 
-export async function syncEquibaseNight(raceDate: string) {
-  const config = await loadChallengeConfig();
-  const results = await equibaseClient().fetchResults(raceDate);
-  const index = await loadMatchIndex();
-  let matched = 0;
-  let upserted = 0;
-  let unmatched = 0;
-
-  for (const result of results) {
-    const horse = matchEquibaseResult(result, index);
-    if (!horse) {
-      unmatched += 1;
-      continue;
-    }
-    matched += 1;
-    await upsertScoredStart(
-      {
-        horse,
-        trackCode: result.trackCode,
-        trackName: result.trackName,
-        raceDate: result.raceDate,
-        raceNumber: result.raceNumber,
-        raceClass: result.raceClass,
-        finishPosition: result.finishPosition,
-        fieldSize: result.fieldSize,
-        officialEarnings: result.officialEarnings,
-        speedIndex: result.speedIndex,
-        chartPdfUrl: result.chartPdfUrl,
-        isDisqualified: result.isDisqualified,
-      },
-      config.rules,
-    );
-    upserted += 1;
+function matchNormalizedStart(
+  start: NormalizedChallengeStart,
+  nominated: NominatedHorse[],
+  index: HorseMatch[],
+): HorseMatch | null {
+  if (start.horseId) {
+    const byId = index.find((row) => row.horseId === start.horseId);
+    if (byId) return byId;
   }
-
-  await persistProvisionalPayouts(config.activeQuarter);
-  await recordSyncRun({
-    raceDate,
-    source: (process.env.EQUIBASE_API_KEY ?? "").trim() ? "equibase" : "fixture",
-    fetched: results.length,
-    matched,
-    upserted,
-    unmatched,
+  const named = matchNominatedHorse(nominated, {
+    horseId: start.horseId,
+    horseName: start.horseName,
+    sireName: start.sireName,
+    foalYear: start.foalYear,
+    registrationNumber: start.registrationNumber,
+    equibaseHorseId: start.equibaseHorseId,
   });
-
-  return { raceDate, source: (process.env.EQUIBASE_API_KEY ?? "").trim() ? "equibase" : "fixture", fetched: results.length, matched, upserted, unmatched };
+  if (named) return index.find((row) => row.horseId === named.horseId) ?? null;
+  if (start.source === "equibase" || start.source === "fixture") {
+    return matchEquibaseResult(
+      {
+        equibaseHorseId: start.equibaseHorseId,
+        horseName: start.horseName,
+        sireId: start.sireId,
+        foalYear: start.foalYear,
+        trackCode: start.trackCode,
+        trackName: start.trackName,
+        raceDate: start.raceDate,
+        raceNumber: start.raceNumber,
+        raceClass: start.raceClass,
+        finishPosition: start.finishPosition,
+        fieldSize: start.fieldSize,
+        officialEarnings: start.officialEarnings,
+        speedIndex: start.speedIndex,
+        chartPdfUrl: start.chartPdfUrl,
+        isDisqualified: start.isDisqualified,
+      },
+      index,
+    );
+  }
+  return null;
 }
 
 function stayblzRange(input: { raceDate?: string; period?: ChallengePeriod; from?: string; to?: string }) {
@@ -285,85 +279,143 @@ function stayblzRange(input: { raceDate?: string; period?: ChallengePeriod; from
   return { from: bounds.start, to: today < bounds.end ? today : bounds.end, raceDate: today };
 }
 
-export async function syncStayblzResults(input: { raceDate?: string; period?: ChallengePeriod; from?: string; to?: string } = {}) {
+export async function syncChallengeSources(input: {
+  sources: ChallengeResultSource[];
+  raceDate?: string;
+  period?: ChallengePeriod;
+  from?: string;
+  to?: string;
+  label?: ChallengeSyncSource;
+}) {
   const config = await loadChallengeConfig();
   const range = stayblzRange(input);
   const nominated = await loadNominatedHorses();
   const index = await loadMatchIndex();
-  const indexByHorse = new Map(index.map((row) => [row.horseId, row]));
-  const starts = await loadStayblzStarts(nominated, range.from, range.to);
-  let matched = 0;
-  let upserted = 0;
-  let unmatched = 0;
-  const quarters = new Set<string>();
+  const gathered = await fetchChallengeSourceStarts({
+    sources: input.sources,
+    from: range.from,
+    to: range.to,
+    nominated,
+  });
 
-  for (const start of starts) {
-    const horse = indexByHorse.get(start.horseId);
+  const matchedStarts: NormalizedChallengeStart[] = [];
+  const unmatchedBySource = new Map<string, number>();
+  for (const start of gathered.starts) {
+    const horse = matchNormalizedStart(start, nominated, index);
     if (!horse) {
-      unmatched += 1;
+      unmatchedBySource.set(start.source, (unmatchedBySource.get(start.source) ?? 0) + 1);
       continue;
     }
+    matchedStarts.push({ ...start, horseId: horse.horseId, horseName: horse.horseName });
+  }
+
+  const merged = mergeChallengeStarts(matchedStarts);
+  const indexByHorse = new Map(index.map((row) => [row.horseId, row]));
+  let matched = 0;
+  let upserted = 0;
+  const quarters = new Set<string>();
+  const upsertedBySource = new Map<string, number>();
+  const matchedBySource = new Map<string, number>();
+
+  for (const start of matchedStarts) {
+    matchedBySource.set(start.source, (matchedBySource.get(start.source) ?? 0) + 1);
+  }
+
+  for (const start of merged) {
+    const horse = start.horseId ? indexByHorse.get(start.horseId) : null;
+    if (!horse) continue;
     matched += 1;
-    await upsertScoredStart(stayblzToScored(start, horse), config.rules);
+    await upsertScoredStart(
+      {
+        horse,
+        trackCode: start.trackCode,
+        trackName: start.trackName,
+        raceDate: start.raceDate,
+        raceNumber: start.raceNumber,
+        raceClass: start.raceClass,
+        finishPosition: start.finishPosition,
+        fieldSize: start.fieldSize,
+        officialEarnings: start.officialEarnings,
+        speedIndex: start.speedIndex,
+        chartPdfUrl: start.chartPdfUrl,
+        isDisqualified: start.isDisqualified,
+        resultSource: start.source,
+      },
+      config.rules,
+    );
     upserted += 1;
+    upsertedBySource.set(start.source, (upsertedBySource.get(start.source) ?? 0) + 1);
     quarters.add(quarterForDate(start.raceDate));
   }
 
-  await refreshQuarters(quarters.size ? [...quarters] : [config.activeQuarter]);
-  await recordSyncRun({
-    raceDate: range.raceDate,
-    source: "stayblz",
-    fetched: starts.length,
-    matched,
-    upserted,
-    unmatched,
-  });
+  const outcomes: ChallengeSourceOutcome[] = gathered.outcomes.map((outcome) => ({
+    ...outcome,
+    matched: matchedBySource.get(outcome.source) ?? 0,
+    upserted: upsertedBySource.get(outcome.source) ?? 0,
+    unmatched: unmatchedBySource.get(outcome.source) ?? 0,
+  }));
 
+  await refreshQuarters(quarters.size ? [...quarters] : [config.activeQuarter]);
+  for (const outcome of outcomes) {
+    await recordSyncRun({
+      raceDate: range.raceDate,
+      source: outcome.source,
+      fetched: outcome.fetched,
+      matched: outcome.matched,
+      upserted: outcome.upserted,
+      unmatched: outcome.unmatched,
+      status: outcome.status,
+      detail: outcome.reason,
+    });
+  }
+
+  const unmatched = outcomes.reduce((sum, outcome) => sum + outcome.unmatched, 0);
+  const fetched = outcomes.reduce((sum, outcome) => sum + outcome.fetched, 0);
+  const label = input.label ?? (input.sources.length === 1 ? (input.sources[0] as ChallengeSyncSource) : "merged");
   return {
     raceDate: range.raceDate,
     from: range.from,
     to: range.to,
-    source: "stayblz" as const,
-    fetched: starts.length,
+    source: label,
+    fetched,
     matched,
     upserted,
     unmatched,
+    sources: outcomes,
   };
 }
 
-function stayblzToScored(start: StayblzRaceStart, horse: HorseMatch): ScoredStart {
-  return {
-    horse,
-    trackCode: start.trackCode,
-    trackName: start.trackName,
-    raceDate: start.raceDate,
-    raceNumber: start.raceNumber,
-    raceClass: start.raceClass,
-    finishPosition: start.finishPosition,
-    fieldSize: start.fieldSize,
-    officialEarnings: start.officialEarnings,
-    speedIndex: null,
-    chartPdfUrl: null,
-    isDisqualified: start.isDisqualified,
-  };
+export async function syncEquibaseNight(raceDate: string) {
+  return syncChallengeSources({ sources: ["fixture"], raceDate, label: (process.env.EQUIBASE_API_KEY ?? "").trim() ? "equibase" : "fixture" });
+}
+
+export async function syncStayblzResults(input: { raceDate?: string; period?: ChallengePeriod; from?: string; to?: string } = {}) {
+  return syncChallengeSources({ sources: ["stayblz"], ...input, label: "stayblz" });
 }
 
 export function resolveSyncSource(raw: unknown): ChallengeSyncSource {
+  const parsed = parseChallengeResultSource(raw);
+  if (parsed === "fixture" || parsed === "equibase" || parsed === "stayblz" || parsed === "racing_api") return parsed;
   const value = String(raw ?? "").trim().toLowerCase();
-  if (value === "fixture" || value === "equibase" || value === "stayblz") return value;
-  return "stayblz";
+  if (value === "merged" || value === "all") return "merged";
+  return "merged";
 }
 
 export async function syncChallengeNight(input: { raceDate?: string; source?: unknown; period?: string; quarter?: string }) {
   const source = resolveSyncSource(input.source);
   const raceDate = input.raceDate || priorRaceDate(utahToday());
-  if (source === "fixture" || source === "equibase") return syncEquibaseNight(raceDate);
   const config = await loadChallengeConfig();
-  if ((input.period || input.quarter) && !input.raceDate) {
-    const period = parseChallengePeriod({ period: input.period, quarter: input.quarter }, config.activeQuarter);
-    return syncStayblzResults({ period: period ?? undefined });
-  }
-  return syncStayblzResults({ raceDate: input.raceDate || raceDate });
+  const period =
+    (input.period || input.quarter) && !input.raceDate
+      ? parseChallengePeriod({ period: input.period, quarter: input.quarter }, config.activeQuarter)
+      : null;
+  const range = period ? { period } : { raceDate: input.raceDate || raceDate };
+
+  if (source === "fixture") return syncChallengeSources({ sources: ["fixture"], ...range, label: "fixture" });
+  if (source === "equibase") return syncChallengeSources({ sources: ["equibase"], ...range, label: "equibase" });
+  if (source === "stayblz") return syncStayblzResults(range);
+  if (source === "racing_api") return syncChallengeSources({ sources: ["racing_api"], ...range, label: "racing_api" });
+  return syncChallengeSources({ sources: defaultGatherSources(), ...range, label: "merged" });
 }
 
 export async function refreshChallengeFromStayblz(input: { raceDate?: string } = {}) {
@@ -379,13 +431,38 @@ export async function refreshChallengeFromStayblz(input: { raceDate?: string } =
   }
 }
 
+export async function refreshChallengeNightly(input: { raceDate?: string } = {}) {
+  try {
+    const raceDate = input.raceDate || priorRaceDate(utahToday());
+    return await syncChallengeSources({ sources: defaultGatherSources(), raceDate, label: "merged" });
+  } catch (error) {
+    if (error instanceof ChallengeUnavailable) return null;
+    if (schemaMissing(error as { code?: string; message?: string })) return null;
+    console.error("[challenge] nightly results sync skipped:", error instanceof Error ? error.message : "no detail");
+    return null;
+  }
+}
+
 export function queueChallengeRefresh(input: { raceDate?: string } = {}) {
   void refreshChallengeFromStayblz(input);
 }
 
-let scheduleStop: (() => void) | null = null;
+export function denverHour(now: number | Date = Date.now()): number {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: APP_ZONE, hour: "numeric", hourCycle: "h23" }).format(now));
+}
 
-/** Periodic YTD refresh while the server is awake. Tests call sync themselves. */
+/** Nightly merged sync is due from 2:00 AM America/Denver, once per Utah day. A late start still catches up. */
+export function challengeNightlyDue(now: number | Date = Date.now(), lastRunDay: string | null = null): string | null {
+  const day = utahToday(now);
+  if (lastRunDay === day) return null;
+  if (denverHour(now) < 2) return null;
+  return day;
+}
+
+let scheduleStop: (() => void) | null = null;
+let lastNightlyDay: string | null = null;
+
+/** Boot YTD Stayblz refresh, 6-hour Stayblz refresh, and a 2:00 AM America/Denver merged nightly sync. Tests call sync themselves. */
 export function startChallengeSchedule() {
   if (scheduleStop || process.env.NODE_ENV === "test") return false;
   const tick = () => queueChallengeRefresh();
@@ -393,9 +470,21 @@ export function startChallengeSchedule() {
   timer.unref?.();
   const boot = setTimeout(tick, 20_000);
   boot.unref?.();
+  const runNightly = () => {
+    const day = challengeNightlyDue(Date.now(), lastNightlyDay);
+    if (!day) return;
+    lastNightlyDay = day;
+    void refreshChallengeNightly();
+  };
+  const nightly = setInterval(runNightly, 60_000);
+  nightly.unref?.();
+  const nightlyBoot = setTimeout(runNightly, 25_000);
+  nightlyBoot.unref?.();
   scheduleStop = () => {
     clearInterval(timer);
     clearTimeout(boot);
+    clearInterval(nightly);
+    clearTimeout(nightlyBoot);
     scheduleStop = null;
   };
   return true;

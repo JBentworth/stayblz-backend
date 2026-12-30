@@ -32,12 +32,53 @@ export class FixtureEquibaseClient implements EquibaseClient {
   }
 }
 
-/** Real Equibase client skeleton. It refuses to call the network until credentials are configured. */
+function asResult(row: Record<string, unknown>, raceDate: string): EquibaseResult | null {
+  const horseName = String(row.horseName ?? row.horse_name ?? row.horse ?? "").trim();
+  const finishPosition = Number(row.finishPosition ?? row.finish_position ?? row.finish ?? 0);
+  if (!horseName || !Number.isFinite(finishPosition) || finishPosition < 1) return null;
+  return {
+    equibaseHorseId: String(row.equibaseHorseId ?? row.equibase_horse_id ?? row.horseId ?? "").trim() || null,
+    horseName,
+    sireId: String(row.sireId ?? row.sire_id ?? "").trim() || null,
+    foalYear: Number(row.foalYear ?? row.foal_year ?? 0) || null,
+    trackCode: String(row.trackCode ?? row.track_code ?? "").trim() || "UNK",
+    trackName: String(row.trackName ?? row.track_name ?? row.track ?? "").trim() || "Unknown",
+    raceDate: String(row.raceDate ?? row.race_date ?? raceDate).slice(0, 10),
+    raceNumber: Math.min(20, Math.max(1, Number(row.raceNumber ?? row.race_number ?? 1) || 1)),
+    raceClass: String(row.raceClass ?? row.race_class ?? "Claiming"),
+    finishPosition: Math.trunc(finishPosition),
+    fieldSize: Math.max(Math.trunc(finishPosition), Number(row.fieldSize ?? row.field_size ?? finishPosition) || Math.trunc(finishPosition)),
+    officialEarnings: Math.max(0, Number(row.officialEarnings ?? row.official_earnings ?? row.earnings ?? 0) || 0),
+    speedIndex: Number(row.speedIndex ?? row.speed_index ?? NaN) || null,
+    chartPdfUrl: String(row.chartPdfUrl ?? row.chart_pdf_url ?? "").trim() || null,
+    isDisqualified: row.isDisqualified === true || row.is_disqualified === true || /\bdq\b|disqualif/i.test(String(row.comment ?? "")),
+  };
+}
+
+/**
+ * Live Equibase client. It never scrapes equibase.com. A contracted feed URL
+ * (`EQUIBASE_API_URL`) is required; without it the Challenge sync skips Equibase.
+ */
 export class LiveEquibaseClient implements EquibaseClient {
-  async fetchResults(_raceDate: string): Promise<EquibaseResult[]> {
+  async fetchResults(raceDate: string): Promise<EquibaseResult[]> {
     const key = (process.env.EQUIBASE_API_KEY ?? "").trim();
     if (!key) throw new Error("Equibase credentials are not configured.");
-    throw new Error("The live Equibase client is a skeleton until credentials and the feed contract are approved.");
+    const base = (process.env.EQUIBASE_API_URL ?? "").trim();
+    if (!base) throw new Error("Equibase feed URL is not configured.");
+    const url = new URL(base);
+    url.searchParams.set("date", raceDate);
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`Equibase feed answered HTTP ${res.status}.`);
+    const body = await res.json();
+    const rows = Array.isArray(body) ? body : Array.isArray(body?.results) ? body.results : [];
+    return rows.flatMap((item: unknown) => {
+      if (!item || typeof item !== "object") return [];
+      const parsed = asResult(item as Record<string, unknown>, raceDate);
+      return parsed ? [parsed] : [];
+    });
   }
 }
 
@@ -47,9 +88,13 @@ export function setEquibaseClient(next: EquibaseClient | null) {
   client = next;
 }
 
+export function equibaseClientInjected(): boolean {
+  return client !== null;
+}
+
 export function equibaseClient(): EquibaseClient {
   if (client) return client;
-  if ((process.env.EQUIBASE_API_KEY ?? "").trim()) return new LiveEquibaseClient();
+  if ((process.env.EQUIBASE_API_KEY ?? "").trim() && (process.env.EQUIBASE_API_URL ?? "").trim()) return new LiveEquibaseClient();
   return new FixtureEquibaseClient(defaultFixtures());
 }
 

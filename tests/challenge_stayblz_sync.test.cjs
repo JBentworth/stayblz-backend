@@ -225,7 +225,10 @@ test("admin cron defaults to Stayblz source and missing schema stays safe", asyn
   });
   const body = await sync.json();
   assert.equal(sync.status, 200);
-  assert.equal(body.source, "stayblz");
+  assert.equal(body.source, "merged");
+  assert.ok(Array.isArray(body.sources));
+  assert.ok(body.sources.some((row) => row.source === "stayblz" && row.status === "ok"));
+  assert.ok(body.sources.some((row) => row.source === "equibase" && row.status === "skipped"));
 
   const skipped = await refreshChallengeFromStayblz({ raceDate: "2027-03-28" });
   assert.ok(skipped === null || skipped.source === "stayblz");

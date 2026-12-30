@@ -126,7 +126,7 @@ async function startLightSchedulers() {
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
   if (startGlobalAssistantLearning()) console.log('Stayblz AI global assistant learning on (daily).');
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
-  if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
+  if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz results, optional Racing API and Equibase; nightly 2:00 AM Denver).');
   if (startReproReminders()) console.log('Reproduction reminders on.');
   if (startReproDailySummary()) console.log('Reproduction daily foaling summaries on.');
   {

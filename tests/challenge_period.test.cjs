@@ -29,7 +29,8 @@ test("Stayblz race class, DQ, track code, and horse matching", () => {
   assert.equal(looksDisqualified("DQ for interference"), true);
   assert.equal(looksDisqualified("won driving"), false);
   assert.equal(trackCodeFor("la", "Los Alamitos"), "LA");
-  assert.equal(resolveSyncSource(undefined), "stayblz");
+  assert.equal(resolveSyncSource(undefined), "merged");
+  assert.equal(resolveSyncSource("stayblz"), "stayblz");
   assert.equal(resolveSyncSource("fixture"), "fixture");
 
   const nominated = [
