@@ -1,3 +1,9 @@
+# Pregnancy duplicate guard and soft delete
+
+Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
+
+To roll this back, turn `FEATURE_PREGNANCY_DELETE` off and revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the previous API is deployed.
+
 # Horse lookup timeout and empty research
 
 Pre-merge `main` is `f5d07dfde4fa467d131d7726def651b2148088b5`. Each Gemini or xAI lookup call times out on its own after it starts, default 90 seconds. A Gemini timeout or a grounded reply with no final text falls through to xAI web search. Grounded Gemini search does not send thinkingConfig. Jobs that failed with timeout, empty research, or HTTP 402 retry with the existing backoff. No migration.
@@ -11,6 +17,7 @@ Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups r
 To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
 
 # Update server env App Store flags
+
 
 `feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
 
@@ -171,9 +178,9 @@ To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`
 
 # Comprehensive public horse profile and official replay channels
 
-Pre-merge `main` is `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`. `GET /api/public/horses/:id/profile` answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. `/api/features` then sends `horseProfile: true`. The dossier reads stored Stayblz rows and leaves private care, documents, and owner contact off. History rows merge the same date, race number, and folded track name, and the public track name uses one label. A stored race can fill a missing distance, and a track condition stays separate from the surface. A past entry with no stored finish is not a start. A field size of 0 is unknown. Career starts count finished races only. A scratch stays in the race list and is not a start. A video is a single-race official upload or a chapter clip with start and end. A full-day broadcast is not returned. Horse-page replays are returned only when `FEATURE_HORSE_PROFILE` is exactly `on`. Migration `migrations/202701030003_single_race_replay_channels.sql` adds Belterra Park, Thistledown, Los Alamitos, Tampa Bay Downs, Gulfstream Park, Del Mar, and Maryland Racing. The down file deletes only those channel rows. Stored clips stay. Migration `migrations/202701030002_official_replay_channels.sql` inserts Los Alamitos, Thistledown, and Belterra Park into `youtube_channels`. The down file deletes only those three channel rows. Stored clips stay. Apply by hand with Actions → "Apply horse profile replay channels migration". This change does not run a YouTube backfill. Flag stays off by default.
+Pre-merge `main` is `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`. Pregnancy duplicate guard and flagged soft delete from that `main` stay. `GET /api/public/horses/:id/profile` answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. `/api/features` then sends `horseProfile: true`. The dossier reads stored Stayblz rows and leaves private care, documents, and owner contact off. History rows merge the same date, race number, and folded track name, and the public track name uses one label. A stored race can fill a missing distance, and a track condition stays separate from the surface. A past entry with no stored finish is not a start. A field size of 0 is unknown. Career starts count finished races only. A scratch stays in the race list and is not a start. A video is a single-race official upload or a chapter clip with start and end. A full-day broadcast is not returned. Horse-page replays are returned only when `FEATURE_HORSE_PROFILE` is exactly `on`. Migration `migrations/202701030003_single_race_replay_channels.sql` adds Belterra Park, Thistledown, Los Alamitos, Tampa Bay Downs, Gulfstream Park, Del Mar, and Maryland Racing. The down file deletes only those channel rows. Stored clips stay. Migration `migrations/202701030002_official_replay_channels.sql` inserts Los Alamitos, Thistledown, and Belterra Park into `youtube_channels`. The down file deletes only those three channel rows. Stored clips stay. Apply by hand with Actions → "Apply horse profile replay channels migration". This change does not run a YouTube backfill. Flag stays off by default.
 
-To roll this back, turn `FEATURE_HORSE_PROFILE` off with Actions → "Turn off horse profile", deploy `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`, and apply the down files only with approval. Rollback SHA: `add0e1f78db02a6815bec3ae3e7a021ef80c9c80`.
+To roll this back, turn `FEATURE_HORSE_PROFILE` off with Actions → "Turn off horse profile", deploy `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`, and apply the down files only with approval. Rollback SHA: `e9e899c6bd64161a3a0bd4e212d2cb424a87d762`.
 
 # Older /messages redaction target fix
 
