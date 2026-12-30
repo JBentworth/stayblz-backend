@@ -6,6 +6,13 @@ import { isUuid } from "../middleware/stable";
 import { IMAGE_TYPES } from "./communityStorage";
 import { milestoneReminders, pregnancyDates, type MilestoneKind } from "./reproTiming";
 import { inventoryPedigree } from "./horsePedigree";
+import {
+  livePregnancies,
+  loadOneActivePregnancy,
+  loadOneFoaledPregnancy,
+  pickActivePregnancy,
+  withDeletedAtFallback,
+} from "./reproPregnancy";
 
 export const REPRO_IMAGE_TYPES = IMAGE_TYPES;
 export const MAX_ULTRASOUND_BYTES = 10 * 1024 * 1024;
@@ -244,13 +251,7 @@ export async function ensurePregnancy(input: {
   conceptionDate: string;
   userId?: string | null;
 }) {
-  const existing = await supabase
-    .from("repro_pregnancies")
-    .select("id")
-    .eq("stable_id", input.stableId)
-    .eq("carrying_horse_id", input.carryingHorseId)
-    .in("status", ["in_foal", "foal_watch"])
-    .maybeSingle();
+  const existing = await loadOneActivePregnancy(input.stableId, input.carryingHorseId, "id");
   if (existing.data?.id) return existing.data.id as string;
   let stallionId = input.stallionId ?? null;
   let stallionName = input.stallionName ?? "";
@@ -461,14 +462,22 @@ export async function loadMareSummaries(
   for (let i = 0; i < horseIds.length; i += 80) {
     const chunk = horseIds.slice(i, i + 80);
     const [active, foaled, cycles] = await Promise.all([
-      supabase.from("repro_pregnancies").select("*").eq("stable_id", stableId).in("carrying_horse_id", chunk).in("status", ["in_foal", "foal_watch"]),
-      supabase
-        .from("repro_pregnancies")
-        .select("*")
-        .eq("stable_id", stableId)
-        .in("carrying_horse_id", chunk)
-        .eq("status", "foaled")
-        .order("updated_at", { ascending: false }),
+      withDeletedAtFallback((live) => {
+        let query = supabase.from("repro_pregnancies").select("*").eq("stable_id", stableId).in("carrying_horse_id", chunk).in("status", ["in_foal", "foal_watch"]);
+        if (live) query = livePregnancies(query);
+        return query;
+      }),
+      withDeletedAtFallback((live) => {
+        let query = supabase
+          .from("repro_pregnancies")
+          .select("*")
+          .eq("stable_id", stableId)
+          .in("carrying_horse_id", chunk)
+          .eq("status", "foaled")
+          .order("updated_at", { ascending: false });
+        if (live) query = livePregnancies(query);
+        return query;
+      }),
       supabase.from("repro_cycles").select("*").eq("stable_id", stableId).in("member_horse_id", chunk),
     ]);
     const firstError = [active, foaled, cycles].find((row) => row.error)?.error ?? null;
@@ -479,9 +488,16 @@ export async function loadMareSummaries(
   }
 
   const activeByHorse = new Map<string, Record<string, unknown>>();
+  const activeGroups = new Map<string, Record<string, unknown>[]>();
   for (const row of activeRows) {
     const horseId = String(row.carrying_horse_id);
-    if (!activeByHorse.has(horseId)) activeByHorse.set(horseId, row);
+    const list = activeGroups.get(horseId) ?? [];
+    list.push(row);
+    activeGroups.set(horseId, list);
+  }
+  for (const [horseId, rows] of activeGroups) {
+    const picked = pickActivePregnancy(rows);
+    if (picked) activeByHorse.set(horseId, picked);
   }
   const foaledByHorse = new Map<string, Record<string, unknown>>();
   for (const row of foaledRows) {
@@ -530,25 +546,11 @@ export async function loadMareSummaries(
 }
 
 async function loadActivePregnancy(stableId: string, horseId: string) {
-  return supabase
-    .from("repro_pregnancies")
-    .select("*")
-    .eq("stable_id", stableId)
-    .eq("carrying_horse_id", horseId)
-    .in("status", ["in_foal", "foal_watch"])
-    .maybeSingle();
+  return loadOneActivePregnancy(stableId, horseId);
 }
 
 async function loadLatestFoaledPregnancy(stableId: string, horseId: string) {
-  return supabase
-    .from("repro_pregnancies")
-    .select("*")
-    .eq("stable_id", stableId)
-    .eq("carrying_horse_id", horseId)
-    .eq("status", "foaled")
-    .order("updated_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  return loadOneFoaledPregnancy(stableId, horseId);
 }
 
 async function loadLinkedOrLatestCycle(stableId: string, horseId: string, cycleId: string | null) {
@@ -658,7 +660,11 @@ export async function applyMareReproduction(input: {
       };
       if (input.fields.stallionName !== undefined) patch.stallion_name = input.fields.stallionName;
       if (input.fields.stallionId !== undefined) patch.stallion_id = input.fields.stallionId;
-      const updated = await supabase.from("repro_pregnancies").update(patch).eq("id", active.data.id).eq("stable_id", input.stableId).select("id").maybeSingle();
+      const updated = await withDeletedAtFallback((live) => {
+        let query = supabase.from("repro_pregnancies").update(patch).eq("id", active.data!.id).eq("stable_id", input.stableId);
+        if (live) query = livePregnancies(query);
+        return query.select("id").maybeSingle();
+      });
       if (updated.error) return { error: updated.error };
     } else {
       const conception =
@@ -750,11 +756,15 @@ export async function applyMareReproduction(input: {
             .select("id")
             .single();
       if (saved.error) return { error: saved.error };
-      const marked = await supabase
-        .from("repro_pregnancies")
-        .update({ status: "foaled", updated_at: new Date().toISOString() })
-        .eq("id", pregnancy.id)
-        .eq("stable_id", input.stableId);
+      const marked = await withDeletedAtFallback((live) => {
+        let query = supabase
+          .from("repro_pregnancies")
+          .update({ status: "foaled", updated_at: new Date().toISOString() })
+          .eq("id", pregnancy.id)
+          .eq("stable_id", input.stableId);
+        if (live) query = livePregnancies(query);
+        return query;
+      });
       if (marked.error) return { error: marked.error };
     }
   }
@@ -766,7 +776,11 @@ export async function loadMareFoaling(stableId: string, horseId: string, pregnan
     const row = await supabase.from("repro_foaling_records").select("*").eq("stable_id", stableId).eq("pregnancy_id", pregnancyId).maybeSingle();
     return row;
   }
-  const pregnancies = await supabase.from("repro_pregnancies").select("id").eq("stable_id", stableId).eq("carrying_horse_id", horseId);
+  const pregnancies = await withDeletedAtFallback((live) => {
+    let query = supabase.from("repro_pregnancies").select("id").eq("stable_id", stableId).eq("carrying_horse_id", horseId);
+    if (live) query = livePregnancies(query);
+    return query;
+  });
   if (pregnancies.error) return { data: null, error: pregnancies.error };
   const ids = (pregnancies.data ?? []).map((row) => row.id as string);
   if (!ids.length) return { data: null, error: null };
@@ -789,11 +803,15 @@ export async function syncPregnancyCycle(input: {
   const cycle = await saveCycleBreeding(input);
   if (cycle.error || !cycle.data) return { error: cycle.error ?? { message: "cycle_write_failed" } };
   if (cycle.data.id !== input.cycleId) {
-    const linked = await supabase
-      .from("repro_pregnancies")
-      .update({ cycle_id: cycle.data.id, updated_at: new Date().toISOString() })
-      .eq("id", input.pregnancyId)
-      .eq("stable_id", input.stableId);
+    const linked = await withDeletedAtFallback((live) => {
+      let query = supabase
+        .from("repro_pregnancies")
+        .update({ cycle_id: cycle.data.id, updated_at: new Date().toISOString() })
+        .eq("id", input.pregnancyId)
+        .eq("stable_id", input.stableId);
+      if (live) query = livePregnancies(query);
+      return query;
+    });
     if (linked.error) return { error: linked.error };
   }
   return { error: null };
