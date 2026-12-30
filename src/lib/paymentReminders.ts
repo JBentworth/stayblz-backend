@@ -61,6 +61,7 @@ export type ReminderActivity = {
   channel: string;
   body: string;
   createdAt: string;
+  ruleSlot: number | null;
 };
 
 export type ReminderInvoiceRow = {
@@ -177,6 +178,16 @@ function rulesOf(value: unknown): ReminderRule[] {
 
 function moneyText(cents: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
+}
+
+function plainDate(value: string) {
+  const day = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return value;
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
+}
+
+function plainDatesIn(value: string) {
+  return value.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (iso) => plainDate(iso));
 }
 
 function fillTemplate(template: string, fields: { clientName: string; amount: string; dueDate: string; payLink: string }) {
@@ -339,7 +350,7 @@ export async function listReminderDrafts(stableId: string) {
   const viewed = new Map((viewedRows ?? []).map((row) => [text((row as Row).id), text((row as Row).reminder_viewed_at)]));
   const { data: activityRows } = await supabase
     .from("billing_reminder_activity")
-    .select("id,invoice_id,kind,channel,body,created_at")
+    .select("id,invoice_id,kind,channel,body,created_at,rule_slot")
     .eq("stable_id", stableId)
     .order("created_at", { ascending: false })
     .limit(200);
@@ -355,6 +366,7 @@ export async function listReminderDrafts(stableId: string) {
         channel: text(row.channel),
         body: text(row.body),
         createdAt: text(row.created_at),
+        ruleSlot: Number.isInteger(Number(row.rule_slot)) ? Number(row.rule_slot) : null,
       });
     }
     history.set(invoiceId, list);
@@ -425,7 +437,7 @@ export async function generateReminderDrafts(stableId: string, actorId?: string 
     const fields = {
       clientName: contact.name,
       amount: moneyText(balanceCents(invoice)),
-      dueDate: invoice.dueOn ? invoice.dueOn.slice(0, 10) : "on receipt",
+      dueDate: invoice.dueOn ? plainDate(invoice.dueOn) : "on receipt",
       payLink,
     };
     const drafted = rule ? null : await draftForClient(stableId, invoice.clientId, tone);
@@ -439,9 +451,9 @@ export async function generateReminderDrafts(stableId: string, actorId?: string 
         payPath: invoice.payPath,
       }],
     });
-    let body = rule ? fillTemplate(rule.body, fields) : drafted?.body || fallback.body;
+    let body = plainDatesIn(rule ? fillTemplate(rule.body, fields) : drafted?.body || fallback.body);
     if (payLink && !body.includes(payLink) && !body.includes(invoice.payPath || "___")) body = `${body}\nPay: ${payLink}`;
-    const subject = rule ? fillTemplate(rule.subject, fields) : drafted?.subject || fallback.subject;
+    const subject = plainDatesIn(rule ? fillTemplate(rule.subject, fields) : drafted?.subject || fallback.subject);
     const { data, error } = await supabase
       .from("billing_reminder_drafts")
       .insert({

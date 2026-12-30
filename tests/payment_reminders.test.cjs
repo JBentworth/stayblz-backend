@@ -98,6 +98,8 @@ test("a barn reviews a suggested reminder before anything is sent", async () => 
   assert.equal(made.status, 200, JSON.stringify(made.data));
   assert.equal(made.data.created.length, 1);
   assert.match(made.data.created[0].body, /\$500\.00/);
+  assert.match(made.data.created[0].body, /Nov 1, 2026/);
+  assert.doesNotMatch(made.data.created[0].body, /2026-11-01/);
   assert.match(made.data.created[0].body, /\/pay\/|Pay:/);
   assert.equal(made.data.created[0].tone, "firm");
   const listed = await call("/api/workspace/billing/reminders", { stable: stableA });
@@ -183,6 +185,8 @@ test("an automatic rule sends only after the barn turns Send automatically on", 
   const review = await call("/api/workspace/billing/reminders", { stable: stableA });
   assert.equal(review.data.drafts.some((draft) => draft.clientName === "Bea"), true);
   const bea = review.data.drafts.find((draft) => draft.clientName === "Bea");
+  assert.match(bea.body, /Nov 1, 2026/);
+  assert.doesNotMatch(bea.body, /2026-11-01/);
   await call(`/api/workspace/billing/reminders/${bea.id}/dismiss`, { method: "POST", stable: stableA, body: {} });
   rules[0].sendMode = "automatic";
   const automatic = await call("/api/workspace/billing/reminders/settings", { method: "PUT", stable: stableA, body: { rules } });
