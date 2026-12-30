@@ -374,6 +374,10 @@ export async function fillEmptyHorseFields(horse: Row, facts: HorseLookupFacts):
 
 export type LookupHorseKind = "owner" | "racing";
 
+export function retryableLookupReason(reason: string | null | undefined) {
+  return reason === "timeout" || reason === "empty_research" || reason === "gemini_http_402" || reason === "gemini_http_403" || reason === "no_grounding";
+}
+
 export function jobNeedsLookup(
   job: { status?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null } | null,
   now = Date.now(),

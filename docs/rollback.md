@@ -1,8 +1,14 @@
 # Horsemen's Hub and groups
 
-Pre-merge `main` is `f5d07df`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701080004_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701080004_horsemen_hub.down.sql`. Migration `migrations/202701080005_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080005_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+Pre-merge `main` is `add0e1f7`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. Browse filters include `sexBand` for Colt/Gelding or Filly/Mare. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701080004_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701080004_horsemen_hub.down.sql`. Migration `migrations/202701080005_horsemen_associations.sql` adds association fields, announcements, dues, and call codes. Pair: `migrations/202701080005_horsemen_associations.down.sql`. `FEATURE_HORSEMEN_VIDEO` stays off unless exactly `on`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
 
-To roll this back, revert the squash-merge, or deploy `f5d07df`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `f5d07df`.
+To roll this back, revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `add0e1f7`.
+
+# Horse lookup timeout and empty research
+
+Pre-merge `main` is `f5d07dfde4fa467d131d7726def651b2148088b5`. Each Gemini or xAI lookup call times out on its own after it starts, default 90 seconds. A Gemini timeout or a grounded reply with no final text falls through to xAI web search. Grounded Gemini search does not send thinkingConfig. Jobs that failed with timeout, empty research, or HTTP 402 retry with the existing backoff. No migration.
+
+To roll this back, revert the squash-merge, or deploy `f5d07dfde4fa467d131d7726def651b2148088b5`. Rollback SHA: `f5d07dfde4fa467d131d7726def651b2148088b5`.
 
 # Horse lookup throttle, coverage, and error retry
 
