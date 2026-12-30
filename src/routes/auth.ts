@@ -41,6 +41,7 @@ import { noteMemberJoined } from "../lib/alertTriggers";
 import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
 import googleSignIn from "./googleSignIn";
+import appleSignIn from "./appleSignIn";
 import passkeys from "./passkeys";
 import { supabase } from "../lib/supabase";
 import type { Session, User as ProviderUser } from "@supabase/supabase-js";
@@ -951,6 +952,7 @@ router.post(
 );
 
 router.use(googleSignIn);
+router.use(appleSignIn);
 router.use(passkeys);
 
 export default router;

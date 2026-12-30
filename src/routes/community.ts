@@ -244,6 +244,16 @@ async function fillFeedHorsePedigree<T extends { horse?: { id?: unknown } | null
 }
 
 /** One post as the viewer sees it (null when it doesn't exist or isn't visible to them). */
+async function withoutHiddenPosts<T extends { id?: string }>(posts: T[]): Promise<T[]> {
+  if (!posts.length) return posts;
+  const ids = posts.map((post) => post.id).filter((id): id is string => typeof id === "string");
+  if (!ids.length) return posts;
+  const { data, error } = await supabase.from("community_posts").select("id,hidden_at").in("id", ids);
+  if (error || !data?.length) return posts;
+  const hidden = new Set(data.filter((row: { id: string; hidden_at?: string | null }) => row.hidden_at).map((row: { id: string }) => row.id));
+  return posts.filter((post) => !post.id || !hidden.has(post.id));
+}
+
 async function visiblePost(viewer: string, postId: string) {
   const { data, error } = await supabase.rpc("community_feed", {
     p_viewer: viewer,
@@ -257,7 +267,7 @@ async function visiblePost(viewer: string, postId: string) {
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
   if (!row) return null;
-  const [post] = await fillFeedHorsePedigree([postView(row)]);
+  const [post] = await withoutHiddenPosts(await fillFeedHorsePedigree([postView(row)]));
   return post ?? null;
 }
 
@@ -273,7 +283,7 @@ async function feedPage(viewer: string, scope: string, target: string | null, re
     p_limit: limit + 1,
   });
   if (error) throw error;
-  const rows = await fillFeedHorsePedigree((Array.isArray(data) ? data : []).map(postView));
+  const rows = await withoutHiddenPosts(await fillFeedHorsePedigree((Array.isArray(data) ? data : []).map(postView)));
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { posts: page, next: rows.length > limit && last ? `${last.createdAt}~${last.id}` : null };

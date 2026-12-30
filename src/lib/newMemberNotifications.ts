@@ -74,7 +74,7 @@ export function inNewMemberQuietHours(now: number, timeZone: string | null | und
 function noteMissing(error: { code?: string; message?: string } | null | undefined) {
   if (!schemaMissing(error)) return false;
   schemaGone = true;
-  warnOnce("new-member-notifications", "[new-members] skipped (migration 202701070008 not applied)");
+  warnOnce("new-member-notifications", "[new-members] skipped (migration 202701080003 not applied)");
   return true;
 }
 

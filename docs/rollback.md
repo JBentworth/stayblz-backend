@@ -1,8 +1,22 @@
 # New member notifications
 
-Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. When a new member finishes sign-up with a display name, every other eligible member can get one in-app alert inviting them to connect or follow. Joins batch for about 10 minutes. Each member gets at most one of these alerts per hour. Push follows the **New members** preference and stays quiet from 9 PM to 7 AM in the member's time zone (Mountain Time if unknown). `GET /api/community/new-members` lists recent new members with connect and follow state. Connect still uses `POST /api/messages/people/friends/:id/request`. Follow still uses `POST /api/community/people/:id/follow`. Migration `migrations/202701070008_new_member_notifications.sql` is additive and is not applied by deploy. Pair: `migrations/202701070008_new_member_notifications.down.sql`. `FEATURE_NEW_MEMBER_NOTIFICATIONS` is on only when it is exactly `on`. Unset, `off`, `ON`, or `true` keep the feature hidden. Admin "New member" alerts stay as they are. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. When a new member finishes sign-up with a display name, every other eligible member can get one in-app alert inviting them to connect or follow. Joins batch for about 10 minutes. Each member gets at most one of these alerts per hour. Push follows the **New members** preference and stays quiet from 9 PM to 7 AM in the member's time zone (Mountain Time if unknown). `GET /api/community/new-members` lists recent new members with connect and follow state. Connect still uses `POST /api/messages/people/friends/:id/request`. Follow still uses `POST /api/community/people/:id/follow`. Migration `migrations/202701080003_new_member_notifications.sql` is additive and is not applied by deploy. Pair: `migrations/202701080003_new_member_notifications.down.sql`. `FEATURE_NEW_MEMBER_NOTIFICATIONS` is on only when it is exactly `on`. Unset, `off`, `ON`, or `true` keep the feature hidden. Turn it on with Actions → "Turn on new member notifications". Admin "New member" alerts stay as they are. pm2 stays fork mode, 1 instance.
 
-To roll the new routes back without reverting code, unset `FEATURE_NEW_MEMBER_NOTIFICATIONS` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run `migrations/202701070008_new_member_notifications.down.sql` after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+To roll the new routes back without reverting code, unset `FEATURE_NEW_MEMBER_NOTIFICATIONS` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run `migrations/202701080003_new_member_notifications.down.sql` after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
+
+# Update server env App Store flags
+
+`feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
+
+# Deploy upload path
+
+The production deploy uploads the API build to a unique file in the server home directory instead of `/tmp/stayblz-dist.tgz`. Reverting restores the `/tmp` upload. A leftover `/tmp` file owned by another user can make that upload fail again.
+
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
 
 # Jameson feedback backfill
 

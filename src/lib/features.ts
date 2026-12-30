@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { googleConfigured } from "./googleAuth";
+import { appleSignInConfigured } from "./appleAuth";
 
 /**
  * One switch per care-network feature. Unset means on.
@@ -88,6 +89,10 @@ export function featureFlags() {
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
     newMemberNotifications: newMemberNotificationsOn(),
+    accountDeletion: accountDeletionOn(),
+    reports: reportsOn(),
+    appleSignIn: appleSignInOn() && appleSignInConfigured(),
+    appleIap: appleIapOn(),
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
   };
@@ -103,6 +108,26 @@ export function jamesonOn() {
   const raw = (process.env.FEATURE_JAMESON ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
+}
+
+/** Off unless the value is exactly "on". Signed-in account deletion stays hidden otherwise. */
+export function accountDeletionOn() {
+  return (process.env.FEATURE_ACCOUNT_DELETION ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Content reports stay hidden otherwise. */
+export function reportsOn() {
+  return (process.env.FEATURE_REPORTS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Sign in with Apple stays hidden otherwise. */
+export function appleSignInOn() {
+  return (process.env.FEATURE_APPLE_SIGNIN ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Apple in-app purchases stay hidden otherwise. */
+export function appleIapOn() {
+  return (process.env.FEATURE_APPLE_IAP ?? "").trim() === "on";
 }
 
 /**
