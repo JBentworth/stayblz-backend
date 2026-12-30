@@ -36,6 +36,8 @@ for (const name of [
   "FEATURE_GOOGLE_SIGNIN", "FEATURE_PASSKEYS", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
   "WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME",
   "EMAIL_PROVIDER", "RESEND_API_KEY", "EMAIL_FROM",
+  // A developer's Jameson webhook must not be called from the suite. The webhook test sets its own local URL.
+  "JAMESON_WEBHOOK_URL", "JAMESON_WEBHOOK_SECRET",
   "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY",
 ])
   process.env[name] = "";

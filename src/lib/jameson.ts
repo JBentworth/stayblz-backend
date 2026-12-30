@@ -4,6 +4,7 @@ import { roleRank } from "./accounts";
 import { bumpChat, bumpPeople, membersOf } from "./chatLive";
 import { notifyChat, type ChatKind } from "./chatAlerts";
 import { jamesonOn } from "./features";
+import { notifyFeedbackCreated } from "./jamesonWebhook";
 
 /**
  * Jameson: per-chat product-feedback capture and admin-triggered progress posts.
@@ -130,22 +131,39 @@ export async function captureFeedback(opts: {
     if ((opts.message.from ?? "") === "Jameson") return;
     if (!(await channelEnabled(opts.kind, opts.conversationId))) return;
     if (await authorIsStaff(opts.message.senderId)) return;
-    await supabase.from("jameson_feedback").upsert(
-      {
-        kind: opts.kind,
-        conversation_id: opts.conversationId,
-        stable_id: opts.stableId,
-        message_id: opts.message.id,
-        channel_title: opts.channelTitle.slice(0, 120),
-        author_id: opts.message.senderId,
-        author_name: (opts.message.from ?? "Member").slice(0, 120),
-        body: body.slice(0, 4000),
-        sent_at: opts.message.sentAt ?? new Date().toISOString(),
-        message_path: messagePath(opts.kind, opts.conversationId, opts.message.id, opts.stableId),
-        status: "new",
-      },
-      { onConflict: "kind,message_id", ignoreDuplicates: true },
-    );
+    const authorName = (opts.message.from ?? "Member").slice(0, 120);
+    const sentAt = opts.message.sentAt ?? new Date().toISOString();
+    const path = messagePath(opts.kind, opts.conversationId, opts.message.id, opts.stableId);
+    const saved = await supabase
+      .from("jameson_feedback")
+      .upsert(
+        {
+          kind: opts.kind,
+          conversation_id: opts.conversationId,
+          stable_id: opts.stableId,
+          message_id: opts.message.id,
+          channel_title: opts.channelTitle.slice(0, 120),
+          author_id: opts.message.senderId,
+          author_name: authorName,
+          body: body.slice(0, 4000),
+          sent_at: sentAt,
+          message_path: path,
+          status: "new",
+        },
+        { onConflict: "kind,message_id", ignoreDuplicates: true },
+      )
+      .select("id,created_at")
+      .maybeSingle();
+    if (saved.error || !saved.data?.id) return;
+    void notifyFeedbackCreated({
+      feedbackId: String(saved.data.id),
+      chatId: opts.conversationId,
+      chatName: opts.channelTitle.slice(0, 120),
+      authorName,
+      message: body.slice(0, 4000),
+      createdAt: String(saved.data.created_at ?? sentAt),
+      messagePath: path,
+    });
   } catch {
     /* Capture must never fail a customer's send. */
   }
