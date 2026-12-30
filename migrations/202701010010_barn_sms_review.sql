@@ -9,4 +9,7 @@ alter table public.barn_sms_registrations
   add column if not exists monthly_period text,
   add column if not exists monthly_attempts integer not null default 0,
   add column if not exists monthly_last_attempt_at timestamptz,
-  add column if not exists last_cancelled_at timestamptz;
+  add column if not exists last_cancelled_at timestamptz,
+  add column if not exists campaign_generation integer not null default 0,
+  add column if not exists provision_attempts integer not null default 0,
+  add column if not exists provision_last_attempt_at timestamptz;

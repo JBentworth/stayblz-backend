@@ -14,8 +14,12 @@ export class BarnSmsError extends Error {
   }
 }
 
-export const BARN_SMS_CONSENT_TEXT =
-  "I agree to receive invoice and account texts from this barn through Stayblz. Message frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help. See the Stayblz Privacy Policy and Terms.";
+export function barnSmsConsentText(barn: string) {
+  const name = barn.trim() || "this barn";
+  return `I agree to receive invoice and account texts from ${name} through Stayblz. Message frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help. See the Stayblz Privacy Policy and Terms.`;
+}
+
+export const BARN_SMS_CONSENT_TEXT = barnSmsConsentText("this barn");
 
 function missingSchema(error: { message?: string; code?: string } | null) {
   const message = String(error?.message ?? "");
@@ -39,17 +43,27 @@ export async function clientHasBarnSmsConsent(stableId: string, phone: string) {
   return (data ?? []).length > 0;
 }
 
-export async function recordBarnSmsConsent(input: { stableId: string; clientId?: string | null; phone: string; consentAccepted: boolean }) {
+export async function recordBarnSmsConsent(input: { stableId: string; clientId?: string | null; phone: string; consentAccepted: boolean; barnName?: string }) {
   if (input.consentAccepted !== true) throw new BarnSmsError(400, "consent_required", "Agree to barn texts before opting in.");
   const phone = normalizeUsPhoneE164(input.phone);
   if (!phone) throw new BarnSmsError(400, "bad_phone", "Enter a US mobile number.");
+  const { data: stopped } = await supabase.from("sms_opt_outs").select("opted_out").eq("stable_id", input.stableId).eq("phone_e164", phone).maybeSingle();
+  if (stopped?.opted_out === true) throw new BarnSmsError(409, "opted_out", "This number replied STOP. Reply START to opt back in.");
   const existing = await clientHasBarnSmsConsent(input.stableId, phone);
   if (existing) return { phone, accepted: true };
+  const { data: prior } = await supabase
+    .from("barn_sms_consents")
+    .select("id,revoked_at")
+    .eq("stable_id", input.stableId)
+    .eq("phone_e164", phone)
+    .limit(20);
+  if ((prior ?? []).some((row) => row.revoked_at)) throw new BarnSmsError(409, "consent_revoked", "This number's earlier text consent was revoked. The barn must send a new opt-in.");
+  const consentText = barnSmsConsentText(input.barnName || "this barn");
   const { error } = await supabase.from("barn_sms_consents").insert({
     stable_id: input.stableId,
     client_id: input.clientId || null,
     phone_e164: phone,
-    consent_text: BARN_SMS_CONSENT_TEXT,
+    consent_text: consentText,
     source: "public_opt_in",
   });
   if (error) {

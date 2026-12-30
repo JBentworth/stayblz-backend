@@ -19,7 +19,7 @@ const sms = require("../dist/lib/sms");
 const { paidFeature } = require("../dist/lib/paidFeatures");
 const { runBarnSmsBilling, refreshPendingRegistrations } = require("../dist/lib/barnSmsRegistration");
 const { runBillingSweep } = require("../dist/lib/billing/schedule");
-const { BARN_SMS_CONSENT_TEXT } = require("../dist/lib/barnSmsConsent");
+const { barnSmsConsentText } = require("../dist/lib/barnSmsConsent");
 const { addUtcMonth } = require("../dist/lib/barnSmsBilling");
 
 const owner = "84444444-4444-4444-8444-444444444444";
@@ -45,29 +45,49 @@ before(async () => {
   tokens[owner] = auth.createSession({ id: owner, username: "owner@register.test", displayName: "Owner", role: "member", email: "owner@register.test" });
   sms.useSmsFetch(async (url, init) => {
     const href = String(url);
-    calls.push({ href, method: init?.method ?? "GET", body: init?.body ? String(init.body) : "" });
-    if (href.endsWith("/10dlc/brand") && (init?.method ?? "GET") === "POST") {
+    const method = init?.method ?? "GET";
+    const path = href.replace("https://api.telnyx.com/v2", "");
+    calls.push({ href, method, body: init?.body ? String(init.body) : "" });
+    const allowed =
+      (method === "POST" && path === "/10dlc/brand") ||
+      (method === "GET" && /^\/10dlc\/brand\/[^/?]+$/.test(path)) ||
+      (method === "PUT" && /^\/10dlc\/brand\/[^/?]+$/.test(path)) ||
+      (method === "PUT" && /^\/10dlc\/brand\/[^/?]+\/revet$/.test(path)) ||
+      ((method === "POST" || method === "PUT") && /^\/10dlc\/brand\/[^/?]+\/smsOtp$/.test(path)) ||
+      (method === "GET" && /^\/10dlc\/campaignBuilder\/brand\/[^/?]+\/usecase\/[^/?]+$/.test(path)) ||
+      (method === "POST" && path === "/10dlc/campaignBuilder") ||
+      (method === "GET" && path.startsWith("/10dlc/campaign?brandId=")) ||
+      ((method === "GET" || method === "DELETE") && /^\/10dlc\/campaign\/[^/?]+$/.test(path)) ||
+      (method === "POST" && path === "/10dlc/phone_number_campaigns") ||
+      ((method === "GET" || method === "DELETE") && /^\/10dlc\/phone_number_campaigns\/[^/?]+$/.test(path)) ||
+      (method === "GET" && path.startsWith("/phone_numbers")) ||
+      (method === "DELETE" && /^\/phone_numbers\/[^/?]+$/.test(path)) ||
+      (method === "GET" && path.startsWith("/available_phone_numbers")) ||
+      (method === "POST" && path === "/number_orders") ||
+      (method === "POST" && path === "/messages");
+    if (!allowed) return { ok: false, status: 404, json: async () => ({ errors: [{ detail: `unsupported ${method} ${path}` }] }) };
+    if (path === "/10dlc/brand" && method === "POST") {
       brandCreates += 1;
-      return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
+      return { ok: true, json: async () => ({ brandId: `brand-${brandCreates}`, identityStatus: "VERIFIED", status: "OK" }) };
     }
-    if (href.includes("/smsOtp") && (init?.method ?? "GET") === "POST") {
+    if (path.includes("/smsOtp") && method === "POST") {
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (!String(body.pinSms ?? "").includes("@OTP_PIN@") || !body.successSms) return { ok: false, status: 422, json: async () => ({ errors: [{ detail: "pinSms and successSms are required" }] }) };
       otpSends += 1;
       return { ok: true, json: async () => ({ brandId: "brand-1", referenceId: "OTP1" }) };
     }
-    if (href.includes("/revet")) return { ok: true, json: async () => ({ brandId: "brand-1" }) };
-    if (href.includes("/10dlc/brand/") && (init?.method ?? "GET") === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
-    if (href.includes("/10dlc/brand/")) return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: brandIdentity, status: brandStatus }) };
-    if (href.includes("/usecase/")) return { ok: true, json: async () => ({ usecase: "LOW_VOLUME", minSubUsecases: 1, maxSubUsecases: 5 }) };
-    if (href.includes("/10dlc/campaignBuilder/brand/") && (init?.method ?? "GET") === "GET") {
-      return { ok: true, json: async () => ({ records: recoverCampaign ? [{ campaignId: "camp-recovered", referenceId: `stayblz-${stableId}` }] : [] }) };
+    if (path.endsWith("/revet") && method === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1" }) };
+    if (path.startsWith("/10dlc/brand/") && method === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
+    if (path.startsWith("/10dlc/brand/") && method === "GET") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: brandIdentity, status: brandStatus }) };
+    if (path.includes("/usecase/")) return { ok: true, json: async () => ({ usecase: "LOW_VOLUME", minSubUsecases: 1, maxSubUsecases: 5 }) };
+    if (path.startsWith("/10dlc/campaign?brandId=") && method === "GET") {
+      return { ok: true, json: async () => ({ records: recoverCampaign ? [{ campaignId: "camp-recovered", referenceId: lastCampaignBody?.referenceId || "" }] : [] }) };
     }
-    if (href.includes("/10dlc/campaignBuilder")) {
-      if (failCampaignCreate) return { ok: false, status: 504, json: async () => ({ errors: [{ detail: "timeout" }] }) };
+    if (path === "/10dlc/campaignBuilder" && method === "POST") {
       const body = JSON.parse(String(init?.body ?? "{}"));
       lastCampaignBody = body;
-      const required = ["brandId", "description", "usecase", "messageFlow", "sample1", "sample2", "helpKeywords", "helpMessage", "optinKeywords", "optinMessage", "optoutKeywords", "optoutMessage", "privacyPolicyLink", "termsAndConditionsLink", "embeddedLinkSample"];
+      if (failCampaignCreate) return { ok: false, status: 504, json: async () => ({ errors: [{ detail: "timeout" }] }) };
+      const required = ["brandId", "description", "usecase", "messageFlow", "sample1", "sample2", "helpKeywords", "helpMessage", "optinKeywords", "optinMessage", "optoutKeywords", "optoutMessage", "privacyPolicyLink", "termsAndConditionsLink", "embeddedLinkSample", "referenceId"];
       const missing = required.filter((key) => !body[key]);
       if (missing.length || !Array.isArray(body.subUsecases) || body.subUsecases.length < 1) {
         return { ok: false, status: 422, json: async () => ({ errors: [{ detail: `missing ${missing.join(",") || "subUsecases"}` }] }) };
@@ -75,25 +95,25 @@ before(async () => {
       campaignCreates += 1;
       return { ok: true, json: async () => ({ campaignId: `camp-barn-${campaignCreates}` }) };
     }
-    if (href.includes("/10dlc/campaign/") && (init?.method ?? "GET") === "DELETE") return { ok: true, status: 200, json: async () => ({ message: "deactivated" }) };
-    if (href.includes("/phone_numbers/") && (init?.method ?? "GET") === "DELETE") return { ok: true, json: async () => ({ data: { id: "pn_real" } }) };
-    if (href.includes("/10dlc/campaign/")) {
+    if (path.startsWith("/10dlc/campaign/") && method === "DELETE") return { ok: true, status: 200, json: async () => ({ message: "deactivated" }) };
+    if (path.startsWith("/phone_numbers/") && method === "DELETE") return { ok: true, json: async () => ({ data: { id: "pn_real" } }) };
+    if (path.startsWith("/10dlc/campaign/") && method === "GET") {
       const notes = [{ description: "Your SMS opt-in could not be verified because the point of opt-in is behind an account login." }];
       if (rejectCampaign) return { ok: true, json: async () => ({ campaignStatus: "TCR_FAILED", status: "ACTIVE", failureReasons: [{ description: "Sample messages need STOP wording." }] }) };
       return { ok: true, json: async () => ({ campaignStatus, status: "ACTIVE", failureReasons: notes }) };
     }
-    if (href.includes("/phone_numbers") && !href.includes("available")) {
-      if (href.includes("filter")) return { ok: true, json: async () => ({ data: [{ id: "pn_real", phone_number: "+15055550666" }] }) };
+    if (path.startsWith("/phone_numbers") && method === "GET") {
+      if (path.includes("filter")) return { ok: true, json: async () => ({ data: [{ id: "pn_real", phone_number: "+15055550666" }] }) };
       return { ok: true, json: async () => ({ data: [{ id: "pn_alert", phone_number: "+16072289032", messaging_profile_id: "profile-test" }] }) };
     }
-    if (href.includes("/available_phone_numbers")) return { ok: true, json: async () => ({ data: [{ phone_number: "+15055550666" }] }) };
-    if (href.includes("/number_orders")) return { ok: true, json: async () => ({ data: { id: "ord_r", phone_numbers: [{ id: "order_phone", phone_number: "+15055550666" }] } }) };
-    if (href.includes("/10dlc/phone_number_campaigns") && (init?.method ?? "GET") === "POST") {
+    if (path.startsWith("/available_phone_numbers")) return { ok: true, json: async () => ({ data: [{ phone_number: "+15055550666" }] }) };
+    if (path === "/number_orders") return { ok: true, json: async () => ({ data: { id: "ord_r", phone_numbers: [{ id: "order_phone", phone_number: "+15055550666" }] } }) };
+    if (path === "/10dlc/phone_number_campaigns" && method === "POST") {
       if (failAttach) return { ok: false, status: 502, json: async () => ({ errors: [{ detail: "attach failed" }] }) };
       return { ok: true, json: async () => ({ assignmentStatus: "ASSIGNED" }) };
     }
-    if (href.includes("/10dlc/phone_number_campaigns") && (init?.method ?? "GET") === "DELETE") return { ok: true, status: 404, json: async () => ({}) };
-    if (href.includes("/10dlc/phone_number_campaigns")) return { ok: true, json: async () => ({ assignmentStatus: failAttach ? "FAILED" : "ASSIGNED", tmobileNumberMappingStatus: "ADDED", attNumberMappingStatus: "ADDED" }) };
+    if (path.startsWith("/10dlc/phone_number_campaigns/") && method === "DELETE") return { ok: true, status: 404, json: async () => ({}) };
+    if (path.startsWith("/10dlc/phone_number_campaigns/")) return { ok: true, json: async () => ({ assignmentStatus: failAttach ? "FAILED" : "ASSIGNED", tmobileNumberMappingStatus: "ADDED", attNumberMappingStatus: "ADDED" }) };
     return { ok: true, json: async () => ({ data: { id: "msg_r" } }) };
   });
   server = app.listen(0, "127.0.0.1");
@@ -177,7 +197,8 @@ test("registration charges setup once, hides the EIN, waits for approval, then g
   assert.equal(brandCreates, 1);
   assert.equal(campaignCreates, 1);
   assert.equal(lastCampaignBody.vertical, undefined);
-  assert.match(lastCampaignBody.messageFlow, new RegExp(BARN_SMS_CONSENT_TEXT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(lastCampaignBody.messageFlow, new RegExp(barnSmsConsentText(details.displayName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(String(lastCampaignBody.referenceId), /^stayblz-/);
   assert.match(lastCampaignBody.helpMessage, /office@register\.test/);
   assert.match(lastCampaignBody.sample1, /2027-01-15/);
   assert.match(lastCampaignBody.sample1, /\/pay\/inv-1001/);
@@ -213,9 +234,11 @@ test("registration charges setup once, hides the EIN, waits for approval, then g
 
   const optIn = await publicCall(`/api/public/barn-texting/barn/${stableId}`);
   assert.equal(optIn.status, 200, JSON.stringify(optIn.data));
-  assert.equal(optIn.data.consentText, BARN_SMS_CONSENT_TEXT);
+  assert.equal(optIn.data.consentText, barnSmsConsentText(details.displayName));
   const agreed = await publicCall(`/api/public/barn-texting/barn/${stableId}`, { method: "POST", json: { phone: "5055550100", consentAccepted: true } });
   assert.equal(agreed.status, 201, JSON.stringify(agreed.data));
+  const storedConsent = await database.db.query("select consent_text from barn_sms_consents where stable_id = $1 and phone_e164 = '+15055550100'", [stableId]);
+  assert.equal(storedConsent.rows[0].consent_text, barnSmsConsentText(details.displayName));
 
   const cancelled = await call("/api/workspace/billing/sms/registration/cancel", { method: "POST", json: {} });
   assert.equal(cancelled.status, 200, JSON.stringify(cancelled.data));
@@ -229,9 +252,10 @@ test("registration charges setup once, hides the EIN, waits for approval, then g
 
   const blocked = await call("/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, ein: "123456789" } });
   assert.equal(blocked.status, 200, JSON.stringify(blocked.data));
+  const revoked = await database.db.query("select count(*)::int as n from paid_feature_consents where stable_id = $1 and feature_key = 'sms' and revoked_at is null", [stableId]);
+  assert.equal(revoked.rows[0].n, 0);
   const noConsent = await call("/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
-  assert.equal(noConsent.status, 409);
-  assert.equal(noConsent.data.code, "consent_required");
+  assert.equal(noConsent.status, 402);
 });
 
 test("restarting after cancel reuses the brand and charges setup again", async () => {
@@ -287,10 +311,14 @@ test("an unverified brand is a correctable rejection, and OTP can be resent", as
   brandIdentity = "VERIFIED";
   await database.db.query("update barn_sms_registrations set ein = '123456789', entity_type = 'SOLE_PROPRIETOR', status = 'otp_required' where stable_id = $1", [stableId]);
   const before = otpSends;
+  const blockedResend = await call("/api/workspace/billing/sms/registration/otp/resend", { method: "POST", json: {} });
+  assert.equal(blockedResend.status, 200, JSON.stringify(blockedResend.data));
   const resent = await call("/api/workspace/billing/sms/registration/otp/resend", { method: "POST", json: {} });
   assert.equal(resent.status, 200, JSON.stringify(resent.data));
-  assert.equal(otpSends, before + 1);
+  assert.equal(otpSends, before + 2);
   await database.db.query("update barn_sms_registrations set entity_type = 'PRIVATE_PROFIT', status = 'campaign_pending' where stable_id = $1", [stableId]);
+  const wrongState = await call("/api/workspace/billing/sms/registration/otp/resend", { method: "POST", json: {} });
+  assert.equal(wrongState.status, 409);
 });
 
 test("a campaign create timeout recovers the same reference instead of opening another campaign", async () => {
@@ -379,3 +407,224 @@ test("a bank setup payment stays processing until it settles, then registration 
   assert.notEqual(after.data.registration.status, "setup_processing");
   assert.equal(brandCreates, brandsBefore + 1);
 });
+
+async function useCard() {
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1 and type = 'bank'", [owner]);
+  await database.db.query("update billing_methods set status = 'active', provider_ref = 'tok_visa' where account_id = $1 and type = 'card'", [owner]);
+}
+
+async function freshBarn(name) {
+  const created = await call("/api/workspaces", { json: { name } });
+  assert.ok(created.data?.stable?.id, JSON.stringify(created.data));
+  const id = created.data.stable.id;
+  const texting = paidFeature("sms");
+  await database.db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'sms', $3, $4, $5, $6)`,
+    [id, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
+  );
+  return id;
+}
+
+async function barnCall(stable, path, opts = {}) {
+  const headers = { Authorization: "Bearer " + tokens[owner], "X-Stayblz-Stable": stable };
+  if (opts.json !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(origin + path, { method: opts.method ?? (opts.json !== undefined ? "POST" : "GET"), headers, body: opts.json !== undefined ? JSON.stringify(opts.json) : undefined });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+
+test("three consecutive monthly periods create three charges", async () => {
+  await useCard();
+  const barn = await freshBarn("Month Barn");
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at, monthly_started_at, next_bill_on, last_monthly_invoice_id, monthly_period)
+     values ($1, $2, 'live', 'camp-month', 'active', 'Month Barn', 'Month Barn', now(), now(), '2026-10-01', null, null)`,
+    [barn, owner],
+  );
+  const first = await database.db.query(
+    `insert into billing_invoices (number, issuer, kind, account_id, bill_to, target, status, subtotal_cents, total_cents, due_on, issued_at, memo)
+     values ('SBZ-SMS-prev', 'stayblz', 'purchase', $1, '{}', $2, 'paid', 900, 900, '2026-09-01', now(), 'Stayblz Texting monthly') returning id`,
+    [owner, JSON.stringify({ stableId: barn, purpose: "sms_month_2026-09-01" })],
+  );
+  await database.db.query("update barn_sms_registrations set last_monthly_invoice_id = $2 where stable_id = $1", [barn, first.rows[0].id]);
+  for (const day of ["2026-10-01", "2026-11-01", "2026-12-01"]) {
+    await database.db.query("update barn_sms_registrations set next_bill_on = $2, billing_status = 'active', status = 'live', monthly_attempts = 0, monthly_period = null where stable_id = $1", [barn, day]);
+    await runBarnSmsBilling();
+  }
+  const charges = await database.db.query("select count(*)::int as n from billing_invoices where target ->> 'stableId' = $1 and memo = 'Stayblz Texting monthly' and status = 'paid' and target ->> 'purpose' <> 'sms_month_2026-09-01'", [barn]);
+  assert.equal(charges.rows[0].n, 3);
+});
+
+test("a failed ACH monthly payment becomes past_due and a refresh does not rewrite billing", async () => {
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1", [owner]);
+  await database.db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,bank_name,status) values ($1,'bank','test','btok_insufficient','2227','Stayblz Test Bank','active')", [owner]);
+  const barn = await freshBarn("Ach Barn");
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at, monthly_started_at, next_bill_on)
+     values ($1, $2, 'live', 'camp-ach', 'active', 'Ach Barn', 'Ach Barn', now(), now(), '2020-01-01')`,
+    [barn, owner],
+  );
+  await runBarnSmsBilling();
+  const processing = await database.db.query("select billing_status, monthly_attempts, next_bill_on from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(processing.rows[0].billing_status, "processing");
+  const attempts = processing.rows[0].monthly_attempts;
+  await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  const afterRefresh = await database.db.query("select monthly_attempts, next_bill_on from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(afterRefresh.rows[0].monthly_attempts, attempts);
+  await runBillingSweep();
+  await runBarnSmsBilling();
+  const failed = await database.db.query("select status, billing_status from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(failed.rows[0].billing_status, "past_due");
+  assert.equal(failed.rows[0].status, "past_due");
+});
+
+test("a failed ACH setup payment returns to a retryable state", async () => {
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  const barn = await freshBarn("Setup Fail Barn");
+  const saved = await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Setup Fail Barn" } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const submitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(submitted.data.registration.status, "setup_processing");
+  await runBillingSweep();
+  await refreshPendingRegistrations();
+  const after = await barnCall(barn, "/api/workspace/billing/sms/registration");
+  assert.equal(after.data.registration.setupPaid, false);
+  assert.notEqual(after.data.registration.status, "setup_processing");
+});
+
+test("a paid past-due invoice restores texting after the retry cap", async () => {
+  await useCard();
+  const barn = await freshBarn("Cap Barn");
+  const invoice = await database.db.query(
+    `insert into billing_invoices (number, issuer, kind, account_id, bill_to, target, status, subtotal_cents, total_cents, due_on, issued_at, memo)
+     values ('SBZ-SMS-cap', 'stayblz', 'purchase', $1, '{}', $2, 'paid', 900, 900, '2020-01-01', now(), 'Stayblz Texting monthly') returning id`,
+    [owner, JSON.stringify({ stableId: barn, purpose: "sms_month_2020-01-01" })],
+  );
+  await database.db.query(
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at, monthly_started_at, next_bill_on, last_monthly_invoice_id, monthly_period, monthly_attempts)
+     values ($1, $2, 'past_due', 'camp-cap', 'past_due', 'Cap Barn', 'Cap Barn', now(), now(), '2020-01-01', $3, '2020-01-01', 4)`,
+    [barn, owner, invoice.rows[0].id],
+  );
+  await runBarnSmsBilling();
+  const row = await database.db.query("select status, billing_status from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(row.rows[0].billing_status, "active");
+  assert.equal(row.rows[0].status, "live");
+  const retry = await barnCall(barn, "/api/workspace/billing/sms/registration/billing/retry", { method: "POST", json: {} });
+  assert.equal(retry.status, 200, JSON.stringify(retry.data));
+});
+
+test("refresh after cancel and re-save does not create a campaign before setup is paid", async () => {
+  const barn = await freshBarn("Free Refresh Barn");
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Free Refresh Barn" } });
+  await database.db.query(
+    "update barn_sms_registrations set brand_id = 'brand-1', cancelled_at = null, setup_paid_at = null, status = 'draft' where stable_id = $1",
+    [barn],
+  );
+  const before = campaignCreates;
+  const refreshed = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
+  assert.equal(campaignCreates, before);
+});
+
+test("a rejected campaign gets a new unique reference on resubmit", async () => {
+  rejectCampaign = true;
+  campaignStatus = "MNO_PENDING";
+  const barn = await freshBarn("Reference Barn");
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Reference Barn" } });
+  const submitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(submitted.data.registration.status, "campaign_rejected");
+  const first = lastCampaignBody.referenceId;
+  rejectCampaign = false;
+  const again = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.notEqual(lastCampaignBody.referenceId, first);
+});
+
+test("campaign recovery uses the campaign list and revet uses PUT", async () => {
+  failCampaignCreate = true;
+  recoverCampaign = false;
+  const barn = await freshBarn("Recover Barn");
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Recover Barn" } });
+  const failed = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(failed.status, 502);
+  failCampaignCreate = false;
+  recoverCampaign = true;
+  const recovered = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+  assert.equal(calls.some((row) => row.method === "GET" && row.href.includes("/10dlc/campaign?brandId=")), true);
+  assert.equal(calls.some((row) => row.href.includes("/10dlc/campaignBuilder/brand/") && !row.href.includes("/usecase/")), false);
+  recoverCampaign = false;
+  brandStatus = "OK";
+  brandIdentity = "UNVERIFIED";
+  await database.db.query("update barn_sms_registrations set status = 'brand_rejected', campaign_id = null, ein = '123456789', resubmit_count = 0 where stable_id = $1", [barn]);
+  brandIdentity = "VERIFIED";
+  const resubmitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
+  assert.equal(calls.some((row) => row.method === "PUT" && row.href.includes("/revet")), true);
+  assert.equal(calls.some((row) => row.method === "POST" && row.href.includes("/revet")), false);
+});
+
+test("a sole proprietor stays in otp_required while unverified", async () => {
+  brandStatus = "OK";
+  brandIdentity = "UNVERIFIED";
+  const barn = await freshBarn("Sole Barn");
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, entityType: "SOLE_PROPRIETOR", displayName: "Sole Barn", ein: "" } });
+  await database.db.query("update barn_sms_registrations set brand_id = 'brand-1', setup_paid_at = now(), status = 'otp_required', entity_type = 'SOLE_PROPRIETOR' where stable_id = $1", [barn]);
+  const refreshed = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  assert.equal(refreshed.data.registration.status, "otp_required");
+  brandIdentity = "VERIFIED";
+});
+
+test("restart consent is revoked on cancel, and a changed EIN creates a new brand", async () => {
+  await useCard();
+  const barn = stableId;
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Restart Barn" } });
+  campaignStatus = "MNO_PENDING";
+  const submitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  const cancelled = await barnCall(barn, "/api/workspace/billing/sms/registration/cancel", { method: "POST", json: {} });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.data));
+  const open = await database.db.query("select count(*)::int as n from paid_feature_consents where stable_id = $1 and feature_key = 'sms' and revoked_at is null", [barn]);
+  assert.equal(open.rows[0].n, 0);
+  const texting = paidFeature("sms");
+  await database.db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'sms', $3, $4, $5, $6)`,
+    [barn, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
+  );
+  const brandsBefore = brandCreates;
+  await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Restart Barn", ein: "987654321" } });
+  const restarted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(restarted.status, 200, JSON.stringify(restarted.data));
+  assert.equal(brandCreates, brandsBefore + 1);
+});
+
+test("failed provision retries back off instead of running every refresh", async () => {
+  const barn = stableId;
+  await database.db.query(
+    "update barn_sms_registrations set status = 'number_failed', campaign_id = 'camp-back', setup_paid_at = now(), brand_id = 'brand-1', cancelled_at = null, provision_attempts = 1, provision_last_attempt_at = now() where stable_id = $1",
+    [barn],
+  );
+  const before = await database.db.query("select provision_attempts from barn_sms_registrations where stable_id = $1", [barn]);
+  await refreshPendingRegistrations();
+  const after = await database.db.query("select provision_attempts, status from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(after.rows[0].provision_attempts, before.rows[0].provision_attempts);
+  assert.equal(after.rows[0].status, "number_failed");
+});
+
+test("public opt-in refuses STOP, draft barns, and stores the barn name", async () => {
+  const barn = stableId;
+  await database.db.query("update barn_sms_registrations set status = 'draft', setup_paid_at = null, brand_id = null, campaign_id = null, cancelled_at = null, display_name = 'Opt Barn' where stable_id = $1", [barn]);
+  const draft = await publicCall(`/api/public/barn-texting/barn/${barn}`);
+  assert.equal(draft.status, 404);
+  await database.db.query("update barn_sms_registrations set setup_paid_at = now(), brand_id = 'brand-1', status = 'campaign_pending' where stable_id = $1", [barn]);
+  const page = await publicCall(`/api/public/barn-texting/barn/${barn}`);
+  assert.equal(page.data.consentText, barnSmsConsentText("Opt Barn"));
+  await database.db.query("insert into sms_opt_outs (stable_id, phone_e164, opted_out) values ($1, '+15055550111', true)", [barn]);
+  const stopped = await publicCall(`/api/public/barn-texting/barn/${barn}`, { method: "POST", json: { phone: "5055550111", consentAccepted: true } });
+  assert.equal(stopped.status, 409);
+  const still = await database.db.query("select opted_out from sms_opt_outs where stable_id = $1 and phone_e164 = '+15055550111'", [barn]);
+  assert.equal(still.rows[0].opted_out, true);
+});
+

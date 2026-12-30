@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { BARN_SMS_CONSENT_TEXT, readOptInLink, recordBarnSmsConsent } from "../lib/barnSmsConsent";
+import { barnSmsConsentText, readOptInLink, recordBarnSmsConsent } from "../lib/barnSmsConsent";
 import { BarnSmsError } from "../lib/barnSmsConsent";
 import { supabase } from "../lib/supabase";
 
@@ -20,7 +20,7 @@ function fail(res: { status: (code: number) => { json: (body: unknown) => void }
 async function registeredBarn(stableId: string) {
   const { data: registration, error } = await supabase
     .from("barn_sms_registrations")
-    .select("stable_id,display_name,legal_name,cancelled_at,status")
+    .select("stable_id,display_name,legal_name,cancelled_at,status,setup_paid_at,brand_id")
     .eq("stable_id", stableId)
     .maybeSingle();
   if (error) {
@@ -30,11 +30,10 @@ async function registeredBarn(stableId: string) {
     throw new BarnSmsError(503, "sms_unavailable", "That barn opt-in page could not be read.");
   }
   if (!registration || registration.cancelled_at) return null;
+  if (!registration.setup_paid_at && !registration.brand_id && registration.status === "draft") return null;
   const { data: stable } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
-  return {
-    stableId,
-    barn: String(registration.display_name || registration.legal_name || stable?.name || "this barn"),
-  };
+  const barn = String(registration.display_name || registration.legal_name || stable?.name || "this barn");
+  return { stableId, barn, consentText: barnSmsConsentText(barn) };
 }
 
 router.get(
@@ -47,7 +46,7 @@ router.get(
         res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
         return;
       }
-      res.json({ barn: barn.barn, consentText: BARN_SMS_CONSENT_TEXT, privacyPath: "/privacy", termsPath: "/terms" });
+      res.json({ barn: barn.barn, consentText: barn.consentText, privacyPath: "/privacy", termsPath: "/terms" });
     } catch (error) {
       fail(res, error);
     }
@@ -68,6 +67,7 @@ router.post(
         stableId: barn.stableId,
         phone: String(req.body?.phone ?? ""),
         consentAccepted: req.body?.consentAccepted === true,
+        barnName: barn.barn,
       });
       res.status(201).json(saved);
     } catch (error) {
@@ -79,7 +79,7 @@ router.post(
 router.get("/barn-texting", (_req, res) => {
   res.json({
     title: "Barn invoice texts",
-    consentText: BARN_SMS_CONSENT_TEXT,
+    consentText: barnSmsConsentText("this barn"),
     privacyPath: "/privacy",
     termsPath: "/terms",
     optOut: "Reply STOP to opt out. Reply HELP for help.",
@@ -96,7 +96,7 @@ router.get(
         res.status(404).json({ error: "That opt-in link wasn't found.", code: "not_found" });
         return;
       }
-      res.json({ barn: link.barn, phone: link.phone, consentText: BARN_SMS_CONSENT_TEXT, privacyPath: "/privacy", termsPath: "/terms" });
+      res.json({ barn: link.barn, phone: link.phone, consentText: barnSmsConsentText(link.barn), privacyPath: "/privacy", termsPath: "/terms" });
     } catch (error) {
       fail(res, error);
     }
@@ -118,6 +118,7 @@ router.post(
         clientId: link.clientId,
         phone: String(req.body?.phone ?? link.phone ?? ""),
         consentAccepted: req.body?.consentAccepted === true,
+        barnName: link.barn,
       });
       res.status(201).json(saved);
     } catch (error) {

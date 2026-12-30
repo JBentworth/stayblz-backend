@@ -11,7 +11,7 @@ import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
 import { assignOwnedNumber, barnCampaignState, listOwnedNumbers, numberCampaignAssignment, provisionBarnNumber } from "../lib/smsNumbers";
 import { optInLink } from "../lib/barnSmsConsent";
-import { cancelRegistration, readRegistration, refreshRegistration, resendRegistrationOtp, saveRegistration, submitRegistration, verifyRegistrationOtp } from "../lib/barnSmsRegistration";
+import { cancelRegistration, readRegistration, refreshRegistration, resendRegistrationOtp, retryBarnSmsBilling, saveRegistration, submitRegistration, verifyRegistrationOtp } from "../lib/barnSmsRegistration";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "../lib/transactionalEmail";
 import { siteOrigin } from "../lib/site";
 import { supabase } from "../lib/supabase";
@@ -133,11 +133,29 @@ router.post(
   }),
 );
 
+const otpResendLimit = authLimit("sms-otp-resend", 3, 15 * 60_000, (req) => (req as StableRequest).user?.id ?? null);
+
 router.post(
   "/sms/registration/otp/resend",
+  otpResendLimit,
   asyncRoute(async (req, res) => {
     try {
       res.json({ registration: await resendRegistrationOtp(st(req).id) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/sms/registration/billing/retry",
+  asyncRoute(async (req, res) => {
+    try {
+      if (st(req).role !== "owner" && st(req).role !== "manager") {
+        res.status(403).json({ error: "Only this barn's owner or a manager can retry texting billing.", code: "billing_staff_only" });
+        return;
+      }
+      res.json({ registration: await retryBarnSmsBilling(st(req).id) });
     } catch (error) {
       fail(res, error);
     }

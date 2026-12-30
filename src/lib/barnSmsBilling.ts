@@ -38,8 +38,38 @@ export function addUtcMonth(isoDate: string) {
 }
 
 async function invoiceState(invoiceId: string) {
-  const { data } = await supabase.from("billing_invoices").select("id,status").eq("id", invoiceId).maybeSingle();
-  return data as { id: string; status: string } | null;
+  const { data } = await supabase.from("billing_invoices").select("id,status,target").eq("id", invoiceId).maybeSingle();
+  return data as { id: string; status: string; target?: { purpose?: string; stableId?: string } | string | null } | null;
+}
+
+function invoicePurpose(invoice: { target?: { purpose?: string } | string | null } | null) {
+  const target = invoice?.target;
+  if (!target) return "";
+  if (typeof target === "string") {
+    try {
+      return String((JSON.parse(target) as { purpose?: string }).purpose ?? "");
+    } catch {
+      return "";
+    }
+  }
+  return String(target.purpose ?? "");
+}
+
+export async function invoiceChargeState(invoiceId: string | null) {
+  if (!invoiceId) return "open" as const;
+  const invoice = await invoiceState(invoiceId);
+  if (invoice?.status === "paid") return "paid" as const;
+  const { data } = await supabase
+    .from("billing_payments")
+    .select("id,status")
+    .eq("invoice_id", invoiceId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const status = (data as { status?: string } | null)?.status;
+  if (status === "pending" || status === "processing") return "processing" as const;
+  if (status === "failed") return "failed" as const;
+  return "open" as const;
 }
 
 async function openPayment(invoiceId: string) {
@@ -130,7 +160,7 @@ export async function chargeTextingSetup(accountId: string, invoiceId: string, a
 export async function ensureMonthlyInvoice(accountId: string, stableId: string, period: string, existingInvoiceId: string | null) {
   if (existingInvoiceId) {
     const invoice = await invoiceState(existingInvoiceId);
-    if (invoice?.status === "paid" || invoice?.status === "open") return existingInvoiceId;
+    if ((invoice?.status === "paid" || invoice?.status === "open") && invoicePurpose(invoice) === `sms_month_${period}`) return existingInvoiceId;
   }
   return openStayblzInvoice(accountId, stableId, smsMonthlyPriceCents(), "Stayblz Texting monthly", `sms_month_${period}`);
 }

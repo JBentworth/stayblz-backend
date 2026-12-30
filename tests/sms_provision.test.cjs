@@ -70,8 +70,8 @@ before(async () => {
   clientId = (await db.query("insert into billing_clients (stable_id,name,phone,email) values ($1,'Savannah Canales','5055550100','savannah@example.test') returning id", [stableId])).rows[0].id;
   await db.query("insert into barn_sms_consents (stable_id,client_id,phone_e164,consent_text) values ($1,$2,'+15055550100','agreed')", [stableId, clientId]);
   await db.query(
-    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
-     values ($1, $2, 'approved', 'camp-test', 'none', 'Supreme Q Racing', 'Supreme Q Racing')`,
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at)
+     values ($1, $2, 'approved', 'camp-test', 'none', 'Supreme Q Racing', 'Supreme Q Racing', now())`,
     [stableId, owner],
   );
   invoiceId = (await db.query(
@@ -167,8 +167,8 @@ test("a barn with no owned number buys once, and a second barn hits the purchase
     [otherStable, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
   );
   await database.db.query(
-    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
-     values ($1, $2, 'approved', 'camp-other', 'none', 'Other Barn', 'Other Barn')`,
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at)
+     values ($1, $2, 'approved', 'camp-other', 'none', 'Other Barn', 'Other Barn', now())`,
     [otherStable, owner],
   );
   await database.db.query("update stable_sms_numbers set status = 'released' where stable_id = $1", [stableId]);
@@ -195,8 +195,8 @@ test("a barn with no owned number buys once, and a second barn hits the purchase
     [third, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
   );
   await database.db.query(
-    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
-     values ($1, $2, 'approved', 'camp-third', 'none', 'Third Barn', 'Third Barn')`,
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at)
+     values ($1, $2, 'approved', 'camp-third', 'none', 'Third Barn', 'Third Barn', now())`,
     [third, owner],
   );
   const capped = await call("/api/workspace/billing/sms/number/provision", { as: owner, stable: third, method: "POST", json: {} });
@@ -219,8 +219,8 @@ test("admin can list owned numbers and assign one to a barn", async () => {
   assert.equal(listed.data.numbers[0].from, "+15055550888");
   const barn = (await call("/api/workspaces", { as: owner, json: { name: "Admin Barn" } })).data.stable.id;
   await database.db.query(
-    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name)
-     values ($1, $2, 'approved', 'camp-admin', 'none', 'Admin Barn', 'Admin Barn')`,
+    `insert into barn_sms_registrations (stable_id, account_id, status, campaign_id, billing_status, legal_name, display_name, setup_paid_at)
+     values ($1, $2, 'approved', 'camp-admin', 'none', 'Admin Barn', 'Admin Barn', now())`,
     [barn, owner],
   );
   const assigned = await call(`/api/admin/sms/stables/${barn}`, { as: owner, method: "PUT", json: { from: "+15055550888" } });

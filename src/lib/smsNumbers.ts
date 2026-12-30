@@ -287,14 +287,18 @@ export async function ensureNumberCapacity(stableId: string) {
   if (!phone) throw new SmsError(409, "no_numbers", "No texting number is available to buy right now. Try again later.");
 }
 
-async function resolvePhoneNumberId(phone: string, storedId: string | null) {
-  const body = await telnyxJson(`/phone_numbers?filter[phone_number]=${encodeURIComponent(phone)}`).catch(() => null);
-  const rows = Array.isArray(body?.data) ? body.data : [];
-  const match = rows.find((row) => normalizePhoneE164((row as { phone_number?: string }).phone_number ?? "") === phone) as { id?: string } | undefined;
-  return match?.id || storedId;
+export function isReservedBarnPhone(phone: string) {
+  return reservedPhones().has(phone);
 }
 
-export async function releaseBarnNumber(stableId: string, phone: string | null, storedId: string | null) {
+async function resolvePhoneNumberId(phone: string) {
+  const body = await telnyxJson(`/phone_numbers?filter[phone_number]=${encodeURIComponent(phone)}`);
+  const rows = Array.isArray(body?.data) ? body.data : [];
+  const match = rows.find((row) => normalizePhoneE164((row as { phone_number?: string }).phone_number ?? "") === phone) as { id?: string } | undefined;
+  return match?.id ?? null;
+}
+
+export async function releaseBarnNumber(stableId: string, phone: string | null, _storedId: string | null) {
   if (!phone) {
     await supabase.from("stable_sms_numbers").update({ status: "released", updated_at: new Date().toISOString() }).eq("stable_id", stableId);
     return;
@@ -302,7 +306,7 @@ export async function releaseBarnNumber(stableId: string, phone: string | null, 
   if (reservedPhones().has(phone)) {
     throw new SmsError(409, "platform_number", "That number sends Stayblz account alerts and cannot be released.");
   }
-  const telnyxId = await resolvePhoneNumberId(phone, storedId);
+  const telnyxId = await resolvePhoneNumberId(phone);
   if (telnyxId) {
     const response = await telnyxFetch(`https://api.telnyx.com/v2/phone_numbers/${encodeURIComponent(telnyxId)}`, {
       method: "DELETE",

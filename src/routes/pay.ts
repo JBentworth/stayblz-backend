@@ -13,7 +13,7 @@ import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import { clientFacingInvoice } from "../lib/invoiceEmail";
 import { isPayToken, readPayPreview } from "../lib/billing/payToken";
 import * as input from "../lib/billing/input";
-import { BARN_SMS_CONSENT_TEXT, clientHasBarnSmsConsent, recordBarnSmsConsent } from "../lib/barnSmsConsent";
+import { barnSmsConsentText, clientHasBarnSmsConsent, recordBarnSmsConsent } from "../lib/barnSmsConsent";
 import { BarnSmsError } from "../lib/barnSmsConsent";
 
 /**
@@ -272,7 +272,8 @@ async function payTextOptIn(payToken: string) {
   } catch {
     optedIn = false;
   }
-  return { barn: stable?.name || "this barn", phone, optedIn, consentText: BARN_SMS_CONSENT_TEXT };
+  const barn = stable?.name || "this barn";
+  return { barn, phone, optedIn, consentText: barnSmsConsentText(barn) };
 }
 
 router.post(
@@ -282,11 +283,13 @@ router.post(
     const invoice = await payInvoiceRow(token(req));
     if (!invoice?.stable_id) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     try {
+      const { data: stable } = await supabase.from("member_stables").select("name").eq("id", invoice.stable_id).maybeSingle();
       const saved = await recordBarnSmsConsent({
         stableId: invoice.stable_id,
         clientId: invoice.client_id,
         phone: String(req.body?.phone ?? invoice.bill_to?.phone ?? ""),
         consentAccepted: req.body?.consentAccepted === true,
+        barnName: stable?.name || "this barn",
       });
       res.status(201).json(saved);
     } catch (error) {
