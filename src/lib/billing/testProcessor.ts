@@ -36,6 +36,10 @@ interface TestBank {
 export const TEST_CARDS: Record<string, TestCard> = {
   tok_visa: { brand: "visa", last4: "4242", charge: "ok" },
   tok_visa_debit: { brand: "visa", last4: "5556", charge: "ok" },
+  tok_visa_prepaid: { brand: "visa", last4: "4242", charge: "ok" },
+  tok_visa_unknown: { brand: "visa", last4: "4242", charge: "ok" },
+  tok_visa_ct: { brand: "visa", last4: "4242", charge: "ok" },
+  tok_visa_debit_ct: { brand: "visa", last4: "5556", charge: "ok" },
   tok_mastercard: { brand: "mastercard", last4: "4444", charge: "ok" },
   tok_amex: { brand: "amex", last4: "0005", charge: "ok" },
   tok_discover: { brand: "discover", last4: "1117", charge: "ok" },
@@ -77,7 +81,16 @@ export function describeToken(token: unknown, type: "card" | "bank"): MethodDeta
   if (type === "card") {
     const card = Object.hasOwn(TEST_CARDS, token) ? TEST_CARDS[token] : null;
     return card
-      ? { type, brand: card.brand, last4: card.last4, bankName: "", expMonth: null, expYear: null, funding: token === "tok_visa_debit" ? "debit" : "credit", billingState: null }
+      ? {
+          type,
+          brand: card.brand,
+          last4: card.last4,
+          bankName: "",
+          expMonth: null,
+          expYear: null,
+          funding: token === "tok_visa_debit" || token === "tok_visa_debit_ct" ? "debit" : token === "tok_visa_prepaid" ? "prepaid" : token === "tok_visa_unknown" ? "unknown" : "credit",
+          billingState: token === "tok_visa_ct" || token === "tok_visa_debit_ct" ? "CT" : null,
+        }
       : null;
   }
   const bank = Object.hasOwn(TEST_BANKS, token) ? TEST_BANKS[token] : null;

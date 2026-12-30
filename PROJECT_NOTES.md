@@ -4,6 +4,9 @@
 
 # Stayblz project notebook
 
+- 2026-12-30: Payer fees are behind `FEATURE_PAYER_FEES`, on only when the value is exactly `on`. While off, barn charges stay on the current 1% platform fee and credit-card surcharge. While on, every method pays a 1% service fee with a $1 minimum, labeled `Service fee`. Credit adds a surcharge, and service fee plus surcharge stay within `STAYBLZ_CREDIT_PAYER_TOTAL_CAP_BPS` (default 300). Debit, prepaid, and unknown pay the service fee only. CT/MA drop the credit surcharge. Migration `202701070001_payer_fees.sql` has a down file and is not applied. Do not merge until asked.
+
+
 ## Starting point
 Fresh planning baseline: 2026-10-31.
 We will build step by step. Previous plans and design decisions are not carried forward.

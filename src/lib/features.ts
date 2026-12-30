@@ -85,7 +85,13 @@ export function featureFlags() {
     barnAssistant: barnAssistantOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
+    payerFees: payerFeesOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Payer-paid Stayblz fees stay off otherwise. */
+export function payerFeesOn() {
+  return (process.env.FEATURE_PAYER_FEES ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */

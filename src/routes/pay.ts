@@ -8,6 +8,7 @@ import { canPayOnline, checkPayment, payInvoice, savedMethod, startGuestBankPaym
 import { guestAchOn } from "../lib/features";
 import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
+import { SERVICE_FEE_LABEL, payerFeeConfig, payerFeesOn, quotePayerMethods } from "../lib/billing/payerFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import { clientFacingInvoice } from "../lib/invoiceEmail";
@@ -112,6 +113,22 @@ router.get(
         blockedStates: fees.blockedStates,
         creditCardsOnly: true,
       },
+      ...(payerFeesOn() && invoice.issuer === "stable"
+        ? {
+            payerFees: true,
+            methods: quotePayerMethods(invoice.due),
+            payerFee: {
+              serviceFeeLabel: SERVICE_FEE_LABEL,
+              serviceBps: payerFeeConfig().serviceBps,
+              serviceMinCents: payerFeeConfig().serviceMinCents,
+              cardBps: payerFeeConfig().surchargeBps,
+              cardFixedCents: payerFeeConfig().surchargeFixedCents,
+              cardMaxBps: payerFeeConfig().surchargeMaxBps,
+              creditTotalCapBps: payerFeeConfig().creditTotalCapBps,
+              blockedStates: payerFeeConfig().blockedStates,
+            },
+          }
+        : {}),
     });
   }),
 );
@@ -217,6 +234,16 @@ router.post(
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     if (invoice.allowBank === false) throw new BillingError(409, "method_not_accepted", "This invoice doesn't accept bank payments.");
     const user = signedIn(req);
+    if (payerFeesOn()) {
+      await requireFeeAcceptance({
+        invoiceId: invoice.id,
+        due: invoice.due,
+        stableId: invoice.stableId,
+        issuer: invoice.issuer,
+        channel: "bank",
+        body: req.body ?? {},
+      });
+    }
     const result = await startGuestBankPayment({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, key: input.key(req.body?.key) });
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);

@@ -1,3 +1,9 @@
+# Payer service fee
+
+Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. Payer fees stay off unless `FEATURE_PAYER_FEES` is exactly `on`. While the flag is off, barn invoice charges stay on the current schedule. Migration `migrations/202701070001_payer_fees.sql` is additive and is not applied by deploy. Pair: `migrations/202701070001_payer_fees.down.sql`. pm2 stays fork mode, 1 instance.
+
+To roll this back without reverting code, leave `FEATURE_PAYER_FEES` unset or set it to `off` and reload the API. To roll the code back, revert the squash-merge, or deploy `305553af4935a676f2b294a30761166dfa81a851`. If the migration was applied, run `migrations/202701070001_payer_fees.down.sql` after the code rollback. Rollback SHA: `305553af4935a676f2b294a30761166dfa81a851`.
+
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.

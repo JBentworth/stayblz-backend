@@ -48,6 +48,17 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `STAYBLZ_PASS_CARD_FEES` | unset (on) | unset | `off` stops the client card fee for every barn until the per-barn column exists. |
 | `STAYBLZ_ACH_FEE_PERCENT_BPS` | unset (`80`) | unset | ACH fee absorbed by the barn, in basis points. |
 | `STAYBLZ_ACH_FEE_CAP_CENTS` | unset (`500`) | unset | ACH fee cap, $5. |
+| `FEATURE_PAYER_FEES` | unset (off) | unset | Payer service fee. On only when exactly `on`. `/api/features` then reports `payerFees: true`. While off, barn charges stay on the current schedule. |
+| `STAYBLZ_SERVICE_FEE_BPS` | unset (`100`) | unset | Service fee on every method, in basis points. |
+| `STAYBLZ_SERVICE_FEE_MIN_CENTS` | unset (`100`) | unset | Service fee minimum, $1.00. No cap. |
+| `STAYBLZ_SERVICE_FEE_IN_BLOCKED_STATES` | unset (on) | unset | `off` drops the service fee in `STAYBLZ_SURCHARGE_BLOCKED_STATES`. |
+| `STAYBLZ_CARD_SURCHARGE_BPS` | unset (`299`) | unset | Credit surcharge percent, before the combined cap. |
+| `STAYBLZ_CARD_SURCHARGE_FIXED_CENTS` | unset (`30`) | unset | Credit surcharge fixed cents, before the combined cap. |
+| `STAYBLZ_CREDIT_PAYER_TOTAL_CAP_BPS` | unset (`300`) | unset | Credit payer add-on cap. Service fee is applied first. Revisit after legal review. |
+| `STAYBLZ_BARN_FEE_ACH_BPS` | unset (`0`) | unset | Barn fee on ACH while payer fees are on. |
+| `STAYBLZ_BARN_FEE_CARD_BPS` | unset (`50`) | unset | Barn fee on card payments while payer fees are on. |
+| `STAYBLZ_BARN_DEBIT_COST_BPS` | unset (`290`) | unset | Card cost the barn covers when the payer does not pay a credit surcharge. |
+| `STAYBLZ_BARN_DEBIT_COST_FIXED_CENTS` | unset (`30`) | unset | Fixed card cost the barn covers with the debit-cost percent. |
 | `BILLING_PROVIDER` | `stripe` on EC2 since 2026-12-22 (was `test`). Unset still means the Stayblz test processor. | unset, or `stripe` to try Stripe with sandbox keys | Picks the payment processor (`lib/billing/provider.ts` → `PROCESSORS`). Real money needs the processor's LIVE keys **and** a superadmin's "Go live" in Billing admin; the database refuses any mismatch. If the Stripe settings below are missing or don't fit together, the API logs `[billing] processor "stripe" isn't set up` and uses the test processor instead, which can never take real money (in live mode every card payment is refused). Guide: `billing-processor-handoff.md`. Actions → "Connect Stripe billing processor" sets this to `stripe` and does not change the keys. |
 | `BILLING_TEST_WEBHOOK_SECRET` | **unset** | optional (16+ characters) | Signs the test processor's webhooks (`POST /api/billing/webhook/test`). Unset = off. |
 | `BILLING_SCHEDULE` | unset | unset | `off` stops the every-minute billing schedule on this server (set it on any second copy of the API). |

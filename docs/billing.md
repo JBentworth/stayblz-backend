@@ -57,6 +57,7 @@ Payouts to `000111111116` fail (the money returns to the balance).
 ## How money moves (the rules that keep it safe)
 
 - **Whole cents** (bigint) everywhere; rates in basis points (299 = 2.99%); rounding is "half up" in SQL. No floats.
+- **Payer fees** stay off unless `FEATURE_PAYER_FEES` is exactly `on`. The quote returns `methods.bank`, `methods.debit`, and `methods.credit`, each with `subtotalCents`, `feeCents`, `totalCents`, `label`, `recommended`, and `lines`. Bank is recommended. The server recomputes the fee after `card.funding` is known and never charges more than the total the payer accepted. Migration `202701070001_payer_fees.sql` is not applied by deploy.
 - **Start → processor → finish.** `billing_pay_start` locks the invoice and records a *pending* payment with the
   browser's idempotency key; the API asks the processor to charge, using the payment's id as the processor's
   idempotency key; `billing_pay_finish` applies the result (invoice, ledger, subscription, purchase effect) in one

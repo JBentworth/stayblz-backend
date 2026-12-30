@@ -3,6 +3,7 @@ import { supabase } from "../supabase";
 import { visitorAddress } from "../clientAddress";
 import { BillingError } from "./errors";
 import { quoteBarnPayment } from "./platformFee";
+import { payerFeesOn, quotePayerMethods, quotePayerPayment } from "./payerFee";
 import { cardSurchargeReady, passCardFeesFor, savedMethod, type Channel } from "./engine";
 import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
 import { paymentProvider } from "./provider";
@@ -33,6 +34,38 @@ export async function quoteInvoiceFee(opts: {
   billingState?: string | null;
 }) {
   const ready = await cardSurchargeReady();
+  const { data: inv } = await supabase.from("billing_invoices").select("updated_at").eq("id", opts.invoiceId).maybeSingle();
+  const updatedAt = (inv?.updated_at as string | undefined) ?? null;
+  if (payerFeesOn() && opts.issuer === "stable") {
+    const quote = quotePayerPayment({
+      invoiceCents: opts.due,
+      channel: opts.channel,
+      funding: opts.funding ?? null,
+      billingState: opts.billingState ?? null,
+    });
+    return {
+      label: quote.label,
+      invoiceCents: quote.invoiceCents,
+      subtotalCents: quote.invoiceCents,
+      feeCents: quote.payerFeeCents,
+      cardFeeCents: quote.payerFeeCents,
+      serviceFeeCents: quote.serviceFeeCents,
+      surchargeCents: quote.surchargeCents,
+      totalCents: quote.totalCents,
+      lines: quote.lines,
+      recommended: opts.channel === "bank",
+      surchargeApplied: quote.surchargeCents > 0,
+      cardWithoutSurcharge: quote.cardWithoutSurcharge,
+      funding: quote.funding,
+      collecting: ready,
+      feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
+      termsVersion: CARD_SURCHARGE_TERMS_VERSION,
+      due: quote.invoiceCents,
+      updatedAt,
+      payerFees: true,
+      methods: quotePayerMethods(opts.due, opts.billingState ?? null),
+    };
+  }
   const quote = quoteBarnPayment({
     invoiceCents: opts.due,
     channel: opts.channel,
@@ -40,7 +73,6 @@ export async function quoteInvoiceFee(opts: {
     billingState: opts.billingState ?? null,
     passCardFees: ready && opts.issuer === "stable" && (await passCardFeesFor(opts.stableId)),
   });
-  const { data: inv } = await supabase.from("billing_invoices").select("updated_at").eq("id", opts.invoiceId).maybeSingle();
   return {
     label: "Card processing fee",
     invoiceCents: quote.invoiceCents,
@@ -52,7 +84,7 @@ export async function quoteInvoiceFee(opts: {
     feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
     termsVersion: CARD_SURCHARGE_TERMS_VERSION,
     due: quote.invoiceCents,
-    updatedAt: (inv?.updated_at as string | undefined) ?? null,
+    updatedAt,
   };
 }
 
@@ -122,12 +154,17 @@ export async function requireFeeAcceptance(opts: {
   const total = opts.body.acceptedTotalCents;
   const surcharge = opts.body.acceptedSurchargeCents;
   const version = opts.body.feeTermsVersion;
-  if (total !== quote.totalCents || surcharge !== quote.cardFeeCents || version !== CARD_SURCHARGE_TERMS_VERSION) {
-    throw new BillingError(400, "fee_acceptance_required", "Confirm the card processing fee and the total before paying.", {
+  const payerFees = "payerFees" in quote && quote.payerFees === true;
+  // A debit card can cost less than the credit total the payer was shown. Never charge more than that shown total.
+  const totalOk = payerFees ? typeof total === "number" && quote.totalCents <= total : total === quote.totalCents;
+  const feeOk = payerFees ? typeof surcharge === "number" && quote.cardFeeCents <= surcharge : surcharge === quote.cardFeeCents;
+  if (!totalOk || !feeOk || version !== CARD_SURCHARGE_TERMS_VERSION) {
+    throw new BillingError(400, "fee_acceptance_required", "Confirm the fee and the total before paying.", {
       invoiceCents: quote.invoiceCents,
       cardFeeCents: quote.cardFeeCents,
       totalCents: quote.totalCents,
       feeTermsVersion: CARD_SURCHARGE_TERMS_VERSION,
+      label: quote.label,
     });
   }
   return quote;
@@ -137,7 +174,7 @@ export async function storeFeeAcceptance(opts: {
   paymentId: string;
   userId: string | null;
   stableId: string | null;
-  quote: { invoiceCents: number; cardFeeCents: number; totalCents: number };
+  quote: { invoiceCents: number; cardFeeCents: number; totalCents: number; label?: string };
   last4?: string | null;
   ip?: string | null;
   userAgent?: string | null;
@@ -161,7 +198,7 @@ export async function storeFeeAcceptance(opts: {
       stableId: opts.stableId,
       consentKind: "card_surcharge",
       termsVersion: CARD_SURCHARGE_TERMS_VERSION,
-      disclosureSummary: `Credit-card processing fee ${opts.quote.cardFeeCents} cents on a ${opts.quote.invoiceCents} cent invoice.`,
+      disclosureSummary: `${opts.quote.label ?? "Card processing fee"} ${opts.quote.cardFeeCents} cents on a ${opts.quote.invoiceCents} cent invoice.`,
       amountCents: opts.quote.totalCents,
       surchargeCents: opts.quote.cardFeeCents,
       paymentMethodLast4: opts.last4 ?? null,

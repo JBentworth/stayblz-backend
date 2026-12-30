@@ -35,14 +35,15 @@ import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
 import { horseDisplayName } from "./horseDisplayName";
-import { stakesUpcomingPastOn } from "./features";
+import { payerFeesOn, stakesUpcomingPastOn } from "./features";
+import { quotePayerMethods, quotePayerPayment } from "./billing/payerFee";
 import { parseStakeStatusFilter, stakeStatus, type StakeStatus } from "./nominationStakeStatus";
 import { matchStakeResults, type StakeMatchNeed, type StakeResult } from "./nominationStakeResults";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
 const PAY_STATUS = ["unpaid", "planned", "mailed", "paid", "confirmed", "not_applicable", "unknown"];
-const PAY_METHOD = ["card", "ach", "check", "manual"];
+const PAY_METHOD = ["card", "ach", "check", "manual", "zelle", "venmo"];
 const CLOSED_PAY = ["feeCents", "stayblzFeeCents", "stripePaymentIntentId", "stripeChargeId"];
 const DONE_PAY = new Set(["paid", "confirmed", "not_applicable"]);
 
@@ -1300,8 +1301,8 @@ export function presentPayment(row: Record<string, unknown>) {
     status: row.status,
     paidOn: day(row.paid_on),
     amountCents: row.amount_cents ?? null,
-    feeCents: null,
-    stayblzFeeCents: null,
+    feeCents: row.fee_cents ?? null,
+    stayblzFeeCents: row.stayblz_fee_cents ?? null,
     method: row.method ?? null,
     reference: row.reference ?? "",
     proofDocumentId: row.proof_document_id ?? null,
@@ -1443,7 +1444,7 @@ async function paymentInput(horseId: string, body: Record<string, unknown>) {
   const status = text(body.status);
   if (!PAY_STATUS.includes(status)) throw new NominationError(400, "Choose a paid status.", "invalid");
   const method = body.method == null || body.method === "" ? null : text(body.method);
-  if (method && !PAY_METHOD.includes(method)) throw new NominationError(400, "Method is card, ach, check, or manual.", "invalid");
+  if (method && !PAY_METHOD.includes(method)) throw new NominationError(400, "Method is card, ach, check, manual, zelle, or venmo.", "invalid");
   const paidOn = body.paidOn == null || body.paidOn === "" ? null : day(body.paidOn);
   if (body.paidOn && !paidOn) throw new NominationError(400, "Paid on is YYYY-MM-DD.", "invalid");
   const amount = body.amountCents == null || body.amountCents === "" ? null : Number(body.amountCents);
@@ -1487,10 +1488,66 @@ export async function savePayment(viewer: string, horseId: string, deadlineId: s
   if (opened.access.role === "coowner" && opened.horse.require_approval) {
     return propose(opened.horse, viewer, "payment", deadline.race_id as string, deadlineId, input.subject, { ...input, nominationId: nomination.data.id });
   }
-  const payment = await writePayment(nomination.data.id as string, deadlineId, viewer, input);
+  const payeeId = (deadline.payee_id as string | null) ?? (race?.payee_id as string | null) ?? null;
+  const payee = payeeId ? catalog.payees.get(payeeId) : undefined;
+  const payment = await writePayment(nomination.data.id as string, deadlineId, viewer, input, {
+    dueCents: deadline.amount_cents == null ? null : Number(deadline.amount_cents),
+    connectReady: payeeHasConnect(payee),
+  });
   forgetNominationReads(viewer);
   tell(opened.horse, viewer, "Payment mark updated", `${opened.horse.name}: ${input.status.replaceAll("_", " ")}.`);
   return { payment };
+}
+
+function payeeHasConnect(payee: Record<string, unknown> | undefined) {
+  const ref = typeof payee?.stripe_account_ref === "string" ? payee.stripe_account_ref.trim() : "";
+  return /^acct_[A-Za-z0-9]{8,}$/.test(ref);
+}
+
+/** Fee quote for a nomination payment. Payees without Stripe Connect stay on the recorded offline channel. */
+export async function quoteNominationPayment(viewer: string, horseId: string, deadlineId: string, billingState?: string | null) {
+  const opened = await openHorse(horseId, viewer);
+  if (opened.level !== "edit" && opened.level !== "view") throw denied();
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const catalog = await loadCatalog(false);
+  const deadline = catalog.deadlines.find((row) => row.id === deadlineId);
+  if (!deadline) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const race = catalog.races.find((row) => row.id === deadline.race_id);
+  const payeeId = (deadline.payee_id as string | null) ?? (race?.payee_id as string | null) ?? null;
+  const payee = payeeId ? catalog.payees.get(payeeId) : undefined;
+  const dueCents = deadline.amount_cents == null ? 0 : Number(deadline.amount_cents);
+  const connectReady = payeeHasConnect(payee);
+  const recorded = {
+    method: "offline" as const,
+    subtotalCents: dueCents,
+    feeCents: 0,
+    totalCents: dueCents,
+    label: "Paid outside the app",
+  };
+  if (!payerFeesOn() || !connectReady) {
+    return {
+      payerFees: payerFeesOn(),
+      paidOutsideApp: true,
+      recordedChannel: "recorded",
+      subtotalCents: dueCents,
+      feeCents: 0,
+      totalCents: dueCents,
+      label: "Paid outside the app",
+      methods: { recorded, bank: recorded, card: recorded },
+    };
+  }
+  const methods = quotePayerMethods(dueCents, billingState ?? null);
+  return {
+    payerFees: true,
+    paidOutsideApp: false,
+    recordedChannel: null,
+    subtotalCents: dueCents,
+    feeCents: methods.bank.feeCents,
+    totalCents: methods.bank.totalCents,
+    label: methods.bank.label,
+    recommended: "bank",
+    methods: { ...methods, recorded },
+  };
 }
 
 async function writePayment(
@@ -1498,11 +1555,22 @@ async function writePayment(
   deadlineId: string,
   viewer: string,
   input: { status: string; method: string | null; paidOn: string | null; amount: number | null; note: string; reference: string; proof: string | null },
+  fee?: { dueCents: number | null; connectReady: boolean },
 ) {
   const existing = await supabase.from("horse_nomination_payments").select("*").eq("nomination_id", nominationId).eq("deadline_id", deadlineId).maybeSingle();
   if (existing.error) throwDb(existing.error);
   const now = new Date().toISOString();
-  const fields = {
+  const due = fee?.dueCents ?? input.amount ?? 0;
+  let stayblzFee = 0;
+  if (payerFeesOn() && fee?.connectReady && (input.method === "card" || input.method === "ach")) {
+    const quote = quotePayerPayment({
+      invoiceCents: due,
+      channel: input.method === "ach" ? "bank" : "card",
+      funding: input.method === "card" ? "unknown" : null,
+    });
+    stayblzFee = quote.payerFeeCents;
+  }
+  const fields: Record<string, unknown> = {
     status: input.status,
     paid_on: input.paidOn,
     amount_cents: input.amount,
@@ -1514,6 +1582,10 @@ async function writePayment(
     marked_at: now,
     updated_at: now,
   };
+  if (payerFeesOn()) {
+    fields.stayblz_fee_cents = stayblzFee;
+    fields.fee_cents = stayblzFee;
+  }
   const saved = existing.data
     ? await supabase.from("horse_nomination_payments").update(fields).eq("id", existing.data.id).select("*").single()
     : await supabase.from("horse_nomination_payments").insert({ nomination_id: nominationId, deadline_id: deadlineId, ...fields }).select("*").single();

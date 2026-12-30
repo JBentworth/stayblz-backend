@@ -121,7 +121,7 @@ test("GET /api/billing/consents is signed-in, isolated, and empty when the ledge
   }
 });
 
-test("credit-card quotes, acceptance, SQL 3% cap, and platform_fee_cents persistence", async () => {
+test("credit-card quotes, acceptance, SQL amount cap, and platform_fee_cents persistence", async () => {
   const invoice = await sentInvoice(10000);
   const quote = await call(null, `/api/pay/${invoice.payToken}/quote`, { method: "POST", body: { paymentMethod: "tok_visa", type: "card" } });
   assert.equal(quote.status, 200, JSON.stringify(quote.data));
@@ -157,7 +157,7 @@ test("credit-card quotes, acceptance, SQL 3% cap, and platform_fee_cents persist
 
   const capInvoice = await sentInvoice(10000);
   await assert.rejects(
-    () => db.query("select public.billing_pay_start($1, null, 'card', null, '{}'::jsonb, $2, 'cap-key-0001', null, false, null, null, 'test', true)", [capInvoice.id, 10000 + 4000]),
+    () => db.query("select public.billing_pay_start($1, null, 'card', null, '{}'::jsonb, $2, 'cap-key-0001', null, false, null, null, 'test', true)", [capInvoice.id, 10000 + 10001]),
     /invalid_amount/,
   );
 

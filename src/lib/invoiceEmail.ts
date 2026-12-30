@@ -132,7 +132,7 @@ export function reminderEmailContent(invoice: InvoiceMail, token: string) {
   return { subject, text, html, url };
 }
 
-export function receiptEmailContent(invoice: InvoiceMail, amountCents: number) {
+export function receiptEmailContent(invoice: InvoiceMail, amountCents: number, fees?: { serviceFeeCents?: number; cardSurchargeCents?: number }) {
   const barn = barnName(invoice);
   const number = invoice.number || "Invoice";
   const amount = money(amountCents);
@@ -147,13 +147,15 @@ export function receiptEmailContent(invoice: InvoiceMail, amountCents: number) {
       ? `${barn} received ${amount} for invoice ${number}. This invoice is paid.`
       : `${barn} received ${amount} for invoice ${number}.`,
     "",
+    ...(fees?.serviceFeeCents ? [`Service fee: ${money(fees.serviceFeeCents)}`] : []),
+    ...(fees?.cardSurchargeCents ? [`Credit card surcharge: ${money(fees.cardSurchargeCents)}`] : []),
     `Stayblz: ${receiptUrl}`,
   ].join("\n");
   const html = stayblzEmailHtml({
     preview: `${barn} received ${amount} for invoice ${number}.`,
     kicker: "Receipt",
     title: paidInFull ? "Invoice paid" : "Payment received",
-    bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(who)}, ${escapeHtml(barn)} received <strong>${escapeHtml(amount)}</strong> for invoice ${escapeHtml(number)}${paidInFull ? ". This invoice is paid." : "."}</p>`,
+    bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(who)}, ${escapeHtml(barn)} received <strong>${escapeHtml(amount)}</strong> for invoice ${escapeHtml(number)}${paidInFull ? ". This invoice is paid." : "."}</p>${fees?.serviceFeeCents ? `<p style="margin:0 0 8px;">Service fee: ${escapeHtml(money(fees.serviceFeeCents))}</p>` : ""}${fees?.cardSurchargeCents ? `<p style="margin:0 0 8px;">Credit card surcharge: ${escapeHtml(money(fees.cardSurchargeCents))}</p>` : ""}`,
     buttonLabel: "Open Stayblz",
     buttonUrl: receiptUrl,
     footer: "Keep this email as your receipt. Questions go to the barn that sent the bill.",
@@ -210,6 +212,7 @@ export async function deliverInvoiceReceipt(result: PayResult) {
   if (result.payment.status !== "succeeded") return;
   const to = clientEmail(invoice);
   if (!to) return;
-  const content = receiptEmailContent(invoice, result.payment.amount);
+  const paid = result.payment as { amount: number; serviceFee?: number; cardSurcharge?: number };
+  const content = receiptEmailContent(invoice, paid.amount, { serviceFeeCents: paid.serviceFee, cardSurchargeCents: paid.cardSurcharge });
   await sendTransactionalEmail({ to, subject: content.subject, text: content.text, html: content.html });
 }

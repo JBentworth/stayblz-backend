@@ -4,6 +4,7 @@ import { BillingError, rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
+import { SERVICE_FEE_LABEL, payerFeeConfig, payerFeesOn, quotePayerPayment } from "./payerFee";
 import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
 import { clearPayoutBalanceCache, presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
 
@@ -312,7 +313,10 @@ function chargeMetadata(c: ChargeContext): Record<string, string> {
   const metadata: Record<string, string> = { paymentId: c.paymentId, invoiceId: c.invoiceId, ...(c.stableId ? { stableId: c.stableId } : {}) };
   if (c.issuer === "stable") {
     metadata.stayblz_fee_cents = String(c.fee);
-    metadata.fee_bps = String(platformFeeConfig().platformBps);
+    metadata.fee_bps = String(
+      payerFeesOn() ? (c.channel === "bank" ? payerFeeConfig().barnAchBps : payerFeeConfig().barnCardBps) : platformFeeConfig().platformBps,
+    );
+    if (payerFeesOn()) metadata.fee_label = SERVICE_FEE_LABEL;
   }
   return metadata;
 }
@@ -344,20 +348,47 @@ export async function lockPlatformFee(context: ChargeContext): Promise<ChargeCon
   }
   const surcharge = storedSurcharge || Number(method.surchargeCents ?? 0) || 0;
   const invoiceCents = Math.max(0, context.amount - surcharge);
-  const quote = quoteBarnPayment({
-    invoiceCents,
-    channel: context.channel,
-    funding: method.funding ?? null,
-    billingState: method.billingState ?? null,
-    passCardFees: surcharge > 0,
-  });
-  const fee = quote.applicationFeeCents;
-  const platform = platformFeeCents(invoiceCents);
-  const patch: Record<string, number> = { fee_cents: fee };
+  const patch: Record<string, number | string | boolean> = {};
+  let fee: number;
+  let platform: number;
+  if (payerFeesOn()) {
+    const quote = quotePayerPayment({
+      invoiceCents,
+      channel: context.channel,
+      funding: method.funding ?? null,
+      billingState: method.billingState ?? null,
+    });
+    if (quote.totalCents !== context.amount) {
+      throw new BillingError(409, "invoice_changed", "This invoice changed. Refresh and confirm the new total before paying.");
+    }
+    fee = quote.applicationFeeCents;
+    platform = quote.barnCoveredCents;
+    patch.payer_fee_cents = quote.payerFeeCents;
+    patch.service_fee_cents = quote.serviceFeeCents;
+    patch.card_surcharge_cents = quote.surchargeCents;
+    patch.barn_covered_cents = quote.barnCoveredCents;
+    patch.payer_fee_kind = context.channel === "bank" ? "ach" : quote.cardWithoutSurcharge ? "card_without_surcharge" : "credit";
+    patch.card_without_surcharge = quote.cardWithoutSurcharge;
+    patch.fee_label = quote.surchargeCents > 0 ? quote.label : SERVICE_FEE_LABEL;
+  } else {
+    const quote = quoteBarnPayment({
+      invoiceCents,
+      channel: context.channel,
+      funding: method.funding ?? null,
+      billingState: method.billingState ?? null,
+      passCardFees: surcharge > 0,
+    });
+    fee = quote.applicationFeeCents;
+    platform = platformFeeCents(invoiceCents);
+  }
+  patch.fee_cents = fee;
   // Always persist the Stayblz platform fee, even when the surcharge is 0 and fee_cents already matches.
   // A later refund uses platform_fee_cents; leaving the default 0 would treat the platform fee as nothing.
   if (ready) patch.platform_fee_cents = platform;
   const { error } = await supabase.from("billing_payments").update(patch).eq("id", context.paymentId).eq("status", "pending").is("provider_ref", null);
+  if (error && payerFeesOn() && /payer_fee_|card_without_surcharge|fee_label|schema cache|does not exist/i.test(String(error.message ?? ""))) {
+    throw new BillingError(503, "schema_pending", "Payer fees are not ready on this server yet.");
+  }
   if (error) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   return { ...context, fee };
 }
@@ -387,11 +418,25 @@ export async function finishPayment(paymentId: string, outcome: PaymentOutcome):
  */
 /** Amount to charge. Null means the invoice balance. A credit-card surcharge is added only after the fee migration. */
 async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>, dueHint?: number | null): Promise<number | null> {
-  if (channel === "offline" || channel === "bank") return null;
-  if (!(await cardSurchargeReady())) return null;
+  if (channel === "offline") return null;
+  if (!payerFeesOn() && channel === "bank") return null;
+  if (!(await cardSurchargeReady())) {
+    if (payerFeesOn()) throw new BillingError(503, "schema_pending", "Payer fees are not ready on this server yet.");
+    return null;
+  }
   const { data: inv } = await supabase.from("billing_invoices").select("issuer,stable_id,total_cents,amount_paid_cents,status").eq("id", invoiceId).maybeSingle();
   if (!inv || inv.issuer !== "stable" || inv.status !== "open") return null;
   const due = dueHint ?? Number(inv.total_cents) - Number(inv.amount_paid_cents);
+  if (payerFeesOn()) {
+    const quote = quotePayerPayment({
+      invoiceCents: due,
+      channel,
+      funding: typeof snapshot.funding === "string" ? snapshot.funding : null,
+      billingState: typeof snapshot.billingState === "string" ? snapshot.billingState : null,
+    });
+    snapshot.surchargeCents = quote.payerFeeCents;
+    return quote.payerFeeCents > 0 ? quote.totalCents : null;
+  }
   const quote = quoteBarnPayment({
     invoiceCents: due,
     channel,
@@ -480,7 +525,7 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
     p_channel: "bank",
     p_method_id: null,
     p_method: { type: "bank", brand: "", last4: "", bankName: "", ref: GUEST_ACH_REF },
-    p_amount: null,
+    p_amount: await chargeAmountFor(opts.invoiceId, "bank", { type: "bank" }, expectedDue),
     p_key: opts.key,
     p_actor: opts.actorId,
     p_auto: false,
