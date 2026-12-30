@@ -1,0 +1,91 @@
+# Starts the horse public-data backfill on the API server.
+# A push to main that changes ops/run-horse-backfill.txt waits for Deploy to EC2,
+# then SSHes in and starts the backfill in the background.
+name: Run horse backfill
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ops/run-horse-backfill.txt
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  wait-for-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Wait until Deploy to EC2 finishes for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA}"
+          deadline=$((SECONDS + 2400))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            json=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow=deploy.yml --commit "$sha" --limit 10 --json databaseId,status,conclusion,createdAt)
+            echo "$json"
+            result=$(node -e '
+              const runs = JSON.parse(process.argv[1] || "[]");
+              if (!runs.length) { console.log("missing"); process.exit(0); }
+              runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+              const run = runs[0];
+              if (run.status !== "completed") { console.log("pending"); process.exit(0); }
+              console.log(run.conclusion || "unknown");
+            ' "$json")
+            if [ "$result" = "success" ]; then
+              echo "Deploy to EC2 succeeded for $sha"
+              exit 0
+            fi
+            if [ "$result" != "missing" ] && [ "$result" != "pending" ]; then
+              echo "Deploy to EC2 finished with $result for $sha"
+              exit 1
+            fi
+            sleep 20
+          done
+          echo "Timed out waiting for Deploy to EC2 for $sha"
+          exit 1
+
+  backfill:
+    needs: [wait-for-deploy]
+    if: ${{ needs.wait-for-deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Start horse backfill
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            LOG=/tmp/horse-public-backfill.log
+            LOCK=/tmp/horse-public-backfill.lock
+            if [ -f "$LOCK" ]; then
+              old=$(cat "$LOCK" || true)
+              if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+                echo "Horse backfill already running as pid $old"
+                exit 0
+              fi
+            fi
+            # The server is too small to compile TypeScript. Deploy already built dist.
+            if [ ! -f dist/lib/horsePublicBackfill.js ]; then
+              echo "Deployed build is missing dist/lib/horsePublicBackfill.js"
+              exit 1
+            fi
+            echo "== horse backfill $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG"
+            nohup node scripts/horse-public-backfill.cjs >> "$LOG" 2>&1 &
+            echo $! > "$LOCK"
+            echo "Started horse backfill pid $(cat "$LOCK"); log $LOG"

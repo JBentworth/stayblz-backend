@@ -7,7 +7,8 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
 import { auctionNameKey, hostAllowed } from "./auction/facts";
 import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
-import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
+import { emptyFacts, equibaseUrl, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
+import { horseKey } from "./formFavIndex";
 import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
 
 type Row = Record<string, any>;
@@ -313,6 +314,8 @@ export async function saveLookupFacts(horse: Row, facts: HorseLookupFacts, sourc
     });
   }
 
+  await saveLookupStarts(horse, facts);
+
   if (facts.catalog.url && facts.catalog.hip && facts.identity.sire && facts.identity.dam) {
     const saleCode = facts.catalog.url.match(/\/sales\/([^/]+)\//i)?.[1] ?? "catalog";
     await supabase.from("auction_hip_index").upsert({
@@ -335,6 +338,51 @@ export async function saveLookupFacts(horse: Row, facts: HorseLookupFacts, sourc
       name_key: auctionNameKey(facts.identity.name ?? ""),
     }, { onConflict: "house,sale_code,hip" });
   }
+}
+
+function trackNorm(track: string) {
+  return track.trim().replace(/\s+/g, " ").toLowerCase().slice(0, 120);
+}
+
+function startCode(breed: unknown) {
+  return /standardbred|harness/i.test(String(breed ?? "")) ? "harness" : "gallops";
+}
+
+export async function saveLookupStarts(horse: Row, facts: HorseLookupFacts) {
+  const name = String(horse.name ?? "").trim();
+  if (!name || !facts.starts.length) return;
+  const key = horseKey(name, startCode(horse.breed));
+  const existing = await supabase.from("horse_career_starts").select("race_date,track_norm,race_number,source").eq("horse_key", key).limit(500);
+  if (existing.error && schemaMissing(existing.error)) {
+    warnOnce("horse-career-starts", "horse_career_starts is not on this database yet.");
+    return;
+  }
+  const kept = new Set((existing.data ?? []).map((row) => `${String(row.race_date).slice(0, 10)}|${row.track_norm}|${row.race_number}`));
+  const rows = facts.starts.flatMap((start) => {
+    const citation = start.citations.find((row) => row.url && !equibaseUrl(row.url));
+    if (!citation?.url) return [];
+    const norm = trackNorm(start.track);
+    const id = `${start.date}|${norm}|${start.raceNumber}`;
+    if (!norm || kept.has(id)) return [];
+    kept.add(id);
+    return [{
+      horse_key: key,
+      horse_name: name.slice(0, 120),
+      source: "public_web",
+      race_date: start.date,
+      track_name: start.track,
+      track_norm: norm,
+      race_number: start.raceNumber,
+      race_type: start.raceType,
+      breed: horse.breed ? String(horse.breed).slice(0, 40) : null,
+      finish_position: start.finish,
+      source_url: citation.url.slice(0, 400),
+      fetched_at: new Date().toISOString(),
+    }];
+  });
+  if (!rows.length) return;
+  const saved = await supabase.from("horse_career_starts").upsert(rows, { onConflict: "horse_key,race_date,track_norm,race_number" });
+  if (saved.error && schemaMissing(saved.error)) warnOnce("horse-career-starts", "horse_career_starts is not on this database yet.");
 }
 
 export type FillReport = { field: string; status: "filled" | "skipped"; reason: string; value?: unknown };
@@ -461,7 +509,7 @@ async function writeJob(kind: LookupHorseKind, horseId: string, patch: Row) {
   return supabase.from("horse_public_lookup_jobs").insert(row);
 }
 
-export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill" | "retry", options: { wait?: boolean; kind?: LookupHorseKind } = {}) {
+export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill" | "retry", options: { wait?: boolean; kind?: LookupHorseKind; startsRefresh?: boolean } = {}) {
   if (!horsePublicLookupV2On()) return;
   const kind = options.kind ?? "owner";
   const name = String(horse.name ?? "").trim();
@@ -470,7 +518,7 @@ export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_v
   if (year && new Date().getUTCFullYear() - year < 2) return;
   const current = await readJob(kind, horse.id);
   if (current.missing) return;
-  if (!jobNeedsLookup(current.job) && trigger !== "retry") return;
+  if (!jobNeedsLookup(current.job) && trigger !== "retry" && options.startsRefresh !== true) return;
   const job = await writeJob(kind, horse.id, {
     status: "pending",
     reason: trigger,
@@ -480,7 +528,7 @@ export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_v
     warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
     return;
   }
-  const run = runHorseLookupJob(horse, trigger === "retry" ? "backfill" : trigger, kind).catch((error) => {
+  const run = runHorseLookupJob(horse, trigger === "retry" ? "backfill" : trigger, kind, options.startsRefresh === true).catch((error) => {
     console.warn("[horse-public-lookup] job failed", error instanceof Error ? error.message : "unknown");
   });
   if (options.wait) await run;
@@ -512,7 +560,7 @@ export async function enqueuePublicHorsePageView(id: string, name?: string | nul
   if (name) await enqueueRacingHorseByName(name);
 }
 
-export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill", kind: LookupHorseKind = "owner") {
+export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill", kind: LookupHorseKind = "owner", skipCache = false) {
   const current = await readJob(kind, horse.id);
   await writeJob(kind, horse.id, {
     status: "running",
@@ -531,11 +579,15 @@ export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_vi
       color: horse.color,
       breed: horse.breed,
     },
-    { ownerHorseId: kind === "owner" ? horse.id : null, trigger: trigger === "fill" ? "fill" : trigger, retired },
+    { ownerHorseId: kind === "owner" ? horse.id : null, trigger: trigger === "fill" ? "fill" : trigger, retired, skipCache },
   );
-  if (kind === "owner" && (result.status === "found" || result.status === "partial")) {
-    await saveLookupFacts(horse, result.facts, "public_web");
-    if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
+  if (result.status === "found" || result.status === "partial") {
+    if (kind === "owner") {
+      await saveLookupFacts(horse, result.facts, "public_web");
+      if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
+    } else {
+      await saveLookupStarts(horse, result.facts);
+    }
   }
   const retry = result.status === "error";
   const attempts = retry ? Math.min(1000, Number(current.job?.attempts ?? 0) + 1) : 0;

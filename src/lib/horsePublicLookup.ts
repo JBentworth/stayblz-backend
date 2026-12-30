@@ -300,7 +300,7 @@ function researchPrompt(query: HorseLookupQuery, topic: "career" | "sales" | "ca
     query.breed ? `Breed: ${query.breed}.` : "",
   ].filter(Boolean).join(" ");
   const topics = {
-    career: "race career totals, yearly records, stakes wins and placings, speed figures, first and last race years, trainer history, and racing owners",
+    career: "race career totals, each published start with date, track, race number, and finish, yearly records, stakes wins and placings, speed figures, first and last race years, trainer history, and racing owners",
     sales: "public auction sales: sale name, year, hip, price, consignor, and buyer",
     catalog: "the official sale catalog page URL on Keeneland, Fasig-Tipton, OBS, or another sale-house site, plus hip, book, and session",
     profile: "identity, color, sex, foal date, breeder, state or country bred, registry and registration number if publicly listed, 3-4 generation pedigree, sire stud fee and location if published, broodmare produce record, covering status, and a short factual About paragraph",
@@ -321,7 +321,8 @@ function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citati
     query.sire ? `Known sire: ${query.sire}.` : "",
     query.dam ? `Known dam: ${query.dam}.` : "",
     query.year ? `Known foaling year: ${query.year}.` : "",
-    "Return JSON only with keys: identity, pedigree, sireDetails, produce, covering, trainers, racingOwners, about, photos, career, seasons, stakes, highlights, sales, catalog, citations.",
+    "Return JSON only with keys: identity, pedigree, sireDetails, produce, covering, trainers, racingOwners, about, photos, career, seasons, starts, stakes, highlights, sales, catalog, citations.",
+    "starts is an array of published races: {date, track, raceNumber, finish, raceType, citations}. Include a start only when a public page other than equibase.com lists that date, track, and race number. Leave starts empty when no such page lists them.",
     "Each fact object includes citations: [{label, url}]. Unknown fields are null or empty. Catalog urls only on keeneland.com, fasigtipton.com, obscatalog.com, obssales.com, or ocala-breeders.",
     "Photos only when a catalog or sale-house page clearly shows this horse.",
     "Do not invent values.",
@@ -541,6 +542,7 @@ function mergeFacts(parts: HorseLookupFacts[]): HorseLookupFacts {
     if (!out.photos.length && part.photos.length) out.photos = part.photos;
     if (out.career.starts == null && part.career.starts != null) out.career = part.career;
     if (!out.seasons.length && part.seasons.length) out.seasons = part.seasons;
+    if (!out.starts.length && part.starts.length) out.starts = part.starts;
     if (!out.stakes.length && part.stakes.length) out.stakes = part.stakes;
     if (!out.highlights.length && part.highlights.length) out.highlights = part.highlights;
     if (!out.sales.length && part.sales.length) out.sales = part.sales;
@@ -560,6 +562,7 @@ async function readCache(key: string): Promise<HorsePublicLookupResult | null> {
   if (new Date(found.data.expires_at).getTime() <= Date.now()) return null;
   const payload = found.data.payload as { facts?: HorseLookupFacts; reason?: string | null };
   if (!payload?.facts) return null;
+  if (!Array.isArray(payload.facts.starts)) return null;
   return { status: found.data.status as LookupStatus, reason: payload.reason ?? null, facts: payload.facts, provider: "cache", cached: true };
 }
 

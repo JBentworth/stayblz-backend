@@ -96,8 +96,38 @@ export async function backfillOwnerHorses(limit = 25) {
     if (queued >= limit) break;
   }
   const racingQueued = queued >= limit ? 0 : await backfillRacingHorses(Math.max(0, Math.min(10, limit - queued)), jobs.racing);
+  const startsQueued = await backfillMissingStarts(Math.max(0, Math.min(10, limit)), data ?? [], jobs.owner);
   sendLookupErrorAlert((await loadJobs()).errorJobs);
-  return { skipped: null, queued, racingQueued };
+  return { skipped: null, queued: queued + startsQueued, racingQueued };
+}
+
+async function horsesWithSavedStarts(names: string[]) {
+  const saved = new Set<string>();
+  if (!names.length) return saved;
+  const found = await supabase.from("horse_career_starts").select("horse_name").in("horse_name", names).limit(5000);
+  if (found.error) {
+    if (schemaMissing(found.error)) warnOnce("horse-career-starts", "horse_career_starts is not on this database yet.");
+    return saved;
+  }
+  for (const row of found.data ?? []) saved.add(String(row.horse_name ?? "").trim().toLowerCase());
+  return saved;
+}
+
+async function backfillMissingStarts(limit: number, horses: Array<{ id: string; name?: string | null; foaled_year?: number | null }>, jobs: Map<string, JobRow>) {
+  if (limit <= 0) return 0;
+  const finished = horses.filter((horse) => {
+    const status = jobs.get(horse.id)?.status;
+    return horseEligibleForBackfill(horse) && (status === "found" || status === "partial");
+  });
+  const saved = await horsesWithSavedStarts(finished.map((horse) => String(horse.name ?? "").trim()).filter(Boolean));
+  let queued = 0;
+  for (const horse of finished) {
+    if (saved.has(String(horse.name ?? "").trim().toLowerCase())) continue;
+    await enqueueHorseLookup(horse, "backfill", { wait: true, startsRefresh: true });
+    queued += 1;
+    if (queued >= limit) break;
+  }
+  return queued;
 }
 
 async function backfillRacingHorses(limit: number, existing: Map<string, JobRow>) {

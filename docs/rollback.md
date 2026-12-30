@@ -1838,3 +1838,9 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 `migrations/202612120004_billing_dispute_transfers.down.sql`
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
+
+# Horse lookup starts and push backfill
+
+Pre-merge `main` is `e9e899c6`. A public lookup now saves cited individual starts to `horse_career_starts` even when the career summary is owner-provided. Starts need a public citation that is not Equibase, plus date, track, and race number. A push to main that changes `ops/run-horse-backfill.txt` waits for Deploy to EC2, then starts the backfill in the background. Log: `/tmp/horse-public-backfill.log`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e9e899c6`. Saved public_web start rows can stay; they do not replace owner summaries. Rollback SHA: `e9e899c6`.

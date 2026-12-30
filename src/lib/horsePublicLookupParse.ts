@@ -22,6 +22,15 @@ export type HorseLookupQuery = {
   breed?: string | null;
 };
 
+export type CareerStartRow = {
+  date: string;
+  track: string;
+  raceNumber: number;
+  finish: number | null;
+  raceType: string | null;
+  citations: Citation[];
+};
+
 export type SeasonRow = {
   year: number;
   age: number | null;
@@ -114,6 +123,7 @@ export type HorseLookupFacts = {
     citations: Citation[];
   };
   seasons: SeasonRow[];
+  starts: CareerStartRow[];
   stakes: StakesRow[];
   highlights: Array<{ text: string; citations: Citation[] }>;
   sales: SaleRow[];
@@ -156,6 +166,7 @@ export function emptyFacts(): HorseLookupFacts {
       peakFigureSource: null, firstRaceYear: null, lastRaceYear: null, citations: [],
     },
     seasons: [],
+    starts: [],
     stakes: [],
     highlights: [],
     sales: [],
@@ -261,6 +272,16 @@ export function httpsUrl(value: unknown) {
     return parsed.toString();
   } catch {
     return null;
+  }
+}
+
+export function equibaseUrl(url: string | null | undefined) {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "equibase.com" || host.endsWith(".equibase.com");
+  } catch {
+    return false;
   }
 }
 
@@ -504,6 +525,24 @@ export function parseLookupJson(raw: string, grounding: Citation[] = []): HorseL
     }];
   }).slice(0, 20);
 
+  facts.starts = (Array.isArray(parsed.starts) ? parsed.starts : Array.isArray(parsed.raceStarts) ? parsed.raceStarts : []).flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    const date = text(row.date ?? row.raceDate, 10);
+    const track = text(row.track ?? row.trackName, 120);
+    const raceNumber = whole(row.raceNumber ?? row.race, 30);
+    const citations = rowCitations(row, []).filter((citation) => citation.url && !equibaseUrl(citation.url));
+    if (!date || !DAY.test(date) || !track || !raceNumber || raceNumber < 1 || !citations.length) return [];
+    return [{
+      date,
+      track,
+      raceNumber,
+      finish: whole(row.finish ?? row.finishPosition, 40),
+      raceType: text(row.raceType ?? row.type, 120),
+      citations,
+    }];
+  }).slice(0, 500);
+
   facts.stakes = (Array.isArray(parsed.stakes) ? parsed.stakes : []).flatMap((item) => {
     if (!item || typeof item !== "object") return [];
     const row = item as Record<string, unknown>;
@@ -572,7 +611,7 @@ export function parseLookupJson(raw: string, grounding: Citation[] = []): HorseL
 export function factsUseful(facts: HorseLookupFacts) {
   return !!(
     facts.identity.sire || facts.identity.dam || facts.career.starts != null || facts.sales.length || facts.catalog.url ||
-    facts.produce.length || facts.about.text || facts.seasons.length
+    facts.produce.length || facts.about.text || facts.seasons.length || facts.starts.length
   );
 }
 
