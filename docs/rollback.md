@@ -1,14 +1,21 @@
 # Barn Office overdue calendar day
 
-Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. Barn Office overdue totals, client overdue balances, and `GET /invoices?status=overdue` use the America/Denver calendar day, matching the frontend Due badge. Barns have no stored timezone. No migration. SQL overview and invoice-list functions still use `now()::date` if called directly. Overview still caps Available to Stripe as on main. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. Barn Office overdue totals, client overdue balances, and `GET /invoices?status=overdue` use the America/Denver calendar day, matching the frontend Due badge. Barns have no stored timezone. No migration. SQL overview and invoice-list functions still use `now()::date` if called directly. Overview still caps Available to Stripe as on main. Foaling board settle-through from main stays. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `305553af4935a676f2b294a30761166dfa81a851`. Rollback SHA: `305553af4935a676f2b294a30761166dfa81a851`.
+To roll this back, revert the squash-merge, or deploy `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. Rollback SHA: `e4db4e8b5392786850254badba3e40d4ecfa7f7b`.
+
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 
 # Client horse save with blank age or saddlecloth
 
