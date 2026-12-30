@@ -25,7 +25,7 @@ import {
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 40_000;
+const DEFAULT_TIMEOUT_MS = 90_000;
 const HIT_ACTIVE_MS = 7 * 24 * 60 * 60 * 1000;
 const HIT_RETIRED_MS = 180 * 24 * 60 * 60 * 1000;
 const MISS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -231,17 +231,40 @@ async function recordRun(row: {
 
 function geminiTexts(body: Record<string, unknown>) {
   const candidates = Array.isArray(body.candidates) ? body.candidates : [];
-  const first = candidates[0];
-  if (!first || typeof first !== "object") return "";
-  const content = (first as { content?: unknown }).content;
-  if (!content || typeof content !== "object") return "";
-  const parts = (content as { parts?: unknown }).parts;
-  if (!Array.isArray(parts)) return "";
-  return parts
-    .map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
-    .filter(Boolean)
-    .join("\n")
-    .trim();
+  const texts: string[] = [];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const content = (candidate as { content?: unknown }).content;
+    if (!content || typeof content !== "object") continue;
+    const parts = (content as { parts?: unknown }).parts;
+    if (!Array.isArray(parts)) continue;
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      if ((part as { thought?: unknown }).thought === true) continue;
+      if (typeof (part as { text?: unknown }).text === "string" && (part as { text: string }).text.trim()) {
+        texts.push((part as { text: string }).text.trim());
+      }
+    }
+  }
+  return texts.join("\n").trim();
+}
+
+function xaiOutputText(body: Record<string, unknown>) {
+  if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text.trim();
+  const output = Array.isArray(body.output) ? body.output : [];
+  const parts: string[] = [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as { content?: unknown }).content;
+    if (typeof content === "string" && content.trim()) parts.push(content.trim());
+    if (!Array.isArray(content)) continue;
+    for (const piece of content) {
+      if (piece && typeof piece === "object" && typeof (piece as { text?: unknown }).text === "string" && (piece as { text: string }).text.trim()) {
+        parts.push((piece as { text: string }).text.trim());
+      }
+    }
+  }
+  return parts.join("\n").trim();
 }
 
 function groundingCitations(body: Record<string, unknown>): Citation[] {
@@ -309,7 +332,7 @@ function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citati
   ].filter(Boolean).join("\n");
 }
 
-async function callGemini(model: string, prompt: string, grounded: boolean, thinking: boolean, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> | null }> {
+async function callGemini(model: string, prompt: string, grounded: boolean, thinking: boolean): Promise<{ status: number; body: Record<string, unknown> | null }> {
   const key = geminiKey();
   if (!key) return { status: 0, body: null };
   const blockedStatus = () => {
@@ -329,12 +352,12 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
       const response = await withProviderSlot(async () => {
         const blocked = blockedStatus();
         if (blocked) return new Response("", { status: blocked });
-        const live = await send()(endpoint, {
+        const live = await withTimeout(timeoutMs(), (signal) => send()(endpoint, {
           method: "POST",
           signal,
           headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
           body: payload,
-        });
+        }));
         if (live.status === 402 || live.status === 403) {
           const detail = await live.clone().text().catch(() => "");
           const quota = quotaError(live.status, detail);
@@ -366,25 +389,25 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
   return { status: 429, body: null };
 }
 
-async function geminiResearch(prompt: string, signal: AbortSignal): Promise<LiveAnswer | { error: string }> {
+async function geminiResearch(prompt: string): Promise<LiveAnswer | { error: string }> {
   if (process.env.NODE_ENV === "test" && !fetcher) return { error: "tests_offline" };
   if (!geminiKey()) return { error: "gemini_key_missing" };
-  const run = async (model: string, thinking: boolean) => callGemini(model, prompt, true, thinking, signal);
+  const run = async (model: string, thinking: boolean) => callGemini(model, prompt, true, thinking);
   let model = geminiModel();
-  let answer = await run(model, true);
+  // Grounded search starts without thinkingConfig. Gemini 3 can return citations and no final text when thinking is on.
+  let answer = await run(model, false);
   if (answer.status === 400) answer = await run(model, false);
   if (answer.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
     model = GEMINI_NOT_FOUND_FALLBACK;
-    answer = await run(model, true);
-    if (answer.status === 400) answer = await run(model, false);
+    answer = await run(model, false);
   }
   if (!answer.body) return { error: answer.status === 408 ? "timeout" : `gemini_http_${answer.status || "error"}` };
   let citations = groundingCitations(answer.body);
   let text = geminiTexts(answer.body);
-  if (!citations.length) {
+  if (!citations.length || !text) {
     const retry = await run(model, false);
     if (retry.body) {
-      citations = groundingCitations(retry.body);
+      citations = groundingCitations(retry.body).length ? groundingCitations(retry.body) : citations;
       text = geminiTexts(retry.body) || text;
     }
   }
@@ -393,57 +416,60 @@ async function geminiResearch(prompt: string, signal: AbortSignal): Promise<Live
   return { text, citations, grounded: true, provider: "gemini" };
 }
 
-async function geminiExtract(prompt: string, signal: AbortSignal): Promise<string | null> {
+async function geminiExtract(prompt: string): Promise<string | null> {
   if (!geminiKey()) return null;
-  let answer = await callGemini(geminiModel(), prompt, false, false, signal);
-  if (answer.status === 404 && !explicitGeminiModel()) answer = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, false, false, signal);
+  let answer = await callGemini(geminiModel(), prompt, false, false);
+  if (answer.status === 404 && !explicitGeminiModel()) answer = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, false, false);
   return answer.body ? geminiTexts(answer.body) : null;
 }
 
-async function xaiExtract(prompt: string, signal: AbortSignal): Promise<string | null> {
+async function xaiExtract(prompt: string): Promise<string | null> {
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
   if (!webSearchEnabled()) return null;
   const connection = aiConnection();
   if (!connection) return null;
   try {
-    const response = await withProviderSlot(() => send()(`${connection.baseUrl}/responses`, {
+    const response = await withProviderSlot(() => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt }),
-    }));
+    })));
     if (!response.ok) return null;
     const body = (await response.json()) as Record<string, unknown>;
-    return typeof body.output_text === "string" && body.output_text.trim() ? body.output_text : null;
+    return xaiOutputText(body) || null;
   } catch {
     return null;
   }
 }
 
-async function extractFacts(query: HorseLookupQuery, notes: string, citations: Citation[], signal: AbortSignal) {
-  const first = await geminiExtract(extractPrompt(query, notes, citations), signal);
+async function extractFacts(query: HorseLookupQuery, notes: string, citations: Citation[]) {
+  const first = await geminiExtract(extractPrompt(query, notes, citations));
   const parsedFirst = first ? parseLookupJson(first, citations) : null;
   if (parsedFirst) return parsedFirst;
   const strict = extractPrompt(query, notes, citations, true);
-  const second = (await geminiExtract(strict, signal)) ?? (await xaiExtract(strict, signal));
-  return second ? parseLookupJson(second, citations) : parseLookupJson(notes, citations);
+  const second = await geminiExtract(strict);
+  const parsedSecond = second ? parseLookupJson(second, citations) : null;
+  if (parsedSecond) return parsedSecond;
+  const xai = await xaiExtract(strict);
+  return xai ? parseLookupJson(xai, citations) : parseLookupJson(notes, citations);
 }
 
-async function xaiResearch(prompt: string, signal: AbortSignal): Promise<LiveAnswer | { error: string }> {
+async function xaiResearch(prompt: string): Promise<LiveAnswer | { error: string }> {
   if (process.env.NODE_ENV === "test" && !fetcher) return { error: "tests_offline" };
   if (!webSearchEnabled()) return { error: "xai_off" };
   const connection = aiConnection();
   if (!connection) return { error: "xai_key_missing" };
   try {
-    const response = await withProviderSlot(() => send()(`${connection.baseUrl}/responses`, {
+    const response = await withProviderSlot(() => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt, tools: [{ type: "web_search" }] }),
-    }));
+    })));
     if (!response.ok) return { error: `xai_http_${response.status}` };
     const body = (await response.json()) as Record<string, unknown>;
-    const text = typeof body.output_text === "string" ? body.output_text : "";
+    const text = xaiOutputText(body);
     const citations: Citation[] = [];
     const output = Array.isArray(body.output) ? body.output : [];
     for (const item of output) {
@@ -483,14 +509,15 @@ async function withTimeout<T>(ms: number, work: (signal: AbortSignal) => Promise
 
 async function researchTopic(query: HorseLookupQuery, topic: "career" | "sales" | "catalog" | "profile"): Promise<LiveAnswer | { error: string }> {
   const prompt = researchPrompt(query, topic);
-  return withTimeout(timeoutMs(), async (signal) => {
-    const gemini = await geminiResearch(prompt, signal);
-    if (!("error" in gemini)) return gemini;
-    const xai = await xaiResearch(prompt, signal);
-    if (!("error" in xai)) return xai;
-    if (/^gemini_http_(429|402|403)$/.test(gemini.error)) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
-    return { error: gemini.error === "no_grounding" ? xai.error : gemini.error };
-  });
+  const gemini = await geminiResearch(prompt);
+  if (!("error" in gemini)) return gemini;
+  const xai = await xaiResearch(prompt);
+  if (!("error" in xai)) return xai;
+  console.warn("[horse-public-lookup] topic failed", JSON.stringify({ topic, gemini: gemini.error, xai: xai.error }));
+  if (gemini.error === "timeout" || xai.error === "timeout") return { error: "timeout" };
+  if (/^gemini_http_(429|402|403)$/.test(gemini.error)) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
+  if (gemini.error === "empty_research" || gemini.error === "no_grounding") return { error: xai.error };
+  return { error: gemini.error };
 }
 
 function mergeFacts(parts: HorseLookupFacts[]): HorseLookupFacts {
@@ -644,7 +671,7 @@ export async function lookupHorsePublic(
         const reason = errors.includes("timeout") ? "timeout" : errors[0] || "lookup_failed";
         return fail(reason);
       }
-      const parsed = await withTimeout(Math.min(120_000, timeoutMs() * 2), (signal) => extractFacts({ ...query, name }, notes.join("\n\n"), citations, signal));
+      const parsed = await extractFacts({ ...query, name }, notes.join("\n\n"), citations);
       if (!parsed) return fail("json_parse_failed");
       const facts = mergeGrounding(parsed, citations);
       const matched = identityMatches({ ...query, name }, facts);
