@@ -1,3 +1,9 @@
+# Horse lookup throttle, coverage, and error retry
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Public lookups run at most 2 provider calls at a time, with a short gap between calls. A Gemini HTTP 429 backs off with jitter, then falls back to xAI web search. Model JSON is repaired, the first balanced object is taken, and extraction retries once with a stricter prompt. Page view and backfill queue owner horses, community horses, and racing horses, including a newer horse that has no job yet. Errored jobs retry on a 5-minute schedule until the lookup is filled or confirmed not found. `/api/status` sets `horseLookup.alert` when any job is still in error, and the API logs `[horse-public-lookup] alert`. Migration `migrations/202701070007_horse_lookup_jobs_racing.sql` lets jobs point at a racing horse. Pair: `migrations/202701070007_horse_lookup_jobs_racing.down.sql`. Deploy does not apply it. Until it is applied, owner and community jobs keep using the earlier table, and racing-horse jobs wait.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+
 # Jameson feedback webhook
 
 Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.

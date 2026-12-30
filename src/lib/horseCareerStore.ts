@@ -336,34 +336,149 @@ export async function fillEmptyHorseFields(horse: Row, facts: HorseLookupFacts):
   return { horse: updated.data ?? { ...horse, ...patch }, report };
 }
 
-export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill") {
+export type LookupHorseKind = "owner" | "racing";
+
+export function jobNeedsLookup(
+  job: { status?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null } | null,
+  now = Date.now(),
+) {
+  if (!job) return true;
+  if (job.status === "found" || job.status === "partial" || job.status === "not_found") return false;
+  if (job.status === "error") {
+    if (!job.next_retry_at) return true;
+    const due = Date.parse(job.next_retry_at);
+    return !Number.isFinite(due) || due <= now;
+  }
+  const stamp = Date.parse(String(job.started_at ?? job.updated_at ?? ""));
+  if ((job.status === "pending" || job.status === "running") && Number.isFinite(stamp) && now - stamp > 20 * 60_000) return true;
+  return job.status !== "pending" && job.status !== "running";
+}
+
+export function nextLookupRetryAt(attempts: number, now = Date.now()) {
+  const minutes = Math.min(12 * 60, 15 * 2 ** Math.max(0, attempts - 1));
+  return new Date(now + minutes * 60_000).toISOString();
+}
+
+function jobsSchemaGap(error: { code?: string; message?: string } | null) {
+  if (!error) return false;
+  if (schemaMissing(error)) return true;
+  return /racing_horse_id|horse_kind|column .*id/i.test(error.message ?? "");
+}
+
+async function readJob(kind: LookupHorseKind, horseId: string) {
+  const column = kind === "racing" ? "racing_horse_id" : "owner_horse_id";
+  const found = await supabase.from("horse_public_lookup_jobs").select("id,status,reason,attempts,next_retry_at,started_at,updated_at").eq(column, horseId).maybeSingle();
+  if (found.error && jobsSchemaGap(found.error)) {
+    if (kind === "owner") {
+      const legacy = await supabase.from("horse_public_lookup_jobs").select("status,reason,attempts,next_retry_at,started_at,updated_at").eq("owner_horse_id", horseId).maybeSingle();
+      if (legacy.error && schemaMissing(legacy.error)) {
+        warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
+        return { missing: true as const, job: null };
+      }
+      return { missing: false as const, job: legacy.data };
+    }
+    warnOnce("horse-public-lookup-jobs-racing", "Racing horse lookup jobs need migration 202701070007.");
+    return { missing: true as const, job: null };
+  }
+  if (found.error && schemaMissing(found.error)) {
+    warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
+    return { missing: true as const, job: null };
+  }
+  return { missing: false as const, job: found.data };
+}
+
+async function writeJob(kind: LookupHorseKind, horseId: string, patch: Row) {
+  const column = kind === "racing" ? "racing_horse_id" : "owner_horse_id";
+  const existing = await supabase.from("horse_public_lookup_jobs").select("id").eq(column, horseId).maybeSingle();
+  if (existing.error && jobsSchemaGap(existing.error)) {
+    if (kind !== "owner") {
+      warnOnce("horse-public-lookup-jobs-racing", "Racing horse lookup jobs need migration 202701070007.");
+      return existing;
+    }
+    return supabase.from("horse_public_lookup_jobs").upsert({
+      owner_horse_id: horseId,
+      status: patch.status,
+      reason: patch.reason ?? null,
+      attempts: patch.attempts ?? 0,
+      next_retry_at: patch.next_retry_at ?? null,
+      started_at: patch.started_at ?? null,
+      finished_at: patch.finished_at ?? null,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "owner_horse_id" });
+  }
+  if (existing.error && schemaMissing(existing.error)) {
+    warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
+    return existing;
+  }
+  const row = {
+    ...patch,
+    horse_kind: kind,
+    owner_horse_id: kind === "owner" ? horseId : null,
+    racing_horse_id: kind === "racing" ? horseId : null,
+    updated_at: new Date().toISOString(),
+  };
+  if (existing.data?.id) return supabase.from("horse_public_lookup_jobs").update(row).eq("id", existing.data.id);
+  return supabase.from("horse_public_lookup_jobs").insert(row);
+}
+
+export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill" | "retry", options: { wait?: boolean; kind?: LookupHorseKind } = {}) {
   if (!horsePublicLookupV2On()) return;
+  const kind = options.kind ?? "owner";
   const name = String(horse.name ?? "").trim();
   if (!name || /^pending\b/i.test(name)) return;
   const year = horse.foaled_year == null ? null : Number(horse.foaled_year);
   if (year && new Date().getUTCFullYear() - year < 2) return;
-  const job = await supabase.from("horse_public_lookup_jobs").upsert({
-    owner_horse_id: horse.id,
+  const current = await readJob(kind, horse.id);
+  if (current.missing) return;
+  if (!jobNeedsLookup(current.job) && trigger !== "retry") return;
+  const job = await writeJob(kind, horse.id, {
     status: "pending",
     reason: trigger,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "owner_horse_id" });
+    attempts: current.job?.attempts ?? 0,
+  });
   if (job.error && schemaMissing(job.error)) {
     warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
     return;
   }
-  void runHorseLookupJob(horse, trigger).catch((error) => {
+  const run = runHorseLookupJob(horse, trigger === "retry" ? "backfill" : trigger, kind).catch((error) => {
     console.warn("[horse-public-lookup] job failed", error instanceof Error ? error.message : "unknown");
   });
+  if (options.wait) await run;
+  else void run;
 }
 
-export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill") {
-  await supabase.from("horse_public_lookup_jobs").upsert({
-    owner_horse_id: horse.id,
+export async function enqueueRacingHorseByName(name: string) {
+  if (!horsePublicLookupV2On()) return;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,dam_sire,foaled_year,sex,color,breed").ilike("name", trimmed).limit(1).maybeSingle();
+  if (racing.data) await enqueueHorseLookup(racing.data, "page_view", { kind: "racing" });
+}
+
+export async function enqueuePublicHorsePageView(id: string, name?: string | null) {
+  if (!horsePublicLookupV2On()) return;
+  if (/^[0-9a-f-]{36}$/i.test(id)) {
+    const owner = await supabase.from("owner_horses").select("id,name,sire,dam,dam_sire,foaled_year,sex,color,breed,status").eq("id", id).maybeSingle();
+    if (owner.data) {
+      await enqueueHorseLookup(owner.data, "page_view");
+      return;
+    }
+    const racing = await supabase.from("racing_horses").select("id,name,sire,dam,dam_sire,foaled_year,sex,color,breed").eq("id", id).maybeSingle();
+    if (racing.data) {
+      await enqueueHorseLookup(racing.data, "page_view", { kind: "racing" });
+      return;
+    }
+  }
+  if (name) await enqueueRacingHorseByName(name);
+}
+
+export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill", kind: LookupHorseKind = "owner") {
+  const current = await readJob(kind, horse.id);
+  await writeJob(kind, horse.id, {
     status: "running",
     started_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "owner_horse_id" });
+    attempts: current.job?.attempts ?? 0,
+  });
   const retired = ["retired", "breeding"].includes(String(horse.status ?? ""));
   const result = await lookupHorsePublic(
     {
@@ -376,22 +491,21 @@ export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_vi
       color: horse.color,
       breed: horse.breed,
     },
-    { ownerHorseId: horse.id, trigger: trigger === "fill" ? "fill" : trigger, retired },
+    { ownerHorseId: kind === "owner" ? horse.id : null, trigger: trigger === "fill" ? "fill" : trigger, retired },
   );
-  if (result.status === "found" || result.status === "partial") {
+  if (kind === "owner" && (result.status === "found" || result.status === "partial")) {
     await saveLookupFacts(horse, result.facts, "public_web");
     if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
   }
   const retry = result.status === "error";
-  await supabase.from("horse_public_lookup_jobs").upsert({
-    owner_horse_id: horse.id,
+  const attempts = retry ? Math.min(1000, Number(current.job?.attempts ?? 0) + 1) : 0;
+  await writeJob(kind, horse.id, {
     status: result.status,
     reason: result.reason,
-    attempts: retry ? 1 : 0,
-    next_retry_at: retry ? new Date(Date.now() + 15 * 60_000).toISOString() : null,
+    attempts,
+    next_retry_at: retry ? nextLookupRetryAt(attempts) : null,
     finished_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "owner_horse_id" });
+  });
   return result;
 }
 

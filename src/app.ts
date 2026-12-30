@@ -334,6 +334,8 @@ async function horseLookupHealth() {
   const rows = data ?? [];
   const count = (status: string) => rows.filter((row) => row.status === status).length;
   const total = rows.length;
+  const jobs = await supabase.from("horse_public_lookup_jobs").select("status").eq("status", "error").limit(5000);
+  const errorJobs = jobs.error ? 0 : (jobs.data ?? []).length;
   return {
     enabled: true,
     ready: true,
@@ -342,6 +344,8 @@ async function horseLookupHealth() {
     partial: count("partial"),
     notFound: count("not_found"),
     error: count("error"),
+    errorJobs,
+    alert: errorJobs > 0,
     emptyRate: total ? Number(((count("not_found") + count("error")) / total).toFixed(4)) : 0,
     successRate: total ? Number(((count("found") + count("partial")) / total).toFixed(4)) : 0,
   };
