@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { filesFor, assertFiles, assertChecks, APPLY } = require("../scripts/apply-care-record-paper-kinds-sql.cjs");
+const { filesFor, assertFiles, assertChecks, kindsAllowed, APPLY } = require("../scripts/apply-care-record-paper-kinds-sql.cjs");
 
 const dir = path.join(__dirname, "..", "migrations");
 
@@ -18,11 +18,20 @@ test("schema checks require the paper kinds after apply", () => {
   assert.throws(() => assertChecks([{ detail: "CHECK (kind = ANY (ARRAY['exam'::text]))" }]), /registration/);
 });
 
-test("the paper kinds migration workflow is manual and does not run on push", () => {
+test("already-allowed paper kinds skip a second apply", () => {
+  const allowed = [{ detail: "CHECK (kind = ANY (ARRAY['exam'::text, 'registration'::text, 'bill_of_sale'::text, 'other'::text]))" }];
+  assert.equal(kindsAllowed(allowed), true);
+  assert.equal(kindsAllowed([{ detail: "CHECK (kind = ANY (ARRAY['exam'::text]))" }]), false);
+});
+
+test("the paper kinds migration workflow runs on the migration paths and stays manual too", () => {
   const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-care-record-paper-kinds-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
-  assert.equal(text.includes("push:"), false);
+  assert.match(text, /push:/);
+  assert.match(text, /migrations\/202701080003_care_record_paper_kinds\.sql/);
+  assert.match(text, /migrations\/202701080003_care_record_paper_kinds\.apply/);
   assert.match(text, /sxeienenawvnysnrtgyd/);
   assert.equal(text.includes("echo \"$DATABASE_URL\""), false);
   assert.equal(text.includes("echo $DATABASE_URL"), false);
+  assert.equal(fs.existsSync(path.join(dir, "202701080003_care_record_paper_kinds.down.sql")), true);
 });
