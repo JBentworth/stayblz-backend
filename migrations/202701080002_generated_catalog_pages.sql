@@ -1,7 +1,7 @@
 -- Generated Stayblz catalog pages. Additive. Deploy does not apply this file.
 -- A page is shown only when status is ready. Incomplete and conflict rows stay stored
 -- with reasons and are never returned as a catalog page.
--- Pair: 202701080001_generated_catalog_pages.down.sql
+-- Pair: 202701080002_generated_catalog_pages.down.sql
 begin;
 
 create table if not exists public.generated_catalog_pages (

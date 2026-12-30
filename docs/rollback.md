@@ -1,8 +1,14 @@
 # Generated catalog pages
 
-Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080001_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080001_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
+Pre-merge `main` is `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080002_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080002_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
 
-To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run `migrations/202701080001_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. If the migration was applied, run `migrations/202701080002_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`.
+
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
 
 # Jameson feedback backfill
 
