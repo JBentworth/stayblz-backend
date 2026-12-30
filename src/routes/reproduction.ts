@@ -71,13 +71,21 @@ import {
   billStayThrough,
   billThroughBody,
   boardingSchemaGap,
+  carryingLabel,
   chargeOut,
+  checkInFoalingRecip,
   collarNumber,
+  dayText,
   departBody,
   horseLabel,
   horsePhotoUrl,
   loadStay,
   openStayForHorse,
+  recipCheckIn,
+  recipPatch,
+  recipRpcError,
+  recipSchemaGap,
+  recipSchemaReady,
   resolveFoalingClient,
   rpcStayMissing,
   serviceCreate,
@@ -1600,16 +1608,58 @@ async function enrichStays(stableId: string, rows: Record<string, unknown>[]) {
     ? await supabase.from("billing_clients").select("id,name").eq("stable_id", stableId).in("id", clientIds)
     : { data: [] as { id: string; name: string }[], error: null };
   const clientName = new Map((clients.data ?? []).map((row) => [String(row.id), String(row.name)]));
+  const mares = horseIds.length
+    ? await supabase.from("repro_mares").select("id,member_horse_id,role").eq("stable_id", stableId).in("member_horse_id", horseIds)
+    : { data: [] as { id: string; member_horse_id: string; role: string }[], error: null };
+  const pregnancies = horseIds.length
+    ? await supabase
+        .from("repro_pregnancies")
+        .select("*")
+        .eq("stable_id", stableId)
+        .in("carrying_horse_id", horseIds)
+        .in("status", ["in_foal", "foal_watch"])
+    : { data: [] as Record<string, unknown>[], error: null };
+  const mareByHorse = new Map((mares.data ?? []).map((row) => [String(row.member_horse_id), row]));
+  const pregnancyByHorse = new Map<string, Record<string, unknown>>();
+  for (const row of (pregnancies.data ?? []) as Record<string, unknown>[]) {
+    const horseId = String(row.carrying_horse_id);
+    if (!pregnancyByHorse.has(horseId)) pregnancyByHorse.set(horseId, row);
+  }
+  const donorIds = [...pregnancyByHorse.values()].map((row) => String(row.donor_horse_id ?? "")).filter(Boolean);
+  const donors = donorIds.length ? await horsesById(stableId, donorIds) : new Map<string, Record<string, unknown>>();
   return {
-    error: clients.error,
+    error: clients.error ?? mares.error ?? (pregnancies.error && !schemaMissing(pregnancies.error) ? pregnancies.error : null),
     stays: rows.map((row) => {
       const horse = horses.get(String(row.member_horse_id));
       const inventory = horse?.inventory;
+      const mare = mareByHorse.get(String(row.member_horse_id));
+      const pregnancy = pregnancyByHorse.get(String(row.member_horse_id));
+      const donorHorse = pregnancy?.donor_horse_id ? donors.get(String(pregnancy.donor_horse_id)) : null;
+      const donorMareName =
+        (typeof pregnancy?.donor_mare_name === "string" && pregnancy.donor_mare_name.trim()) ||
+        (donorHorse ? horseLabel(donorHorse.inventory) : "") ||
+        null;
+      const sireName = typeof pregnancy?.stallion_name === "string" && pregnancy.stallion_name.trim() ? pregnancy.stallion_name.trim() : null;
+      const isRecip = mare?.role === "recip" || mare?.role === "both" || Boolean(donorMareName) || Boolean(pregnancy?.donor_horse_id);
       return stayOut(row, {
         horseName: horseLabel(inventory),
         collarNumber: collarNumber(inventory),
         photoUrl: horsePhotoUrl(String(row.member_horse_id), inventory),
         clientName: row.billing_client_id ? clientName.get(String(row.billing_client_id)) ?? null : null,
+        isRecip,
+        carryingLabel: isRecip ? carryingLabel(sireName, donorMareName) : null,
+        carrying: pregnancy
+          ? {
+              pregnancyId: pregnancy.id,
+              sireName,
+              stallionId: pregnancy.stallion_id ?? null,
+              donorMareName,
+              donorHorseId: pregnancy.donor_horse_id ?? null,
+              conceptionDate: dayText(pregnancy.conception_date),
+              transferDate: dayText(pregnancy.transfer_date),
+              expectedFoalingDate: dayText(pregnancy.expected_foaling_date),
+            }
+          : null,
       });
     }),
   };
@@ -1648,6 +1698,7 @@ staff.get(
       stays: enriched.stays,
       charges: ((charges.data ?? []) as Record<string, unknown>[]).map(chargeOut),
       presets: FOALING_SERVICE_PRESETS,
+      canCheckInRecip: await recipSchemaReady(),
     });
   }),
 );
@@ -1890,6 +1941,153 @@ staff.get(
   }),
 );
 
+function recipMissing(res: Response, error: { code?: string; message?: string } | null | undefined) {
+  if (!recipSchemaGap(error) && !schemaMissing(error)) return false;
+  res.status(503).json({
+    error: "Recipient mare check-in is not on this database yet.",
+    code: "schema_pending",
+    migrationPending: true,
+  });
+  return true;
+}
+
+async function recipStayResponse(req: Request, stayId: string) {
+  const stay = await loadStay(st(req).id, stayId);
+  if (stay.error || !stay.data) return { error: stay.error ?? { message: "stay_not_found" }, stay: null, pregnancy: null, mare: null };
+  const enriched = await enrichStays(st(req).id, [stay.data as Record<string, unknown>]);
+  const mare = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("member_horse_id", stay.data.member_horse_id).maybeSingle();
+  const horse = await loadStableHorse(st(req).id, stay.data.member_horse_id as string);
+  const pregnancy = await supabase
+    .from("repro_pregnancies")
+    .select("*")
+    .eq("stable_id", st(req).id)
+    .eq("carrying_horse_id", stay.data.member_horse_id)
+    .in("status", ["in_foal", "foal_watch"])
+    .maybeSingle();
+  return {
+    error: enriched.error ?? mare.error ?? horse.error ?? pregnancy.error,
+    stay: enriched.stays[0] ?? null,
+    mare: mare.data,
+    horse: horse.data,
+    pregnancy: pregnancy.data,
+  };
+}
+
+staff.post(
+  "/foaling-billing/recips",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!(await recipSchemaReady())) return recipMissing(res, { code: "42703", message: "donor_mare_name" }) ? undefined : unavailable(res);
+    const parsed = recipCheckIn.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give the recip mare, the client, and the sire and donor she is carrying.");
+    if (!parsed.data.memberHorseId && !parsed.data.stayId && !parsed.data.horseName && !parsed.data.tagNumber) {
+      return bad(res, "Give the recip mare's barn name or tag.");
+    }
+    if (!parsed.data.stayId && !parsed.data.memberHorseId && parsed.data.dayRateCents == null) {
+      return bad(res, "Give the mare, day rate, and arrival details.");
+    }
+    if (parsed.data.memberHorseId && !(await requireHorse(req, res, parsed.data.memberHorseId))) return;
+    if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const horseName = parsed.data.horseName || parsed.data.tagNumber || null;
+    const saved = await checkInFoalingRecip({
+      stableId: st(req).id,
+      userId: me(req).id,
+      memberHorseId: parsed.data.memberHorseId ?? null,
+      stayId: parsed.data.stayId ?? null,
+      horseName,
+      tagNumber: parsed.data.tagNumber ?? null,
+      billingClientId: parsed.data.billingClientId ?? null,
+      dayRateCents: parsed.data.dayRateCents ?? null,
+      arrivedOn: parsed.data.arrivedOn ?? todayUtc(),
+      locationName: parsed.data.locationName ?? "Wyoming Ranch",
+      notes: parsed.data.notes ?? null,
+      sireName: parsed.data.sireName,
+      donorMareName: parsed.data.donorMareName,
+      donorHorseId: parsed.data.donorHorseId ?? null,
+      stallionId: parsed.data.stallionId ?? null,
+      conceptionDate: parsed.data.conceptionDate ?? null,
+      transferDate: parsed.data.transferDate ?? null,
+      providerName: parsed.data.providerName ?? null,
+    });
+    if (saved.error) {
+      const mapped = recipRpcError(saved.error);
+      if (mapped) return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      return recipMissing(res, saved.error) ? undefined : unavailable(res);
+    }
+    const payload = (saved.data ?? {}) as Record<string, unknown>;
+    const stayId = typeof payload.stayId === "string" ? payload.stayId : "";
+    if (!stayId) return unavailable(res);
+    const loaded = await recipStayResponse(req, stayId);
+    if (loaded.error) return recipMissing(res, loaded.error) ? undefined : unavailable(res);
+    const created = payload.createdStay === true || payload.createdHorse === true;
+    res.status(created ? 201 : 200).json({
+      stay: loaded.stay,
+      mare: loaded.mare ? mareOut(loaded.mare as Record<string, unknown>, loaded.horse as Record<string, unknown> | null) : null,
+      pregnancy: loaded.pregnancy ? pregnancyOut(loaded.pregnancy as Record<string, unknown>) : null,
+      createdHorse: payload.createdHorse === true,
+      createdStay: payload.createdStay === true,
+      deduplicated: payload.deduplicated === true,
+    });
+  }),
+);
+
+staff.patch(
+  "/foaling-billing/stays/:id/recip",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    if (!(await recipSchemaReady())) return recipMissing(res, { code: "42703", message: "donor_mare_name" }) ? undefined : unavailable(res);
+    const parsed = recipPatch.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give the sire and donor mare this recip is carrying.");
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const saved = await checkInFoalingRecip({
+      stableId: st(req).id,
+      userId: me(req).id,
+      memberHorseId: current.data.member_horse_id as string,
+      stayId: req.params.id,
+      horseName: null,
+      tagNumber: null,
+      billingClientId: parsed.data.billingClientId ?? (current.data.billing_client_id as string | null),
+      dayRateCents: null,
+      arrivedOn: null,
+      locationName: null,
+      notes: parsed.data.notes ?? null,
+      sireName: parsed.data.sireName,
+      donorMareName: parsed.data.donorMareName,
+      donorHorseId: parsed.data.donorHorseId ?? null,
+      stallionId: parsed.data.stallionId ?? null,
+      conceptionDate: parsed.data.conceptionDate ?? null,
+      transferDate: parsed.data.transferDate ?? null,
+      providerName: parsed.data.providerName ?? null,
+    });
+    if (saved.error) {
+      const mapped = recipRpcError(saved.error);
+      if (mapped) return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      return recipMissing(res, saved.error) ? undefined : unavailable(res);
+    }
+    const loaded = await recipStayResponse(req, req.params.id);
+    if (loaded.error) return recipMissing(res, loaded.error) ? undefined : unavailable(res);
+    res.json({
+      stay: loaded.stay,
+      mare: loaded.mare ? mareOut(loaded.mare as Record<string, unknown>, loaded.horse as Record<string, unknown> | null) : null,
+      pregnancy: loaded.pregnancy ? pregnancyOut(loaded.pregnancy as Record<string, unknown>) : null,
+    });
+  }),
+);
+
 staff.get("/billing/presets", (_req, res) => {
   res.json({ presets: BILLING_PRESETS });
 });
@@ -1975,6 +2173,8 @@ staff.post(
         stable_id: st(req).id,
         carrying_horse_id: horse.id,
         donor_horse_id: asUuid(b.donorHorseId),
+        ...(typeof b.donorMareName === "string" ? { donor_mare_name: clip(b.donorMareName, 120) } : {}),
+        ...(asDay(b.transferDate) ? { transfer_date: asDay(b.transferDate) } : {}),
         stallion_id: asUuid(b.stallionId),
         stallion_name: clip(b.stallionName, 120),
         cycle_id: asUuid(b.cycleId),
@@ -2029,6 +2229,16 @@ staff.patch(
     if (typeof b.status === "string") patch.status = b.status;
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
     if (b.stallionName !== undefined) patch.stallion_name = clip(b.stallionName, 120);
+    if (b.donorMareName !== undefined) patch.donor_mare_name = clip(b.donorMareName, 120);
+    if (b.donorHorseId !== undefined) {
+      if (b.donorHorseId !== null && b.donorHorseId !== "" && !asUuid(b.donorHorseId)) return bad(res, "Choose a donor mare in this stable.");
+      if (asUuid(b.donorHorseId) && !(await requireHorse(req, res, b.donorHorseId))) return;
+      patch.donor_horse_id = b.donorHorseId === null || b.donorHorseId === "" ? null : asUuid(b.donorHorseId);
+    }
+    if (b.transferDate !== undefined) {
+      if (b.transferDate !== null && b.transferDate !== "" && !asDay(b.transferDate)) return bad(res, "Give the transfer date as YYYY-MM-DD.");
+      patch.transfer_date = b.transferDate === null || b.transferDate === "" ? null : asDay(b.transferDate);
+    }
     if (b.stallionId !== undefined) {
       if (b.stallionId !== null && b.stallionId !== "" && !asUuid(b.stallionId)) return bad(res, "Choose a stallion.");
       patch.stallion_id = b.stallionId === null || b.stallionId === "" ? null : asUuid(b.stallionId);
@@ -2170,17 +2380,21 @@ staff.post(
     }
     const pregnancy = await supabase.from("repro_pregnancies").select("*").eq("id", foaling.data.pregnancy_id).maybeSingle();
     if (!pregnancy.data) return notFound(res, "That pregnancy");
-    const damId = (pregnancy.data.donor_horse_id as string) || (pregnancy.data.carrying_horse_id as string);
-    const dam = await loadStableHorse(st(req).id, damId);
+    const donorName = typeof pregnancy.data.donor_mare_name === "string" ? pregnancy.data.donor_mare_name.trim() : "";
+    const damId = (pregnancy.data.donor_horse_id as string) || (donorName ? "" : (pregnancy.data.carrying_horse_id as string));
+    const dam = damId ? await loadStableHorse(st(req).id, damId) : { data: null, error: null };
     const carrier = await loadStableHorse(st(req).id, pregnancy.data.carrying_horse_id as string);
-    if (!dam.data || !carrier.data) return notFound(res, "The dam");
+    if (!carrier.data) return notFound(res, "The dam");
+    if (damId && !dam.data) return notFound(res, "The dam");
+    const geneticDamName = dam.data ? horseName(dam.data.inventory) : donorName || horseName(carrier.data.inventory);
+    const geneticDamInventory = (dam.data?.inventory ?? carrier.data.inventory) as { breed?: unknown };
     const b = bodyOf(req);
     const own = horseOwnership(carrier.data.inventory);
     const foaledYear = Number(String(foaling.data.foaled_at).slice(0, 4));
     const sex = foaling.data.foal_sex === "colt" || foaling.data.foal_sex === "filly" ? foaling.data.foal_sex : "Not recorded";
     const inventory = {
-      horseName: clip(b.name, 120) || `${horseName(dam.data.inventory)} foal`,
-      breed: clip((dam.data.inventory as { breed?: unknown })?.breed, 80) || "Not recorded",
+      horseName: clip(b.name, 120) || `${geneticDamName} foal`,
+      breed: clip(geneticDamInventory?.breed, 80) || "Not recorded",
       age: 0,
       sex: sex === "colt" ? "Colt" : sex === "filly" ? "Filly" : "Not recorded",
       status: "Active",
@@ -2196,7 +2410,7 @@ staff.post(
       maneColor: "#2f261e",
       blaze: false,
       sire: clip(b.sire, 80) || pregnancy.data.stallion_name || "",
-      dam: horseName(dam.data.inventory),
+      dam: geneticDamName,
       foaledYear,
       color: foaling.data.foal_color || "",
     };
@@ -2212,7 +2426,7 @@ staff.post(
       .single();
     if (created.error || !created.data) return unavailable(res);
     let ownerHorseId: string | null = null;
-    if (dam.data.owner_horse_id) {
+    if (dam.data?.owner_horse_id) {
       const ownerHorse = await supabase.from("owner_horses").select("owner_id,breed").eq("id", dam.data.owner_horse_id).maybeSingle();
       if (ownerHorse.data?.owner_id) {
         const inserted = await supabase

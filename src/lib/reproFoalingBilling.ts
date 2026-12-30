@@ -41,6 +41,39 @@ export const stayPatch = z.object({
   notes: z.string().max(4000).nullable().optional(),
 });
 
+const NAME = z.string().trim().min(1).max(120);
+
+export const recipCheckIn = z.object({
+  horseName: NAME.optional(),
+  tagNumber: z.string().trim().min(1).max(40).optional(),
+  memberHorseId: UUID.optional(),
+  stayId: UUID.optional(),
+  billingClientId: UUID.nullable().optional(),
+  dayRateCents: z.number().int().min(0).max(100_000_000).optional(),
+  arrivedOn: DAY.optional(),
+  locationName: z.string().trim().min(1).max(120).optional(),
+  notes: z.string().max(4000).nullable().optional(),
+  sireName: NAME,
+  donorMareName: NAME,
+  donorHorseId: UUID.nullable().optional(),
+  stallionId: UUID.nullable().optional(),
+  conceptionDate: DAY.optional(),
+  transferDate: DAY.optional(),
+  providerName: z.string().trim().min(1).max(120).optional(),
+});
+
+export const recipPatch = z.object({
+  billingClientId: UUID.nullable().optional(),
+  notes: z.string().max(4000).nullable().optional(),
+  sireName: NAME,
+  donorMareName: NAME,
+  donorHorseId: UUID.nullable().optional(),
+  stallionId: UUID.nullable().optional(),
+  conceptionDate: DAY.optional(),
+  transferDate: DAY.optional(),
+  providerName: z.string().trim().min(1).max(120).optional(),
+});
+
 export const billThroughBody = z.object({
   throughDate: DAY.optional(),
 });
@@ -162,6 +195,107 @@ export function boardingSchemaGap(error: { code?: string; message?: string } | n
     return /repro_boarding_stays|boarding_stay_id|repro_bill_boarding_stay/i.test(message) || ["42P01", "42703", "PGRST202", "PGRST204", "PGRST205", "42883"].includes(String(error.code ?? ""));
   }
   return false;
+}
+
+export function recipSchemaGap(error: { code?: string; message?: string } | null | undefined) {
+  if (!error) return false;
+  if (!schemaMissing(error) && !boardingSchemaGap(error)) return false;
+  const message = String(error.message ?? "");
+  return /donor_mare_name|transfer_date|repro_check_in_foaling_recip/i.test(message) || boardingSchemaGap(error) || schemaMissing(error);
+}
+
+export function carryingLabel(sireName: string | null | undefined, donorMareName: string | null | undefined) {
+  const sire = typeof sireName === "string" ? sireName.trim() : "";
+  const donor = typeof donorMareName === "string" ? donorMareName.trim() : "";
+  if (sire && donor) return `Carrying: ${sire} x ${donor}`;
+  if (sire) return `Carrying: ${sire}`;
+  if (donor) return `Carrying: ${donor}`;
+  return null;
+}
+
+export function recipRpcError(error: { message?: string } | null | undefined) {
+  const message = String(error?.message ?? "");
+  if (/recip_cross_required/i.test(message)) return { status: 400, error: "Give the sire and donor mare this recip is carrying.", code: "invalid_input" };
+  if (/recip_client_invalid/i.test(message)) return { status: 400, error: "Choose one of this stable's clients.", code: "invalid_input" };
+  if (/recip_donor_invalid/i.test(message)) return { status: 400, error: "Choose a donor mare in this stable, or enter her name.", code: "invalid_input" };
+  if (/recip_sire_invalid/i.test(message)) return { status: 400, error: "Choose a stallion, or enter the sire's name.", code: "invalid_input" };
+  if (/recip_horse_invalid/i.test(message)) return { status: 404, error: "That horse was not found.", code: "not_found" };
+  if (/recip_horse_required/i.test(message)) return { status: 400, error: "Give the recip mare's barn name or tag.", code: "invalid_input" };
+  if (/recip_rate_required/i.test(message)) return { status: 400, error: "Give the mare, day rate, and arrival details.", code: "invalid_input" };
+  if (/stay_not_found/i.test(message)) return { status: 404, error: "That boarding stay was not found.", code: "not_found" };
+  if (/recip_invalid/i.test(message)) return { status: 400, error: "Check the recip mare details.", code: "invalid_input" };
+  return null;
+}
+
+export async function recipSchemaReady() {
+  const probe = await supabase.rpc("repro_check_in_foaling_recip", {
+    p_stable_id: null,
+    p_created_by: null,
+    p_member_horse_id: null,
+    p_stay_id: null,
+    p_horse_name: null,
+    p_tag_number: null,
+    p_billing_client_id: null,
+    p_day_rate_cents: null,
+    p_arrived_on: null,
+    p_location_name: null,
+    p_notes: null,
+    p_sire_name: null,
+    p_donor_mare_name: null,
+    p_donor_horse_id: null,
+    p_stallion_id: null,
+    p_conception_date: null,
+    p_transfer_date: null,
+    p_provider_name: null,
+  });
+  if (!probe.error) return true;
+  const message = String(probe.error.message ?? "");
+  const code = String(probe.error.code ?? "");
+  if (["42883", "PGRST202"].includes(code) || /repro_check_in_foaling_recip|Could not find the function/i.test(message)) return false;
+  if (/does not exist|schema cache/i.test(message) && /function|repro_check_in_foaling_recip/i.test(message)) return false;
+  return true;
+}
+
+export async function checkInFoalingRecip(input: {
+  stableId: string;
+  userId: string;
+  memberHorseId?: string | null;
+  stayId?: string | null;
+  horseName?: string | null;
+  tagNumber?: string | null;
+  billingClientId?: string | null;
+  dayRateCents?: number | null;
+  arrivedOn?: string | null;
+  locationName?: string | null;
+  notes?: string | null;
+  sireName: string;
+  donorMareName: string;
+  donorHorseId?: string | null;
+  stallionId?: string | null;
+  conceptionDate?: string | null;
+  transferDate?: string | null;
+  providerName?: string | null;
+}) {
+  return supabase.rpc("repro_check_in_foaling_recip", {
+    p_stable_id: input.stableId,
+    p_created_by: input.userId,
+    p_member_horse_id: input.memberHorseId ?? null,
+    p_stay_id: input.stayId ?? null,
+    p_horse_name: input.horseName ?? null,
+    p_tag_number: input.tagNumber ?? null,
+    p_billing_client_id: input.billingClientId ?? null,
+    p_day_rate_cents: input.dayRateCents ?? null,
+    p_arrived_on: input.arrivedOn ?? null,
+    p_location_name: input.locationName ?? null,
+    p_notes: input.notes ?? null,
+    p_sire_name: input.sireName,
+    p_donor_mare_name: input.donorMareName,
+    p_donor_horse_id: input.donorHorseId ?? null,
+    p_stallion_id: input.stallionId ?? null,
+    p_conception_date: input.conceptionDate ?? null,
+    p_transfer_date: input.transferDate ?? null,
+    p_provider_name: input.providerName ?? null,
+  });
 }
 
 export async function loadStay(stableId: string, stayId: string) {
