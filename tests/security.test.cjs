@@ -55,6 +55,7 @@ const PUBLIC_ROUTES = [
   'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
   'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'GET /api/health', // uptime check (Render + the website's offline notice)
+  'GET /api/health/new-member-notifications', // fan-out health: enabled, last error, pending counts; no member names
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
   'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event

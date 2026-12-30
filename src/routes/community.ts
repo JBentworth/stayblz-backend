@@ -645,6 +645,10 @@ for (const action of ["follow", "unfollow"] as const)
       if (target === viewer) return res.status(400).json({ error: "You can't follow yourself." });
       if (action === "follow") {
         if (!(await accountActive(target))) return notFound(res, "That member");
+        const blocked = await supabase.rpc("chat_blocked_between", { a: viewer, b: target });
+        if (blocked.data === true) return res.status(403).json({ error: "You can't follow this person.", code: "blocked" });
+        const hidden = await supabase.from("chat_profiles").select("discoverable").eq("user_id", target).maybeSingle();
+        if (hidden.data?.discoverable === false) return notFound(res, "That member");
         const { error } = await supabase.from("community_follows").insert({ follower_id: viewer, followee_id: target });
         if (error && error.code !== "23505") return unavailable(res, error);
       } else {

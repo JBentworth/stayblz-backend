@@ -516,6 +516,8 @@ const MIGRATIONS = [
   "202701070001_jameson_feedback.sql",
   // Not applied to production. Stayblz pool texting add-on and sticky client routes.
   "202701070002_sms_self_serve_numbers.sql",
+  // Not applied to production. Community new-member notifications, batching, and the New members preference.
+  "202701070003_new_member_notifications.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

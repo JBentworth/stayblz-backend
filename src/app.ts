@@ -32,6 +32,7 @@ import { workoutIndexRoutes } from "./routes/workoutIndex";
 import paddockRoutes from "./routes/paddock";
 import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
+import newMemberRoutes from "./routes/newMembers";
 import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
@@ -440,6 +441,7 @@ app.use("/api/stayblz-data/results", resultsArchiveRoutes);
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
 app.get("/api/community/horses/:id/sales-history", ...communitySalesHistory);
+app.use("/api", newMemberRoutes);
 app.use("/api/community", communityRoutes);
 // Horse papers (microchip / ID, Coggins, health certificate, registration): the horse's owners only.
 app.use("/api/horse-papers", horsePaperRoutes);

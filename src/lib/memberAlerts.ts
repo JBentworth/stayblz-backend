@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
 import { isUuid } from "../middleware/stable";
+import { queueNewMemberJoin } from "./newMemberNotifications";
 
 /**
  * "New member joined" alerts for admins and superadmins (chat_alerts kind "member", SQL member_joined_alert in
@@ -50,7 +51,7 @@ let pending: Promise<unknown> = Promise.resolve();
 /** Tell the admins that this account just joined (safe to call more than once: SQL sends it once). */
 export function memberJoined(accountId: string) {
   if (!isUuid(accountId)) return;
-  pending = pending.then(() => send(accountId));
+  pending = pending.then(() => send(accountId)).then(() => queueNewMemberJoin(accountId));
 }
 /** Resolves when every queued alert has been handled (tests). */
 export function memberAlertsSettled() {

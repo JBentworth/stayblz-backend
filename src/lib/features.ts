@@ -87,7 +87,13 @@ export function featureFlags() {
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
+    newMemberNotifications: newMemberNotificationsOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Community new-member alerts stay quiet otherwise. */
+export function newMemberNotificationsOn() {
+  return (process.env.FEATURE_NEW_MEMBER_NOTIFICATIONS ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

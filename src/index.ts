@@ -117,6 +117,10 @@ async function startLightSchedulers() {
   if (startOnboardingNudges()) console.log('Onboarding return nudges on (Day 1 and Day 3, opted-in members only).');
   if (startAlertScheduler()) console.log('Engagement alerts on (quiet hours, push cap, win-back, weekly summary).');
   if (startPreRaceAlerts()) console.log('Pre-race alerts on (10-minute followed-horse window).');
+  {
+    const { startNewMemberFanout } = await import('./lib/newMemberNotifications.js');
+    if (startNewMemberFanout()) console.log('New member notifications on (10-minute batch, hourly cap).');
+  }
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
   if (startBarnAssistantSchedules()) console.log('Anna monthly billing schedules on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');

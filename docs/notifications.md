@@ -74,6 +74,7 @@ Engagement rules, channel fallback, and the new pull-back types are in `docs/ale
 | Marketplace | your listing removed by the team | the seller |
 | Stayblz news | a published Updates post (≤3 days old) | every active member, once |
 | For admins | someone new joined | active admins and superadmins |
+| New members | a new member joined, with Connect and Follow (`lib/newMemberNotifications.ts`, about 10 minutes, at most one per member per hour). Hidden unless `FEATURE_NEW_MEMBER_NOTIFICATIONS` is exactly `on` | every other eligible active member |
 | Horse follow prompts | another member followed a horse, or added one to Virtual Stable (`lib/horseDiscovery.ts`, once per person per 24 hours and once per horse, bell and Web Push only) | active members who have not turned the category off and do not already follow that horse |
 | Your racing week | Monday summary of real entries, results, and stakes or auction dates (`lib/weeklyDigest.ts`, 8:00 AM Denver, once per ISO week). Off until the member turns it on | members who opted in and have something real to report |
 | Getting Started reminders | Day 1 and Day 3 nudge to finish the dashboard setup list (`lib/onboardingNudges.ts`, every 15 min). Off until the member turns alerts on during setup. Bell and Web Push only. Never a barn's clients | the member, when they opted in and have not finished or dismissed Getting Started |

@@ -36,6 +36,7 @@ import { signupReferral } from "../lib/referral";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
+import { queueNewMemberJoin } from "../lib/newMemberNotifications";
 import { noteMemberJoined } from "../lib/alertTriggers";
 import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
@@ -721,6 +722,7 @@ router.patch(
       res.json({
         user: profile(provider, account, tokenAal(accessToken(req))),
       });
+      void queueNewMemberJoin(user.id).catch(() => undefined);
     } catch (error) {
       if (error instanceof AccountError && error.code === "not_allowed") {
         res.status(403).json({
