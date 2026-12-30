@@ -139,7 +139,7 @@ function ackText(authorName: string) {
 }
 
 /** One Jameson reply to the captured message. Never throws. Skips if that reply is already there. */
-async function acknowledgeFeedback(opts: {
+export async function acknowledgeFeedback(opts: {
   kind: ChatKind;
   conversationId: string;
   messageId: string;
