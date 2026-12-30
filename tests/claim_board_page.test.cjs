@@ -15,7 +15,19 @@ const pedigree = require("../dist/lib/claimPedigreeEnrich");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 
-let database, db, server, origin, admin, today, soon, later;
+let database, db, server, origin, admin, today, soon, later, fillyFoaled, expectedFillySex;
+
+// Claim Game age is the race year minus the foaled year. Fillies stay fillies through age 4.
+function femaleSexForRace(foaledYear, raceDate) {
+  const age = Number(String(raceDate).slice(0, 4)) - foaledYear;
+  return age >= 5 ? "mare" : "filly";
+}
+
+// Pedigree enrich uses the UTC calendar year, not the race date.
+function femaleSexForUtcYear(foaledYear, now = new Date()) {
+  const age = now.getUTCFullYear() - foaledYear;
+  return age >= 5 ? "mare" : "filly";
+}
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -23,8 +35,9 @@ before(async () => {
   today = require("../dist/lib/appTime").utahToday();
   soon = game.addDays(today, 2);
   later = game.addDays(today, 10);
-  // Age is race year minus foaled year. A filly stays a filly through age 4, so keep these three at 3.
-  const fillyFoaled = Number(soon.slice(0, 4)) - 3;
+  // Keep these three at age 3 on the race date, including when today+2 crosses into January.
+  fillyFoaled = Number(soon.slice(0, 4)) - 3;
+  expectedFillySex = femaleSexForRace(fillyFoaled, soon);
   await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-board@example.test"]);
   await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-board@example.test", "Jay", "Admin"]);
   admin = auth.createSession({ id: jay, username: "jay-board@example.test", displayName: "Jay Admin", role: "admin", email: "jay-board@example.test" });
@@ -237,7 +250,7 @@ test("the board pages, filters by sire, sorts hottest first, and joins dam black
   const ahead = findEntry((await call("/api/claim-game/board?search=Ahead%20Dam%20Filly&limit=5")).data, "Ahead Dam Filly");
   for (const entry of [form, racing, ahead]) {
     assert.equal(entry != null, true);
-    assert.equal(entry.sex, "filly");
+    assert.equal(entry.sex, expectedFillySex);
     assert.equal(entry.damBlackType, true);
     assert.match(String(entry.firstDamText || entry.damBlackTypeText), /Test Stakes/);
     assert.equal(entry.matchReasons.includes("1st-dam black type"), true);
@@ -300,11 +313,14 @@ test("the pedigree enricher caches a dam once and the board shows that filly", a
     return `<table><tr>${rows.join("</tr><tr>")}</tr></table>`;
   }
   const urls = [];
+  // Pedigree age uses the UTC year. A hardcoded 2022 foal is a mare on Jan 1, 2027.
+  const pedigreeFoaled = new Date().getUTCFullYear() - 4;
+  const expectedPedigreeSex = femaleSexForUtcYear(pedigreeFoaled);
   gather.setClaimValueFetch(async (url) => {
     urls.push(String(url));
     const slug = decodeURIComponent(String(url).split("/").pop() || "").replace(/\+/g, " ").toLowerCase();
     if (slug === "mystery filly" || slug === "mystery sister") {
-      return page(pedigreeHtml(slug, "F", 2022, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
+      return page(pedigreeHtml(slug, "F", pedigreeFoaled, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
     }
     if (slug === "catalog dam") {
       return page(pedigreeHtml("Catalog Dam", "M", 2012, "11 sts: 3-2-1, $80,000", ["BROOD SI", "SECOND DAM", "C", "D", "E"], "At 4: won Test S."));
@@ -328,7 +344,7 @@ test("the pedigree enricher caches a dam once and the board shows that filly", a
     const first = await pedigree.runClaimPedigreeEnrich({ force: true });
     assert.equal(first.fetched > 0, true);
     const fact = pedigree.pedigreeFactFor("Mystery Filly", "Catalog Dam");
-    assert.equal(fact.sex, "filly");
+    assert.equal(fact.sex, expectedPedigreeSex);
     assert.equal(fact.damBlackType, true);
     assert.match(fact.damBlackTypeText, /Test S/);
     const damFetches = urls.filter((url) => /catalog\+dam/i.test(url)).length;
@@ -352,7 +368,7 @@ test("the pedigree enricher caches a dam once and the board shows that filly", a
     const board = await call("/api/claim-game/board?search=Mystery%20Filly&limit=5");
     const filly = findEntry(board.data, "Mystery Filly");
     assert.equal(filly != null, true, JSON.stringify(board.data).slice(0, 300));
-    assert.equal(filly.sex, "filly");
+    assert.equal(filly.sex, expectedPedigreeSex);
     assert.equal(filly.damBlackType, true);
     assert.equal(filly.matchReasons.includes("1st-dam black type"), true);
     assert.equal(filly.source, "entries_ahead");

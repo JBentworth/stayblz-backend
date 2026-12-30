@@ -922,21 +922,23 @@ test("a horse that matches a race shows on the week, the month, and the calendar
   assert.ok(owedRow);
   assert.deepEqual(horsesNamed(owedRow, "Fast Colt"), [{ id: colt, name: "Fast Colt", status: "nominated" }]);
   assert.equal((unpaid.data.schedule ?? []).some((row) => row.date < today), false);
-  const calendar = await call(`/api/nominations/races?month=${due.slice(0, 7)}`, tokens.owner);
+  const dueMonth = due.slice(0, 7);
+  const passedMonth = passedOn.slice(0, 7);
+  const calendar = await call(`/api/nominations/races?month=${dueMonth}`, tokens.owner);
   assert.equal(calendar.status, 200, JSON.stringify(calendar.data));
   assert.equal(calendar.headers.get("cache-control"), "private, max-age=15");
   assert.equal((calendar.data.items ?? []).some((row) => row.raceId === dash && row.date === due && row.trackName === "Los Alamitos"), true);
   assert.equal((calendar.data.items ?? []).some((row) => row.id === hidden), false);
-  const monthBoard = await call(`/api/nominations/my-schedule?month=${passedOn.slice(0, 7)}`, tokens.owner);
+  const monthBoard = await call(`/api/nominations/my-schedule?month=${passedMonth}`, tokens.owner);
   assert.equal(monthBoard.status, 200, JSON.stringify(monthBoard.data));
   const passed = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Passed Dash");
   assert.ok(passed);
   assert.equal(passed.status, "passed");
   assert.equal(passed.date, passedOn);
-  // A month board only returns that calendar month. Near month-end, today+2 can fall in the next month.
-  const upcomingBoard = due.slice(0, 7) === passedOn.slice(0, 7)
+  // A month board only returns that calendar month. today+2 can land in the next month or year.
+  const upcomingBoard = dueMonth === passedMonth
     ? monthBoard
-    : await call(`/api/nominations/my-schedule?month=${due.slice(0, 7)}`, tokens.owner);
+    : await call(`/api/nominations/my-schedule?month=${dueMonth}`, tokens.owner);
   assert.equal(upcomingBoard.status, 200, JSON.stringify(upcomingBoard.data));
   const upcoming = (upcomingBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
   assert.ok(upcoming);

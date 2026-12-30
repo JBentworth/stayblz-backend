@@ -6,8 +6,7 @@
 
 - 2026-12-30: Update server env can set `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` through `feature_flags`. Blank still leaves a flag untouched. Checks: `tests/github_workflows_validation.test.cjs`.
 
-
-- 2026-12-30: Date-boundary tests. On Utah Dec 30, claim-board races two days out fall in 2027, so a 2022 filly is age 5 and the board labels her a mare. Those fixtures now foal three years before the race year. The nominations month-board test now reads Week Dash from the due date's month. App code is unchanged.
+- 2026-12-30: Date-boundary tests. Claim-board fillies foal three years before the race year, and expected sex is computed from that race date. The pedigree enricher fixture foals four years before the UTC year, because that path ages horses on Jan 1 UTC. The nominations month-board test reads Week Dash from the due date's month. App code is unchanged. A 2022 filly becoming a mare at age 5 on Jan 1 is the horse birthday convention.
 
 - 2026-12-30: Deploy upload path. Two Deploy to EC2 runs for `3182fe2a` failed while writing `/tmp/stayblz-dist.tgz` (`scp: write remote: Failure`). The deploy now removes that leftover when it can and uploads the build to a unique file in the home directory. The live API stayed on `015974ade533`.
 
