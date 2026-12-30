@@ -29,11 +29,13 @@ import {
   SHARE_NETWORKS,
   type HorseCard,
 } from "../lib/horseShare";
-import { loadClaimValueProfile } from "../lib/claimValueProfile";
+import { claimValueForScore, loadClaimValueProfile } from "../lib/claimValueProfile";
 import { loadStudFeeForSire } from "../lib/claimPickEnrich";
 import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
+import { peekCachedClaimPickCard } from "../lib/claimGame";
+import { stayblzPublicPayload } from "../lib/claimPickScore";
 import { publicHorseTokenFacts, type PublicHorseTokenFacts } from "../lib/horseShare";
 import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
 import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex } from "../lib/stallionNameIndex";
@@ -195,6 +197,8 @@ export function cardJson(card: HorseCard, ref: string | null) {
 export async function sendHorseCard(req: Request, res: Response) {
   const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
   if (!loaded) return missing(res);
+  const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+  void enqueuePublicHorsePageView(req.params.id, loaded.name);
   const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -216,6 +220,8 @@ router.get(
         : Promise.resolve(null);
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
+    const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+    void enqueuePublicHorsePageView(req.params.id, loaded.name);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
@@ -233,7 +239,16 @@ router.get(
     applyHistoryToShare(body, history);
     applyTokenAndPedigreeLinks(body, publicHorseTokenFacts(req.params.id), history);
     if (value?.stored) body.claimValue = value;
-    const fromHistory = stayblzFromHistory(history);
+    const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
+    const cached = shareCode && loaded.name
+      ? peekCachedClaimPickCard({
+        name: loaded.name,
+        code: shareCode,
+        sire: typeof body.sire === "string" ? body.sire : loaded.sire,
+        dam: typeof body.dam === "string" ? body.dam : loaded.dam,
+      })
+      : null;
+    const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {
       const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : card.sire, card.formfavCode === "harness").catch(() => null);
@@ -263,14 +278,21 @@ router.get(
   asyncRoute(async (req, res) => {
     const value = await loadClaimValueProfile({ horseId: req.params.id });
     if (!value) return missing(res);
-    const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
-    applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
-      horseName: value.horseName ?? "",
-      sex: value.sex,
-      age: value.age,
-      claim: value,
-      studFee,
-    }));
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const cached = raceRef && value.horseName
+      ? peekCachedClaimPickCard({ name: value.horseName, code: raceRef.code, sire: value.sire, dam: value.dam })
+      : null;
+    if (cached) applyStayblzScore(value as unknown as Record<string, unknown>, stayblzPublicPayload(cached));
+    else {
+      const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
+      applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
+        horseName: value.horseName ?? "",
+        sex: value.sex,
+        age: value.age,
+        claim: claimValueForScore(value),
+        studFee,
+      }));
+    }
     res.set("Cache-Control", "public, max-age=60");
     res.json(value);
   }),
@@ -364,6 +386,8 @@ export const racingHorseShare = [
         : Promise.resolve(null);
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
+    const { enqueueRacingHorseByName } = await import("../lib/horseCareerStore.js");
+    void enqueueRacingHorseByName(loaded.name);
     const history = loaded.formfavCode && loaded.name ? await historyWait : null;
     const filled = await fillRaceDataHeader(loaded, history);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
@@ -371,7 +395,16 @@ export const racingHorseShare = [
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
     applyTokenAndPedigreeLinks(body, null, history);
-    const fromHistory = stayblzFromHistory(history);
+    const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
+    const cached = shareCode && loaded.name
+      ? peekCachedClaimPickCard({
+        name: loaded.name,
+        code: shareCode,
+        sire: typeof body.sire === "string" ? body.sire : loaded.sire,
+        dam: typeof body.dam === "string" ? body.dam : loaded.dam,
+      })
+      : null;
+    const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {
       const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : filled.card.sire, filled.card.formfavCode === "harness").catch(() => null);

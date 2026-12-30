@@ -2,7 +2,7 @@
 
 Barn View is hidden unless `ENABLE_BARN_VIEW` is exactly `on`. Any other value, including unset, `ON`, or `true`, keeps every Barn View route closed.
 
-Deploy does not apply SQL. Apply `migrations/202701030008_barn_view.sql` by hand after approval. Until then, routes answer `503` `{ code: "schema_pending" }`. Pair: `migrations/202701030008_barn_view.down.sql`.
+Deploy does not apply SQL. Apply `migrations/202701090001_barn_view.sql` by hand after approval. Until then, routes answer `503` `{ code: "schema_pending" }`. Pair: `migrations/202701090001_barn_view.down.sql`.
 
 ## Setup Stayblz recommends
 

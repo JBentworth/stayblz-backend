@@ -1,7 +1,7 @@
 -- Stayblz Barn View V1: multi-purpose AI horse and barn camera monitoring.
 -- Apply after 202612310001_reproduction.sql when foaling-mare links are used.
 -- 202612310011 is already used by repro_client_foaling_shares, and several open
--- PRs already use 202701010006, so this file is 202701020001.
+-- PRs already use 202701010006, so this file is 202701090001, after main's 202701080001.
 -- Deploy does not apply this file. Safe to re-run. Additive only.
 -- RLS on, no browser grants, service role only (respects 202611090002_rls_guard.sql).
 begin;

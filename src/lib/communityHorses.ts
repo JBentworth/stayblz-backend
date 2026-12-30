@@ -6,6 +6,16 @@ import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 import { publicNote } from "./publicNotes";
 import { getHorse, horseKey } from "./formFavIndex";
+import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
+import {
+  applySummaryToStats,
+  enqueueHorseLookup,
+  horsePageExtras,
+  loadCareerSummaries,
+  mergeCareerStarts,
+  needsPublicFill,
+  summaryView,
+} from "./horseCareerStore";
 const POINTED_NOMINATIONS = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 
 /**
@@ -23,7 +33,7 @@ export const HORSE_COLUMNS =
 export const LIST_COLUMNS =
   "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,state_bred,in_foal_to,cover_date,status,trainer,location,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
 
-export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
+export type Stats = { starts: number | null; wins: number | null; places: number | null; shows: number | null; earnings_cents: number | null; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
 
 export type HorseRole = "lead" | "coowner";
@@ -108,11 +118,11 @@ export function horseView(
     coverImageId: h.cover_image_id,
     imageCount: opts.imageCount,
     stats: {
-      starts: num(s.starts),
-      wins: num(s.wins),
-      places: num(s.places),
-      shows: num(s.shows),
-      earningsCents: opts.showEarnings || opts.mine ? num(s.earnings_cents) : null,
+      starts: horseCareerSummaryOn() && s.starts == null ? null : num(s.starts),
+      wins: horseCareerSummaryOn() && s.wins == null ? null : num(s.wins),
+      places: horseCareerSummaryOn() && s.places == null ? null : num(s.places),
+      shows: horseCareerSummaryOn() && s.shows == null ? null : num(s.shows),
+      earningsCents: opts.showEarnings || opts.mine ? (horseCareerSummaryOn() && s.earnings_cents == null ? null : num(s.earnings_cents)) : null,
       lastRace: s.last_race,
     },
     mine: opts.mine,
@@ -287,13 +297,27 @@ export async function loadStats(ids: string[]) {
   for (const row of data ?? []) {
     const current = map.get(row.horse_id as string);
     if (!current) continue;
-    current.starts += 1;
-    if (row.finish === 1) current.wins += 1;
-    if (row.finish === 2) current.places += 1;
-    if (row.finish === 3) current.shows += 1;
+    current.starts = Number(current.starts ?? 0) + 1;
+    if (row.finish === 1) current.wins = Number(current.wins ?? 0) + 1;
+    if (row.finish === 2) current.places = Number(current.places ?? 0) + 1;
+    if (row.finish === 3) current.shows = Number(current.shows ?? 0) + 1;
     current.earnings_cents = Number(current.earnings_cents ?? 0) + Number(row.earnings_cents ?? 0);
     const day = row.race_date ? String(row.race_date).slice(0, 10) : null;
     if (day && (!current.last_race || day > String(current.last_race))) current.last_race = day;
+  }
+  if (horseCareerSummaryOn()) {
+    const summaries = await loadCareerSummaries(unique);
+    for (const id of unique) {
+      const current = map.get(id)!;
+      map.set(id, applySummaryToStats({
+        starts: Number(current.starts ?? 0),
+        wins: Number(current.wins ?? 0),
+        places: Number(current.places ?? 0),
+        shows: Number(current.shows ?? 0),
+        earnings_cents: Number(current.earnings_cents ?? 0),
+        last_race: current.last_race,
+      }, summaryView(summaries.get(id))));
+    }
   }
   return map;
 }
@@ -514,8 +538,23 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   // Stored rows are the earnings source. Extra racing-data rows count only when they are a different start.
   const pageStats = statsFromRaces(communityStatRows(raceRows.data ?? [], rows));
   const showEarnings = mine || ctx.showEarnings;
+  let statsForView: Stats = pageStats;
+  if (horseCareerSummaryOn()) {
+    const summaries = await loadCareerSummaries([horse.id]);
+    let summary = summaryView(summaries.get(horse.id));
+    summary = await mergeCareerStarts(horse, summary);
+    statsForView = applySummaryToStats(pageStats, summary);
+  }
+  const extras = await horsePageExtras(horse.id, horse);
+  if (horsePublicLookupV2On()) {
+    void enqueueHorseLookup(horse, "page_view");
+  }
+  if (horsePublicLookupV2On() && needsPublicFill(horse, extras.careerSummary ?? null, extras.identity ? { identity: extras.identity } : undefined)) {
+    if (extras.careerSummary && extras.careerSummary.starts == null) extras.careerSummary = { ...extras.careerSummary, status: "pending" };
+    extras.lookupStatus = "pending";
+  }
   return {
-    ...horseView(horse, pageStats, {
+    ...horseView(horse, statsForView, {
       mine,
       showEarnings,
       imageCount: images.data?.length ?? 0,
@@ -539,6 +578,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       : accepted.map((o) => ({ id: o.id, name: o.name, lead: o.lead, me: false })),
     pendingChanges: mine ? (pending.count ?? 0) : undefined,
     nominationSummary: mine ? nominationSummaryFrom(nominationRows.data ?? []) : undefined,
+    ...extras,
   };
 }
 

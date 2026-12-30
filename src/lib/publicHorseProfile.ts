@@ -170,6 +170,10 @@ async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { messa
   }
 }
 
+export function blankPublicHorseProfile(code: "gallops" | "harness", name: string): PublicHorseProfile {
+  return emptyProfile(code, name);
+}
+
 function emptyProfile(code: "gallops" | "harness", name: string): PublicHorseProfile {
   return {
     name,

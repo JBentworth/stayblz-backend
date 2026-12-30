@@ -68,6 +68,10 @@ const PUBLIC_ROUTES = [
   'POST /api/auth/session', // start-up "who am I": {user: null} for visitors, renews an expired pass; nothing private
   'GET /api/auth/google/config', // public Google client id only, never the secret. 404 while FEATURE_GOOGLE_SIGNIN is not exactly on.
   'POST /api/auth/google', // Google ID token or auth code. 404 while the flag is off. Does not accept a password.
+  'GET /api/auth/apple/config', // public Apple client id only. 404 while FEATURE_APPLE_SIGNIN is not exactly on.
+  'POST /api/auth/apple', // Apple identity token. 404 while the flag is off. Does not accept a password.
+  'GET /api/iap/products', // public App Store product ids and titles. 404 while FEATURE_APPLE_IAP is not exactly on.
+  'POST /api/iap/notifications', // App Store Server Notifications V2. Signed payload only; grants nothing without a matching purchase.
   'GET /api/auth/passkeys/config', // relying party id and origin only. 404 while FEATURE_PASSKEYS is not exactly on.
   'POST /api/auth/passkeys/login/options', // WebAuthn challenge. No account list. 404 while the flag is off.
   'POST /api/auth/passkeys/login/verify', // device signature check, then the same session cookies as password sign-in.
@@ -107,6 +111,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/marketplace/listings/:id', // one active listing: public horse facts, catalog pedigree/race/videos/badges, photos, description, seller display name. No email, phone, billing, documents, or account id.
   'GET /api/public/marketplace/photos/:file',
   'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Human browsers get a 302 to the listing. Missing or inactive listings are 404.
+  'GET /api/share/pay/:token', // Open Graph HTML for a pay link. Barn name only. Human browsers get a 302 to /pay/:token.
   // A care invite preview: horse name, breed and the sender's first name. The token is the permission.
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
@@ -159,6 +164,7 @@ const PUBLIC_ROUTES = [
   'GET /api/updates/:slug',
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
+  'GET /api/pay/:token/preview', // Invoice card fields for a pay-link preview. The token is the permission. Read-only.
   'POST /api/pay/:token/pay',
   'POST /api/pay/:token/quote', // card fee quote on a pay link; the token is the permission.
   'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.

@@ -5,6 +5,7 @@ import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
+import accountDeletionRoutes from "./routes/accountDeletion";
 import racingRoutes from "./routes/racing";
 import publicRacingRoutes from "./routes/publicRacing";
 import workspaceRoutes from "./routes/workspaces";
@@ -17,6 +18,9 @@ import {
 import memberMessages from "./routes/memberMessages";
 import watchlistRoutes from "./routes/watchlist";
 import adminRoutes from "./routes/admin";
+import jamesonAdminRoutes from "./routes/jamesonAdmin";
+import contentReportRoutes from "./routes/contentReports";
+import appleIapRoutes from "./routes/appleIap";
 import personalMessages from "./routes/personalMessages";
 import myRacingRoutes from "./routes/myRacing";
 import { virtualRouter } from "./routes/virtualStayblz";
@@ -68,6 +72,7 @@ import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import marketplaceShareRoutes from "./routes/marketplaceShare";
+import payShareRoutes from "./routes/payShare";
 import publicPostRoutes from "./routes/publicPosts";
 import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseHistoryBackfill, racingHorseHistoryChart, racingHorseShare, sendBrand } from "./routes/publicHorses";
 import dashboardGrowthRoutes from "./routes/dashboardGrowth";
@@ -321,11 +326,50 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceDataDetail: formFavFailure(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
+    horseLookup: await horseLookupHealth().catch(() => null),
+    catalogCoverage: await catalogCoverageHealth().catch(() => null),
     time: new Date().toISOString(),
   });
 });
 
+async function horseLookupHealth() {
+  const { horsePublicLookupV2On } = await import("./lib/features.js");
+  if (!horsePublicLookupV2On()) return { enabled: false };
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase.from("horse_public_lookup_runs").select("status").gte("created_at", since).limit(5000);
+  if (error) return { enabled: true, ready: false };
+  const rows = data ?? [];
+  const count = (status: string) => rows.filter((row) => row.status === status).length;
+  const total = rows.length;
+  const jobs = await supabase.from("horse_public_lookup_jobs").select("status").eq("status", "error").limit(5000);
+  const errorJobs = jobs.error ? 0 : (jobs.data ?? []).length;
+  const { lookupProviderStatus } = await import("./lib/horsePublicLookup.js");
+  const providers = lookupProviderStatus();
+  return {
+    enabled: true,
+    ready: true,
+    runs24h: total,
+    found: count("found"),
+    partial: count("partial"),
+    notFound: count("not_found"),
+    error: count("error"),
+    errorJobs,
+    alert: errorJobs > 0,
+    gemini: providers.gemini,
+    emptyRate: total ? Number(((count("not_found") + count("error")) / total).toFixed(4)) : 0,
+    successRate: total ? Number(((count("found") + count("partial")) / total).toFixed(4)) : 0,
+  };
+}
+
+async function catalogCoverageHealth() {
+  const { catalogCoverageBySale } = await import("./lib/auction/keenelandCatalogLoader.js");
+  return catalogCoverageBySale();
+}
+
 app.use("/api/auth", authRoutes);
+app.use("/api/me", accountDeletionRoutes);
+app.use("/api", contentReportRoutes);
+app.use("/api", appleIapRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
@@ -352,6 +396,7 @@ app.use("/api/public/stallions", publicStallionRoutes);
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
 // Facebook / social Open Graph HTML for a public listing. The marketplace itself still needs sign-in.
 app.use("/api/share", marketplaceShareRoutes);
+app.use("/api/share", payShareRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
 // Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.
@@ -469,6 +514,7 @@ app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
 app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
+app.use("/api/admin/jameson", jamesonAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 // Pretty horse link on this API. The share URL that crawlers fetch is /api/public/horses/:id/card.

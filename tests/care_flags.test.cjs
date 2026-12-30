@@ -84,6 +84,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     aiCollections: false,
     bankLink: false,
     sms: false,
+    smsSelfServeNumbers: false,
     googleSignIn: false,
     passkeys: false,
     claimGameTrackTrainers: false,
@@ -102,6 +103,13 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     quickbooksImport: false,
     barnView: false,
     stakesUpcomingPast: false,
+    jameson: true,
+    accountDeletion: false,
+    reports: false,
+    appleSignIn: false,
+    appleIap: false,
+    horsePublicLookupV2: false,
+    horseCareerSummary: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

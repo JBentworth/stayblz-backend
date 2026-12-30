@@ -1,6 +1,6 @@
 // Applies the Barn View SQL migration with Node's pg driver.
-// apply: 202701030008_barn_view.sql
-// rollback: 202701030008_barn_view.down.sql
+// apply: 202701090001_barn_view.sql
+// rollback: 202701090001_barn_view.down.sql
 // The workflow copies this file, the SQL splitter, the SQL files, and a private node_modules/pg.
 // It does not install system packages and it does not print DATABASE_URL.
 "use strict";
@@ -9,8 +9,8 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202701030008_barn_view.sql"];
-const ROLLBACK = ["202701030008_barn_view.down.sql"];
+const APPLY = ["202701090001_barn_view.sql"];
+const ROLLBACK = ["202701090001_barn_view.down.sql"];
 const EXPECTED_APPLY = ["table barn_bridges", "table barn_cameras", "table barn_camera_horses", "table camera_ai_events", "table camera_access_grants"];
 const EXPECTED_GONE = ["table barn_bridges", "table barn_cameras", "table barn_camera_horses", "table camera_ai_events", "table camera_access_grants"];
 

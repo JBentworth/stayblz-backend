@@ -207,6 +207,10 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(lookalike.model, "grok-3-mini");
     assert.notEqual(lookalike.model, "gpt-4o-mini");
     process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+    process.env.STAYBLZ_AI_MODEL = "gemini-3.8-flash";
+    const geminiNamed = engine.aiConnection();
+    assert.equal(geminiNamed.baseUrl, "https://api.x.ai/v1");
+    assert.equal(geminiNamed.model, "grok-3-mini");
     process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
     process.env.STAYBLZ_AI_PRICE_CENTS = "2500";
     process.env.STAYBLZ_AI_INCLUDED_CREDITS = "40";
@@ -522,6 +526,10 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     const sale = usage.data.byFeature.find((row) => row.feature === "sale_hip_analyze");
     assert.ok(sale.runs >= 2);
     assert.equal(usage.data.platform, undefined);
+    const statusAfter = await call("/api/ai/status");
+    assert.equal(statusAfter.status, 200, JSON.stringify(statusAfter.data));
+    assert.ok(Array.isArray(statusAfter.data.usage.byFeature));
+    assert.ok(statusAfter.data.usage.byFeature.some((row) => row.feature === "sale_hip_analyze" && row.runs >= 2));
     const staff = await call("/api/ai/usage", { who: admin });
     assert.equal(staff.status, 200, JSON.stringify(staff.data));
     assert.ok(staff.data.platform.accounts >= 1);

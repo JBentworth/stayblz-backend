@@ -1,8 +1,8 @@
 # Applies the Barn View SQL migration on the API server. Run by hand:
 # Actions → "Apply Barn View migration" → Run workflow.
 #
-# Default direction is apply: 202701030008_barn_view.sql.
-# direction=rollback runs 202701030008_barn_view.down.sql.
+# Default direction is apply: 202701090001_barn_view.sql.
+# direction=rollback runs 202701090001_barn_view.down.sql.
 # Both directions are safe to re-run when the SQL uses IF NOT EXISTS or equivalent.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -45,11 +45,11 @@ jobs:
           mkdir -p "$stage"
           cp scripts/apply-barn-view-sql.cjs "$stage/apply-barn-view-sql.cjs"
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
-          cp migrations/202701030008_barn_view.sql "$stage/"
-          cp migrations/202701030008_barn_view.down.sql "$stage/"
+          cp migrations/202701090001_barn_view.sql "$stage/"
+          cp migrations/202701090001_barn_view.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-barn-view-sql.cjs" apply "$stage/202701030008_barn_view.sql"; then
+          if node "$stage/apply-barn-view-sql.cjs" apply "$stage/202701090001_barn_view.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -139,9 +139,9 @@ jobs:
             unset url raw value
             if [ "$DIRECTION" = "apply" ]; then
               node "$work/apply-barn-view-sql.cjs" apply \
-                "$work/202701030008_barn_view.sql"
+                "$work/202701090001_barn_view.sql"
             else
               node "$work/apply-barn-view-sql.cjs" rollback \
-                "$work/202701030008_barn_view.down.sql"
+                "$work/202701090001_barn_view.down.sql"
             fi
             unset DATABASE_URL
