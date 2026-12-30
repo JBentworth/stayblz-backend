@@ -522,8 +522,9 @@ const MIGRATIONS = [
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
+  "202701070007_horse_lookup_jobs_racing.sql",
   // Not applied to production. Saved printable catalog pages on horse profiles.
-  "202701070007_horse_catalog_pages.sql",
+  "202701070008_horse_catalog_pages.sql",
   // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
   "202701080001_app_store_readiness.sql",
 ];
