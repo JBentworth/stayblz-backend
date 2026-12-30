@@ -25,6 +25,9 @@ const FEATURE_FLAG_NAMES = [
   "FEATURE_QH_CATALOGS",
   "CATALOG_RESOLVE_ONLINE",
   "FEATURE_TRACK_PHOTO_UPLOAD",
+  "FEATURE_REPORTS",
+  "FEATURE_APPLE_SIGNIN",
+  "FEATURE_APPLE_IAP",
 ];
 
 const KEPT_UPDATE_SERVER_ENV_INPUTS = [
@@ -99,6 +102,9 @@ apply_feature_flags
 printf 'FEATURE_BARN_ASSISTANT=%s\\n' "$IN_FEATURE_BARN_ASSISTANT"
 printf 'FEATURE_QH_CATALOGS=%s\\n' "$IN_FEATURE_QH_CATALOGS"
 printf 'FEATURE_TRACK_PHOTO_UPLOAD=%s\\n' "$IN_FEATURE_TRACK_PHOTO_UPLOAD"
+printf 'FEATURE_REPORTS=%s\\n' "$IN_FEATURE_REPORTS"
+printf 'FEATURE_APPLE_SIGNIN=%s\\n' "$IN_FEATURE_APPLE_SIGNIN"
+printf 'FEATURE_APPLE_IAP=%s\\n' "$IN_FEATURE_APPLE_IAP"
 printf 'NOMINATIONS_HUB_REFRESH=%s\\n' "$IN_NOMINATIONS_HUB_REFRESH"
 `;
   return spawnSync("bash", ["-c", script], {
@@ -176,6 +182,12 @@ test("feature_flags accepts comma or space separated allowlisted on/off pairs", 
   assert.equal(spaces.status, 0, spaces.stderr);
   assert.match(spaces.stdout, /^FEATURE_BARN_ASSISTANT=off$/m);
   assert.match(spaces.stdout, /^NOMINATIONS_HUB_REFRESH=on$/m);
+
+  const appStore = runFeatureFlagParser(text, "FEATURE_REPORTS=on,FEATURE_APPLE_SIGNIN=off,FEATURE_APPLE_IAP=off");
+  assert.equal(appStore.status, 0, appStore.stderr);
+  assert.match(appStore.stdout, /^FEATURE_REPORTS=on$/m);
+  assert.match(appStore.stdout, /^FEATURE_APPLE_SIGNIN=off$/m);
+  assert.match(appStore.stdout, /^FEATURE_APPLE_IAP=off$/m);
 });
 
 test("deploy probes upload size only after localhost /api/health is ready", () => {
