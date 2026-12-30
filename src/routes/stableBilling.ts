@@ -727,13 +727,13 @@ async function generatedBoardCharge(stableId: string, chargeId: string) {
 }
 
 function boardChargeEditProblem(current: Record<string, unknown>, next: Record<string, unknown>) {
-  if (String(next.category ?? "") !== String(current.category ?? "")) return true;
-  if (String(next.description ?? "") !== String(current.description ?? "")) return true;
+  if (String(next.category ?? "") !== "board") return true;
   if (chargeDay(next.service_on) !== chargeDay(current.service_on)) return true;
-  if (String(next.horse_id ?? "") !== String(current.horse_id ?? "")) return true;
-  if (Number(next.quantity) !== Number(current.quantity)) return true;
-  if (Number(next.unit_cents) !== Number(current.unit_cents)) return true;
-  return false;
+  return !isGeneratedBoardCharge({
+    boarding_stay_id: current.boarding_stay_id,
+    category: next.category,
+    description: next.description,
+  });
 }
 
 router.get(
@@ -765,7 +765,7 @@ router.patch(
     const row = await chargeInput(st(req).id, req.body ?? {});
     const boardCharge = await generatedBoardCharge(st(req).id, id(req));
     if (boardCharge && boardChargeEditProblem(boardCharge as Record<string, unknown>, row)) {
-      throw new BillingError(409, "board_charge_locked", "This foaling board charge can be removed, but its horse, type, description, days, rate, and date stay as billed.");
+      throw new BillingError(409, "board_charge_locked", "This charge came from Foaling Billing, so its date and type can't be changed. Remove it and bill again instead.");
     }
     const { data, error } = await supabase.from("billing_charges").update({ ...row, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).eq("status", "unbilled").select(CHARGE_COLUMNS).single();
     if (error || !data) throw error ?? new BillingError(409, "charge_billed", "This charge is already on an invoice.");

@@ -489,7 +489,7 @@ test("foaling board days can be marked settled without a Barn Office charge", as
     },
   });
   assert.equal(edited.status, 409, JSON.stringify(edited.data));
-  assert.match(edited.data.error, /can be removed/);
+  assert.match(edited.data.error, /date and type can't be changed/);
   const dated = await call(`/api/workspace/billing/charges/${futureBill.data.charge.id}`, {
     as: owner,
     stable: settleStable,
@@ -505,6 +505,24 @@ test("foaling board days can be marked settled without a Barn Office charge", as
     },
   });
   assert.equal(dated.status, 409, JSON.stringify(dated.data));
+  const adjusted = await call(`/api/workspace/billing/charges/${futureBill.data.charge.id}`, {
+    as: owner,
+    stable: settleStable,
+    method: "PATCH",
+    json: {
+      horseId: todayHorse.data.item.id,
+      clientId: settleClient,
+      category: "board",
+      description: `${futureBill.data.charge.description} adjusted`,
+      quantity: 40,
+      unitCents: 4500,
+      serviceOn: "2027-01-15",
+    },
+  });
+  assert.equal(adjusted.status, 200, JSON.stringify(adjusted.data));
+  assert.equal(adjusted.data.charge.unit, 4500);
+  assert.equal(adjusted.data.charge.quantity, 40);
+  assert.equal(adjusted.data.charge.horseId, todayHorse.data.item.id);
   const afterEdit = await call("/api/workspace/reproduction/foaling-billing/overview", { as: owner, stable: settleStable });
   const editedStay = afterEdit.data.stays.find((row) => row.id === billedStay);
   assert.equal(editedStay.settleFloor, "2027-01-15");
