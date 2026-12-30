@@ -933,9 +933,15 @@ test("a horse that matches a race shows on the week, the month, and the calendar
   assert.ok(passed);
   assert.equal(passed.status, "passed");
   assert.equal(passed.date, passedOn);
-  const upcoming = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
+  const dueMonth = due.slice(0, 7);
+  const upcomingBoard = dueMonth === passedOn.slice(0, 7)
+    ? monthBoard
+    : await call(`/api/nominations/my-schedule?month=${dueMonth}`, tokens.owner);
+  assert.equal(upcomingBoard.status, 200, JSON.stringify(upcomingBoard.data));
+  const upcoming = (upcomingBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
   assert.ok(upcoming);
   assert.equal(upcoming.status, undefined);
+  assert.equal(upcoming.date, due);
   const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
   assert.equal((stranger.data.schedule ?? []).some((row) => row.raceName === "Week Dash"), false);
 });
