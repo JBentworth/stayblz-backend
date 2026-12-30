@@ -431,7 +431,21 @@ async function submitBrandOrCampaign(row: Registration) {
   if (row.brand_id && row.status === "brand_rejected") {
     if (row.entity_type !== "SOLE_PROPRIETOR" && !row.ein) throw new SmsError(400, "ein_required", "Enter the barn's EIN again to resubmit.");
     await telnyx(`/10dlc/brand/${encodeURIComponent(String(row.brand_id))}`, { method: "PUT", body: JSON.stringify(brandBody(row)) });
-    await telnyx(`/10dlc/brand/${encodeURIComponent(String(row.brand_id))}/revet`, { method: "PUT", body: JSON.stringify({}) });
+    const updated = await brandState(String(row.brand_id));
+    if (updated.identityStatus === "UNVERIFIED" || updated.status === "REGISTRATION_FAILED") {
+      try {
+        await telnyx(`/10dlc/brand/${encodeURIComponent(String(row.brand_id))}/revet`, { method: "PUT", body: JSON.stringify({}) });
+      } catch (error) {
+        const again = await brandState(String(row.brand_id)).catch(() => updated);
+        if (again.status === "REGISTRATION_FAILED" || updated.status === "REGISTRATION_FAILED") {
+          await patch(stableId, { brand_id: null, campaign_id: null, ein: row.ein ?? null });
+          await submitBrandOrCampaign({ ...(await load(stableId))!, ein: row.ein, status: "draft" });
+          return;
+        }
+        const message = error instanceof SmsError ? error.message : "The brand could not be rechecked.";
+        throw new SmsError(502, "revet_refused", `Telnyx refused another brand review. ${message}`);
+      }
+    }
     await patch(stableId, {
       ein: null,
       status: row.entity_type === "SOLE_PROPRIETOR" ? "otp_required" : "brand_pending",
@@ -620,6 +634,13 @@ async function refreshLocked(stableId: string) {
     await patch(stableId, { status: "campaign_pending", rejection_reason: null, review_notes: notes || null });
     return publicRow((await load(stableId))!);
   }
+  if (current.monthly_started_at && (current.status === "live" || current.status === "past_due" || current.billing_status === "processing")) {
+    if (current.status !== "live" && current.status !== "past_due" && current.billing_status === "processing") {
+      await patch(stableId, { status: "live" });
+      return publicRow((await load(stableId))!);
+    }
+    return publicRow(current);
+  }
   if (current.billing_status === "past_due") {
     await patch(stableId, { status: "past_due", rejection_reason: null });
     return publicRow((await load(stableId))!);
@@ -664,7 +685,24 @@ async function chargeMonthlyPeriod(stableId: string, row: Registration, period: 
   const invoiceId = await ensureMonthlyInvoice(String(row.account_id), stableId, period, (row.last_monthly_invoice_id as string | null) ?? null);
   await patch(stableId, { last_monthly_invoice_id: invoiceId, monthly_period: period, next_bill_on: first ? period : row.next_bill_on });
   const attempt = Number(row.monthly_attempts ?? 0) + 1;
-  const charged = await chargeTextingMonth(String(row.account_id), invoiceId, period, attempt);
+  const keyAttempt = Number(row.monthly_key_attempt ?? 0) + 1;
+  await patch(stableId, { monthly_key_attempt: keyAttempt, monthly_attempts: attempt, monthly_last_attempt_at: new Date().toISOString() });
+  let charged: Awaited<ReturnType<typeof chargeTextingMonth>>;
+  try {
+    charged = await chargeTextingMonth(String(row.account_id), invoiceId, period, keyAttempt);
+  } catch (error) {
+    const message = error instanceof SmsError ? error.message : "The monthly texting payment could not be started.";
+    console.error("[sms] monthly charge failed", stableId, message);
+    await patch(stableId, {
+      status: "past_due",
+      billing_status: "past_due",
+      monthly_started_at: row.monthly_started_at ?? new Date().toISOString(),
+      last_monthly_invoice_id: invoiceId,
+      monthly_period: period,
+      next_bill_on: first ? period : row.next_bill_on ?? period,
+    });
+    return { status: "failed" as const, invoiceId, paymentId: null, message };
+  }
   if (charged.status === "processing") {
     await patch(stableId, {
       status: first || row.status !== "past_due" ? "live" : "past_due",
@@ -713,9 +751,8 @@ async function settleMonthly(stableId: string, row: Registration) {
     });
     return true;
   }
-  if (state === "failed") {
+  if (state === "failed" && row.billing_status === "processing") {
     await patch(stableId, { billing_status: "past_due", status: "past_due" });
-    return true;
   }
   return false;
 }
@@ -737,7 +774,7 @@ export async function retryBarnSmsBilling(stableId: string) {
       }
       if (row.billing_status !== "past_due") return publicRow(row);
       const period = String(row.monthly_period || isoDate(row.next_bill_on) || new Date().toISOString().slice(0, 10));
-      await chargeMonthlyPeriod(stableId, { ...row, monthly_attempts: 0 }, period, false);
+      await chargeMonthlyPeriod(stableId, row, period, false);
       return publicRow((await load(stableId))!);
     } finally {
       await releaseLock(stableId);
@@ -840,6 +877,8 @@ export async function runBarnSmsBilling() {
         if (current.monthly_last_attempt_at && isoDate(current.monthly_last_attempt_at) === today && current.billing_status === "past_due") return;
         const period = String(current.monthly_period || due || today);
         await chargeMonthlyPeriod(stableId, current, period, false);
+      } catch (error) {
+        console.error("[sms] monthly billing failed", stableId, error instanceof Error ? error.message : error);
       } finally {
         await releaseLock(stableId);
       }

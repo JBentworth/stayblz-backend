@@ -17,7 +17,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const sms = require("../dist/lib/sms");
 const { paidFeature } = require("../dist/lib/paidFeatures");
-const { runBarnSmsBilling, refreshPendingRegistrations } = require("../dist/lib/barnSmsRegistration");
+const { runBarnSmsBilling, refreshPendingRegistrations, registrationAllowsSending } = require("../dist/lib/barnSmsRegistration");
 const { runBillingSweep } = require("../dist/lib/billing/schedule");
 const { barnSmsConsentText } = require("../dist/lib/barnSmsConsent");
 const { addUtcMonth } = require("../dist/lib/barnSmsBilling");
@@ -37,6 +37,8 @@ let failAttach = false;
 let recoverCampaign = false;
 let otpSends = 0;
 let lastCampaignBody = null;
+let revetFails = false;
+let brandReads = 0;
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -76,9 +78,15 @@ before(async () => {
       otpSends += 1;
       return { ok: true, json: async () => ({ brandId: "brand-1", referenceId: "OTP1" }) };
     }
-    if (path.endsWith("/revet") && method === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1" }) };
-    if (path.startsWith("/10dlc/brand/") && method === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: "VERIFIED", status: "OK" }) };
-    if (path.startsWith("/10dlc/brand/") && method === "GET") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: brandIdentity, status: brandStatus }) };
+    if (path.endsWith("/revet") && method === "PUT") {
+      if (revetFails) return { ok: false, status: 422, json: async () => ({ errors: [{ detail: "revet limit reached" }] }) };
+      return { ok: true, json: async () => ({ brandId: "brand-1" }) };
+    }
+    if (path.startsWith("/10dlc/brand/") && method === "PUT") return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: brandIdentity, status: brandStatus }) };
+    if (path.startsWith("/10dlc/brand/") && method === "GET") {
+      brandReads += 1;
+      return { ok: true, json: async () => ({ brandId: "brand-1", identityStatus: brandIdentity, status: brandStatus }) };
+    }
     if (path.includes("/usecase/")) return { ok: true, json: async () => ({ usecase: "LOW_VOLUME", minSubUsecases: 1, maxSubUsecases: 5 }) };
     if (path.startsWith("/10dlc/campaign?brandId=") && method === "GET") {
       return { ok: true, json: async () => ({ records: recoverCampaign ? [{ campaignId: "camp-recovered", referenceId: lastCampaignBody?.referenceId || "" }] : [] }) };
@@ -558,11 +566,11 @@ test("campaign recovery uses the campaign list and revet uses PUT", async () => 
   brandStatus = "OK";
   brandIdentity = "UNVERIFIED";
   await database.db.query("update barn_sms_registrations set status = 'brand_rejected', campaign_id = null, ein = '123456789', resubmit_count = 0 where stable_id = $1", [barn]);
-  brandIdentity = "VERIFIED";
   const resubmitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
   assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
   assert.equal(calls.some((row) => row.method === "PUT" && row.href.includes("/revet")), true);
   assert.equal(calls.some((row) => row.method === "POST" && row.href.includes("/revet")), false);
+  brandIdentity = "VERIFIED";
 });
 
 test("a sole proprietor stays in otp_required while unverified", async () => {
@@ -627,4 +635,163 @@ test("public opt-in refuses STOP, draft barns, and stores the barn name", async 
   const still = await database.db.query("select opted_out from sms_opt_outs where stable_id = $1 and phone_e164 = '+15055550111'", [barn]);
   assert.equal(still.rows[0].opted_out, true);
 });
+
+async function releaseNumbers() {
+  await database.db.query("update stable_sms_numbers set status = 'released' where status <> 'released'");
+}
+
+async function goLive(barn, name) {
+  await releaseNumbers();
+  campaignStatus = "MNO_PROVISIONED";
+  rejectCampaign = false;
+  brandStatus = "OK";
+  brandIdentity = "VERIFIED";
+  const saved = await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: name, legalName: name + " LLC" } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const submitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  if (submitted.data.registration.status === "setup_processing") {
+    await runBillingSweep();
+    const refreshed = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+    assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
+    return refreshed.data.registration;
+  }
+  return submitted.data.registration;
+}
+
+test("an ACH monthly payment that is still processing stays live after refresh", async () => {
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1", [owner]);
+  await database.db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,bank_name,status) values ($1,'bank','test','btok_ok','6789','Stayblz Test Bank','active')", [owner]);
+  const barn = (await database.db.query("select id from member_stables where name = 'Ach Barn'")).rows[0].id;
+  await database.db.query("delete from barn_sms_registrations where stable_id = $1", [barn]);
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  await releaseNumbers();
+  campaignStatus = "MNO_PROVISIONED";
+  const saved = await barnCall(barn, "/api/workspace/billing/sms/registration", { method: "PUT", json: { ...details, displayName: "Bank Live Barn", legalName: "Bank Live Barn LLC" } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const submitted = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(submitted.data.registration.status, "setup_processing");
+  await runBillingSweep();
+  await database.db.query("update billing_settings set bank_settle_minutes = 180");
+  const started = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.registration.status, "live");
+  const processing = await database.db.query("select status, billing_status from barn_sms_registrations where stable_id = $1", [barn]);
+  assert.equal(processing.rows[0].billing_status, "processing");
+  assert.equal(processing.rows[0].status, "live");
+  const refreshed = await barnCall(barn, "/api/workspace/billing/sms/registration/refresh", { method: "POST", json: {} });
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
+  assert.equal(refreshed.data.registration.status, "live");
+  assert.equal(await registrationAllowsSending(barn), true);
+});
+
+test("a failed monthly payment is retried the next day on the same invoice", async () => {
+  await useCard();
+  const barn = "Month Barn";
+  const found = await database.db.query("select id from member_stables where name = 'Month Barn'");
+  const id = found.rows[0].id;
+  await database.db.query("update barn_sms_registrations set next_bill_on = '2099-01-01' where stable_id <> $1 and billing_status in ('active','past_due','processing')", [id]);
+  const live = await goLive(id, "Month Barn");
+  assert.equal(live.status, "live", JSON.stringify(live));
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1", [owner]);
+  await database.db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,bank_name,status) values ($1,'bank','test','btok_insufficient','2227','Stayblz Test Bank','active')", [owner]);
+  await database.db.query("update barn_sms_registrations set next_bill_on = '2026-12-30', monthly_period = '2026-12-30', last_monthly_invoice_id = null where stable_id = $1", [id]);
+  await runBarnSmsBilling();
+  await runBillingSweep();
+  await runBarnSmsBilling();
+  const failed = await database.db.query("select status, billing_status, last_monthly_invoice_id from barn_sms_registrations where stable_id = $1", [id]);
+  assert.equal(failed.rows[0].billing_status, "past_due");
+  await database.db.query("update barn_sms_registrations set monthly_last_attempt_at = now() - interval '1 day' where stable_id = $1", [id]);
+  await runBarnSmsBilling();
+  const keys = await database.db.query("select idempotency_key from billing_payments where invoice_id = $1 order by created_at", [failed.rows[0].last_monthly_invoice_id]);
+  assert.equal(keys.rows.length, 2);
+  assert.notEqual(keys.rows[0].idempotency_key, keys.rows[1].idempotency_key);
+  const invoices = await database.db.query("select count(*)::int as n from billing_invoices where id = $1 or (target ->> 'stableId' = $2 and memo = 'Stayblz Texting monthly' and status = 'open')", [failed.rows[0].last_monthly_invoice_id, id]);
+  assert.equal(invoices.rows[0].n, 1);
+  void barn;
+});
+
+test("a manual billing retry uses a new payment key", async () => {
+  await useCard();
+  const found = await database.db.query("select id from member_stables where name = 'Cap Barn'");
+  const id = found.rows[0].id;
+  await database.db.query("delete from barn_sms_registrations where stable_id = $1", [id]);
+  const live = await goLive(id, "Cap Barn");
+  assert.equal(live.status, "live", JSON.stringify(live));
+  await database.db.query("update billing_settings set bank_settle_minutes = 0");
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1", [owner]);
+  await database.db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,bank_name,status) values ($1,'bank','test','btok_insufficient','2227','Stayblz Test Bank','active')", [owner]);
+  await database.db.query("update barn_sms_registrations set next_bill_on = '2026-12-30', monthly_period = '2026-12-30', last_monthly_invoice_id = null where stable_id = $1", [id]);
+  await runBarnSmsBilling();
+  await runBillingSweep();
+  await runBarnSmsBilling();
+  const before = await database.db.query("select last_monthly_invoice_id, monthly_key_attempt from barn_sms_registrations where stable_id = $1", [id]);
+  const retried = await barnCall(id, "/api/workspace/billing/sms/registration/billing/retry", { method: "POST", json: {} });
+  assert.equal(retried.status, 200, JSON.stringify(retried.data));
+  const keys = await database.db.query("select idempotency_key from billing_payments where invoice_id = $1 order by created_at", [before.rows[0].last_monthly_invoice_id]);
+  assert.ok(keys.rows.length >= 2);
+  assert.notEqual(keys.rows[0].idempotency_key, keys.rows[keys.rows.length - 1].idempotency_key);
+});
+
+test("a barn with no payment method does not stop billing for the next barn", async () => {
+  await useCard();
+  const first = (await database.db.query("select id from member_stables where name = 'Reference Barn'")).rows[0].id;
+  const second = (await database.db.query("select id from member_stables where name = 'Sole Barn'")).rows[0].id;
+  assert.equal((await goLive(first, "Reference Barn")).status, "live");
+  assert.equal((await goLive(second, "Sole Barn")).status, "live");
+  await database.db.query("update billing_methods set status = 'removed' where account_id = $1", [owner]);
+  const due = await database.db.query("update barn_sms_registrations set next_bill_on = '2026-12-30', monthly_period = '2026-12-30', last_monthly_invoice_id = null, billing_status = 'active', status = 'live' where stable_id = $1 or stable_id = $2 returning stable_id, next_bill_on", [first, second]);
+  assert.equal(due.rows.length, 2, JSON.stringify(due.rows));
+  await runBarnSmsBilling();
+  const rows = await database.db.query("select stable_id, billing_status, last_monthly_invoice_id from barn_sms_registrations where stable_id = $1 or stable_id = $2", [first, second]);
+  assert.equal(rows.rows.length, 2);
+  for (const row of rows.rows) {
+    assert.equal(row.billing_status, "past_due");
+    assert.ok(row.last_monthly_invoice_id);
+  }
+  await database.db.query("update barn_sms_registrations set monthly_last_attempt_at = now() - interval '1 day' where stable_id = $1 or stable_id = $2", [first, second]);
+  await runBarnSmsBilling();
+  for (const row of rows.rows) {
+    const invoices = await database.db.query("select count(*)::int as n from billing_invoices where target ->> 'stableId' = $1 and memo = 'Stayblz Texting monthly' and status = 'open'", [row.stable_id]);
+    assert.equal(invoices.rows[0].n, 1);
+  }
+});
+
+test("revet runs only while the brand is still unverified", async () => {
+  await useCard();
+  await releaseNumbers();
+  const barn = (await database.db.query("select id from member_stables where name = 'Recover Barn'")).rows[0].id;
+  brandStatus = "OK";
+  brandIdentity = "UNVERIFIED";
+  revetFails = false;
+  await database.db.query("update barn_sms_registrations set status = 'brand_rejected', campaign_id = null, ein = '123456789', resubmit_count = 0, setup_paid_at = coalesce(setup_paid_at, now()) where stable_id = $1", [barn]);
+  const before = calls.length;
+  brandIdentity = "VERIFIED";
+  const verified = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(verified.status, 200, JSON.stringify(verified.data));
+  assert.equal(calls.slice(before).some((row) => row.href.includes("/revet")), false);
+
+  brandIdentity = "UNVERIFIED";
+  brandStatus = "REGISTRATION_FAILED";
+  revetFails = true;
+  await database.db.query("update barn_sms_registrations set status = 'brand_rejected', campaign_id = null, ein = '123456789', resubmit_count = 0 where stable_id = $1", [barn]);
+  const brandsBefore = brandCreates;
+  const replaced = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
+  assert.equal(brandCreates, brandsBefore + 1);
+
+  brandIdentity = "UNVERIFIED";
+  brandStatus = "OK";
+  revetFails = true;
+  await database.db.query("update barn_sms_registrations set status = 'brand_rejected', campaign_id = null, ein = '123456789', resubmit_count = 0 where stable_id = $1", [barn]);
+  const refused = await barnCall(barn, "/api/workspace/billing/sms/registration/submit", { method: "POST", json: {} });
+  assert.equal(refused.status, 502);
+  assert.match(String(refused.data.error || refused.data.message || ""), /refused another brand review/);
+  revetFails = false;
+  brandStatus = "OK";
+  brandIdentity = "VERIFIED";
+});
+
 
