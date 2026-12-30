@@ -1,3 +1,9 @@
+# Catalog unlock start
+
+Pre-merge `main` is `54214ebb`. `POST /api/catalog-hips/:id/unlock` starts a manual-capture PaymentIntent and returns a checkout quote. It does not capture. `POST /api/catalog-hips/:id/settle` captures only after the card is confirmed and the page is still found. A page whose black type cannot be verified still opens free. Restricted Stripe keys (`rk_live_`, `rk_test_`) are accepted. No migration.
+
+To roll this back, revert the squash-merge, or deploy `54214ebb`. Pair with the frontend catalog unlock start change.
+
 # Pregnancy duplicate guard and soft delete
 
 Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.

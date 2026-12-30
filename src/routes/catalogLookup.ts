@@ -4,7 +4,7 @@ import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } fro
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { catalogHipRecord, confirmHip, dismissHip, findIndexedHipId, openIndexedHip, refundPurchase, unlinkHip } from "../lib/auction/catalogLookup";
+import { catalogHipRecord, confirmHip, dismissHip, findIndexedHipId, openIndexedHip, refundPurchase, settleIndexedHip, unlinkHip } from "../lib/auction/catalogLookup";
 import { remember } from "../lib/freshCache";
 
 const readLimit = authLimit("catalog-lookup", 30, 60_000);
@@ -21,7 +21,8 @@ router.get(
   asyncRoute(async (req: Request, res: Response) => {
     const hipId = await findIndexedHipId(req.params.id);
     if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
-    const record = await catalogHipRecord(hipId);
+    const buyer = (req as Partial<AuthenticatedRequest>).user?.id ?? null;
+    const record = await catalogHipRecord(hipId, buyer);
     if (!record) return res.status(404).json({ error: "That catalog hip is not on file." });
     res.json(record);
   }),
@@ -44,7 +45,7 @@ router.get(
   }),
 );
 
-/** POST /api/catalog-hips/:id/unlock Authorize, then capture only if the page passes the accuracy gate. */
+/** POST /api/catalog-hips/:id/unlock Start checkout. Capture happens later, and only if the page is found. */
 router.post(
   "/:id/unlock",
   requireAuth,
@@ -60,7 +61,24 @@ router.post(
       unlock: true,
     });
     if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
-    res.status(opened.state === "page" ? 200 : 200).json(opened);
+    res.json(opened);
+  }),
+);
+
+/** POST /api/catalog-hips/:id/settle Capture only after the card is confirmed and the page is still on file. */
+router.post(
+  "/:id/settle",
+  requireAuth,
+  unlockLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const opened = await settleIndexedHip({
+      hipIndexId: hipId,
+      buyerId: (req as AuthenticatedRequest).user.id,
+    });
+    if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
+    res.json(opened);
   }),
 );
 

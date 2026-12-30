@@ -54,12 +54,30 @@ export async function catalogChargeCents(priceCents = catalogPriceCents()): Prom
   return { amountCents: priceCents, feeCents, totalCents: priceCents + feeCents };
 }
 
+export type CatalogStripeIntent = {
+  id: string;
+  clientSecret: string;
+  status: string;
+};
+
 export type CatalogStripe = {
-  authorize(input: { totalCents: number; idempotencyKey: string; hipIndexId: string }): Promise<{ id: string }>;
+  authorize(input: { totalCents: number; idempotencyKey: string; hipIndexId: string }): Promise<CatalogStripeIntent>;
+  retrieve(id: string): Promise<CatalogStripeIntent>;
   capture(id: string): Promise<void>;
   cancel(id: string): Promise<void>;
   refund(id: string): Promise<void>;
 };
+
+/** Publishable key the browser uses to confirm a catalog PaymentIntent. Empty when Stripe is not configured. */
+export function catalogPublishableKey(): string {
+  return (process.env.STRIPE_PUBLISHABLE_KEY ?? "").trim();
+}
+
+function catalogSecretKind(key: string): "live" | "test" | "" {
+  if (/^(sk|rk)_live_/.test(key)) return "live";
+  if (/^(sk|rk)_test_/.test(key)) return "test";
+  return "";
+}
 
 let stripeOverride: CatalogStripe | null = null;
 
@@ -74,39 +92,44 @@ export function catalogStripe(): CatalogStripe {
 
 function stripeCatalogClient(): CatalogStripe {
   const key = (process.env.STRIPE_SECRET_KEY ?? "").trim();
-  const live = key.startsWith("sk_live_");
-  const test = key.startsWith("sk_test_");
-  if (live && !catalogPaywallOn()) {
+  const kind = catalogSecretKind(key);
+  if (kind === "live" && !catalogPaywallOn()) {
     throw new Error("Catalog payments use a live Stripe key only while the catalog paywall is on.");
   }
-  if (!live && !test) {
+  if (!kind) {
     throw new Error("Catalog payments need a Stripe test key, or a live key while the catalog paywall is on.");
   }
-  const call = async (path: string, body: URLSearchParams, idempotencyKey?: string) => {
+  const readIntent = (json: { id?: string; client_secret?: string | null; status?: string; error?: { message?: string } }, ok: boolean): CatalogStripeIntent => {
+    if (!ok || !json.id) throw new Error(json.error?.message || "Stripe did not accept the catalog payment.");
+    return { id: json.id, clientSecret: json.client_secret ?? "", status: json.status ?? "" };
+  };
+  const call = async (path: string, body: URLSearchParams | null, idempotencyKey?: string) => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${key}`,
-      "Content-Type": "application/x-www-form-urlencoded",
     };
+    if (body) headers["Content-Type"] = "application/x-www-form-urlencoded";
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
-    const response = await fetch(`https://api.stripe.com/v1${path}`, { method: "POST", headers, body });
-    const json = (await response.json()) as { id?: string; error?: { message?: string } };
-    if (!response.ok || !json.id) throw new Error(json.error?.message || "Stripe did not accept the catalog payment.");
-    return json.id;
+    const response = await fetch(`https://api.stripe.com/v1${path}`, { method: body ? "POST" : "GET", headers, body: body ?? undefined });
+    const json = (await response.json()) as { id?: string; client_secret?: string | null; status?: string; error?: { message?: string } };
+    return readIntent(json, response.ok);
   };
   return {
     async authorize(input) {
-      const id = await call(
+      return call(
         "/payment_intents",
         new URLSearchParams({
           amount: String(input.totalCents),
           currency: "usd",
           capture_method: "manual",
+          "automatic_payment_methods[enabled]": "true",
           "metadata[hipIndexId]": input.hipIndexId,
           description: "Stayblz catalog page",
         }),
         input.idempotencyKey,
       );
-      return { id };
+    },
+    async retrieve(id) {
+      return call(`/payment_intents/${encodeURIComponent(id)}`, null);
     },
     async capture(id) {
       await call(`/payment_intents/${encodeURIComponent(id)}/capture`, new URLSearchParams());

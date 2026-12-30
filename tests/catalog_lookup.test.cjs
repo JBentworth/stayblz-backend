@@ -253,8 +253,9 @@ describe("catalog paywall", { concurrency: false }, () => {
     useCatalogStripe({
       authorize: async () => {
         calls.push("authorize");
-        return { id: "pi_fail" };
+        return { id: "pi_fail", clientSecret: "pi_fail_secret", status: "requires_payment_method" };
       },
+      retrieve: async (id) => ({ id, clientSecret: id + "_secret", status: "requires_capture" }),
       capture: async () => {
         calls.push("capture");
       },
@@ -283,14 +284,18 @@ describe("catalog paywall", { concurrency: false }, () => {
     await database.db.query("delete from catalog_page_purchases");
   });
 
-  test("a page that passes the gate is captured once", async () => {
+  test("a page that passes the gate starts checkout and captures only after settle", async () => {
     process.env.FEATURE_CATALOG_PAYWALL = "on";
     resetCatalogSlots();
     const calls = [];
     useCatalogStripe({
       authorize: async () => {
         calls.push("authorize");
-        return { id: "pi_ok" };
+        return { id: "pi_ok", clientSecret: "pi_ok_secret_test", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => {
+        calls.push("retrieve");
+        return { id, clientSecret: "pi_ok_secret_test", status: "requires_capture" };
       },
       capture: async () => {
         calls.push("capture");
@@ -305,13 +310,28 @@ describe("catalog paywall", { concurrency: false }, () => {
     const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ idempotencyKey: "ok-key-155" }),
+      body: JSON.stringify({}),
     });
     const body = await res.json();
-    assert.equal(body.state, "page", JSON.stringify(body.warnings ?? body));
-    assert.equal(body.charged, true);
-    assert.equal(body.page.hip, "155");
-    assert.deepEqual(calls, ["authorize", "capture"]);
+    assert.equal(res.status, 200);
+    assert.equal(body.state, "quote", JSON.stringify(body.warnings ?? body));
+    assert.equal(body.priceCents, 1500);
+    assert.equal(body.cardFeeCents, 45);
+    assert.equal(body.clientSecret, "pi_ok_secret_test");
+    assert.deepEqual(calls, ["authorize"]);
+    const started = await database.db.query("select status from catalog_page_purchases");
+    assert.equal(started.rows[0].status, "authorized");
+    resetCatalogSlots();
+    const settled = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/settle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const opened = await settled.json();
+    assert.equal(opened.state, "page", JSON.stringify(opened.warnings ?? opened));
+    assert.equal(opened.charged, true);
+    assert.equal(opened.page.hip, "155");
+    assert.deepEqual(calls, ["authorize", "retrieve", "capture"]);
     const saved = await database.db.query("select source_sha256, parser_version from auction_catalog_pages");
     assert.equal(saved.rows.length, 1);
     assert.equal(saved.rows[0].parser_version, "catalog-2");
@@ -322,7 +342,45 @@ describe("catalog paywall", { concurrency: false }, () => {
     assert.equal(shown.state, "preview");
     assert.equal(shown.priceCents, 1500);
     assert.equal(shown.feeCents, 45);
+    assert.equal(shown.cardFeeCents, 45);
     assert.equal(shown.totalCents, 1545);
+  });
+
+  test("a buyer who already paid opens the page again without a second charge", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "on";
+    resetCatalogSlots();
+    const calls = [];
+    useCatalogStripe({
+      authorize: async () => {
+        calls.push("authorize");
+        return { id: "pi_again", clientSecret: "pi_again_secret", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => ({ id, clientSecret: id + "_secret", status: "requires_capture" }),
+      capture: async () => {
+        calls.push("capture");
+      },
+      cancel: async () => {
+        calls.push("cancel");
+      },
+      refund: async () => {
+        calls.push("refund");
+      },
+    });
+    const page = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const shown = await page.json();
+    assert.equal(shown.state, "page", JSON.stringify(shown.warnings ?? shown));
+    assert.equal(shown.charged, false);
+    const unlock = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const body = await unlock.json();
+    assert.equal(body.state, "page");
+    assert.equal(body.charged, false);
+    assert.deepEqual(calls, []);
   });
 
   test("a changed source PDF is gated again and a miss leaves the saved page", async () => {

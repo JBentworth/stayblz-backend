@@ -8,7 +8,8 @@ import { catalogFetch } from "./http";
 import { rankHipMatches, type HipIdentity } from "./hipMatch";
 import { prepareCatalogPdf, previewOf } from "./catalogOpen";
 import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
-import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
+import { randomUUID } from "node:crypto";
+import { catalogChargeCents, catalogPriceCents, catalogPublishableKey, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn } from "../features";
 import { sourceLine, type CatalogSourceLine } from "./catalogMatch";
@@ -368,7 +369,7 @@ function blankAsk(q: string): HipSearchAsk {
  */
 /** A hip id, or the official catalog URL an older link still uses. */
 /** The hip record the catalog page header reads, including the stored page when one has been generated. */
-export async function catalogHipRecord(id: string): Promise<Record<string, unknown> | null> {
+export async function catalogHipRecord(id: string, buyerId: string | null = null): Promise<Record<string, unknown> | null> {
   const found = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", id).maybeSingle();
   if (found.error || !found.data) return null;
   const row = found.data as unknown as IndexRow;
@@ -377,6 +378,9 @@ export async function catalogHipRecord(id: string): Promise<Record<string, unkno
   const built = catalogPaywallOn() ? null : await (isQhHouse(row.house) ? builtQhForRow(row) : serveStoredCatalog(row)).catch(() => null);
   const horse = listedHorse(row);
   const page = generatedPage(built, horse);
+  const paywall = catalogPaywallOn();
+  const purchased = buyerId ? !!(await capturedPurchase(buyerId, row.id)) : false;
+  const price = paywall ? await catalogChargeCents() : null;
   return {
     id: row.id,
     hip: row.hip,
@@ -393,6 +397,8 @@ export async function catalogHipRecord(id: string): Promise<Record<string, unkno
     dams: page.dams,
     title: page.title,
     note: page.note ?? "",
+    purchased,
+    ...(price ? { priceCents: price.amountCents, cardFeeCents: price.feeCents, feeCents: price.feeCents, totalCents: price.totalCents, currency: "USD" } : {}),
   };
 }
 
@@ -775,8 +781,33 @@ export async function confirmedArchiveHipIds(horseId: string): Promise<string[]>
 
 export type OpenResult =
   | { state: "page"; page: Record<string, unknown>; charged: boolean; blackTypeNote?: string }
-  | { state: "preview"; preview: true; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; priceCents?: number; feeCents?: number; totalCents?: number }
+  | { state: "preview"; preview: true; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; priceCents?: number; feeCents?: number; cardFeeCents?: number; totalCents?: number; currency?: string }
+  | { state: "quote"; clientSecret: string; publishableKey: string; priceCents: number; cardFeeCents: number; feeCents: number; totalCents: number; currency: string }
   | { state: "unavailable"; charged: false; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; warnings: string[] };
+
+function unlockKey(raw: string | null): string {
+  const key = (raw ?? "").trim();
+  if (key.length >= 8 && key.length <= 80) return key;
+  return randomUUID();
+}
+
+async function previewWithPrice(preview: ReturnType<typeof previewFor>): Promise<Extract<OpenResult, { state: "preview" }>> {
+  const price = await catalogChargeCents();
+  return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, cardFeeCents: price.feeCents, totalCents: price.totalCents, currency: "USD" };
+}
+
+async function quoteFor(intent: { id: string; clientSecret: string }, price: { amountCents: number; feeCents: number; totalCents: number }): Promise<Extract<OpenResult, { state: "quote" }>> {
+  return {
+    state: "quote",
+    clientSecret: intent.clientSecret,
+    publishableKey: catalogPublishableKey(),
+    priceCents: price.amountCents,
+    cardFeeCents: price.feeCents,
+    feeCents: price.feeCents,
+    totalCents: price.totalCents,
+    currency: "USD",
+  };
+}
 
 export async function openIndexedHip(input: { hipIndexId: string; buyerId: string | null; idempotencyKey: string | null; unlock: boolean }): Promise<OpenResult | { error: string; status: number }> {
   const index = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", input.hipIndexId).maybeSingle();
@@ -802,14 +833,17 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   if (row.catalog_url.includes("digital.fasigtipton.com")) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
     if (!own) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page."] };
-    if (!paywall || owned) return { state: "page", page: withSource(own, row), charged: false };
-    const price = await catalogChargeCents();
-    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
+    const built = own.built && typeof own.built === "object" ? own.built as { status?: string; chargeable?: boolean } : null;
+    const chargeable = built?.chargeable === true && built?.status === "ok";
+    if (!paywall || owned || !chargeable) return { state: "page", page: withSource(own, row), charged: false };
+    if (!input.unlock) return previewWithPrice(preview);
+    if (!input.buyerId) return { error: "Sign in to continue.", status: 401 };
+    return startCatalogQuote(row, input.buyerId, unlockKey(input.idempotencyKey), preview);
   }
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
-  if (paywall && input.unlock && !input.idempotencyKey) return { error: "Send an idempotency key.", status: 400 };
-  if (paywall && input.unlock && input.idempotencyKey) {
-    const prior = await supabase.from("catalog_page_purchases").select("id,status,stripe_payment_intent_id").eq("idempotency_key", input.idempotencyKey).maybeSingle();
+  const idempotencyKey = input.unlock ? unlockKey(input.idempotencyKey) : input.idempotencyKey;
+  if (paywall && input.unlock && idempotencyKey) {
+    const prior = await supabase.from("catalog_page_purchases").select("id,status,stripe_payment_intent_id").eq("idempotency_key", idempotencyKey).maybeSingle();
     if (prior.data?.status === "captured") return finishOwned(row, prior.data.stripe_payment_intent_id);
   }
 
@@ -823,42 +857,121 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
   const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
   if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: withSource(stored.page, row), charged: false, ...(note ? { blackTypeNote: note } : {}) };
-  if (!input.unlock) {
-    const price = await catalogChargeCents();
-    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
-  }
+  if (!input.unlock) return previewWithPrice(preview);
+  return startCatalogQuote(row, input.buyerId!, idempotencyKey!, preview);
+}
 
+async function startCatalogQuote(
+  row: IndexRow,
+  buyerId: string,
+  idempotencyKey: string,
+  preview: ReturnType<typeof previewFor>,
+): Promise<OpenResult> {
   const price = await catalogChargeCents(catalogPriceCents());
-  let payment: { id: string; intent: string } | null = null;
+  const open = await authorizedPurchase(buyerId, row.id);
+  if (open?.stripe_payment_intent_id) {
+    try {
+      const existing = await catalogStripe().retrieve(open.stripe_payment_intent_id);
+      if (existing.clientSecret) return quoteFor(existing, price);
+    } catch {
+      /* A missing PaymentIntent starts a new checkout below. */
+    }
+  }
   try {
-    const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey: input.idempotencyKey!, hipIndexId: row.id });
+    const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey, hipIndexId: row.id });
+    if (!intent.clientSecret) {
+      await catalogStripe().cancel(intent.id).catch(() => undefined);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Stayblz could not start checkout for this page. Nothing was charged."] };
+    }
     const inserted = await supabase.from("catalog_page_purchases").insert({
-      buyer_id: input.buyerId,
+      buyer_id: buyerId,
       hip_index_id: row.id,
       amount_cents: price.amountCents,
       fee_cents: price.feeCents,
       total_cents: price.totalCents,
       status: "authorized",
       stripe_payment_intent_id: intent.id,
-      idempotency_key: input.idempotencyKey,
+      idempotency_key: idempotencyKey,
     }).select("id").single();
     if (inserted.error || !inserted.data) {
+      const again = await authorizedPurchase(buyerId, row.id);
+      if (again?.stripe_payment_intent_id) {
+        const existing = await catalogStripe().retrieve(again.stripe_payment_intent_id).catch(() => null);
+        if (existing?.clientSecret) return quoteFor(existing, price);
+      }
       await catalogStripe().cancel(intent.id).catch(() => undefined);
-      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The payment could not be recorded."] };
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The payment could not be recorded. Nothing was charged."] };
     }
-    payment = { id: inserted.data.id, intent: intent.id };
+    return quoteFor(intent, price);
   } catch {
-    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not authorized."] };
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Stayblz could not start checkout for this page. Nothing was charged."] };
+  }
+}
+
+/** Capture a catalog PaymentIntent only after the buyer has confirmed it and the page is still on file. */
+export async function settleIndexedHip(input: { hipIndexId: string; buyerId: string }): Promise<OpenResult | { error: string; status: number }> {
+  const index = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", input.hipIndexId).maybeSingle();
+  if (index.error) return { error: "The catalog could not be opened.", status: 503 };
+  const row = index.data as IndexRow | null;
+  if (!row) return { error: "That catalog hip is not on file.", status: 404 };
+  const preview = previewFor(row);
+  const owned = await capturedPurchase(input.buyerId, row.id);
+  if (owned) return openIndexedHip({ hipIndexId: row.id, buyerId: input.buyerId, idempotencyKey: null, unlock: false });
+  const open = await authorizedPurchase(input.buyerId, row.id);
+  if (!open?.stripe_payment_intent_id) return { error: "Start the unlock before paying.", status: 409 };
+  let intent;
+  try {
+    intent = await catalogStripe().retrieve(open.stripe_payment_intent_id);
+  } catch {
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not authorized. Nothing was charged."] };
+  }
+  if (intent.status !== "requires_capture" && intent.status !== "succeeded") {
+    return { error: "Confirm the card payment to finish this unlock.", status: 402 };
+  }
+  let page: Record<string, unknown> | null = null;
+  let pageId: string | null = null;
+  let emphasisKnown = true;
+  if (row.catalog_url.includes("digital.fasigtipton.com")) {
+    const own = await loadOwnCatalogPage(row).catch(() => null);
+    if (!own) {
+      if (intent.status === "requires_capture") await catalogStripe().cancel(intent.id).catch(() => undefined);
+      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", open.id);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page. Nothing was charged."] };
+    }
+    const built = own.built && typeof own.built === "object" ? own.built as { status?: string; chargeable?: boolean } : null;
+    emphasisKnown = built?.chargeable === true && built?.status === "ok";
+    page = withSource(own, row);
+  } else {
+    const prepared = await fetchAndGate(row);
+    if (!prepared.ok) {
+      if (intent.status === "requires_capture") await catalogStripe().cancel(intent.id).catch(() => undefined);
+      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", open.id);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+    }
+    const stored = await storePage(row, prepared);
+    if (!stored) {
+      if (intent.status === "requires_capture") await catalogStripe().cancel(intent.id).catch(() => undefined);
+      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", open.id);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved. Nothing was charged."] };
+    }
+    emphasisKnown = prepared.emphasisKnown;
+    page = withSource(stored.page, row);
+    pageId = stored.pageId;
+  }
+  if (!emphasisKnown) {
+    if (intent.status === "requires_capture") await catalogStripe().cancel(intent.id).catch(() => undefined);
+    await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", open.id);
+    return { state: "page", page: page!, charged: false, blackTypeNote: BLACK_TYPE_NOTE };
   }
   try {
-    await catalogStripe().capture(payment.intent);
-    await supabase.from("catalog_page_purchases").update({ status: "captured", captured_at: new Date().toISOString(), catalog_page_id: stored.pageId }).eq("id", payment.id);
+    if (intent.status !== "succeeded") await catalogStripe().capture(intent.id);
+    await supabase.from("catalog_page_purchases").update({ status: "captured", captured_at: new Date().toISOString(), catalog_page_id: pageId }).eq("id", open.id);
   } catch {
-    await catalogStripe().cancel(payment.intent).catch(() => undefined);
-    await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
-    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
+    await catalogStripe().cancel(intent.id).catch(() => undefined);
+    await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", open.id);
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured. Nothing was charged."] };
   }
-  return { state: "page", page: withSource(stored.page, row), charged: true };
+  return { state: "page", page: page!, charged: true };
 }
 
 function previewFor(row: IndexRow) {
@@ -877,6 +990,11 @@ async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> 
 
 async function capturedPurchase(buyerId: string, hipIndexId: string) {
   const found = await supabase.from("catalog_page_purchases").select("id").eq("buyer_id", buyerId).eq("hip_index_id", hipIndexId).eq("status", "captured").maybeSingle();
+  return found.data ?? null;
+}
+
+async function authorizedPurchase(buyerId: string, hipIndexId: string) {
+  const found = await supabase.from("catalog_page_purchases").select("id,stripe_payment_intent_id").eq("buyer_id", buyerId).eq("hip_index_id", hipIndexId).eq("status", "authorized").maybeSingle();
   return found.data ?? null;
 }
 

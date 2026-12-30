@@ -45,6 +45,8 @@ test("a live catalog key is accepted only while the paywall is on", () => {
   assert.throws(() => catalogStripe(), /paywall is on/);
   process.env.FEATURE_CATALOG_PAYWALL = "on";
   assert.equal(typeof catalogStripe().authorize, "function");
+  process.env.STRIPE_SECRET_KEY = ["rk", "live", "examplekeyvalue"].join("_");
+  assert.equal(typeof catalogStripe().authorize, "function");
   process.env.STRIPE_SECRET_KEY = previousKey;
   process.env.FEATURE_CATALOG_PAYWALL = previousFlag;
 });
