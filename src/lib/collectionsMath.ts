@@ -3,6 +3,7 @@
  * automatic reminder must not go out. Imported and held invoices are excluded unless the
  * barn turns that on. A paid invoice, or any recorded payment, stops the chase.
  */
+import { appNow } from "./appTime";
 
 export type CollectionInvoice = {
   id: string;
@@ -229,11 +230,11 @@ export function draftFromFacts(input: {
   };
 }
 
-export function denverToday(now = new Date()) {
+export function denverToday(now = new Date(appNow())) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(now);
 }
 
-export function denverHour(now = new Date()) {
+export function denverHour(now = new Date(appNow())) {
   const hour = new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", hour: "numeric", hourCycle: "h23" }).format(now);
   return Number(hour);
 }

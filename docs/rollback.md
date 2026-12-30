@@ -1,3 +1,9 @@
+# Barn Office overdue calendar day
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Barn Office overdue totals, client overdue balances, and `GET /invoices?status=overdue` use the America/Denver calendar day, matching the frontend Due badge. Barns have no stored timezone. No migration. SQL overview and invoice-list functions still use `now()::date` if called directly. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
 # Client horse save with blank age or saddlecloth
 
 Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.

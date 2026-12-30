@@ -2,6 +2,7 @@
  * Loads one stable's open invoices and writes collection notes. Queries always filter by stable id.
  * source and held are read when those columns exist (other billing branches). They stay empty here.
  */
+import { appNow } from "./appTime";
 import { supabase } from "./supabase";
 import { notify } from "./notify";
 import {
@@ -147,7 +148,7 @@ async function rememberSnapshot(stableId: string, outstanding: number, today: st
   });
 }
 
-export async function collectionBoard(stableId: string, now = new Date()) {
+export async function collectionBoard(stableId: string, now = new Date(appNow())) {
   const today = denverToday(now);
   const invoices = await loadStableInvoices(stableId);
   const totals = aging(invoices, today);
@@ -253,7 +254,7 @@ export async function answerQuestion(stableId: string, question: string, complet
   return { answer: polished.usedModel ? polished.text : fallback };
 }
 
-export async function runAutopilot(stableId: string, now = new Date(), actorId?: string | null) {
+export async function runAutopilot(stableId: string, now = new Date(appNow()), actorId?: string | null) {
   const today = denverToday(now);
   const hour = denverHour(now);
   const settings = await readSettings(stableId);

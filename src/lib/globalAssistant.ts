@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { forgetUserPrefix, rememberUser } from "./userCache";
-import { APP_ZONE } from "./appTime";
+import { utahToday } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
@@ -489,7 +489,7 @@ async function automaticNudges(user: User, stableId: string | null) {
     ? [stableId]
     : await rememberUser(user.id, "assistant-owned-stables", () => ownedStableIds(user.id), 45_000);
   if (stables.length) {
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: APP_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const today = utahToday();
     const invoices = await supabase
       .from("billing_invoices")
       .select("id,number,due_on,status,stable_id")

@@ -37,6 +37,7 @@ import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { emailActionsFor, sendInvoiceMailAction } from "../lib/invoiceMailActions";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
+import { barnOverdueToday, invoiceIsOverdue } from "../lib/billing/overdue";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -107,11 +108,23 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const [data, name] = await Promise.all([
+    const [data, name, open] = await Promise.all([
       rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
       stableName(st(req).id),
+      supabase.from("billing_invoices").select("due_on,total_cents,amount_paid_cents").eq("stable_id", st(req).id).eq("status", "open"),
     ]);
-    res.json({ ...data, role: st(req).role, stableName: name });
+    if (open.error) throw open.error;
+    // SQL overview still uses now()::date (UTC). Overlay America/Denver so a due-today invoice stays Due in the evening.
+    const today = barnOverdueToday();
+    let overdue = 0;
+    let overdueTotal = 0;
+    for (const inv of open.data ?? []) {
+      if (!invoiceIsOverdue(inv.due_on, today)) continue;
+      overdue += 1;
+      overdueTotal += Number(inv.total_cents) - Number(inv.amount_paid_cents);
+    }
+    const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>), overdue, overdueTotal } : { overdue, overdueTotal };
+    res.json({ ...data, invoices, role: st(req).role, stableName: name });
   }),
 );
 
@@ -497,11 +510,11 @@ router.get(
     ]);
     if (error) throw error;
     const owed = new Map<string, { owed: number; overdue: number }>();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = barnOverdueToday();
     for (const inv of open ?? []) {
       const o = owed.get(inv.client_id) ?? { owed: 0, overdue: 0 };
       o.owed += inv.total_cents - inv.amount_paid_cents;
-      if (inv.due_on && inv.due_on < today) o.overdue += inv.total_cents - inv.amount_paid_cents;
+      if (invoiceIsOverdue(inv.due_on, today)) o.overdue += inv.total_cents - inv.amount_paid_cents;
       owed.set(inv.client_id, o);
     }
     const rows = (data ?? []).map((c) => ({ ...clientOut(c), ...(owed.get(c.id as string) ?? { owed: 0, overdue: 0 }) }));
@@ -534,7 +547,7 @@ router.get(
       horseNames(st(req).id),
       decorateClients(st(req).id, [clientOut(client)]),
     ]);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = barnOverdueToday();
     const issued = invoices.filter((i) => i.status !== "draft" && i.status !== "void");
     const open = invoices.filter((i) => i.status === "open");
     res.json({
@@ -546,7 +559,7 @@ router.get(
         billed: issued.reduce((n, i) => n + i.total, 0),
         paid: issued.reduce((n, i) => n + i.paid - Number(i.refunded ?? 0), 0),
         owed: open.reduce((n, i) => n + i.due, 0),
-        overdue: open.filter((i) => i.dueOn && i.dueOn < today).reduce((n, i) => n + i.due, 0),
+        overdue: open.filter((i) => invoiceIsOverdue(i.dueOn, today)).reduce((n, i) => n + i.due, 0),
         lastPaidAt: issued.map((i) => (i.paidAt as string | null) ?? "").sort().pop() || null,
       },
     });
@@ -761,6 +774,26 @@ router.post(
 
 /* ---------- Invoices ---------- */
 
+/** Page open invoices and keep those past due on the Denver calendar day. SQL overdue still uses now()::date. */
+async function overdueInvoices(stableId: string, client: string | null, before: string | null, want: number) {
+  const today = barnOverdueToday();
+  const collected: InvoiceJson[] = [];
+  let cursor = before;
+  while (collected.length < want) {
+    const batch = (await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: stableId, p_status: "open", p_client: client, p_limit: 200, p_before: cursor })) ?? [];
+    if (!batch.length) break;
+    for (const invoice of batch) {
+      if (invoiceIsOverdue(invoice.dueOn, today)) collected.push(invoice);
+      if (collected.length >= want) break;
+    }
+    if (batch.length < 200) break;
+    const next = typeof batch[batch.length - 1]?.createdAt === "string" ? String(batch[batch.length - 1].createdAt) : null;
+    if (!next || next === cursor) break;
+    cursor = next;
+  }
+  return collected;
+}
+
 function invoiceBody(b: Record<string, unknown>) {
   if (!input.isUuid(b.clientId)) throw new BillingError(400, "client_not_found", "Choose who the invoice is for.");
   const taxRate = b.taxRateBps === undefined || b.taxRateBps === null ? 0 : input.bps(b.taxRateBps, { min: 0, max: 2500, label: "Tax rate" });
@@ -783,7 +816,10 @@ router.get(
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null;
     const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
     const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 100;
-    const rows = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
+    const rows =
+      status === "overdue"
+        ? await overdueInvoices(st(req).id, client, before, limit + 1)
+        : await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
     const invoices = (rows ?? []).slice(0, limit);
     const hasMore = (rows ?? []).length > limit;
     const nextBefore = hasMore ? invoices[invoices.length - 1]?.createdAt ?? null : null;
