@@ -1,9 +1,12 @@
 import { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
 import { BARN_SMS_CONSENT_TEXT, readOptInLink, recordBarnSmsConsent } from "../lib/barnSmsConsent";
 import { BarnSmsError } from "../lib/barnSmsConsent";
+import { supabase } from "../lib/supabase";
 
 const router = Router();
+const optInLimit = authLimit("barn-sms-opt-in", 20, 15 * 60_000);
 
 function fail(res: { status: (code: number) => { json: (body: unknown) => void } }, error: unknown) {
   if (error instanceof BarnSmsError) {
@@ -14,16 +17,62 @@ function fail(res: { status: (code: number) => { json: (body: unknown) => void }
   res.status(500).json({ error: "Barn text opt-in is unavailable right now.", code: "sms_unavailable" });
 }
 
+async function registeredBarn(stableId: string) {
+  const { data: registration, error } = await supabase
+    .from("barn_sms_registrations")
+    .select("stable_id,display_name,legal_name,cancelled_at,status")
+    .eq("stable_id", stableId)
+    .maybeSingle();
+  if (error) {
+    if (error.code === "42P01" || /barn_sms_registrations|schema cache|does not exist/i.test(String(error.message ?? ""))) {
+      throw new BarnSmsError(503, "schema_pending", "Barn text consent records aren't ready yet.");
+    }
+    throw new BarnSmsError(503, "sms_unavailable", "That barn opt-in page could not be read.");
+  }
+  if (!registration || registration.cancelled_at) return null;
+  const { data: stable } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
+  return {
+    stableId,
+    barn: String(registration.display_name || registration.legal_name || stable?.name || "this barn"),
+  };
+}
+
 router.get(
   "/barn-texting/barn/:stableId",
+  optInLimit,
   asyncRoute(async (req, res) => {
-    const { supabase } = await import("../lib/supabase.js");
-    const { data } = await supabase.from("member_stables").select("name").eq("id", String(req.params.stableId ?? "")).maybeSingle();
-    if (!data) {
-      res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
-      return;
+    try {
+      const barn = await registeredBarn(String(req.params.stableId ?? ""));
+      if (!barn) {
+        res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
+        return;
+      }
+      res.json({ barn: barn.barn, consentText: BARN_SMS_CONSENT_TEXT, privacyPath: "/privacy", termsPath: "/terms" });
+    } catch (error) {
+      fail(res, error);
     }
-    res.json({ barn: data.name, consentText: BARN_SMS_CONSENT_TEXT, privacyPath: "/privacy", termsPath: "/terms" });
+  }),
+);
+
+router.post(
+  "/barn-texting/barn/:stableId",
+  optInLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const barn = await registeredBarn(String(req.params.stableId ?? ""));
+      if (!barn) {
+        res.status(404).json({ error: "That barn wasn't found.", code: "not_found" });
+        return;
+      }
+      const saved = await recordBarnSmsConsent({
+        stableId: barn.stableId,
+        phone: String(req.body?.phone ?? ""),
+        consentAccepted: req.body?.consentAccepted === true,
+      });
+      res.status(201).json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
   }),
 );
 
@@ -39,6 +88,7 @@ router.get("/barn-texting", (_req, res) => {
 
 router.get(
   "/barn-texting/:token",
+  optInLimit,
   asyncRoute(async (req, res) => {
     try {
       const link = await readOptInLink(String(req.params.token ?? ""));
@@ -55,6 +105,7 @@ router.get(
 
 router.post(
   "/barn-texting/:token",
+  optInLimit,
   asyncRoute(async (req, res) => {
     try {
       const link = await readOptInLink(String(req.params.token ?? ""));

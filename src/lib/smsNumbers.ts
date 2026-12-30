@@ -42,7 +42,7 @@ function missingSchema(error: { message?: string; code?: string } | null) {
   return error?.code === "42P01" || error?.code === "PGRST205" || /sms_number_purchases|barn_sms_registrations|does not exist|schema cache/i.test(message);
 }
 
-const APPROVED_CAMPAIGN = new Set(["MNO_PROVISIONED", "MNO_ACCEPTED"]);
+const APPROVED_CAMPAIGN = new Set(["MNO_PROVISIONED"]);
 
 export async function barnCampaignState(stableId?: string) {
   if (!stableId) return { configured: false, approved: false, campaignStatus: "not_configured", campaignId: null as string | null };
@@ -122,7 +122,7 @@ async function ownedOnProfile(): Promise<OwnedNumber[]> {
 async function assignedPhones() {
   const { data, error } = await supabase.from("stable_sms_numbers").select("from_e164,stable_id,status");
   if (error) throw new SmsError(503, "sms_unavailable", "Texting numbers could not be read.");
-  return new Set((data ?? []).filter((row) => row.from_e164).map((row) => String(row.from_e164)));
+  return new Set((data ?? []).filter((row) => row.from_e164 && row.status === "active").map((row) => String(row.from_e164)));
 }
 
 async function attachCampaign(phone: string, campaign: string) {
@@ -188,7 +188,20 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
   const campaignForBarn = input.campaignId || approved.campaignId;
   const existing = await assignedNumber(input.stableId);
   if (existing) {
-    const assignment = await numberCampaignAssignment(existing.from_e164);
+    let assignment = await numberCampaignAssignment(existing.from_e164);
+    if (!assignment.active) {
+      const campaign = await attachCampaign(existing.from_e164, String(campaignForBarn));
+      await recordMeta(input.stableId, "retry", input.accountId, campaign);
+      assignment = { assignmentStatus: campaign.campaignStatus, active: campaign.sendingReady === true, campaignId: campaign.campaignId };
+      return {
+        from: existing.from_e164,
+        reused: true,
+        purchased: false,
+        campaignStatus: campaign.campaignStatus,
+        sendingReady: campaign.sendingReady === true,
+        campaignError: "campaignError" in campaign ? campaign.campaignError : undefined,
+      };
+    }
     return { from: existing.from_e164, reused: true, purchased: false, campaignStatus: assignment.active ? "assigned" : "pending", sendingReady: assignment.active };
   }
 
@@ -244,10 +257,6 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
       sendingReady: campaign.sendingReady === true,
       campaignError: "campaignError" in campaign ? campaign.campaignError : undefined,
     };
-    if (campaign.sendingReady) {
-      const { refreshRegistration } = await import("./barnSmsRegistration.js");
-      await refreshRegistration(input.stableId).catch(() => undefined);
-    }
   } catch (error) {
     await supabase.from("sms_number_purchases").update({
       status: "failed",
@@ -256,6 +265,56 @@ export async function provisionBarnNumber(input: { stableId: string; accountId: 
     }).eq("id", pending.data.id);
     throw error;
   }
+}
+
+export async function ensureNumberCapacity(stableId: string) {
+  const existing = await assignedNumber(stableId);
+  if (existing) return;
+  const owned = await ownedOnProfile();
+  const taken = await assignedPhones();
+  const reserved = reservedPhones();
+  if (owned.some((row) => !taken.has(row.phone) && !reserved.has(row.phone))) return;
+  const cap = purchaseCap();
+  const { count, error } = await supabase.from("sms_number_purchases").select("id", { count: "exact", head: true }).eq("status", "completed");
+  if (error) {
+    if (missingSchema(error)) throw new SmsError(503, "schema_pending", "Barn texting setup isn't ready yet.");
+    throw new SmsError(503, "sms_unavailable", "Texting number purchases could not be checked.");
+  }
+  if ((count ?? 0) >= cap) throw new SmsError(409, "purchase_cap", "Stayblz has reached its texting-number purchase limit. Ask Stayblz to assign a number.");
+  const search = await telnyxJson("/available_phone_numbers?filter[country_code]=US&filter[features][]=sms&filter[limit]=5");
+  const choices = Array.isArray(search.data) ? search.data : [];
+  const phone = normalizePhoneE164((choices[0] as { phone_number?: string } | undefined)?.phone_number ?? "");
+  if (!phone) throw new SmsError(409, "no_numbers", "No texting number is available to buy right now. Try again later.");
+}
+
+async function resolvePhoneNumberId(phone: string, storedId: string | null) {
+  const body = await telnyxJson(`/phone_numbers?filter[phone_number]=${encodeURIComponent(phone)}`).catch(() => null);
+  const rows = Array.isArray(body?.data) ? body.data : [];
+  const match = rows.find((row) => normalizePhoneE164((row as { phone_number?: string }).phone_number ?? "") === phone) as { id?: string } | undefined;
+  return match?.id || storedId;
+}
+
+export async function releaseBarnNumber(stableId: string, phone: string | null, storedId: string | null) {
+  if (!phone) {
+    await supabase.from("stable_sms_numbers").update({ status: "released", updated_at: new Date().toISOString() }).eq("stable_id", stableId);
+    return;
+  }
+  if (reservedPhones().has(phone)) {
+    throw new SmsError(409, "platform_number", "That number sends Stayblz account alerts and cannot be released.");
+  }
+  const telnyxId = await resolvePhoneNumberId(phone, storedId);
+  if (telnyxId) {
+    const response = await telnyxFetch(`https://api.telnyx.com/v2/phone_numbers/${encodeURIComponent(telnyxId)}`, {
+      method: "DELETE",
+      headers: telnyxAuthHeaders(),
+    });
+    if (!response.ok && response.status !== 404) {
+      const body = (await response.json().catch(() => null)) as { errors?: { detail?: string; title?: string }[] } | null;
+      const first = body?.errors?.[0];
+      throw new SmsError(502, "telnyx_failed", first?.detail || first?.title || "The barn texting number could not be released.");
+    }
+  }
+  await supabase.from("stable_sms_numbers").update({ status: "released", updated_at: new Date().toISOString() }).eq("stable_id", stableId);
 }
 
 export async function assignOwnedNumber(stableId: string, from: string, accountId: string | null) {

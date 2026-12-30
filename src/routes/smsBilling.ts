@@ -11,7 +11,7 @@ import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
 import { assignOwnedNumber, barnCampaignState, listOwnedNumbers, numberCampaignAssignment, provisionBarnNumber } from "../lib/smsNumbers";
 import { optInLink } from "../lib/barnSmsConsent";
-import { cancelRegistration, readRegistration, refreshRegistration, saveRegistration, submitRegistration, verifyRegistrationOtp } from "../lib/barnSmsRegistration";
+import { cancelRegistration, readRegistration, refreshRegistration, resendRegistrationOtp, saveRegistration, submitRegistration, verifyRegistrationOtp } from "../lib/barnSmsRegistration";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "../lib/transactionalEmail";
 import { siteOrigin } from "../lib/site";
 import { supabase } from "../lib/supabase";
@@ -134,6 +134,17 @@ router.post(
 );
 
 router.post(
+  "/sms/registration/otp/resend",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json({ registration: await resendRegistrationOtp(st(req).id) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
   "/sms/registration/refresh",
   asyncRoute(async (req, res) => {
     try {
@@ -231,17 +242,19 @@ router.post(
         res.status(409).json({ error: "Add the client's email before sending the opt-in link.", code: "email_required" });
         return;
       }
+      const { data: stable } = await supabase.from("member_stables").select("name").eq("id", st(req).id).maybeSingle();
+      const barn = String(stable?.name || "your barn");
       const token = await optInLink(st(req).id, req.params.clientId);
       const link = `${siteOrigin()}/barn-texting/${token}`;
       const sent = await sendTransactionalEmail({
         to: client.email,
-        subject: "Agree to invoice texts",
-        text: `Open this link to agree to invoice texts. The box starts unchecked.\n${link}\nReply STOP to opt out. Reply HELP for help.`,
+        subject: `${barn} invoice texts`,
+        text: `${barn} would like to send you invoice and account texts.\nOpen this link to review and agree:\n${link}\nMessage frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help.`,
         html: stayblzEmailHtml({
-          preview: "Agree to invoice texts",
+          preview: `${barn} invoice texts`,
           kicker: "Barn texts",
-          title: "Agree to invoice texts",
-          bodyHtml: "<p>The consent box starts unchecked. Message frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help.</p>",
+          title: `${barn} invoice texts`,
+          bodyHtml: `<p>${escapeHtml(barn)} would like to send you invoice and account texts. Message frequency varies. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help.</p>`,
           buttonLabel: "Review and agree",
           buttonUrl: link,
           footer: "Stayblz sends this link for the barn. Opting in is optional.",

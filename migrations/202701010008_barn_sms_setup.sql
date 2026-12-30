@@ -48,3 +48,18 @@ create table if not exists public.barn_sms_opt_in_links (
   client_id uuid,
   created_at timestamptz not null default now()
 );
+
+alter table public.sms_number_purchases enable row level security;
+alter table public.barn_sms_consents enable row level security;
+alter table public.barn_sms_opt_in_links enable row level security;
+revoke all on public.sms_number_purchases from public, anon, authenticated;
+revoke all on public.barn_sms_consents from public, anon, authenticated;
+revoke all on public.barn_sms_opt_in_links from public, anon, authenticated;
+grant select, insert, update, delete on public.sms_number_purchases to service_role;
+grant select, insert, update, delete on public.barn_sms_consents to service_role;
+grant select, insert, update, delete on public.barn_sms_opt_in_links to service_role;
+
+alter table public.stable_sms_numbers drop constraint if exists stable_sms_numbers_from_e164_key;
+create unique index if not exists stable_sms_numbers_active_phone
+  on public.stable_sms_numbers (from_e164)
+  where status = 'active';

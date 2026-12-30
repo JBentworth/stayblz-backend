@@ -37,7 +37,7 @@ export async function assignedNumber(stableId: string): Promise<NumberRow | null
 export async function assignNumber(stableId: string, from: string, telnyxPhoneNumberId: string | null, messagingProfileId: string | null) {
   const phone = normalizePhoneE164(from);
   if (!phone) throw new SmsError(400, "bad_phone", "Enter the barn's texting number in international form.");
-  const { data: taken } = await supabase.from("stable_sms_numbers").select("stable_id").eq("from_e164", phone).maybeSingle();
+  const { data: taken } = await supabase.from("stable_sms_numbers").select("stable_id,status").eq("from_e164", phone).eq("status", "active").maybeSingle();
   if (taken && taken.stable_id !== stableId) throw new SmsError(409, "number_taken", "That texting number is already assigned to another barn.");
   const row = {
     stable_id: stableId,

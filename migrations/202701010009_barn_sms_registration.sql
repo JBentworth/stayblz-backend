@@ -38,3 +38,7 @@ create table if not exists public.barn_sms_registrations (
 create index if not exists barn_sms_registrations_bill
   on public.barn_sms_registrations (next_bill_on)
   where cancelled_at is null and billing_status in ('active', 'past_due');
+
+alter table public.barn_sms_registrations enable row level security;
+revoke all on public.barn_sms_registrations from public, anon, authenticated;
+grant select, insert, update, delete on public.barn_sms_registrations to service_role;

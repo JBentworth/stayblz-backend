@@ -169,6 +169,7 @@ const PUBLIC_ROUTES = [
   'POST /api/pay/:token/text-opt-in', // optional barn text consent on a pay link; the token is the permission.
   'GET /api/public/barn-texting', // carrier review copy of the barn text opt-in.
   'GET /api/public/barn-texting/barn/:stableId', // public barn page used when the barn has no website.
+  'POST /api/public/barn-texting/barn/:stableId', // records a client's text consent from the public barn page.
   'GET /api/public/barn-texting/:token', // a client's opt-in link; the token is the permission.
   'POST /api/public/barn-texting/:token', // records that client's text consent.
   // Which card fields to show (processor name + publishable key): public config, never a secret.
