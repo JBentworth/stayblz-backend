@@ -1,8 +1,12 @@
 # Generated catalog pages
 
-Pre-merge `main` is `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080002_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080002_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
+Pre-merge `main` is `3419726d8d6d157359787cd68b2cdbd9cfb1c539`. Every stored horse can get a sale-book catalog page assembled from an official catalog, the hip index, and cited stored facts. An official recreation is ready only when its lines match the printed PDF with 0 differences. A page is shown only when validation marks it ready. `FEATURE_GENERATED_CATALOG_PAGES` stays off unless it is exactly `on`. `GET /api/features` reports `generatedCatalogPages`. Migration `migrations/202701080002_generated_catalog_pages.sql` is additive and is not applied by deploy. Pair: `migrations/202701080002_generated_catalog_pages.down.sql`. Equibase is not fetched. Lookup throttling and JSON repair are unchanged.
 
-To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. If the migration was applied, run `migrations/202701080002_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`.
+To roll the new behaviour back without reverting code, unset `FEATURE_GENERATED_CATALOG_PAGES` or set it to anything other than `on`, then reload the API. To roll the code back, revert the squash-merge, or deploy `3419726d8d6d157359787cd68b2cdbd9cfb1c539`. If the migration was applied, run `migrations/202701080002_generated_catalog_pages.down.sql` after the code rollback. Rollback SHA: `3419726d8d6d157359787cd68b2cdbd9cfb1c539`.
+
+# Deploy upload path
+
+The production deploy uploads the API build to a unique file in the server home directory instead of `/tmp/stayblz-dist.tgz`. Reverting restores the `/tmp` upload. A leftover `/tmp` file owned by another user can make that upload fail again.
 
 # App Store readiness
 
