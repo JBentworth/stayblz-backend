@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { optionalAuth, type AuthenticatedRequest } from "./auth";
 
 /** Jason Berry's Stayblz account. Used when RACING_CHALLENGE_ALLOWED_USER_IDS is unset. */
@@ -26,17 +27,31 @@ function hide(res: Response) {
   res.status(404).json(HIDDEN);
 }
 
+/** Per-address ceiling for Challenge allowlist checks. */
+const challengeAccessLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 300,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
+
 /**
  * Supreme Q Racing Challenge stays hidden until launch.
  * Allowed signed-in accounts continue. Everyone else, including anonymous callers, gets 404.
  */
 export function requireRacingChallengeAccess(req: Request, res: Response, next: NextFunction): void {
-  optionalAuth(req, res, () => {
-    const user = (req as Partial<AuthenticatedRequest>).user;
-    if (!racingChallengeUserAllowed(user?.id)) {
-      hide(res);
-      return;
-    }
-    next();
+  challengeAccessLimit(req, res, () => {
+    optionalAuth(req, res, () => {
+      const user = (req as Partial<AuthenticatedRequest>).user;
+      if (!racingChallengeUserAllowed(user?.id)) {
+        hide(res);
+        return;
+      }
+      next();
+    });
   });
 }

@@ -1,3 +1,5 @@
+- 2026-12-30: CodeQL flagged `requireRacingChallengeAccess` for missing rate limiting. The guard now runs `express-rate-limit` (300 requests per minute per address) before the allowlist check. Challenge access tests still expect 404 for anonymous and non-allowed callers.
+
 - 2026-12-30: Merged `origin/main` `e2dc2c85` into the Challenge allowlist branch. Conflicts were `PROJECT_NOTES.md` and `docs/rollback.md`; both the Challenge allowlist notes and main's Jameson webhook notes were kept. Challenge HTTP routes stay hidden except for Jason Berry. Jameson staff capture, auto-ack, and the feedback webhook stay. Do not merge until asked.
 
 - 2026-12-30: Supreme Q Racing Challenge HTTP routes stay hidden except for Jason Berry (`fee2bc5f-3d44-4e28-a92f-635c3e97876a`) until launch. `requireRacingChallengeAccess` reads `RACING_CHALLENGE_ALLOWED_USER_IDS` (comma-separated) and falls back to that id. Non-allowed and anonymous callers get `404`. `POST /api/challenge/webhook` and the internal nightly sync stay open. Admin cron HTTP is gated. No migration. Stripe stays test-mode only. `npx tsc --noEmit` passed. `npm test` passed 2067 with 1 skip. Do not merge until asked.
