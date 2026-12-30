@@ -11,7 +11,8 @@ import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogPublishableKey, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import crypto from "node:crypto";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
-import { catalogPaywallOn } from "../features";
+import { catalogBreedingStatusOn, catalogPaywallOn } from "../features";
+import { breedingFromCatalogUrl } from "./catalogBreeding";
 import { sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
@@ -804,7 +805,8 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const unverified = shown.status === "emphasis-unknown" || shown.status === "blocked" || (builtPage != null && shown.chargeable === false);
   if (!paywall || unverified) {
     const note = shown.status === "emphasis-unknown" ? BLACK_TYPE_NOTE : undefined;
-    return { state: "page", page: shown, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+    const page = await withBreeding(shown, row);
+    return { state: "page", page, charged: false, ...(note ? { blackTypeNote: note } : {}) };
   }
   if (row.catalog_url.includes("digital.fasigtipton.com")) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
@@ -1057,6 +1059,17 @@ function publicCatalog(built: BuiltCatalog): BuiltCatalog {
       sourceUrl: section.source.sourceUrl,
     })),
   };
+}
+
+async function withBreeding(page: Record<string, unknown>, row: IndexRow): Promise<Record<string, unknown>> {
+  if (!catalogBreedingStatusOn()) return page;
+  const breeding = await breedingFromCatalogUrl(row.catalog_url, {
+    sale: row.sale_name,
+    hip: row.hip,
+    officialUrl: row.catalog_url,
+    asOf: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+  }).catch(() => null);
+  return breeding ? { ...page, breedingStatus: breeding } : page;
 }
 
 function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string, unknown> {

@@ -68,6 +68,7 @@ import {
   parseBreedDates,
   parseMareReproWrite,
   pregnancyOut,
+  saveCycleBreeding,
   reminderOut,
   resolveBillingClient,
   shareIsActive,
@@ -2123,6 +2124,22 @@ staff.post(
       if (error || !data) {
         missingSchema(res, error) || unavailable(res);
         return;
+      }
+      const breedDates = Array.isArray(b.breedDates) ? b.breedDates.map((item: unknown) => asDay(item)).filter((item): item is string => !!item) : [];
+      if (breedDates.length) {
+        const cycle = await saveCycleBreeding({
+          stableId: st(req).id,
+          horseId: horse.id as string,
+          userId: me(req).id,
+          cycleId: (data.cycle_id as string | null) ?? null,
+          stallionName,
+          stallionId: asUuid(b.stallionId),
+          breedDates,
+        });
+        if (!cycle.error && cycle.data?.id && data.cycle_id !== cycle.data.id) {
+          await supabase.from("repro_pregnancies").update({ cycle_id: cycle.data.id, updated_at: new Date().toISOString() }).eq("id", data.id).eq("stable_id", st(req).id);
+          data.cycle_id = cycle.data.id;
+        }
       }
       const mare = await supabase.from("repro_mares").select("reproductive_status").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
       if (mare.data && mare.data.reproductive_status !== "foal_watch") {

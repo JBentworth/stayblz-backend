@@ -1,3 +1,7 @@
+# Catalog breeding facts
+
+Pre-merge `main` is `362fd6464474b235a93f49767ba1f3691b672527`. Breeding facts stay hidden unless `FEATURE_CATALOG_BREEDING_STATUS=on`. To roll back, leave the flag off or redeploy `362fd6464474b235a93f49767ba1f3691b672527`. No migration.
+
 # Catalog pages free
 
 Pre-merge `main` is `54214ebbf84331597293395f3451667c649ac045`. Catalog pages open free. `ops/server-flags.env` sets `FEATURE_CATALOG_PAYWALL=off`, and Apply server flags writes that value after deploy. With the flag off, `GET /api/features` reports `catalogPaywall: false`, catalog pages return without Stripe, and the paid checkout code stays behind the flag. No migration.

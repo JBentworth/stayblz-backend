@@ -573,7 +573,7 @@ async function loadLinkedOrLatestCycle(stableId: string, horseId: string, cycleI
   return { data: picked, error: null };
 }
 
-async function saveCycleBreeding(input: {
+export async function saveCycleBreeding(input: {
   stableId: string;
   horseId: string;
   userId: string;
