@@ -8,6 +8,7 @@ import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
 import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
 import { provisionBarnNumber, releaseBarnNumber, smsNumberStatus, smsSelfServeNumbersOn } from "../lib/smsNumbers";
+import { addPoolNumber, deactivatePoolNumber, listPoolNumbers } from "../lib/smsPool";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { consentRequestMeta } from "../lib/paidFeatures";
 import { roleRank } from "../lib/accounts";
@@ -249,5 +250,52 @@ adminSmsRouter.get(
       return;
     }
     res.json(await smsUsage(req.params.stableId));
+  }),
+);
+adminSmsRouter.get(
+  "/pool",
+  asyncRoute(async (req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      res.json({ numbers: await listPoolNumbers() });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+adminSmsRouter.post(
+  "/pool",
+  asyncRoute(async (req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      const saved = await addPoolNumber(String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
+      res.status(201).json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+adminSmsRouter.post(
+  "/pool/:id/deactivate",
+  asyncRoute(async (req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      if (!uuidOk(req.params.id)) {
+        res.status(404).json({ error: "That pool number wasn't found.", code: "not_found" });
+        return;
+      }
+      res.json(await deactivatePoolNumber(req.params.id));
+    } catch (error) {
+      fail(res, error);
+    }
   }),
 );

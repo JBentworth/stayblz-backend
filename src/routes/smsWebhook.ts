@@ -5,9 +5,10 @@
 import express, { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
-import { helpKeyword, normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { HELP_REPLY, POOL_UNKNOWN_REPLY, helpKeyword, normalizePhoneE164, optKeyword, sendSms, verifyTelnyxSignature } from "../lib/sms";
 import { replyHelp } from "../lib/smsDelivery";
 import { applyAlertSmsEvent } from "../lib/alertSms";
+import { poolNumberByE164, recordPoolStop, routeForInbound, smsSelfServeNumbersOn } from "../lib/smsPool";
 
 const router = Router();
 
@@ -74,6 +75,56 @@ export const telnyxWebhook = [
       const { data: owner } = to
         ? await supabase.from("stable_sms_numbers").select("stable_id,from_e164").eq("from_e164", to).eq("status", "active").maybeSingle()
         : { data: null };
+      if ((!owner || !from) && smsSelfServeNumbersOn() && to && from) {
+        const pool = await poolNumberByE164(to);
+        if (pool) {
+          const route = await routeForInbound(from, pool.id);
+          const word = optKeyword(body);
+          if (word === "stop") {
+            await recordPoolStop(pool.id, from, true);
+            if (route) {
+              await supabase.from("sms_opt_outs").upsert(
+                { stable_id: route.stable_id, phone_e164: from, opted_out: true, source: "inbound", updated_at: new Date().toISOString() },
+                { onConflict: "stable_id,phone_e164" },
+              );
+            }
+          } else if (word === "start" && route) {
+            await recordPoolStop(pool.id, from, false);
+            await supabase.from("sms_opt_outs").upsert(
+              { stable_id: route.stable_id, phone_e164: from, opted_out: false, source: "inbound", updated_at: new Date().toISOString() },
+              { onConflict: "stable_id,phone_e164" },
+            );
+          } else if (helpKeyword(body)) {
+            await sendSms({ to: from, from: pool.from_e164, text: HELP_REPLY, profileId: pool.messaging_profile_id }).catch(() => undefined);
+          } else if (!route) {
+            await sendSms({ to: from, from: pool.from_e164, text: POOL_UNKNOWN_REPLY, profileId: pool.messaging_profile_id }).catch(() => undefined);
+          }
+          if (route) {
+            const digits = from.replace(/\D/g, "").slice(-10);
+            const { data: client } = await supabase
+              .from("billing_clients")
+              .select("id,phone")
+              .eq("stable_id", route.stable_id)
+              .limit(50);
+            const match = (client ?? []).find((row) => String(row.phone ?? "").replace(/\D/g, "").slice(-10) === digits);
+            await supabase.from("sms_messages").insert({
+              stable_id: route.stable_id,
+              client_id: match?.id ?? null,
+              direction: "inbound",
+              to_e164: pool.from_e164,
+              from_e164: from,
+              body: body.slice(0, 1600),
+              provider: "telnyx",
+              provider_message_id: providerId || null,
+              status: "received",
+              segment_count: 1,
+              billed_cents: 0,
+            });
+          }
+          res.json({ ok: true });
+          return;
+        }
+      }
       if (!owner || !from) {
         if (alert.keyword === "help") {
           res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });

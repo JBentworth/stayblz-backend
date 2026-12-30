@@ -1,6 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { generateKeyPairSync } = require("node:crypto");
+const { generateKeyPairSync, sign } = require("node:crypto");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -10,9 +10,10 @@ process.env.FEATURE_SMS = "on";
 process.env.FEATURE_SMS_SELF_SERVE_NUMBERS = "on";
 process.env.TELNYX_API_KEY = "test-key";
 process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
-process.env.TELNYX_10DLC_CAMPAIGN_ID = "campaign-test";
 process.env.SMS_PRICE_CENTS_PER_SEGMENT = "5";
 process.env.SMS_NUMBER_MONTHLY_CENTS = "500";
+process.env.SMS_POOL_NUMBERS = "+15055551001,+15055551002";
+process.env.SMS_POOL_AUTO_PROVISION = "off";
 const pair = generateKeyPairSync("ed25519");
 const der = pair.publicKey.export({ format: "der", type: "spki" });
 process.env.TELNYX_PUBLIC_KEY = Buffer.from(der).subarray(Buffer.from(der).length - 32).toString("base64");
@@ -24,207 +25,177 @@ const sms = require("../dist/lib/sms");
 const { paidFeature } = require("../dist/lib/paidFeatures");
 const features = require("../dist/lib/features");
 
-const owner = "81111111-1111-4111-8111-111111111111";
-const manager = "82222222-2222-4222-8222-222222222222";
+const ownerA = "81111111-1111-4111-8111-111111111111";
+const ownerB = "82222222-2222-4222-8222-222222222222";
+const manager = "83333333-3333-4333-8333-333333333333";
+const admin = "84444444-4444-4444-8444-444444444444";
 const tokens = {};
-let database, server, origin, stableA;
-let orders = 0;
-let searches = 0;
-let campaigns = 0;
-let releases = 0;
-let lastSearch = "";
+let database, server, origin, stableA, stableB, clientA, clientB;
+const sends = [];
 
 before(async () => {
   database = await installDatabase(supabase);
   const db = database.db;
-  for (const [id, name] of [[owner, "Olive"], [manager, "Morgan"]]) {
-    const email = name.toLowerCase() + "@selfserve.test";
+  for (const [id, name, role] of [
+    [ownerA, "Olive", "member"],
+    [ownerB, "Bea", "member"],
+    [manager, "Morgan", "member"],
+    [admin, "Ada", "admin"],
+  ]) {
+    const email = name.toLowerCase() + "@pool.test";
     await db.query("insert into auth.users(id,email) values($1,$2)", [id, email]);
-    tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role: "member", email });
+    tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role, email });
   }
   sms.useSmsFetch(async (url, init) => {
     const href = String(url);
-    const method = String(init?.method ?? "GET").toUpperCase();
-    if (href.includes("/available_phone_numbers")) {
-      searches++;
-      lastSearch = href;
-      const area = new URL(href).searchParams.get("filter[national_destination_code]");
-      if (area === "999") return { ok: true, json: async () => ({ data: [] }) };
-      return { ok: true, json: async () => ({ data: [{ phone_number: "+15055550177" }] }) };
-    }
-    if (href.endsWith("/number_orders") && method === "POST") {
-      orders++;
-      return { ok: true, json: async () => ({ data: { id: "order_1", phone_numbers: [{ phone_number: "+15055550177", id: "num_1" }] } }) };
-    }
-    if (href.includes("/messaging") && method === "PATCH") {
-      return { ok: true, json: async () => ({ data: { messaging_profile_id: "profile-test" } }) };
-    }
-    if (href.includes("/10dlc/phone_number_campaigns") && method === "POST") {
-      campaigns++;
-      return { ok: true, json: async () => ({ data: {} }) };
-    }
-    if (href.includes("/phone_numbers/") && method === "DELETE") {
-      releases++;
-      return { ok: true, json: async () => ({ data: { status: "deleted" } }) };
-    }
     if (href.includes("/v2/messages")) {
-      return { ok: true, json: async () => ({ data: { id: "msg_1" } }) };
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sends.push(body);
+      return { ok: true, json: async () => ({ data: { id: "msg_" + sends.length } }) };
     }
     return { ok: false, status: 404, json: async () => ({}) };
   });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
-  stableA = (await call("/api/workspaces", { as: owner, json: { name: "Self Serve Barn" } })).data.stable.id;
+  stableA = (await call("/api/workspaces", { as: ownerA, json: { name: "Supreme Q Racing" } })).data.stable.id;
+  stableB = (await call("/api/workspaces", { as: ownerB, json: { name: "Barn B" } })).data.stable.id;
   await db.query("insert into stable_memberships(stable_id,user_id,display_name,role) values($1,$2,'Morgan Manager','manager')", [stableA, manager]);
+  await db.query(
+    "insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_a','4242',12,2030,'active'), ($2,'card','test','pm_b','4242',12,2030,'active')",
+    [ownerA, ownerB],
+  );
+  clientA = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableA])).rows[0].id;
+  clientB = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableB])).rows[0].id;
 });
 
 after(async () => {
   sms.useSmsFetch(null);
   delete process.env.FEATURE_SMS;
   delete process.env.FEATURE_SMS_SELF_SERVE_NUMBERS;
-  delete process.env.TELNYX_10DLC_CAMPAIGN_ID;
+  delete process.env.SMS_POOL_NUMBERS;
   Object.values(tokens).forEach((token) => auth.destroySession(token));
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
 
-async function call(path, { as, method, json, stable } = {}) {
-  const head = { ...(as ? { Authorization: "Bearer " + tokens[as] } : {}), ...(stable ? { "X-Stayblz-Stable": stable } : {}) };
+async function call(path, { as, method, json, stable, raw, headers } = {}) {
+  const head = { ...(as ? { Authorization: "Bearer " + tokens[as] } : {}), ...(stable ? { "X-Stayblz-Stable": stable } : {}), ...(headers ?? {}) };
   if (json !== undefined) head["Content-Type"] = "application/json";
   const res = await fetch(origin + path, {
-    method: method ?? (json !== undefined ? "POST" : "GET"),
+    method: method ?? (json !== undefined || raw !== undefined ? "POST" : "GET"),
     headers: head,
-    body: json !== undefined ? JSON.stringify(json) : undefined,
+    body: json !== undefined ? JSON.stringify(json) : raw,
   });
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
 }
 
-test("self-serve stays off unless the flag is exactly on, and features reports the switch", async () => {
+function signed(body) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const raw = JSON.stringify(body);
+  const signature = sign(null, Buffer.concat([Buffer.from(timestamp), Buffer.from("|"), Buffer.from(raw)]), pair.privateKey).toString("base64");
+  return { raw, headers: { "telnyx-signature-ed25519": signature, "telnyx-timestamp": timestamp, "Content-Type": "application/json" } };
+}
+
+async function turnOn(as, stable) {
+  return call("/api/workspace/billing/sms/number", {
+    as,
+    stable,
+    method: "POST",
+    json: { accepted: true, termsVersion: paidFeature("sms").termsVersion },
+  });
+}
+
+test("the add-on flag is exact, and a manager cannot turn texting on", async () => {
   assert.equal(features.smsSelfServeNumbersOn(), true);
   process.env.FEATURE_SMS_SELF_SERVE_NUMBERS = "ON";
   assert.equal(features.smsSelfServeNumbersOn(), false);
   process.env.FEATURE_SMS_SELF_SERVE_NUMBERS = "on";
-  assert.equal(features.featureFlags().smsSelfServeNumbers, true);
-});
-
-test("status reports what is missing, and a manager cannot order or release", async () => {
-  const status = await call("/api/workspace/billing/sms/number/status", { as: owner, stable: stableA });
+  const status = await call("/api/workspace/billing/sms/number/status", { as: ownerA, stable: stableA });
   assert.equal(status.status, 200, JSON.stringify(status.data));
+  assert.equal(status.data.mode, "pool");
   assert.equal(status.data.hasNumber, false);
+  assert.equal(status.data.from, null);
   assert.equal(status.data.monthlyFeeCents, 500);
-  assert.equal(status.data.priceCentsPerSegment, 5);
-  assert.deepEqual(status.data.missing, ["payment_method", "consent"]);
-  const managerStatus = await call("/api/workspace/billing/sms/number/status", { as: manager, stable: stableA });
-  assert.equal(managerStatus.status, 200, JSON.stringify(managerStatus.data));
-  const managerOrder = await call("/api/workspace/billing/sms/number", {
-    as: manager,
-    stable: stableA,
-    method: "POST",
-    json: { accepted: true, termsVersion: paidFeature("sms").termsVersion },
-  });
-  assert.equal(managerOrder.status, 403);
-  assert.equal(managerOrder.data.code, "owner_only");
-  const noCard = await call("/api/workspace/billing/sms/number", {
-    as: owner,
-    stable: stableA,
-    method: "POST",
-    json: { accepted: true, termsVersion: paidFeature("sms").termsVersion },
-  });
-  assert.equal(noCard.status, 402);
-  assert.equal(noCard.data.code, "PAYMENT_METHOD_REQUIRED");
-  assert.match(noCard.data.error, /card or bank account/i);
+  assert.deepEqual(status.data.missing, ["consent"]);
+  const managerOn = await turnOn(manager, stableA);
+  assert.equal(managerOn.status, 403);
+  assert.equal(managerOn.data.code, "owner_only");
 });
 
-test("the owner orders one number, a second click reuses it, and release stops the fee", async () => {
-  const db = database.db;
-  await db.query(
-    "insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_self','4242',12,2030,'active')",
-    [owner],
-  );
-  const noConsent = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "POST", json: { areaCode: "505" } });
-  assert.equal(noConsent.status, 402);
-  assert.equal(noConsent.data.code, "FEATURE_CONSENT_REQUIRED");
-  const first = await call("/api/workspace/billing/sms/number", {
-    as: owner,
-    stable: stableA,
-    method: "POST",
-    json: { areaCode: "505", accepted: true, termsVersion: paidFeature("sms").termsVersion },
-  });
-  assert.equal(first.status, 201, JSON.stringify(first.data));
-  assert.equal(first.data.from, "+15055550177");
-  assert.equal(first.data.alreadyAssigned, false);
-  assert.equal(first.data.monthlyFeeCents, 500);
-  assert.equal(orders, 1);
-  assert.equal(campaigns, 1);
-  assert.match(lastSearch, /national_destination_code/);
-  const again = await call("/api/workspace/billing/sms/number", {
-    as: owner,
-    stable: stableA,
-    method: "POST",
-    json: { areaCode: "505", accepted: true, termsVersion: paidFeature("sms").termsVersion },
-  });
-  assert.equal(again.status, 200, JSON.stringify(again.data));
-  assert.equal(again.data.from, "+15055550177");
+test("two barns texting the same client get different pool numbers, and replies stay on that barn", async () => {
+  const onA = await turnOn(ownerA, stableA);
+  assert.equal(onA.status, 201, JSON.stringify(onA.data));
+  assert.equal(onA.data.mode, "pool");
+  assert.equal(onA.data.from, null);
+  const again = await turnOn(ownerA, stableA);
+  assert.equal(again.status, 200);
   assert.equal(again.data.alreadyAssigned, true);
-  assert.equal(orders, 1);
-  const raced = await Promise.all([
-    call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "POST", json: {} }),
-    call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "POST", json: {} }),
-  ]);
-  assert.equal(raced.every((row) => row.data.from === "+15055550177"), true);
-  assert.equal(orders, 1);
-  const status = await call("/api/workspace/billing/sms/number/status", { as: manager, stable: stableA });
-  assert.equal(status.data.hasNumber, true);
-  assert.equal(status.data.from, "+15055550177");
-  assert.deepEqual(status.data.missing, []);
-  const fees = await db.query("select billed_cents, status from sms_number_monthly_charges where stable_id=$1", [stableA]);
-  assert.equal(fees.rows.length, 1);
-  assert.equal(fees.rows[0].billed_cents, 500);
-  assert.equal(fees.rows[0].status, "recorded");
-  const staffStill = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "PUT", json: { from: "+15055550188" } });
-  assert.equal(staffStill.status, 403);
-  assert.equal(staffStill.data.code, "staff_assigns_numbers");
-  const released = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "DELETE" });
-  assert.equal(released.status, 200, JSON.stringify(released.data));
-  assert.equal(released.data.released, true);
-  assert.equal(releases, 1);
-  const after = await call("/api/workspace/billing/sms/number/status", { as: owner, stable: stableA });
-  assert.equal(after.data.hasNumber, false);
-  const stopped = await db.query("select status from sms_number_monthly_charges where stable_id=$1", [stableA]);
-  assert.equal(stopped.rows[0].status, "stopped");
-  const usage = await call("/api/workspace/billing/sms/usage", { as: owner, stable: stableA });
-  assert.equal(usage.data.from, null);
+  const onB = await turnOn(ownerB, stableB);
+  assert.equal(onB.status, 201, JSON.stringify(onB.data));
+  const sentA = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: ownerA, stable: stableA, method: "POST", json: { body: "Board is due." } });
+  assert.equal(sentA.status, 201, JSON.stringify(sentA.data));
+  const sentB = await call(`/api/workspace/billing/clients/${clientB}/sms`, { as: ownerB, stable: stableB, method: "POST", json: { body: "Training is due." } });
+  assert.equal(sentB.status, 201, JSON.stringify(sentB.data));
+  assert.notEqual(sentA.data.from, sentB.data.from);
+  assert.ok(["+15055551001", "+15055551002"].includes(sentA.data.from));
+  assert.ok(["+15055551001", "+15055551002"].includes(sentB.data.from));
+  const lastA = sends.filter((row) => row.from === sentA.data.from).at(-1);
+  assert.match(lastA.text, /^Supreme Q Racing:/);
+  const inbound = signed({
+    data: { event_type: "message.received", payload: { id: "in_pool_a", from: { phone_number: "+15055550100" }, to: [{ phone_number: sentA.data.from }], text: "Thanks" } },
+  });
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: inbound.raw, headers: inbound.headers })).status, 200);
+  const threadA = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: ownerA, stable: stableA });
+  const threadB = await call(`/api/workspace/billing/clients/${clientB}/sms`, { as: ownerB, stable: stableB });
+  assert.equal(threadA.data.messages.some((row) => row.body === "Thanks" && row.direction === "inbound"), true);
+  assert.equal(threadB.data.messages.some((row) => row.body === "Thanks"), false);
+  const stop = signed({
+    data: { event_type: "message.received", payload: { id: "in_stop", from: { phone_number: "+15055550100" }, to: [{ phone_number: sentA.data.from }], text: "STOP" } },
+  });
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: stop.raw, headers: stop.headers })).status, 200);
+  const blocked = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: ownerA, stable: stableA, method: "POST", json: { body: "Again" } });
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.data.code, "opted_out");
+  const stillB = await call(`/api/workspace/billing/clients/${clientB}/sms`, { as: ownerB, stable: stableB, method: "POST", json: { body: "Still here" } });
+  assert.equal(stillB.status, 201, JSON.stringify(stillB.data));
 });
 
-test("an empty area-code search falls back, and a failed order is a plain error", async () => {
-  const fallback = await call("/api/workspace/billing/sms/number", {
-    as: owner,
-    stable: stableA,
-    method: "POST",
-    json: { areaCode: "999", accepted: true, termsVersion: paidFeature("sms").termsVersion },
+test("a full pool fails closed, unknown replies get the Stayblz auto-reply, and admins can add a number", async () => {
+  const db = database.db;
+  await db.query("update sms_pool_numbers set status='inactive' where from_e164=$1", ["+15055551002"]);
+  const ownerC = "85555555-5555-4555-8555-555555555555";
+  await db.query("insert into auth.users(id,email) values($1,$2)", [ownerC, "cara@pool.test"]);
+  tokens[ownerC] = auth.createSession({ id: ownerC, username: "cara@pool.test", displayName: "Cara Test", role: "member", email: "cara@pool.test" });
+  const stableC = (await call("/api/workspaces", { as: ownerC, json: { name: "Barn C" } })).data.stable.id;
+  await db.query(
+    "insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_c','4242',12,2030,'active')",
+    [ownerC],
+  );
+  const clientC = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableC])).rows[0].id;
+  assert.equal((await turnOn(ownerC, stableC)).status, 201);
+  const exhausted = await call(`/api/workspace/billing/clients/${clientC}/sms`, { as: ownerC, stable: stableC, method: "POST", json: { body: "Hello" } });
+  assert.equal(exhausted.status, 409, JSON.stringify(exhausted.data));
+  assert.equal(exhausted.data.code, "SMS_POOL_EXHAUSTED");
+  const before = sends.length;
+  const unknown = signed({
+    data: { event_type: "message.received", payload: { id: "in_unknown", from: { phone_number: "+15055550999" }, to: [{ phone_number: "+15055551001" }], text: "Who is this?" } },
   });
-  assert.equal(fallback.status, 201, JSON.stringify(fallback.data));
-  assert.equal(fallback.data.from, "+15055550177");
-  assert.ok(searches >= 2);
-  await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "DELETE" });
-  sms.useSmsFetch(async (url, init) => {
-    const href = String(url);
-    if (href.includes("/available_phone_numbers")) return { ok: true, json: async () => ({ data: [{ phone_number: "+15055550166" }] }) };
-    if (href.endsWith("/number_orders") && String(init?.method ?? "GET").toUpperCase() === "POST") {
-      return { ok: false, status: 422, json: async () => ({ errors: [{ detail: "nope" }] }) };
-    }
-    return { ok: false, status: 404, json: async () => ({}) };
-  });
-  const failed = await call("/api/workspace/billing/sms/number", {
-    as: owner,
-    stable: stableA,
-    method: "POST",
-    json: { accepted: true, termsVersion: paidFeature("sms").termsVersion },
-  });
-  assert.equal(failed.status, 502);
-  assert.equal(failed.data.code, "order_failed");
-  assert.match(failed.data.error, /could not be ordered/);
-  assert.equal(JSON.stringify(failed.data).includes("test-key"), false);
+  assert.equal((await call("/api/sms/webhook", { method: "POST", raw: unknown.raw, headers: unknown.headers })).status, 200);
+  assert.equal(sends.slice(before).some((row) => row.text === sms.POOL_UNKNOWN_REPLY), true);
+  const added = await call("/api/admin/sms/pool", { as: admin, method: "POST", json: { from: "+15055551003" } });
+  assert.equal(added.status, 201, JSON.stringify(added.data));
+  const listed = await call("/api/admin/sms/pool", { as: admin });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.numbers.some((row) => row.from === "+15055551003" && row.status === "active"), true);
+  const sentC = await call(`/api/workspace/billing/clients/${clientC}/sms`, { as: ownerC, stable: stableC, method: "POST", json: { body: "Hello" } });
+  assert.equal(sentC.status, 201, JSON.stringify(sentC.data));
+  assert.equal(sentC.data.from, "+15055551003");
+  const off = await call("/api/workspace/billing/sms/number", { as: ownerA, stable: stableA, method: "DELETE" });
+  assert.equal(off.status, 200, JSON.stringify(off.data));
+  assert.equal(off.data.released, true);
+  const status = await call("/api/workspace/billing/sms/number/status", { as: ownerA, stable: stableA });
+  assert.equal(status.data.hasNumber, false);
+  assert.equal(status.data.from, null);
 });
