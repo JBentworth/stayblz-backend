@@ -1,8 +1,20 @@
 # Foal race updates, recipient foaling alerts, and automatic foaling charges
 
-Pre-merge `main` is `e2dc2c85`. Owners see progeny races on My horses. Recipient pregnancies need a donor mare. Foaling watch alerts reach the donor owner and linked client. Recording a foaling writes a Barn Office charge. Flags default on unless `off`. Migration `migrations/202701080002_foaling_feedback.sql` adds the `foal_race` notification kind, race-name indexes, and `repro_foaling_records.auto_billed_at`. Pair: `migrations/202701080002_foaling_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply foaling feedback migration".
+Pre-merge `main` is `e2dc2c85`. Owners see progeny races on My horses. Recipient pregnancies need a donor mare. Foaling watch alerts reach the donor owner and linked client. Recording a foaling writes a Barn Office charge. Flags default on unless `off`. Migration `migrations/202701080003_foaling_feedback.sql` adds the `foal_race` notification kind, race-name indexes, and `repro_foaling_records.auto_billed_at`. Pair: `migrations/202701080003_foaling_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply foaling feedback migration".
 
 To roll this back, revert the squash-merge, or deploy `e2dc2c85`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
+# Pregnancy duplicate guard and soft delete
+
+Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
+
+To roll this back, turn `FEATURE_PREGNANCY_DELETE` off and revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the previous API is deployed.
+
+# Horse lookup timeout and empty research
+
+Pre-merge `main` is `f5d07dfde4fa467d131d7726def651b2148088b5`. Each Gemini or xAI lookup call times out on its own after it starts, default 90 seconds. A Gemini timeout or a grounded reply with no final text falls through to xAI web search. Grounded Gemini search does not send thinkingConfig. Jobs that failed with timeout, empty research, or HTTP 402 retry with the existing backoff. No migration.
+
+To roll this back, revert the squash-merge, or deploy `f5d07dfde4fa467d131d7726def651b2148088b5`. Rollback SHA: `f5d07dfde4fa467d131d7726def651b2148088b5`.
 
 # Horse lookup throttle, coverage, and error retry
 
@@ -11,6 +23,7 @@ Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups r
 To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
 
 # Update server env App Store flags
+
 
 `feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
 

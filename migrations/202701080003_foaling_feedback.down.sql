@@ -1,4 +1,4 @@
--- Undoes 202701080002_foaling_feedback.sql. Does not delete alerts already saved.
+-- Undoes 202701080003_foaling_feedback.sql. Does not delete alerts already saved.
 begin;
 
 alter table public.repro_foaling_records drop column if exists auto_billed_at;

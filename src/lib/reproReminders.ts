@@ -8,6 +8,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { fanOutRecipientChannels, type DeliveryRecipient } from "./reproAlertDelivery";
 import { foalingAlertPeople } from "./reproFoalingAlerts";
 import { recipFoalingAlertsOn } from "./features";
+import { withoutDeletedPregnancyReminders } from "./reproPregnancy";
 
 type ReminderRow = {
   id: string;
@@ -35,7 +36,7 @@ export async function runReproReminders(now = Date.now()): Promise<number> {
     }
     return 0;
   }
-  const rows = (data ?? []) as ReminderRow[];
+  const rows = await withoutDeletedPregnancyReminders((data ?? []) as ReminderRow[]);
   if (!rows.length) return 0;
   const stableIds = [...new Set(rows.map((row) => row.stable_id))];
   const { data: members } = await supabase

@@ -7,6 +7,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { lookupAvatars } from "./avatarLookup";
 import { clip, dayOut, horseName, newShareToken } from "./repro";
+import { livePregnancies, withDeletedAtFallback, withoutDeletedPregnancyReminders } from "./reproPregnancy";
 import { isUuid } from "../middleware/stable";
 
 export const SHARE_TABLE = "repro_client_foaling_shares";
@@ -131,20 +132,20 @@ async function horsesFor(stableId: string, horseIds: string[]) {
 
 async function pregnanciesFor(stableId: string, horseIds: string[]) {
   if (!horseIds.length) return [] as Row[];
-  const carrying = await supabase
-    .from("repro_pregnancies")
-    .select("*")
-    .eq("stable_id", stableId)
-    .in("carrying_horse_id", horseIds)
-    .in("status", ["in_foal", "foal_watch", "foaled"])
-    .order("created_at", { ascending: false });
-  const donor = await supabase
-    .from("repro_pregnancies")
-    .select("*")
-    .eq("stable_id", stableId)
-    .in("donor_horse_id", horseIds)
-    .in("status", ["in_foal", "foal_watch", "foaled"])
-    .order("created_at", { ascending: false });
+  const load = (column: "carrying_horse_id" | "donor_horse_id") =>
+    withDeletedAtFallback((live) => {
+      let query = supabase
+        .from("repro_pregnancies")
+        .select("*")
+        .eq("stable_id", stableId)
+        .in(column, horseIds)
+        .in("status", ["in_foal", "foal_watch", "foaled"])
+        .order("created_at", { ascending: false });
+      if (live) query = livePregnancies(query);
+      return query;
+    });
+  const carrying = await load("carrying_horse_id");
+  const donor = await load("donor_horse_id");
   const byId = new Map<string, Row>();
   for (const row of [...((carrying.data ?? []) as Row[]), ...((donor.data ?? []) as Row[])]) {
     byId.set(String(row.id), row);
@@ -392,7 +393,7 @@ export async function trackerForShares(shares: ShareRow[]) {
     const cycles = await cyclesFor(stableId, horseIds);
     const reminderHorseIds = [...new Set([...horseIds, ...carryingIds])];
     const reminders = reminderHorseIds.length
-      ? (((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", reminderHorseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[])
+      ? await withoutDeletedPregnancyReminders((((await supabase.from("repro_reminders").select("*").eq("stable_id", stableId).in("member_horse_id", reminderHorseIds).in("status", ["pending", "sent"]).order("due_at")).data ?? []) as Row[]))
       : [];
     const checkins = await rowsOrEmpty("repro_foaling_checkins", () =>
       supabase.from("repro_foaling_checkins").select("*").eq("stable_id", stableId).in("repro_mare_id", mareIds).order("checked_in_at", { ascending: false }).limit(200),

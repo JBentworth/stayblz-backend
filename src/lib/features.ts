@@ -97,6 +97,7 @@ export function featureFlags() {
     foalRaceUpdates: foalRaceUpdatesOn(),
     recipFoalingAlerts: recipFoalingAlertsOn(),
     foalingAutoBilling: foalingAutoBillingOn(),
+    pregnancyDelete: pregnancyDeleteOn(),
   };
 }
 
@@ -119,6 +120,11 @@ export function foalingAutoBillingOn() {
   const raw = (process.env.FEATURE_FOALING_AUTO_BILLING ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
+}
+
+/** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
+export function pregnancyDeleteOn() {
+  return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

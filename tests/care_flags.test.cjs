@@ -112,6 +112,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     foalRaceUpdates: true,
     recipFoalingAlerts: true,
     foalingAutoBilling: true,
+    pregnancyDelete: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
