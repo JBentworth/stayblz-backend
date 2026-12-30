@@ -43,7 +43,7 @@ export const schemaPendingBody = {
 
 export function inviteSchemaMissing(error: unknown) {
   const pending = schemaMissing(error as { code?: string; message?: string } | null);
-  if (pending) warnOnce("invites-by-email", "[invites] horse_owner_invitations is not available yet (migration 202701080003 not applied)");
+  if (pending) warnOnce("invites-by-email", "[invites] horse_owner_invitations is not available yet (migration 202701100001 not applied)");
   return pending;
 }
 

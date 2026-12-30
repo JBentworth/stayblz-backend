@@ -542,7 +542,7 @@ const MIGRATIONS = [
   // Not applied to production. Soft-delete columns for duplicate pregnancy cleanup.
   "202701080002_pregnancy_soft_delete.sql",
   // Not applied to production. Email and text invites for co-owners and barn phone storage.
-  "202701080003_invites_by_email.sql",
+  "202701100001_invites_by_email.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

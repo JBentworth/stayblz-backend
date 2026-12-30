@@ -1,4 +1,4 @@
--- Undo 202701080003. Drops horse_owner_invitations and the barn invite phone column.
+-- Undo 202701100001. Drops horse_owner_invitations and the barn invite phone column.
 -- Safe to re-run. Does not change owner_horse_members or existing barn invitations otherwise.
 
 begin;

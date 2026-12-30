@@ -4,7 +4,7 @@ People who are not on Stayblz yet can be invited by email or text to co-own a ho
 
 Email uses the existing Resend sender (`EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM`) and is sent automatically when an invitation is created. Texts go out from the Stayblz SMS pool only while `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both exactly `on`. The text starts with the barn name (or `Stayblz:` for a horse), includes the join link, consent wording, and `Reply STOP to opt out`. Tests stub Telnyx and Resend.
 
-Migration `migrations/202701080003_invites_by_email.sql` (+ `.down.sql`) is additive and is not applied by deploy.
+Migration `migrations/202701100001_invites_by_email.sql` (+ `.down.sql`) is additive and is not applied by deploy.
 
 Turn the flag on or off by hand with Actions → "Turn on invites by email" / "Turn off invites by email". Neither workflow runs on push.
 
