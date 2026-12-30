@@ -82,6 +82,17 @@ export type PayoutOutcome =
   | { ok: true; providerRef: string; arrivesOn: string | null } // arrivesOn = YYYY-MM-DD if known
   | { ok: false; providerRef: string | null; message: string };
 
+/** A connected account's processor balance. Dates are YYYY-MM-DD from the processor, never a guessed delay. */
+export interface ProcessorBalance {
+  availableCents: number;
+  pendingCents: number;
+  /** Earliest pending available_on from the processor, or null when it did not provide one. */
+  availableOn: string | null;
+  pending: { amountCents: number; availableOn: string | null; netCents: number }[];
+  /** True when this account has never had a paid payout. Null when that could not be read. */
+  firstPayoutWaiting: boolean | null;
+}
+
 /** A stable's account at the processor. requirements = plain words for the owner ("Add a bank account"). */
 export interface MerchantState {
   chargesEnabled: boolean;
@@ -200,6 +211,9 @@ export interface PaymentProvider {
   /** Where the owner finishes the processor's onboarding (identity, bank). null = nothing to do (test processor). */
   onboardingLink(input: { merchantRef: string; returnUrl: string; refreshUrl: string }): Promise<string | null>;
   merchantStatus(merchantRef: string): Promise<MerchantState>;
+  /** Live available vs pending funds on the stable's processor account. Throw when the processor cannot be reached.
+   *  `fresh` is the payout check: longer timeout, never served from a read cache. */
+  readBalance?(input: { merchantRef: string; fresh?: boolean }): Promise<ProcessorBalance>;
   /** Pay a stable's available balance to its bank. destinationRef = the bank typed into Stayblz (test processor);
    *  merchantRef = the stable's processor account (real processors pay out from it). */
   payout(input: { merchantRef: string | null; destinationRef: string | null; amountCents: number; idempotencyKey: string }): Promise<PayoutOutcome>;

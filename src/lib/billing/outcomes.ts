@@ -1,9 +1,10 @@
 import { supabase } from "../supabase";
 import { rpc } from "./errors";
-import { billingAlert, money, stableStaff } from "./alerts";
+import { billingAlert, billingFollow, money, stableStaff } from "./alerts";
 import type { PayResult } from "./engine";
 import { shortDay } from "../appTime";
 import { deliverInvoiceReceipt } from "../invoiceEmail";
+import { availabilityNotice, presentStableBalance } from "./payoutBalance";
 
 /**
  * What happens after a payment, refund, dispute or payout changes state, whoever noticed first: the API call, the
@@ -13,15 +14,30 @@ import { deliverInvoiceReceipt } from "../invoiceEmail";
 
 /** A payment went through (paid in full or in part). */
 export async function announcePaid(result: PayResult) {
+  const work = announcePaidNow(result);
+  billingFollow(work);
+  return work;
+}
+
+async function announcePaidNow(result: PayResult) {
   const { invoice, payment } = result;
   if (payment.status !== "succeeded") return;
   if (invoice.issuer === "stable" && invoice.stableId) {
     const staff = await stableStaff(invoice.stableId);
     const who = invoice.billTo?.name || "A client";
+    void deliverInvoiceReceipt(result).catch(() => undefined);
+    let timing = "";
+    if (payment.channel !== "offline") {
+      try {
+        timing = availabilityNotice(await presentStableBalance(invoice.stableId), payment.channel);
+      } catch {
+        timing = availabilityNotice({ available: 0, pending: 0, availableOn: null, firstPayoutWaiting: null, processorBalanceKnown: false }, payment.channel);
+      }
+    }
     billingAlert(
       staff,
       result.paid ? "Invoice paid" : "Payment received",
-      `${who} paid ${money(payment.amount)} on ${invoice.number}${payment.channel === "offline" ? " (recorded)" : payment.channel === "bank" ? " (bank payment cleared)" : ""}`,
+      `${who} paid ${money(payment.amount)} on ${invoice.number}${payment.channel === "offline" ? " (recorded)" : payment.channel === "bank" ? " (bank payment cleared)" : ""}${timing ? `. ${timing}` : ""}`,
       `/workspace/billing/invoices/${invoice.id}?stable=${invoice.stableId}`,
       invoice.id,
     );
@@ -33,7 +49,6 @@ export async function announcePaid(result: PayResult) {
         `/billing/invoices/${invoice.id}`,
         invoice.id,
       );
-    void deliverInvoiceReceipt(result).catch(() => undefined);
   }
 }
 
