@@ -475,33 +475,42 @@ export async function syncHeritageWinterCatalog() {
 export function runHouseCatalogs(load?: Loader) {
   const chosen = load ?? loaderOverride ?? liveLoad;
   if (active) return active;
-  active = syncHouseCatalogs(chosen)
-    .then(async (report) => {
-      try {
-        await syncGoldCoastCatalog();
-      } catch (error) {
-        console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-      }
-      try {
-        await syncKeenelandJanuaryCatalog();
-      } catch (error) {
-        console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-      }
-      try {
-        await syncHeritageWinterCatalog();
-      } catch (error) {
-        console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-      }
-      try {
-        const { warmUpcomingHipPages } = await import("../../routes/auction.js");
-        await warmUpcomingHipPages();
-      } catch (error) {
-        console.error("[auction] hip cache:", String((error as Error)?.message ?? "not refreshed").slice(0, 180));
-      }
-      return report;
-    })
-    .finally(() => {
-      active = null;
-    });
+  active = recordCatalogRun(chosen).finally(() => {
+    active = null;
+  });
   return active;
+}
+
+async function recordCatalogRun(load: Loader) {
+  const { recordPipelineRun, cleanupCatalogTemps } = await import("../reliabilityGuards.js");
+  return recordPipelineRun("catalogs", async () => {
+    const report = await syncHouseCatalogs(load);
+    try {
+      await syncGoldCoastCatalog();
+    } catch (error) {
+      console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+    }
+    try {
+      await syncKeenelandJanuaryCatalog();
+    } catch (error) {
+      console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+    }
+    try {
+      await syncHeritageWinterCatalog();
+    } catch (error) {
+      console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+    }
+    try {
+      const { warmUpcomingHipPages } = await import("../../routes/auction.js");
+      await warmUpcomingHipPages();
+    } catch (error) {
+      console.error("[auction] hip cache:", String((error as Error)?.message ?? "not refreshed").slice(0, 180));
+    }
+    await cleanupCatalogTemps();
+    return report;
+  }, (report) => ({
+    status: report.status === "failed" ? "failed" : report.status === "partial" ? "partial" : "ok",
+    counts: { hips: report.hips },
+    errorReason: report.status === "ok" ? "" : `catalog sync ${report.status}`,
+  }));
 }

@@ -268,6 +268,15 @@ async function refreshOne(track: HubTrack, catalog: Awaited<ReturnType<typeof lo
 }
 
 export async function runHubRefresh(options: { now?: number; slot?: string; force?: boolean } = {}) {
+  const { recordPipelineRun } = await import("./reliabilityGuards.js");
+  return recordPipelineRun("nominations_hub", () => runHubRefreshInner(options), (result) => ({
+    status: !result.ran ? "skipped" : result.failed ? "partial" : "ok",
+    counts: { failed: result.ran ? result.failed : null },
+    errorReason: !result.ran ? String(result.reason) : result.failed ? `${result.failed} tracks kept last good` : "",
+  }));
+}
+
+async function runHubRefreshInner(options: { now?: number; slot?: string; force?: boolean } = {}) {
   if (!hubRefreshEnabled()) return { ran: false as const, reason: "off" as const };
   if (running) return { ran: false as const, reason: "running" as const };
   const now = options.now ?? Date.now();

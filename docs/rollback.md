@@ -1844,3 +1844,9 @@ The first puts the earlier dispute functions back. The second drops the record o
 `ops/server-flags.env` is the desired production value of each listed `FEATURE_*` or `ENABLE_*` flag. A merge to `main` that changes that file runs Apply server flags after Deploy to EC2 finishes. The workflow can also be run by hand.
 
 To roll a flag back, set its value to `off` in `ops/server-flags.env` and merge that change. The apply workflow writes `off` into the server `.env`, reloads pm2 with `--update-env`, saves pm2, checks `/api/health`, and prints `/api/features`.
+
+# Reliability guards
+
+Pre-merge `main` is `54214ebbf84331597293395f3451667c649ac045`. Reliability guards stay off unless `FEATURE_RELIABILITY_GUARDS` is exactly `on`. When on, scheduled data jobs write `pipeline_runs`, stale or failed pipelines alert Jason's admin account at most once per issue per day, `/api/health` reports disk use, and `/api/status` reports pipeline freshness and catalog completeness. Keeneland catalog books and leftover temp PDFs are deleted after processing. Migration `migrations/202701080003_reliability_guards.sql` is additive and is not applied by deploy. Pair: `migrations/202701080003_reliability_guards.down.sql`. Equibase is not fetched.
+
+To roll the new behaviour back without reverting code, set `FEATURE_RELIABILITY_GUARDS` off (or unset) and reload the API. Actions → "Turn off reliability guards" does that. To roll the code back, revert the squash-merge, or deploy `54214ebbf84331597293395f3451667c649ac045`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `54214ebbf84331597293395f3451667c649ac045`.

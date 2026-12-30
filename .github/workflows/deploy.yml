@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - name: Tests and security guards
         run: npm test
+      - name: API smoke routes
+        run: npm run build && node --require ./tests/support/env.cjs --test tests/api_smoke.test.cjs
       - name: Claim Game regression tests
         run: npm run build && node --require ./tests/support/env.cjs --test tests/claim_game.test.cjs tests/claim_game_black_type_backfill.test.cjs tests/claim_game_black_type_enrich_guard.test.cjs tests/claim_game_black_type_fill.test.cjs tests/claim_game_black_type_filters.test.cjs tests/claim_game_black_type_text.test.cjs tests/claim_game_board_cache.test.cjs tests/claim_game_board_speed.test.cjs tests/claim_game_dam_black_type_filters.test.cjs tests/claim_game_dam_black_type_gemini.test.cjs tests/claim_game_live_bugs.test.cjs tests/claim_game_past_races.test.cjs tests/claim_game_scout_rules.test.cjs tests/claim_game_target_status.test.cjs tests/claim_game_track_trainer_names.test.cjs tests/claim_game_track_trainers.test.cjs tests/claim_game_walkthrough_polish.test.cjs tests/claim_game_p0_regression.test.cjs tests/claim_game_comps_dam_speed.test.cjs tests/claim_game_live_score_comps.test.cjs tests/claim_board_memory.test.cjs tests/claim_board_page.test.cjs tests/claim_board_speed.test.cjs tests/claim_picks.test.cjs tests/claim_picks_speed.test.cjs tests/claim_picks_filtered_speed.test.cjs tests/pre_race_alerts.test.cjs
 
@@ -147,6 +149,34 @@ jobs:
               sleep 3
             done
             curl -fsS localhost:4000/api/health >/dev/null || { echo "The API did not answer /api/health within a minute after the reload"; exit 1; }
+            echo "Post-deploy smoke"
+            smoke() {
+              local path="$1"
+              local expect="$2"
+              local code
+              code=$(curl -sS -o /tmp/stayblz-smoke.out -w "%{http_code}" "http://127.0.0.1:4000${path}" || true)
+              echo "SMOKE ${path} -> ${code}"
+              if [ -n "$expect" ] && [ "$code" != "$expect" ]; then
+                echo "POST-DEPLOY SMOKE FAILED: ${path} answered ${code}, expected ${expect}"
+                head -c 300 /tmp/stayblz-smoke.out || true
+                echo
+                exit 1
+              fi
+              if [ -z "$expect" ] && { [ -z "$code" ] || [ "$code" = "000" ] || [ "$code" -ge 500 ]; }; then
+                echo "POST-DEPLOY SMOKE FAILED: ${path} answered ${code}"
+                head -c 300 /tmp/stayblz-smoke.out || true
+                echo
+                exit 1
+              fi
+            }
+            smoke /api/health 200
+            smoke /api/status 200
+            smoke /api/features ""
+            smoke /api/pay/processor ""
+            smoke /api/workspaces ""
+            smoke /api/community/horses/00000000-0000-4000-8000-000000000000 ""
+            smoke /api/team-tasks ""
+            smoke /api/pay/not-a-valid-pay-token ""
             # Probe upload size only after the API is answering, so nginx does not log a 502 from connect() failed.
             if sudo -n true 2>/dev/null; then
               code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \

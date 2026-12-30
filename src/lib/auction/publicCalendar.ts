@@ -487,6 +487,15 @@ async function remember(report: CalendarReport) {
 
 /** One pass. Each house is independent: a down site is recorded and the verified sales for that house are kept. */
 export async function syncPublicCalendar(load: Loader = liveLoad): Promise<CalendarReport> {
+  const { recordPipelineRun } = await import("../reliabilityGuards.js");
+  return recordPipelineRun("auction_calendar", () => syncPublicCalendarInner(load), (report) => ({
+    status: report.status === "failed" ? "failed" : report.status === "partial" ? "partial" : "ok",
+    counts: { created: report.created, updated: report.updated },
+    errorReason: report.error || "",
+  }));
+}
+
+async function syncPublicCalendarInner(load: Loader = liveLoad): Promise<CalendarReport> {
   const startedAt = new Date().toISOString();
   const sources: SourceReport[] = [];
   const merged = new Map<string, CalendarSale>();

@@ -245,13 +245,18 @@ export async function catalogPagePdfForHip(hipId: string) {
   });
   if (cached) return { bytes: cached, pageNumber: planned, hip: String(hip.data.hip ?? "") };
   const source = await sourcePdf(url, hip.data.private_storage_path);
-  if (singleHipPdf(url)) {
-    await writeCached(PAGE_DIR, pageKey, source);
+  try {
+    if (singleHipPdf(url)) {
+      await writeCached(PAGE_DIR, pageKey, source);
+      await trimPageCache();
+      return { bytes: source, pageNumber: 1, hip: String(hip.data.hip ?? "") };
+    }
+    const extracted = await extractCatalogPage(source, planned);
+    await writeCached(PAGE_DIR, pageKey, extracted.bytes);
     await trimPageCache();
-    return { bytes: source, pageNumber: 1, hip: String(hip.data.hip ?? "") };
+    return { bytes: extracted.bytes, pageNumber: extracted.pageNumber, hip: String(hip.data.hip ?? "") };
+  } finally {
+    const { cleanupCatalogTemps } = await import("../reliabilityGuards.js");
+    await cleanupCatalogTemps();
   }
-  const extracted = await extractCatalogPage(source, planned);
-  await writeCached(PAGE_DIR, pageKey, extracted.bytes);
-  await trimPageCache();
-  return { bytes: extracted.bytes, pageNumber: extracted.pageNumber, hip: String(hip.data.hip ?? "") };
 }

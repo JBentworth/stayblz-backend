@@ -156,24 +156,31 @@ export function startPull(options: { dates: string[]; histories: number; actor: 
   };
   running = job;
   void (async () => {
+    const { recordPipelineRun } = await import("../reliabilityGuards.js");
     try {
-      for (const date of options.dates) {
-        try {
-          const outcome: Partial<Awaited<ReturnType<typeof pullDay>>> = await pullDay(date, options.actor);
-          delete outcome.results;
-          job.days.push(outcome as DaySummary);
-        } catch (error) {
-          job.days.push({ ...summarise(date, [], false), error: failureText(error) });
-          // A refused login or an unreachable API won't fix itself on the next day: stop here.
-          if (error instanceof RacingApiError && (error.status === 0 || error.status === 401 || error.status === 403)) throw error;
+      await recordPipelineRun("racing_api", async () => {
+        for (const date of options.dates) {
+          try {
+            const outcome: Partial<Awaited<ReturnType<typeof pullDay>>> = await pullDay(date, options.actor);
+            delete outcome.results;
+            job.days.push(outcome as DaySummary);
+          } catch (error) {
+            job.days.push({ ...summarise(date, [], false), error: failureText(error) });
+            // A refused login or an unreachable API won't fix itself on the next day: stop here.
+            if (error instanceof RacingApiError && (error.status === 0 || error.status === 401 || error.status === 403)) throw error;
+          }
+          job.done++;
         }
-        job.done++;
-      }
-      if (options.histories > 0) {
-        const { horses, starts } = await pullHistories(options.histories);
-        job.histories = { horses, starts };
-        job.done++;
-      }
+        if (options.histories > 0) {
+          const { horses, starts } = await pullHistories(options.histories);
+          job.histories = { horses, starts };
+          job.done++;
+        }
+        return { days: job.days.length, histories: job.histories };
+      }, (result) => ({
+        status: "ok",
+        counts: { days: result.days, historyHorses: result.histories?.horses ?? null, historyStarts: result.histories?.starts ?? null },
+      }));
       finish(job, null);
     } catch (error) {
       finish(job, failureText(error));

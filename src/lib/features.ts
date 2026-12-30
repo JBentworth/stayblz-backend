@@ -95,12 +95,18 @@ export function featureFlags() {
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
     pregnancyDelete: pregnancyDeleteOn(),
+    reliabilityGuards: reliabilityGuardsOn(),
   };
 }
 
 /** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
 export function pregnancyDeleteOn() {
   return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Reliability guards stay hidden otherwise. */
+export function reliabilityGuardsOn() {
+  return (process.env.FEATURE_RELIABILITY_GUARDS ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */

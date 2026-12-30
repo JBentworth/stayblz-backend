@@ -77,6 +77,15 @@ async function loadJobs() {
 }
 
 export async function backfillOwnerHorses(limit = 25) {
+  const { recordPipelineRun } = await import("./reliabilityGuards.js");
+  return recordPipelineRun("horse_public_lookup", () => backfillOwnerHorsesInner(limit), (result) => ({
+    status: result.skipped ? "skipped" : "ok",
+    counts: { queued: result.queued, racingQueued: result.racingQueued },
+    errorReason: result.skipped ? String(result.skipped) : "",
+  }));
+}
+
+async function backfillOwnerHorsesInner(limit = 25) {
   if (!horsePublicLookupV2On()) return { skipped: "flag_off", queued: 0, racingQueued: 0 };
   const { data, error } = await supabase
     .from("owner_horses")

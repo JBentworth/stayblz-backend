@@ -432,7 +432,22 @@ function mergeMoney(saved: Day, live: Day): Day {
 export function refreshIndex(): Promise<void> {
   if (running) return running;
   refreshStartedAt = clock().getTime();
-  running = runAsBackground(async () => {
+  running = import("./reliabilityGuards.js").then(({ recordPipelineRun }) =>
+    recordPipelineRun("formfav", () => refreshIndexInner(), () => ({
+      status: loadError ? "failed" : "ok",
+      counts: lastRun
+        ? { calls: lastRun.calls, daysRead: lastRun.daysRead, daysLoaded: lastRun.daysLoaded, failed: lastRun.failed }
+        : { calls: null, daysRead: null, daysLoaded: null, failed: null },
+      errorReason: loadError || "",
+    })),
+  ).then(() => undefined).finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+function refreshIndexInner(): Promise<void> {
+  return runAsBackground(async () => {
     const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
     lastRun = run;
     const all = windowDays();
@@ -528,10 +543,7 @@ export function refreshIndex(): Promise<void> {
     everRefreshed = true;
     updatedAt = clock().toISOString();
     if (lastRun && !lastRun.finishedAt) lastRun.finishedAt = updatedAt;
-  }).finally(() => {
-    running = null;
-  });
-  return running;
+  }).then(() => undefined);
 }
 
 /** Today, yesterday, and any still-open day in the settle window. Bounded so race-day polling stays cheap. */

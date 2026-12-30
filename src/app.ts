@@ -151,8 +151,8 @@ app.use((req, res, next) => {
   res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
 });
 // Answer before the rate limiter, JSON parsing, and the PostgREST gate. CORS still runs so the store can read health.
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
+app.get("/api/health", async (_req: Request, res: Response) => {
+  const body: Record<string, unknown> = {
     ok: true,
     service: "stayblz-api",
     version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
@@ -161,7 +161,15 @@ app.get("/api/health", (_req: Request, res: Response) => {
       .digest("hex")
       .slice(0, 12),
     time: new Date().toISOString(),
-  });
+  };
+  try {
+    const { reliabilityHealthLite } = await import("./lib/reliabilityGuards.js");
+    const reliability = await reliabilityHealthLite();
+    if (reliability) body.reliability = reliability;
+  } catch {
+    /* Health still answers if the disk check fails. */
+  }
+  res.json(body);
 });
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
@@ -300,6 +308,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
   const speed = serverSpeed();
   if (raceDataState() === "checking" && process.env.NODE_ENV !== "test") void settleRaceData();
   const reported = statusResponse(statusCache.database, speed);
+  const reliability = await reliabilityHealthSafe();
   res.status(reported.httpStatus).json({
     ok: reported.ok,
     status: reported.status,
@@ -324,9 +333,19 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     speed,
     horseLookup: await horseLookupHealth().catch(() => null),
     catalogCoverage: await catalogCoverageHealth().catch(() => null),
+    ...(reliability ? { reliability } : {}),
     time: new Date().toISOString(),
   });
 });
+
+async function reliabilityHealthSafe() {
+  try {
+    const { reliabilityHealth } = await import("./lib/reliabilityGuards.js");
+    return await reliabilityHealth();
+  } catch {
+    return null;
+  }
+}
 
 async function horseLookupHealth() {
   const { horsePublicLookupV2On } = await import("./lib/features.js");

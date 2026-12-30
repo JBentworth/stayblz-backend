@@ -541,6 +541,8 @@ const MIGRATIONS = [
   "202701080001_app_store_readiness.sql",
   // Not applied to production. Soft-delete columns for duplicate pregnancy cleanup.
   "202701080002_pregnancy_soft_delete.sql",
+  // Not applied to production. Pipeline run log and once-per-day reliability alerts.
+  "202701080003_reliability_guards.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -17,6 +17,7 @@ import { AUCTION_USER_AGENT } from "./http";
 import { supabase } from "../supabase";
 import { schemaMissing, warnOnce } from "../schemaGap";
 import { horsePublicLookupV2On } from "../features";
+import { cleanupCatalogTemps, diskAllowsWrite, dropProcessedFile, recordPipelineRun, reliabilityGuardsOn } from "../reliabilityGuards";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 const TIMEOUT_MS = 180_000;
@@ -111,6 +112,7 @@ async function downloadBook(url: string, dest: string): Promise<{ status: BookSt
     if (!response.ok || !response.body) return { status: "http_error", bytes: 0, note: `http_${response.status}` };
     const length = Number(response.headers.get("content-length") || 0);
     if (length > MAX_BYTES) return { status: "too_large", bytes: length, note: "content_length" };
+    if (!(await diskAllowsWrite())) return { status: "http_error", bytes: 0, note: "disk_full" };
     const file = createWriteStream(dest);
     let bytes = 0;
     const reader = Readable.fromWeb(response.body as any);
@@ -153,7 +155,16 @@ async function saveHips(sale: { code: string; name: string; date: string | null 
 }
 
 export async function loadKeenelandCatalogs(codes?: string[]) {
+  return recordPipelineRun("keeneland_catalog", () => loadKeenelandCatalogsInner(codes), (result) => ({
+    status: result.failed ? "partial" : "ok",
+    counts: { hipsLoaded: result.hipsLoaded, failed: result.failed },
+    errorReason: result.failed ? `${result.failed} books failed` : "",
+  }));
+}
+
+async function loadKeenelandCatalogsInner(codes?: string[]) {
   const sales = KNOWN_SALES.filter((sale) => !codes?.length || codes.includes(sale.code));
+  if (reliabilityGuardsOn()) await cleanupCatalogTemps({ force: true });
   const run = await supabase.from("keeneland_catalog_runs").insert({ status: "running", sales_seen: sales.length }).select("id").maybeSingle();
   if (run.error && schemaMissing(run.error)) {
     warnOnce("keeneland-catalog-runs", "keeneland_catalog_runs is not on this database yet.");
@@ -208,6 +219,7 @@ export async function loadKeenelandCatalogs(codes?: string[]) {
             note,
           }, { onConflict: "run_id,sale_code,book" });
         }
+        if (reliabilityGuardsOn()) await dropProcessedFile(dest);
         if (downloaded.status === "missing") break;
       }
       const published = sale.code === "k326" ? 3397 : null;

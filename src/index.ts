@@ -141,6 +141,10 @@ async function startLightSchedulers() {
     const { startHorsePublicBackfill } = await import('./lib/horsePublicBackfill.js');
     if (startHorsePublicBackfill()) console.log('Horse public lookup backfill on.');
   }
+  {
+    const { startReliabilityGuards } = await import('./lib/reliabilityGuards.js');
+    if (startReliabilityGuards()) console.log('Reliability guards on.');
+  }
 
   later(4_000, async () => {
     const { startJamesonBackfill } = await import('./lib/jamesonBackfill.js');

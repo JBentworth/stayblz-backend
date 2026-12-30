@@ -123,7 +123,24 @@ let backfillDone = false;
 /** Stores finished days not stored yet or held with fewer races than are known now (and, the first time, the R2 backfill). */
 export function archiveDays(): Promise<ArchiveResult> {
   if (running) return running;
-  running = (async () => {
+  running = recordHistoryRun();
+  return running;
+}
+
+function recordHistoryRun(): Promise<ArchiveResult> {
+  return import("./reliabilityGuards.js").then(({ recordPipelineRun }) =>
+    recordPipelineRun("race_history", () => archiveDaysInner(), (result) => ({
+      status: result.failed ? "partial" : "ok",
+      counts: { saved: result.saved, backfilled: result.backfilled, failed: result.failed },
+      errorReason: result.failed ? `${result.failed} days failed` : "",
+    })),
+  ).finally(() => {
+    running = null;
+  });
+}
+
+function archiveDaysInner(): Promise<ArchiveResult> {
+  return (async () => {
     const result: ArchiveResult = { saved: 0, backfilled: 0, pruned: false, failed: 0 };
     if (!historyEnabled()) return result;
     const since = historySince();
@@ -153,10 +170,7 @@ export function archiveDays(): Promise<ArchiveResult> {
     }
     if (result.saved || result.backfilled) queueChallengeRefresh();
     return result;
-  })().finally(() => {
-    running = null;
-  });
-  return running;
+  })();
 }
 
 /** Days saved to R2 that are already before the window (and so not in memory): from FIRST_SAVED_DAY / the keep limit. */
