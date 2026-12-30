@@ -546,8 +546,10 @@ export async function loadCommunityHorse(viewer: string, id: string) {
     statsForView = applySummaryToStats(pageStats, summary);
   }
   const extras = await horsePageExtras(horse.id, horse);
-  if (horsePublicLookupV2On() && needsPublicFill(horse, extras.careerSummary ?? null, extras.identity ? { identity: extras.identity } : undefined)) {
+  if (horsePublicLookupV2On()) {
     void enqueueHorseLookup(horse, "page_view");
+  }
+  if (horsePublicLookupV2On() && needsPublicFill(horse, extras.careerSummary ?? null, extras.identity ? { identity: extras.identity } : undefined)) {
     if (extras.careerSummary && extras.careerSummary.starts == null) extras.careerSummary = { ...extras.careerSummary, status: "pending" };
     extras.lookupStatus = "pending";
   }
