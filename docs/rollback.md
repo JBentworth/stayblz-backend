@@ -16,6 +16,13 @@ Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Avai
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
 
+# Stayblz pool texting add-on
+
+Pre-merge `main` is `7d258ef8b5feaf404047269bb465fded1e5fc407`. Barn owners turn Texting on or off only when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both exactly `on`. Unset, `off`, `ON`, or `true` keep today's staff-assigned dedicated numbers, the earlier invoice text, `siteOrigin()` pay links, and no short-token swap on text. `GET /api/features` then reports `smsSelfServeNumbers`. Pool texts start with the barn name. A client talking to two barns gets two pool numbers. Migration `migrations/202701070002_sms_self_serve_numbers.sql` is additive and is not applied by deploy. Pair: `migrations/202701070002_sms_self_serve_numbers.down.sql`. The monthly add-on fee is recorded and is not charged by this change. This change does not flip the flag, apply the migration, buy a number, or send a text.
+
+To roll the new routes back without reverting code, set `FEATURE_SMS_SELF_SERVE_NUMBERS` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `7d258ef8b5feaf404047269bb465fded1e5fc407`. If the migration was applied, run `migrations/202701070002_sms_self_serve_numbers.down.sql` after the code rollback. Rollback SHA: `7d258ef8b5feaf404047269bb465fded1e5fc407`.
+
+Rollback of the flag is Actions → "Turn off SMS self-serve numbers".
 
 # Client horse save with blank age or saddlecloth
 

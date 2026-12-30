@@ -84,6 +84,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     aiCollections: false,
     bankLink: false,
     sms: false,
+    smsSelfServeNumbers: false,
     googleSignIn: false,
     passkeys: false,
     horseProfile: false,

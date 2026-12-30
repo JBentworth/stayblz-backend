@@ -19,6 +19,15 @@ test("phone numbers become E.164 and segments are counted", () => {
   const text = sms.invoiceSmsText({ barn: "Bishop", number: "BR-1", amount: "$10.00", due: "2026-12-20", payUrl: "https://stayblz-app.com/pay/abc", includeStop: true });
   assert.match(text, /BR-1/);
   assert.match(text, /Reply STOP to opt out/);
+  assert.equal(text, "Bishop: invoice BR-1 for $10.00 is due 2026-12-20. Pay: https://stayblz-app.com/pay/abc Reply STOP to opt out.");
+  const pool = sms.invoiceSmsPoolText({
+    barn: "Supreme Q Racing",
+    number: "SQR-0006",
+    amount: "$3,619.69",
+    payUrl: "https://stayblz-app.com/pay/tok_short",
+    includeStop: false,
+  });
+  assert.equal(pool, "Supreme Q Racing: Invoice SQR-0006 for $3,619.69 is ready. Pay: https://stayblz-app.com/pay/tok_short");
 });
 
 test("a Telnyx signature is checked and a wrong key is refused", () => {

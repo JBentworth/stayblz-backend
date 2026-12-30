@@ -68,6 +68,7 @@ export function featureFlags() {
     aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
     sms: smsOn(),
+    smsSelfServeNumbers: smsSelfServeNumbersOn(),
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     horseProfile: horseProfileOn(),
@@ -255,6 +256,11 @@ export function bankLinkOn() {
 /** Off unless the value is exactly "on". Texting stays hidden otherwise. */
 export function smsOn() {
   return (process.env.FEATURE_SMS ?? "").trim() === "on";
+}
+
+/** Off unless both texting and self-serve numbers are exactly "on". */
+export function smsSelfServeNumbersOn() {
+  return smsOn() && (process.env.FEATURE_SMS_SELF_SERVE_NUMBERS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Google sign-in stays hidden otherwise. */
