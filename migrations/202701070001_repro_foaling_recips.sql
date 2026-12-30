@@ -16,6 +16,17 @@ alter table public.repro_pregnancies
 alter table public.repro_pregnancies
   add column if not exists transfer_date date;
 
+alter table public.repro_boarding_stays
+  add column if not exists recip_idempotency_key text;
+alter table public.repro_boarding_stays
+  drop constraint if exists repro_boarding_stays_recip_idempotency_key_check;
+alter table public.repro_boarding_stays
+  add constraint repro_boarding_stays_recip_idempotency_key_check
+  check (recip_idempotency_key is null or char_length(recip_idempotency_key) between 1 and 80);
+create unique index if not exists repro_boarding_stays_recip_idempotency
+  on public.repro_boarding_stays (stable_id, recip_idempotency_key)
+  where recip_idempotency_key is not null;
+
 -- Board charges keep the existing description, and add the cross when this
 -- stay's mare is carrying a donor embryo.
 create or replace function public.repro_bill_boarding_stay(
@@ -168,6 +179,7 @@ revoke all on function public.repro_bill_boarding_stay(uuid, uuid, date, uuid) f
 grant execute on function public.repro_bill_boarding_stay(uuid, uuid, date, uuid) to service_role;
 
 -- One transaction: horse (when new), recip mare, pregnancy, optional ET, and stay.
+drop function if exists public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, text);
 create or replace function public.repro_check_in_foaling_recip(
   p_stable_id uuid,
   p_created_by uuid,
@@ -186,7 +198,13 @@ create or replace function public.repro_check_in_foaling_recip(
   p_stallion_id uuid,
   p_conception_date date,
   p_transfer_date date,
-  p_provider_name text
+  p_expected_foaling_date date,
+  p_provider_name text,
+  p_settled_through date,
+  p_idempotency_key text,
+  p_reuse_horse boolean,
+  p_donor_horse_sent boolean,
+  p_stallion_id_sent boolean
 ) returns jsonb
 language plpgsql
 security invoker
@@ -204,18 +222,22 @@ declare
   pregnancy_id uuid;
   created_horse boolean := false;
   created_stay boolean := false;
-  deduced boolean := false;
   horse_name text;
   tag_number text;
   donor_name text;
   sire_name text;
   stay_location text;
+  idem_key text;
   conception date;
   expected date;
   watch date;
   saddle integer;
   inventory jsonb;
   has_provider boolean;
+  dates_sent boolean;
+  existing_client uuid;
+  existing_sire text;
+  existing_donor text;
 begin
   if p_stable_id is null or p_created_by is null then
     raise exception 'recip_invalid';
@@ -229,9 +251,13 @@ begin
   horse_name := left(btrim(coalesce(p_horse_name, '')), 120);
   tag_number := left(btrim(coalesce(p_tag_number, '')), 40);
   stay_location := left(btrim(coalesce(nullif(p_location_name, ''), 'Wyoming Ranch')), 120);
+  idem_key := nullif(left(btrim(coalesce(p_idempotency_key, '')), 80), '');
+  dates_sent := p_conception_date is not null or p_transfer_date is not null or p_expected_foaling_date is not null;
   if sire_name = '' or donor_name = '' then
     raise exception 'recip_cross_required';
   end if;
+
+  perform pg_advisory_xact_lock(hashtext(p_stable_id::text || ':' || lower(horse_name) || ':' || tag_number || ':' || coalesce(idem_key, '')));
 
   if p_billing_client_id is not null then
     if not exists (
@@ -249,12 +275,6 @@ begin
     ) then
       raise exception 'recip_donor_invalid';
     end if;
-    if donor_name = '' then
-      select left(coalesce(nullif(btrim(h.inventory->>'horseName'), ''), 'Donor mare'), 120)
-        into donor_name
-      from public.member_horses h
-      where h.id = p_donor_horse_id;
-    end if;
   end if;
 
   if p_stallion_id is not null then
@@ -263,7 +283,21 @@ begin
     end if;
   end if;
 
-  if p_stay_id is not null then
+  if idem_key is not null then
+    select * into stay
+    from public.repro_boarding_stays
+    where stable_id = p_stable_id and recip_idempotency_key = idem_key
+    for update;
+    if found then
+      if stay.departed_on is not null then
+        raise exception 'recip_idempotency_closed';
+      end if;
+      horse_id := stay.member_horse_id;
+      stay_id := stay.id;
+    end if;
+  end if;
+
+  if stay_id is null and p_stay_id is not null then
     select * into stay
     from public.repro_boarding_stays
     where id = p_stay_id and stable_id = p_stable_id
@@ -271,9 +305,12 @@ begin
     if not found then
       raise exception 'stay_not_found';
     end if;
+    if stay.departed_on is not null then
+      raise exception 'recip_stay_closed';
+    end if;
     horse_id := stay.member_horse_id;
     stay_id := stay.id;
-  elsif p_member_horse_id is not null then
+  elsif stay_id is null and p_member_horse_id is not null then
     horse_id := p_member_horse_id;
   end if;
 
@@ -303,10 +340,38 @@ begin
     for update;
     if found then
       horse_id := horse.id;
+      select * into stay
+      from public.repro_boarding_stays
+      where stable_id = p_stable_id
+        and member_horse_id = horse_id
+        and departed_on is null
+      for update;
+      if found then
+        stay_id := stay.id;
+        existing_client := stay.billing_client_id;
+        select p.stallion_name, coalesce(nullif(btrim(p.donor_mare_name), ''), '')
+          into existing_sire, existing_donor
+        from public.repro_pregnancies p
+        where p.stable_id = p_stable_id
+          and p.carrying_horse_id = horse_id
+          and p.status in ('in_foal', 'foal_watch')
+        order by p.updated_at desc
+        limit 1;
+        if existing_client is distinct from p_billing_client_id
+          or lower(btrim(coalesce(existing_sire, ''))) is distinct from lower(sire_name)
+          or lower(btrim(coalesce(existing_donor, ''))) is distinct from lower(donor_name)
+        then
+          if idem_key is null then
+            raise exception 'recip_name_conflict';
+          end if;
+        end if;
+      elsif coalesce(p_reuse_horse, false) is not true then
+        raise exception 'recip_reuse_required';
+      end if;
     else
       saddle := 0;
-      if tag_number ~ '^[0-9]+$' then
-        saddle := least(greatest(tag_number::integer, 0), 99);
+      if tag_number ~ '^[0-9]{1,2}$' then
+        saddle := tag_number::integer;
       end if;
       inventory := jsonb_build_object(
         'horseName', horse_name,
@@ -351,6 +416,10 @@ begin
     end if;
   end if;
 
+  if p_donor_horse_id is not null and p_donor_horse_id = horse_id then
+    raise exception 'recip_donor_is_recip';
+  end if;
+
   if stay_id is null then
     select * into stay
     from public.repro_boarding_stays
@@ -363,13 +432,20 @@ begin
     end if;
   end if;
 
+  if stay_id is not null and stay.departed_on is not null then
+    raise exception 'recip_stay_closed';
+  end if;
+
   if stay_id is null then
     if p_day_rate_cents is null or p_day_rate_cents < 0 then
       raise exception 'recip_rate_required';
     end if;
+    if p_settled_through is not null and p_settled_through < coalesce(p_arrived_on, current_date) then
+      raise exception 'recip_settled_before_arrival';
+    end if;
     insert into public.repro_boarding_stays (
       stable_id, member_horse_id, location_name, billing_client_id,
-      arrived_on, day_rate_cents, notes, created_by
+      arrived_on, day_rate_cents, billed_through, notes, created_by, recip_idempotency_key
     ) values (
       p_stable_id,
       horse_id,
@@ -377,8 +453,10 @@ begin
       p_billing_client_id,
       coalesce(p_arrived_on, current_date),
       p_day_rate_cents,
+      p_settled_through,
       nullif(p_notes, ''),
-      p_created_by
+      p_created_by,
+      idem_key
     )
     returning * into stay;
     stay_id := stay.id;
@@ -388,6 +466,7 @@ begin
     set
       billing_client_id = coalesce(p_billing_client_id, billing_client_id),
       notes = case when p_notes is null then notes else nullif(p_notes, '') end,
+      recip_idempotency_key = coalesce(idem_key, recip_idempotency_key),
       updated_at = now()
     where id = stay_id
     returning * into stay;
@@ -441,9 +520,19 @@ begin
   where id = stay_id
   returning * into stay;
 
-  conception := coalesce(p_conception_date, p_transfer_date, stay.arrived_on, current_date);
-  expected := conception + 340;
-  watch := conception + 320;
+  conception := p_conception_date;
+  if conception is null and p_transfer_date is not null then
+    conception := p_transfer_date - 7;
+  end if;
+  if conception is null and p_expected_foaling_date is not null then
+    conception := p_expected_foaling_date - 340;
+  end if;
+  expected := coalesce(p_expected_foaling_date, case when conception is null then null else conception + 340 end);
+  watch := case
+    when expected is not null then expected - 20
+    when conception is not null then conception + 320
+    else null
+  end;
 
   transfer_id := null;
   if p_donor_horse_id is not null then
@@ -486,37 +575,53 @@ begin
     pregnancy_id := pregnancy.id;
     update public.repro_pregnancies
     set
-      donor_horse_id = coalesce(p_donor_horse_id, donor_horse_id),
-      donor_mare_name = donor_name,
-      stallion_id = coalesce(p_stallion_id, stallion_id),
-      stallion_name = sire_name,
-      embryo_transfer_id = coalesce(transfer_id, embryo_transfer_id),
-      conception_date = case
-        when p_conception_date is not null then p_conception_date
-        when p_transfer_date is not null then p_transfer_date
-        else conception_date
+      donor_horse_id = case
+        when coalesce(p_donor_horse_sent, false) then p_donor_horse_id
+        when lower(btrim(donor_mare_name)) is distinct from lower(donor_name) then null
+        else donor_horse_id
       end,
+      donor_mare_name = donor_name,
+      stallion_id = case
+        when coalesce(p_stallion_id_sent, false) then p_stallion_id
+        when lower(btrim(stallion_name)) is distinct from lower(sire_name) then null
+        else stallion_id
+      end,
+      stallion_name = sire_name,
+      embryo_transfer_id = case
+        when transfer_id is not null then transfer_id
+        when coalesce(p_donor_horse_sent, false) and p_donor_horse_id is null then null
+        when lower(btrim(donor_mare_name)) is distinct from lower(donor_name) then null
+        else embryo_transfer_id
+      end,
+      conception_date = case when dates_sent and conception is not null then conception else conception_date end,
       expected_foaling_date = case
-        when p_conception_date is not null or p_transfer_date is not null then expected
+        when p_expected_foaling_date is not null then p_expected_foaling_date
+        when dates_sent and expected is not null then expected
         else expected_foaling_date
       end,
       foal_watch_start_date = case
-        when p_conception_date is not null or p_transfer_date is not null then watch
+        when dates_sent and watch is not null then watch
         else foal_watch_start_date
       end,
-      transfer_date = coalesce(p_transfer_date, transfer_date),
+      transfer_date = case when p_transfer_date is not null then p_transfer_date else transfer_date end,
       updated_at = now()
     where id = pregnancy_id
     returning * into pregnancy;
   else
+    if conception is null or expected is null or watch is null then
+      raise exception 'recip_dates_required';
+    end if;
     insert into public.repro_pregnancies (
       stable_id, carrying_horse_id, donor_horse_id, donor_mare_name,
       stallion_id, stallion_name, embryo_transfer_id, conception_date,
       expected_foaling_date, foal_watch_start_date, transfer_date, status,
       notes, created_by
     ) values (
-      p_stable_id, horse_id, p_donor_horse_id, donor_name,
-      p_stallion_id, sire_name, transfer_id, conception,
+      p_stable_id, horse_id,
+      case when coalesce(p_donor_horse_sent, false) then p_donor_horse_id else p_donor_horse_id end,
+      donor_name,
+      case when coalesce(p_stallion_id_sent, false) then p_stallion_id else p_stallion_id end,
+      sire_name, transfer_id, conception,
       expected, watch, p_transfer_date, 'in_foal',
       '', p_created_by
     )
@@ -524,12 +629,10 @@ begin
     pregnancy_id := pregnancy.id;
   end if;
 
-  deduced := created_stay = false and created_horse = false;
-
   return jsonb_build_object(
     'createdHorse', created_horse,
     'createdStay', created_stay,
-    'deduplicated', deduced and stay_id is not null,
+    'deduplicated', created_stay = false and created_horse = false,
     'horseId', horse_id,
     'mareId', mare_id,
     'pregnancyId', pregnancy_id,
@@ -539,8 +642,65 @@ begin
 end;
 $$;
 
-revoke all on function public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, text) from public, anon, authenticated, service_role;
-grant execute on function public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, text) to service_role;
+revoke all on function public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, date, text, date, text, boolean, boolean, boolean) from public, anon, authenticated, service_role;
+grant execute on function public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, date, text, date, text, boolean, boolean, boolean) to service_role;
+
+create or replace function public.repro_undo_foaling_recip(
+  p_stable_id uuid,
+  p_stay_id uuid
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  stay public.repro_boarding_stays%rowtype;
+  mare public.repro_mares%rowtype;
+begin
+  if p_stable_id is null or p_stay_id is null then
+    raise exception 'stay_not_found';
+  end if;
+  select * into stay
+  from public.repro_boarding_stays
+  where id = p_stay_id and stable_id = p_stable_id
+  for update;
+  if not found then
+    raise exception 'stay_not_found';
+  end if;
+  if stay.departed_on is not null then
+    raise exception 'recip_stay_closed';
+  end if;
+
+  update public.repro_pregnancies
+  set
+    donor_horse_id = null,
+    donor_mare_name = '',
+    embryo_transfer_id = null,
+    transfer_date = null,
+    updated_at = now()
+  where stable_id = p_stable_id
+    and carrying_horse_id = stay.member_horse_id
+    and status in ('in_foal', 'foal_watch');
+
+  select * into mare
+  from public.repro_mares
+  where stable_id = p_stable_id and member_horse_id = stay.member_horse_id
+  for update;
+  if found then
+    update public.repro_mares
+    set
+      role = case when role = 'both' then 'donor' when role = 'recip' then 'broodmare' else role end,
+      recip_status = case when role in ('recip', 'both') then null else recip_status end,
+      updated_at = now()
+    where id = mare.id;
+  end if;
+
+  return jsonb_build_object('stayId', stay.id, 'horseId', stay.member_horse_id);
+end;
+$$;
+
+revoke all on function public.repro_undo_foaling_recip(uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function public.repro_undo_foaling_recip(uuid, uuid) to service_role;
 
 notify pgrst, 'reload schema';
 commit;

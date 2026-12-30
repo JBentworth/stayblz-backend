@@ -86,6 +86,8 @@ import {
   recipRpcError,
   recipSchemaGap,
   recipSchemaReady,
+  settleDateProblem,
+  undoFoalingRecip,
   resolveFoalingClient,
   rpcStayMissing,
   serviceCreate,
@@ -1986,14 +1988,24 @@ staff.post(
     if (!parsed.data.stayId && !parsed.data.memberHorseId && parsed.data.dayRateCents == null) {
       return bad(res, "Give the mare, day rate, and arrival details.");
     }
+    const arrivedOn = parsed.data.arrivedOn ?? todayUtc();
+    if (parsed.data.settledThrough) {
+      const problem = settleDateProblem(arrivedOn, parsed.data.settledThrough);
+      if (problem) return bad(res, problem);
+    }
     if (parsed.data.memberHorseId && !(await requireHorse(req, res, parsed.data.memberHorseId))) return;
     if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    if (parsed.data.donorHorseId && parsed.data.memberHorseId && parsed.data.donorHorseId === parsed.data.memberHorseId) {
+      return bad(res, "The donor mare cannot be the recip herself.");
+    }
     if (parsed.data.billingClientId) {
       const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
       if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
       if (!client.ok) return bad(res, "Choose one of this stable's clients.");
     }
     const horseName = parsed.data.horseName || parsed.data.tagNumber || null;
+    const headerKey = typeof req.header("Idempotency-Key") === "string" ? req.header("Idempotency-Key")!.trim().slice(0, 80) : "";
+    const body = bodyOf(req);
     const saved = await checkInFoalingRecip({
       stableId: st(req).id,
       userId: me(req).id,
@@ -2003,7 +2015,7 @@ staff.post(
       tagNumber: parsed.data.tagNumber ?? null,
       billingClientId: parsed.data.billingClientId ?? null,
       dayRateCents: parsed.data.dayRateCents ?? null,
-      arrivedOn: parsed.data.arrivedOn ?? todayUtc(),
+      arrivedOn,
       locationName: parsed.data.locationName ?? "Wyoming Ranch",
       notes: parsed.data.notes ?? null,
       sireName: parsed.data.sireName,
@@ -2012,7 +2024,13 @@ staff.post(
       stallionId: parsed.data.stallionId ?? null,
       conceptionDate: parsed.data.conceptionDate ?? null,
       transferDate: parsed.data.transferDate ?? null,
+      expectedFoalingDate: parsed.data.expectedFoalingDate ?? null,
       providerName: parsed.data.providerName ?? null,
+      settledThrough: parsed.data.settledThrough ?? null,
+      idempotencyKey: parsed.data.idempotencyKey || headerKey || null,
+      reuseHorse: parsed.data.reuseHorse === true,
+      donorHorseSent: Object.prototype.hasOwnProperty.call(body, "donorHorseId"),
+      stallionIdSent: Object.prototype.hasOwnProperty.call(body, "stallionId"),
     });
     if (saved.error) {
       const mapped = recipRpcError(saved.error);
@@ -2047,12 +2065,17 @@ staff.patch(
     const current = await loadStay(st(req).id, req.params.id);
     if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
     if (!current.data) return notFound(res, "That boarding stay");
+    if (current.data.departed_on) return bad(res, "This stay is already checked out.", "stay_closed");
     if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    if (parsed.data.donorHorseId && parsed.data.donorHorseId === current.data.member_horse_id) {
+      return bad(res, "The donor mare cannot be the recip herself.");
+    }
     if (parsed.data.billingClientId) {
       const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
       if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
       if (!client.ok) return bad(res, "Choose one of this stable's clients.");
     }
+    const body = bodyOf(req);
     const saved = await checkInFoalingRecip({
       stableId: st(req).id,
       userId: me(req).id,
@@ -2071,12 +2094,41 @@ staff.patch(
       stallionId: parsed.data.stallionId ?? null,
       conceptionDate: parsed.data.conceptionDate ?? null,
       transferDate: parsed.data.transferDate ?? null,
+      expectedFoalingDate: parsed.data.expectedFoalingDate ?? null,
       providerName: parsed.data.providerName ?? null,
+      donorHorseSent: Object.prototype.hasOwnProperty.call(body, "donorHorseId"),
+      stallionIdSent: Object.prototype.hasOwnProperty.call(body, "stallionId"),
     });
     if (saved.error) {
       const mapped = recipRpcError(saved.error);
       if (mapped) return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
       return recipMissing(res, saved.error) ? undefined : unavailable(res);
+    }
+    const loaded = await recipStayResponse(req, req.params.id);
+    if (loaded.error) return recipMissing(res, loaded.error) ? undefined : unavailable(res);
+    res.json({
+      stay: loaded.stay,
+      mare: loaded.mare ? mareOut(loaded.mare as Record<string, unknown>, loaded.horse as Record<string, unknown> | null) : null,
+      pregnancy: loaded.pregnancy ? pregnancyOut(loaded.pregnancy as Record<string, unknown>) : null,
+    });
+  }),
+);
+
+staff.delete(
+  "/foaling-billing/stays/:id/recip",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    if (!(await recipSchemaReady())) return recipMissing(res, { code: "42703", message: "donor_mare_name" }) ? undefined : unavailable(res);
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    if (current.data.departed_on) return bad(res, "This stay is already checked out.", "stay_closed");
+    const undone = await undoFoalingRecip(st(req).id, req.params.id);
+    if (undone.error) {
+      const mapped = recipRpcError(undone.error);
+      if (mapped) return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+      return recipMissing(res, undone.error) ? undefined : unavailable(res);
     }
     const loaded = await recipStayResponse(req, req.params.id);
     if (loaded.error) return recipMissing(res, loaded.error) ? undefined : unavailable(res);
@@ -2817,9 +2869,15 @@ publicShare.get(
     if (share.pregnancy_id) {
       const row = await supabase.from("repro_pregnancies").select("*").eq("id", share.pregnancy_id).eq("stable_id", share.stable_id).maybeSingle();
       if (row.data) {
+        let donorMareName = typeof row.data.donor_mare_name === "string" && row.data.donor_mare_name.trim() ? row.data.donor_mare_name.trim() : null;
+        if (!donorMareName && row.data.donor_horse_id) {
+          const donor = await supabase.from("member_horses").select("inventory").eq("id", row.data.donor_horse_id).eq("stable_id", share.stable_id).maybeSingle();
+          donorMareName = donor.data ? horseName(donor.data.inventory) : null;
+        }
         pregnancy = {
           status: row.data.status,
           stallionName: row.data.stallion_name,
+          donorMareName,
           conceptionDate: String(row.data.conception_date).slice(0, 10),
           expectedFoalingDate: String(row.data.expected_foaling_date).slice(0, 10),
           foalWatchStartDate: String(row.data.foal_watch_start_date).slice(0, 10),

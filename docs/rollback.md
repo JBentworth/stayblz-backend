@@ -2,7 +2,7 @@
 
 Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can check in a recipient mare from foaling billing, record the sire and donor dam she is carrying, and bill the embryo's client. Migration `migrations/202701070001_repro_foaling_recips.sql` is additive and is not applied by deploy. Pair: `migrations/202701070001_repro_foaling_recips.down.sql`. Until that file is applied, existing foaling-billing stays keep working, overview returns `canCheckInRecip: false`, and recip check-in answers `503` `schema_pending`. Board charges keep the `Foaling board — ` prefix and the `N days)` marker, and add the cross after that marker. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. If the migration was applied, run Actions → "Apply foaling recip migration" with `direction=rollback` after the code is reverted. Recip horses, stays, and pregnancies already saved stay in place; only `donor_mare_name`, `transfer_date`, and the check-in function are removed, and bill-through returns to the previous description. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. If the migration was applied, run Actions → "Apply foaling recip migration" with `direction=rollback` after the code is reverted. Recip horses, stays, and pregnancies already saved stay in place; only `donor_mare_name`, `transfer_date`, `recip_idempotency_key`, and the check-in and undo functions are removed, and bill-through returns to the previous description. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Client horse save with blank age or saddlecloth
 

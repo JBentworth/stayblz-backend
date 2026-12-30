@@ -3,6 +3,8 @@
 -- longer writes donor_mare_name, and only with approval.
 begin;
 
+drop function if exists public.repro_undo_foaling_recip(uuid, uuid);
+drop function if exists public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, date, text, date, text, boolean, boolean, boolean);
 drop function if exists public.repro_check_in_foaling_recip(uuid, uuid, uuid, uuid, text, text, uuid, integer, date, text, text, text, text, uuid, uuid, date, date, text);
 
 -- Restore the board charge function from 202701010002.
@@ -123,6 +125,10 @@ $$;
 
 revoke all on function public.repro_bill_boarding_stay(uuid, uuid, date, uuid) from public, anon, authenticated, service_role;
 grant execute on function public.repro_bill_boarding_stay(uuid, uuid, date, uuid) to service_role;
+
+drop index if exists public.repro_boarding_stays_recip_idempotency;
+alter table public.repro_boarding_stays drop constraint if exists repro_boarding_stays_recip_idempotency_key_check;
+alter table public.repro_boarding_stays drop column if exists recip_idempotency_key;
 
 alter table public.repro_pregnancies drop constraint if exists repro_pregnancies_donor_mare_name_check;
 alter table public.repro_pregnancies drop column if exists transfer_date;

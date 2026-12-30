@@ -407,14 +407,16 @@ export async function trackerForShares(shares: ShareRow[]) {
         null;
       const breedDates = Array.isArray(cycle?.breeding_dates) ? (cycle?.breeding_dates as unknown[]).map((item) => dayOut(item)).filter(Boolean) : [];
       let recipIdentifier: string | null = null;
-      if (pregnancy?.embryo_transfer_id || pregnancy?.donor_horse_id) {
+      if (pregnancy?.embryo_transfer_id || pregnancy?.donor_horse_id || (typeof pregnancy?.donor_mare_name === "string" && pregnancy.donor_mare_name.trim())) {
         recipIdentifier = horseName(horse?.inventory);
       }
+      const donorMareName = typeof pregnancy?.donor_mare_name === "string" && pregnancy.donor_mare_name.trim() ? pregnancy.donor_mare_name.trim() : null;
       const mareOut: Row = {
         mareId: mare.id,
         horseName: horseName(horse?.inventory),
         status: mare.reproductive_status,
         stallionName: (pregnancy?.stallion_name as string) || (cycle?.stallion_name as string) || null,
+        donorMareName,
         breedDate: breedDates[0] ?? null,
         conceptionDate: dayOut(pregnancy?.conception_date),
         day320Date: dayOut(pregnancy?.foal_watch_start_date),

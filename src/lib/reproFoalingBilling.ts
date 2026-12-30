@@ -59,7 +59,11 @@ export const recipCheckIn = z.object({
   stallionId: UUID.nullable().optional(),
   conceptionDate: DAY.optional(),
   transferDate: DAY.optional(),
+  expectedFoalingDate: DAY.optional(),
   providerName: z.string().trim().min(1).max(120).optional(),
+  settledThrough: DAY.optional(),
+  idempotencyKey: z.string().trim().min(1).max(80).optional(),
+  reuseHorse: z.boolean().optional(),
 });
 
 export const recipPatch = z.object({
@@ -71,6 +75,7 @@ export const recipPatch = z.object({
   stallionId: UUID.nullable().optional(),
   conceptionDate: DAY.optional(),
   transferDate: DAY.optional(),
+  expectedFoalingDate: DAY.optional(),
   providerName: z.string().trim().min(1).max(120).optional(),
 });
 
@@ -125,6 +130,29 @@ export function dayText(value: unknown) {
   if (value == null || value === "") return null;
   const text = String(value);
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : null;
+}
+
+export function validDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Clients sometimes prepay; allow a settled-through date about a year ahead. */
+export function maxSettleDate(today = todayUtc()) {
+  return addDays(today, 366);
+}
+
+export function settleDateProblem(arrivedOn: string, throughDate: string, today = todayUtc()) {
+  if (!validDay(throughDate)) return "Give a paid-through date as YYYY-MM-DD.";
+  if (throughDate < arrivedOn) return "Paid through cannot be before arrival.";
+  if (throughDate > maxSettleDate(today)) return "Paid through cannot be more than a year ahead.";
+  return null;
+}
+
+/** Fresh and frozen embryos are typically 7 days old on transfer day. */
+export function conceptionFromTransfer(transferDate: string) {
+  return addDays(transferDate, -7);
 }
 
 export function collarNumber(inventory: unknown) {
@@ -224,6 +252,13 @@ export function recipRpcError(error: { message?: string } | null | undefined) {
   if (/recip_rate_required/i.test(message)) return { status: 400, error: "Give the mare, day rate, and arrival details.", code: "invalid_input" };
   if (/stay_not_found/i.test(message)) return { status: 404, error: "That boarding stay was not found.", code: "not_found" };
   if (/recip_invalid/i.test(message)) return { status: 400, error: "Check the recip mare details.", code: "invalid_input" };
+  if (/recip_dates_required/i.test(message)) return { status: 400, error: "Give a conception date, transfer date, or expected foaling date.", code: "invalid_input" };
+  if (/recip_donor_is_recip/i.test(message)) return { status: 400, error: "The donor mare cannot be the recip herself.", code: "invalid_input" };
+  if (/recip_stay_closed/i.test(message)) return { status: 400, error: "This stay is already checked out.", code: "stay_closed" };
+  if (/recip_settled_before_arrival/i.test(message)) return { status: 400, error: "Paid through cannot be before arrival.", code: "invalid_input" };
+  if (/recip_name_conflict/i.test(message)) return { status: 409, error: "A recip with that name or tag is already checked in for another client or cross.", code: "recip_conflict" };
+  if (/recip_reuse_required/i.test(message)) return { status: 409, error: "That recip was checked out earlier. Choose her from the barn list to use her again.", code: "recip_reuse_required" };
+  if (/recip_idempotency_closed/i.test(message)) return { status: 409, error: "That check-in was already used and the stay is closed.", code: "recip_conflict" };
   return null;
 }
 
@@ -246,7 +281,13 @@ export async function recipSchemaReady() {
     p_stallion_id: null,
     p_conception_date: null,
     p_transfer_date: null,
+    p_expected_foaling_date: null,
     p_provider_name: null,
+    p_settled_through: null,
+    p_idempotency_key: null,
+    p_reuse_horse: null,
+    p_donor_horse_sent: null,
+    p_stallion_id_sent: null,
   });
   if (!probe.error) return true;
   const message = String(probe.error.message ?? "");
@@ -274,7 +315,13 @@ export async function checkInFoalingRecip(input: {
   stallionId?: string | null;
   conceptionDate?: string | null;
   transferDate?: string | null;
+  expectedFoalingDate?: string | null;
   providerName?: string | null;
+  settledThrough?: string | null;
+  idempotencyKey?: string | null;
+  reuseHorse?: boolean | null;
+  donorHorseSent?: boolean;
+  stallionIdSent?: boolean;
 }) {
   return supabase.rpc("repro_check_in_foaling_recip", {
     p_stable_id: input.stableId,
@@ -294,7 +341,20 @@ export async function checkInFoalingRecip(input: {
     p_stallion_id: input.stallionId ?? null,
     p_conception_date: input.conceptionDate ?? null,
     p_transfer_date: input.transferDate ?? null,
+    p_expected_foaling_date: input.expectedFoalingDate ?? null,
     p_provider_name: input.providerName ?? null,
+    p_settled_through: input.settledThrough ?? null,
+    p_idempotency_key: input.idempotencyKey ?? null,
+    p_reuse_horse: input.reuseHorse === true,
+    p_donor_horse_sent: input.donorHorseSent === true,
+    p_stallion_id_sent: input.stallionIdSent === true,
+  });
+}
+
+export async function undoFoalingRecip(stableId: string, stayId: string) {
+  return supabase.rpc("repro_undo_foaling_recip", {
+    p_stable_id: stableId,
+    p_stay_id: stayId,
   });
 }
 

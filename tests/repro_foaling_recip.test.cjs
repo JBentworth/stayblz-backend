@@ -231,10 +231,154 @@ test("recip check-in stays inside this barn and does not send a client message",
       billingClientId: clientId,
       sireName: "First Down Dash",
       donorMareName: "Donor Star",
+      conceptionDate: "2026-02-10",
     },
   });
   assert.equal(stolen.status, 404);
 
   const notices = await db.query("select count(*)::int as n from billing_charges where horse_id = $1 and description ilike '%email%'", [recipHorseId]);
   assert.equal(notices.rows[0].n, 0);
+});
+
+test("recip dates, tag reuse, undo, and inventory edits stay safe", async () => {
+  const missingDates = await call("/api/workspace/reproduction/foaling-billing/recips", {
+    as: owner,
+    stable,
+    json: { horseName: "No Dates", dayRateCents: 3500, billingClientId: clientId, sireName: "First Down Dash", donorMareName: "Donor Star" },
+  });
+  assert.equal(missingDates.status, 400, JSON.stringify(missingDates.data));
+
+  const transferOnly = await call("/api/workspace/reproduction/foaling-billing/recips", {
+    as: owner,
+    stable,
+    json: {
+      horseName: "Transfer Only",
+      tagNumber: "123456789012",
+      dayRateCents: 3500,
+      billingClientId: clientId,
+      arrivedOn: "2026-05-01",
+      sireName: "First Down Dash",
+      donorMareName: "Donor Star",
+      transferDate: "2026-02-18",
+      settledThrough: "2026-05-02",
+    },
+  });
+  assert.equal(transferOnly.status, 201, JSON.stringify(transferOnly.data));
+  assert.equal(transferOnly.data.pregnancy.conceptionDate, "2026-02-11");
+  assert.equal(transferOnly.data.pregnancy.transferDate, "2026-02-18");
+  assert.equal(transferOnly.data.stay.billedThrough, "2026-05-02");
+  assert.equal(transferOnly.data.stay.collarNumber, "123456789012");
+  const horse = await call(`/api/inventory/${transferOnly.data.stay.memberHorseId}`, { as: owner, stable });
+  assert.equal(horse.status, 200, JSON.stringify(horse.data));
+  assert.equal(horse.data.item.ownership, "stable");
+  assert.equal(horse.data.item.billingClientId, clientId);
+  assert.equal(horse.data.item.collarNumber, "123456789012");
+  assert.equal(horse.data.item.foalingRecip, true);
+  assert.equal(horse.data.item.saddlecloth, 0);
+
+  const editedHorse = await call(`/api/inventory/${transferOnly.data.stay.memberHorseId}`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { breed: "Quarter Horse", horseName: "Transfer Only", sex: "Mare", ownership: "stable", billingClientId: clientId },
+  });
+  assert.equal(editedHorse.status, 200, JSON.stringify(editedHorse.data));
+  assert.equal(editedHorse.data.item.collarNumber, "123456789012");
+  assert.equal(editedHorse.data.item.foalingRecip, true);
+
+  const otherClient = (await db.query("insert into billing_clients (stable_id, name) values ($1, 'Other Clinic') returning id", [stable])).rows[0].id;
+  const conflict = await call("/api/workspace/reproduction/foaling-billing/recips", {
+    as: owner,
+    stable,
+    json: {
+      horseName: "Transfer Only",
+      tagNumber: "123456789012",
+      dayRateCents: 3500,
+      billingClientId: otherClient,
+      sireName: "First Down Dash",
+      donorMareName: "Donor Star",
+      conceptionDate: "2026-02-11",
+    },
+  });
+  assert.equal(conflict.status, 409, JSON.stringify(conflict.data));
+
+  const donorHorse = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "Quarter Horse", horseName: "Linked Donor", sex: "Mare", ownership: "stable" },
+  });
+  const linked = await call(`/api/workspace/reproduction/foaling-billing/stays/${transferOnly.data.stay.id}/recip`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { sireName: "First Down Dash", donorMareName: "Linked Donor", donorHorseId: donorHorse.data.item.id },
+  });
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  assert.equal(linked.data.pregnancy.donorHorseId, donorHorse.data.item.id);
+  const renamed = await call(`/api/workspace/reproduction/foaling-billing/stays/${transferOnly.data.stay.id}/recip`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { sireName: "Typed Sire", donorMareName: "Typed Donor" },
+  });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+  assert.equal(renamed.data.pregnancy.donorHorseId, null);
+  assert.equal(renamed.data.pregnancy.stallionId, null);
+  assert.equal(renamed.data.pregnancy.donorMareName, "Typed Donor");
+  assert.equal(renamed.data.pregnancy.conceptionDate, "2026-02-11");
+
+  const selfDonor = await call(`/api/workspace/reproduction/foaling-billing/stays/${transferOnly.data.stay.id}/recip`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { sireName: "Typed Sire", donorMareName: "Transfer Only", donorHorseId: transferOnly.data.stay.memberHorseId },
+  });
+  assert.equal(selfDonor.status, 400, JSON.stringify(selfDonor.data));
+
+  const undone = await call(`/api/workspace/reproduction/foaling-billing/stays/${transferOnly.data.stay.id}/recip`, {
+    as: owner,
+    stable,
+    method: "DELETE",
+  });
+  assert.equal(undone.status, 200, JSON.stringify(undone.data));
+  assert.equal(undone.data.stay.isRecip, false);
+  assert.equal(undone.data.stay.carryingLabel, null);
+  assert.equal(undone.data.pregnancy.donorMareName, null);
+
+  const departed = await call(`/api/workspace/reproduction/foaling-billing/stays/${transferOnly.data.stay.id}/depart`, {
+    as: owner,
+    stable,
+    json: { departedOn: "2026-05-03", billRemaining: false },
+  });
+  assert.equal(departed.status, 200, JSON.stringify(departed.data));
+  const reuse = await call("/api/workspace/reproduction/foaling-billing/recips", {
+    as: owner,
+    stable,
+    json: {
+      horseName: "Transfer Only",
+      tagNumber: "123456789012",
+      dayRateCents: 3500,
+      billingClientId: otherClient,
+      sireName: "First Down Dash",
+      donorMareName: "Donor Star",
+      expectedFoalingDate: "2027-01-20",
+    },
+  });
+  assert.equal(reuse.status, 409, JSON.stringify(reuse.data));
+  const deliberate = await call("/api/workspace/reproduction/foaling-billing/recips", {
+    as: owner,
+    stable,
+    json: {
+      memberHorseId: transferOnly.data.stay.memberHorseId,
+      dayRateCents: 3500,
+      billingClientId: otherClient,
+      arrivedOn: "2026-06-01",
+      sireName: "First Down Dash",
+      donorMareName: "Donor Star",
+      expectedFoalingDate: "2027-01-20",
+    },
+  });
+  assert.equal(deliberate.status, 201, JSON.stringify(deliberate.data));
+  assert.equal(deliberate.data.pregnancy.expectedFoalingDate, "2027-01-20");
+  assert.equal(deliberate.data.stay.memberHorseId, transferOnly.data.stay.memberHorseId);
 });

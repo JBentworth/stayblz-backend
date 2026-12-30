@@ -473,11 +473,15 @@ memberInventory.patch(
     }
     const photo = current.data.inventory?.photo;
     const trainer = current.data.inventory?.trainer;
+    const collarNumber = current.data.inventory?.collarNumber;
+    const foalingRecip = current.data.inventory?.foalingRecip === true;
     const nextInventory = {
       ...inventory,
       billingClientId: inventory.billingClientId ?? null,
       ...(photo ? { photo } : {}),
       ...(trainer ? { trainer } : {}),
+      ...(typeof collarNumber === "string" && collarNumber.trim() ? { collarNumber: collarNumber.trim().slice(0, 40) } : {}),
+      ...(foalingRecip ? { foalingRecip: true } : {}),
     };
     const { data, error } = await supabase
       .from("member_horses")
