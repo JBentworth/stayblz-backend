@@ -1,7 +1,7 @@
 -- Owner-provided career, catalog-confirmed stakes, produce, and catalog index for Shanghai Tariff.
 -- Runs only when that owner horse id exists. Does not invent individual race rows.
 -- Stakes kept here are the ones the Keeneland November 2026 catalog page prints.
--- Pair: 202701070004_shanghai_tariff_seed.down.sql
+-- Pair: 202701070005_shanghai_tariff_seed.down.sql
 begin;
 
 do $$

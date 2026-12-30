@@ -1,5 +1,5 @@
 -- Public horse lookup, career summaries, and cited profile facts.
--- Additive. Not applied by deploy. Pair: 202701070001_horse_public_lookup.down.sql
+-- Additive. Not applied by deploy. Pair: 202701070002_horse_public_lookup.down.sql
 -- Owner-entered rows win over public_web. Unknown stays null. Equibase is never fetched.
 begin;
 

@@ -101,6 +101,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     barnAssistant: false,
     quickbooksImport: false,
     stakesUpcomingPast: false,
+    jameson: true,
     horsePublicLookupV2: false,
     horseCareerSummary: false,
     reproduction: true,

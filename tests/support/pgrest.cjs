@@ -512,10 +512,12 @@ const MIGRATIONS = [
   "202701010007_pay_preview_message.sql",
   // Not applied to production. Lets owners and managers edit an open unpaid invoice.
   "202701060001_billing_invoice_edit.sql",
-  "202701070001_horse_public_lookup.sql",
-  "202701070002_horse_web_lookup_billing.sql",
-  "202701070003_keeneland_catalog_loader.sql",
-  "202701070004_shanghai_tariff_seed.sql",
+  // Not applied to production. Jameson product-feedback channels and captured items.
+  "202701070001_jameson_feedback.sql",
+  "202701070002_horse_public_lookup.sql",
+  "202701070003_horse_web_lookup_billing.sql",
+  "202701070004_keeneland_catalog_loader.sql",
+  "202701070005_shanghai_tariff_seed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
