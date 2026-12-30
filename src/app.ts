@@ -17,6 +17,7 @@ import {
 import memberMessages from "./routes/memberMessages";
 import watchlistRoutes from "./routes/watchlist";
 import adminRoutes from "./routes/admin";
+import jamesonAdminRoutes from "./routes/jamesonAdmin";
 import personalMessages from "./routes/personalMessages";
 import myRacingRoutes from "./routes/myRacing";
 import { virtualRouter } from "./routes/virtualStayblz";
@@ -468,6 +469,7 @@ app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
 app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
+app.use("/api/admin/jameson", jamesonAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 // Pretty horse link on this API. The share URL that crawlers fetch is /api/public/horses/:id/card.
