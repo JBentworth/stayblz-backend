@@ -1,14 +1,21 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` is `305553af4935a676f2b294a30761166dfa81a851`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
+Pre-merge `main` is `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. These routes follow `FEATURE_SMS`, which is already on in production. Merging this change can show the already-merged Account text settings immediately. Migration `migrations/202701030004_member_sms_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202701030004_member_sms_alerts.down.sql`. Apply by hand with Actions → "Apply member SMS alerts migration". Until it is applied, settings reads answer with `sendingReady: false` and no text is sent. This change does not assign a sending number and does not send a text. Hand-run off: Actions → "Turn off texting".
 
-To roll this back, deploy `305553af4935a676f2b294a30761166dfa81a851` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `305553af4935a676f2b294a30761166dfa81a851`.
+To roll this back, deploy `e4db4e8b5392786850254badba3e40d4ecfa7f7b` and reload. Leave the new tables in place, or drop them later with the down file after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts. Rollback SHA: `e4db4e8b5392786850254badba3e40d4ecfa7f7b`.
+
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 
 # Client horse save with blank age or saddlecloth
 
