@@ -3,7 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
-import { parseBreedFilter } from "../lib/challenge/breed";
+import { parseBreedFilter, parseProgramBreed } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
 import { loadMySlots, loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
 import { loadChallengeActivity } from "../lib/challenge/activity";
@@ -97,10 +97,15 @@ router.get(
 
 router.get(
   "/config",
-  asyncRoute(async (_req, res) => {
+  asyncRoute(async (req, res) => {
     try {
+      const breed = parseProgramBreed(typeof req.query.breed === "string" ? req.query.breed : undefined);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
       const started = Date.now();
-      const body = await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig());
+      const body = await rememberChallengeRead(challengeReadKey("config", { breed }), () => loadPublicFeeConfig(breed));
       res.set("Server-Timing", `challenge-config;dur=${Date.now() - started}`);
       res.json(body);
     } catch (error) {
@@ -218,7 +223,12 @@ router.get(
         res.status(400).json({ error: "maresBred must be a whole number of 1 or more.", code: "invalid_mares_bred" });
         return;
       }
-      res.json(await loadStallionPricingQuote(maresBred));
+      const breed = parseProgramBreed(typeof req.query.breed === "string" ? req.query.breed : undefined);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH or TB.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadStallionPricingQuote(maresBred, breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -258,8 +268,13 @@ router.get(
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
       const started = Date.now();
-      const body = await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId }), () =>
-        loadPayoutLedger(user.id, quarter, horseId),
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      const body = await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId, breed }), () =>
+        loadPayoutLedger(user.id, quarter, horseId, breed),
       );
       res.set("Server-Timing", `challenge-ledger;dur=${Date.now() - started}`);
       res.json(body);
@@ -574,7 +589,8 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
-      const result = await lockAndDisburse(quarter);
+      const breed = typeof req.body?.breed === "string" ? req.body.breed : undefined;
+      const result = await lockAndDisburse(quarter, new Date(), breed);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;

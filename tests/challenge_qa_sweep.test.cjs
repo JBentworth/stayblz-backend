@@ -100,18 +100,23 @@ test("GET /api/challenge/my-slots requires auth and returns only the caller's st
 });
 
 test("GET /api/challenge/pool-summary includes activeNominatedHorses for the requested scope", async () => {
-  const all = await get("/api/challenge/pool-summary");
-  assert.equal(all.status, 200);
-  assert.equal(typeof all.body.activeNominatedHorses, "number");
-  assert.equal(typeof all.body.activeStallionSlots, "number");
-  assert.equal(typeof all.body.grossInflows, "number");
-  assert.ok(all.body.activeNominatedHorses >= 1);
+  const omitted = await get("/api/challenge/pool-summary");
+  assert.equal(omitted.status, 200);
+  assert.equal(omitted.body.breed, "QH");
+  assert.equal(typeof omitted.body.activeNominatedHorses, "number");
+  assert.equal(typeof omitted.body.activeStallionSlots, "number");
+  assert.equal(typeof omitted.body.grossInflows, "number");
+  assert.ok(omitted.body.activeNominatedHorses >= 1);
 
+  const all = await get("/api/challenge/pool-summary?breed=ALL");
+  assert.equal(all.body.breed, "ALL");
+  assert.equal(all.body.combinedPool, true);
   const expected = await db.query(
     "select count(*)::int as n from challenge_nominations where status <> 'lapsed' and (active_quarter is null or active_quarter = '2027-Q1')",
   );
   assert.equal(all.body.activeNominatedHorses, expected.rows[0].n);
   assert.equal(all.body.activeNominatedHorses, all.body.breeds.QH.activeHorses + all.body.breeds.TB.activeHorses);
+  assert.equal(omitted.body.activeNominatedHorses, omitted.body.breeds.QH.activeHorses);
 
   const tb = await get("/api/challenge/pool-summary?breed=TB");
   assert.equal(tb.status, 200);

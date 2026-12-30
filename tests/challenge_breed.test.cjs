@@ -132,12 +132,20 @@ test("stallion-slot and nomination writes store QH by default and TB when reques
 });
 
 test("GET /api/challenge/slots returns breed on each slot and filters QH or TB", async () => {
-  const all = await get("/api/challenge/slots");
+  const omitted = await get("/api/challenge/slots");
+  assert.equal(omitted.status, 200);
+  assert.equal(omitted.body.breed, "QH");
+  assert.ok(omitted.body.slots.every((slot) => slot.breed === "QH"));
+
+  const all = await get("/api/challenge/slots?breed=ALL");
   assert.equal(all.status, 200);
   assert.equal(all.body.breed, "ALL");
+  assert.equal(all.body.combinedSlots, true);
   assert.ok(all.body.slots.length >= 2);
   assert.ok(all.body.slots.every((slot) => slot.breed === "QH" || slot.breed === "TB"));
   assert.ok(all.body.slots.some((slot) => slot.breed === "TB" && slot.stallionName === "Gun Runner"));
+  assert.equal(typeof all.body.programs.QH.nextSlotNumber, "number");
+  assert.equal(typeof all.body.programs.TB.nextSlotNumber, "number");
 
   const tb = await get("/api/challenge/slots?breed=tb");
   assert.equal(tb.status, 200);
@@ -156,12 +164,23 @@ test("GET /api/challenge/slots returns breed on each slot and filters QH or TB",
 });
 
 test("leaderboard rows include breed and honor division plus breed on quarterly and YTD boards", async () => {
-  const mixed = await get("/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG");
+  const omitted = await get("/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG");
+  assert.equal(omitted.status, 200);
+  assert.equal(omitted.body.breed, "QH");
+  assert.ok(omitted.body.horses.every((row) => row.breed === "QH"));
+  assert.equal(omitted.body.horses.some((row) => row.horseId === tbHorseId), false);
+
+  const mixed = await get("/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG&breed=ALL");
   assert.equal(mixed.status, 200);
   assert.equal(mixed.body.breed, "ALL");
+  assert.equal(mixed.body.bonusPool, null);
   assert.ok(mixed.body.horses.every((row) => row.breed === "QH" || row.breed === "TB"));
   assert.ok(mixed.body.horses.some((row) => row.horseId === tbHorseId && row.breed === "TB"));
   assert.ok(mixed.body.horses.some((row) => row.horseId === qhHorseId && row.breed === "QH"));
+  const tbRanks = mixed.body.horses.filter((row) => row.breed === "TB").map((row) => row.rank);
+  const qhRanks = mixed.body.horses.filter((row) => row.breed === "QH").map((row) => row.rank);
+  assert.ok(tbRanks.includes(1));
+  assert.ok(qhRanks.includes(1));
 
   const tb = await get("/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG&breed=TB");
   assert.equal(tb.status, 200);
@@ -193,14 +212,23 @@ test("leaderboard rows include breed and honor division plus breed on quarterly 
 });
 
 test("pool-summary returns the breed filter and QH/TB breakdown counts", async () => {
-  const all = await get("/api/challenge/pool-summary");
+  const omitted = await get("/api/challenge/pool-summary");
+  assert.equal(omitted.status, 200);
+  assert.equal(omitted.body.breed, "QH");
+  assert.equal(typeof omitted.body.grossInflows, "number");
+  assert.equal(omitted.body.bonusPool, omitted.body.pools.QH.bonusPool);
+
+  const all = await get("/api/challenge/pool-summary?breed=ALL");
   assert.equal(all.status, 200);
   assert.equal(all.body.breed, "ALL");
+  assert.equal(all.body.combinedPool, true);
+  assert.equal(all.body.grossInflows, null);
+  assert.equal(all.body.bonusPool, null);
+  assert.equal(typeof all.body.combinedGrossInflows, "number");
   assert.ok(all.body.breeds.QH.activeHorses >= 1);
   assert.ok(all.body.breeds.QH.stallionSlots >= 1);
   assert.ok(all.body.breeds.TB.activeHorses >= 1);
   assert.ok(all.body.breeds.TB.stallionSlots >= 1);
-  assert.equal(typeof all.body.grossInflows, "number");
   assert.equal(all.body.maxStallionSlots, 50);
 
   const tb = await get("/api/challenge/pool-summary?breed=TB&period=ytd");

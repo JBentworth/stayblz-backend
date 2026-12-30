@@ -129,6 +129,11 @@ export async function swapStallionOnSlot(userId: string, slotId: string, body: R
     .limit(500);
   throwIfMissing(offspringError);
 
+  const currentBreed: ChallengeBreed = slot.breed === "TB" ? "TB" : "QH";
+  if (breed && breed !== currentBreed) {
+    return { error: "A stallion swap must stay in the same Challenge breed.", status: 409, code: "breed_mismatch" };
+  }
+
   const patch: Record<string, unknown> = {
     stallion_name: stallionName,
     equibase_sire_id: equibaseSireId,
@@ -136,12 +141,11 @@ export async function swapStallionOnSlot(userId: string, slotId: string, body: R
     swap_season_year: season,
   };
   if (maresBred != null) patch.mares_bred_per_year = maresBred;
-  if (breed) patch.breed = breed;
 
   const { error: updateError } = await supabase.from("challenge_stallion_slots").update(patch).eq("id", slot.id).eq("owner_user_id", userId);
   throwIfMissing(updateError);
 
-  const slotBreed: ChallengeBreed = (breed ?? (slot.breed === "TB" ? "TB" : "QH")) as ChallengeBreed;
+  const slotBreed: ChallengeBreed = currentBreed;
   await recordChallengeActivity({
     eventType: "stallion_swapped",
     breed: slotBreed,

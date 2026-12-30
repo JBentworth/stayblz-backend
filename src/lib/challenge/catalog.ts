@@ -113,14 +113,14 @@ export async function loadNominationCatalog(userId: string) {
   };
 }
 
-export async function loadPublicFeeConfig() {
+export async function loadPublicFeeConfig(breed: "QH" | "TB" = "QH") {
   const config = await loadChallengeConfig();
   let foundingClaimed = 0;
   let nextSlot = 1;
   try {
     const [claimed, next] = await Promise.all([
-      claimedFoundingSlotCount(config.foundingWaveSlots),
-      nextSlotNumber(),
+      claimedFoundingSlotCount(config.foundingWaveSlots, breed),
+      nextSlotNumber(breed),
     ]);
     foundingClaimed = claimed;
     nextSlot = next;
@@ -129,6 +129,7 @@ export async function loadPublicFeeConfig() {
   }
   const remaining = foundingSlotsRemaining(foundingClaimed, config.foundingWaveSlots);
   return {
+    breed,
     maxStallionSlots: config.foundingWaveSlots,
     uncappedStallions: true,
     stallionAnnualFee: config.stallionAnnualFee,

@@ -8,7 +8,14 @@ import { esignProvider } from "./esign";
 import { claimedFoundingSlotCount, nextSlotNumber } from "./slots";
 import { challengeStripe, challengeStripeLiveRefused, challengeStripeSettings, createChallengeCheckout } from "./stripe";
 import { evaluateNominationCompliance } from "./compliance";
-import { insertWithBreedFallback, parseBreedInput } from "./breed";
+import {
+  breedColumnMissing,
+  insertWithBreedFallback,
+  normalizeStoredBreed,
+  parseBreedInput,
+  selectOneWithBreedFallback,
+  type ChallengeBreed,
+} from "./breed";
 import { recordHorseNominated, recordStallionEnrolled } from "./activity";
 import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
 import {
@@ -107,8 +114,8 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     if (maresBred == null) {
       return { error: "maresBredPerYear must be a whole number of 1 or more.", status: 400, code: "invalid_mares_bred" };
     }
-    const slotNumber = await nextSlotNumber();
-    const foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
+    const slotNumber = await nextSlotNumber(breed);
+    const foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots, breed);
     const quote = quoteStallionPrice({
       nextSlotNumber: slotNumber,
       claimedFoundingSlots: foundingClaimed,
@@ -247,12 +254,24 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   if (!["weanling", "yearling", "2yo", "3yo", "4yo_plus"].includes(ageCategory)) {
     return { error: "ageCategory is not valid.", status: 400, code: "invalid_nomination" };
   }
-  const breed = parseBreedInput(body.breed);
-  if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
+  const requestedBreed = parseBreedInput(body.breed);
+  if (!requestedBreed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
 
   const { data: horse, error: horseError } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", horseId).maybeSingle();
   throwIfMissing(horseError);
   if (!horse || horse.owner_id !== userId) return { error: "That horse was not found.", status: 404, code: "not_found" };
+
+  const sireSlot = await selectOneWithBreedFallback<{ id: string; stallion_name: string; slot_number: number; breed?: string }>(
+    "challenge_stallion_slots",
+    "id,stallion_name,slot_number,breed",
+    "id,stallion_name,slot_number",
+    (query) => query.eq("id", sireSlotId),
+  );
+  if (!sireSlot) return { error: "That stallion program slot was not found.", status: 404, code: "not_found" };
+  const breed: ChallengeBreed = normalizeStoredBreed(sireSlot.breed);
+  if (body.breed != null && body.breed !== "" && requestedBreed !== breed) {
+    return { error: "Offspring follow the sire's Challenge breed.", status: 409, code: "breed_mismatch" };
+  }
 
   const { data: existing } = await supabase.from("challenge_nominations").select("id").eq("horse_id", horseId).maybeSingle();
   if (existing) return { error: "That horse is already nominated.", status: 409, code: "already_nominated" };
@@ -297,17 +316,12 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   const checkout = await startCheckout(payment, `Supreme Q ${ageCategory} nomination — ${horse.name}`, false);
   if ("error" in checkout) return checkout;
 
-  const { data: sireSlot } = await supabase
-    .from("challenge_stallion_slots")
-    .select("slot_number,stallion_name")
-    .eq("id", sireSlotId)
-    .maybeSingle();
   await recordHorseNominated({
     userId,
     breed,
     horseName: horse.name,
-    stallionName: sireSlot?.stallion_name ?? null,
-    slotNumber: sireSlot?.slot_number ?? null,
+    stallionName: sireSlot.stallion_name ?? null,
+    slotNumber: sireSlot.slot_number ?? null,
     amount,
   });
 
@@ -399,15 +413,40 @@ export async function applyChallengePayment(paymentId: string, extras?: { checko
     throwIfMissing(susError);
   }
 
-  const { error: ledgerError } = await supabase.from("challenge_fee_ledger").insert({
+  let breed: ChallengeBreed = "QH";
+  if (payment.stallion_slot_id) {
+    const slot = await selectOneWithBreedFallback<{ id: string; breed?: string }>(
+      "challenge_stallion_slots",
+      "id,breed",
+      "id",
+      (query) => query.eq("id", payment.stallion_slot_id),
+    );
+    breed = normalizeStoredBreed(slot?.breed);
+  } else if (payment.nomination_id) {
+    const nomination = await selectOneWithBreedFallback<{ id: string; breed?: string }>(
+      "challenge_nominations",
+      "id,breed",
+      "id",
+      (query) => query.eq("id", payment.nomination_id),
+    );
+    breed = normalizeStoredBreed(nomination?.breed);
+  }
+  const ledgerRow = {
     quarter_id: payment.quarter_id,
     kind: payment.kind,
     amount: payment.amount,
     stallion_slot_id: payment.stallion_slot_id,
     nomination_id: payment.nomination_id,
     paid_on: paidOn,
-  });
-  throwIfMissing(ledgerError);
+    breed,
+  };
+  const withBreed = await supabase.from("challenge_fee_ledger").insert(ledgerRow);
+  if (withBreed.error) {
+    if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+    const { breed: _breed, ...legacy } = ledgerRow;
+    const { error: ledgerError } = await supabase.from("challenge_fee_ledger").insert(legacy);
+    throwIfMissing(ledgerError);
+  }
   return { applied: true, paymentId };
 }
 

@@ -76,7 +76,9 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
   const foalYear = horse.foaled_year ?? nomination.foal_year;
   const division = divisionForHorse({ foalYear, sex: horse.sex, quarterId: quarter });
   const resolvedPeriod = period ?? parseChallengePeriod({}, config.activeQuarter)!;
-  const standings = division ? await loadDivisionStandings(period?.id ?? quarter, division, period?.kind === "ytd" ? "ytd" : undefined) : null;
+  const standings = division
+    ? await loadDivisionStandings(period?.id ?? quarter, division, period?.kind === "ytd" ? "ytd" : undefined, nomination.breed)
+    : null;
   const row = standings?.horses.find((item) => item.horseId === horseId) ?? null;
   const lastRaceDate = [...(races ?? [])].map((race) => asDate(race.race_date)).sort().at(-1) ?? null;
   const connections = connectionsFor(

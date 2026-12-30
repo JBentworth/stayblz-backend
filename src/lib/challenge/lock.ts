@@ -6,6 +6,7 @@ import { quarterBounds } from "./quarters";
 import { challengeStripe, challengeStripeLiveRefused, createChallengeTransfer } from "./stripe";
 import { isOwnershipVerified } from "./verification";
 import { isW9Verified } from "./w9";
+import { breedColumnMissing, parseProgramBreed, type ChallengeBreed } from "./breed";
 
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -40,32 +41,54 @@ export function buildDisbursementLines(payout: {
   ].filter((line) => line.amount > 0);
 }
 
-async function loadLock(quarterId: string) {
-  const { data, error } = await supabase.from("challenge_quarter_locks").select("*").eq("quarter_id", quarterId).maybeSingle();
-  throwIfMissing(error);
-  return data;
+async function loadLock(quarterId: string, breed: ChallengeBreed) {
+  const withBreed = await supabase
+    .from("challenge_quarter_locks")
+    .select("*")
+    .eq("quarter_id", quarterId)
+    .eq("breed", breed)
+    .maybeSingle();
+  if (!withBreed.error) return withBreed.data;
+  if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+  if (breed === "TB") return null;
+  const fallback = await supabase.from("challenge_quarter_locks").select("*").eq("quarter_id", quarterId).maybeSingle();
+  throwIfMissing(fallback.error);
+  return fallback.data;
 }
 
-export async function lockAndDisburse(quarterId?: string, now = new Date()) {
+export async function lockAndDisburse(quarterId?: string, now = new Date(), breedInput?: unknown) {
   if (challengeStripeLiveRefused()) {
     return { error: "Supreme Q disbursement stays in Stripe test mode.", status: 503, code: "live_keys_refused" };
   }
+  const breed = parseProgramBreed(breedInput);
+  if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
   const config = await loadChallengeConfig();
   const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
   const bounds = quarterBounds(quarter);
-  let lock = await loadLock(quarter);
-  if (!lock || lock.status === "provisional") await persistProvisionalPayouts(quarter);
+  let lock = await loadLock(quarter, breed);
+  if (!lock || lock.status === "provisional") await persistProvisionalPayouts(quarter, breed);
   if (!lock) {
     const until = provisionalUntil(now);
-    const { error } = await supabase.from("challenge_quarter_locks").insert({
+    const row = {
       quarter_id: quarter,
+      breed,
       status: "provisional",
       provisional_started_at: now.toISOString(),
       provisional_until: until.toISOString(),
-    });
-    throwIfMissing(error);
+    };
+    const withBreed = await supabase.from("challenge_quarter_locks").insert(row);
+    if (withBreed.error) {
+      if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+      if (breed === "TB") {
+        return { error: "Thoroughbred Challenge locks need the breed-program migration.", status: 503, code: "challenge_unavailable" };
+      }
+      const { breed: _breed, ...legacy } = row;
+      const { error } = await supabase.from("challenge_quarter_locks").insert(legacy);
+      throwIfMissing(error);
+    }
     return {
       quarter,
+      breed,
       phase: "provisional",
       provisionalUntil: until.toISOString(),
       quarterEndsOn: bounds?.end ?? null,
@@ -74,18 +97,30 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
   }
 
   if (lock.status === "disbursed") {
-    const { data: existing, error } = await supabase
+    let existingQuery = supabase
       .from("challenge_disbursements")
       .select("id,stakeholder,amount,status,stripe_transfer_id,user_id,horse_id")
       .eq("quarter_id", quarter)
       .limit(1000);
-    throwIfMissing(error);
-    return { quarter, phase: "disbursed", transfers: existing ?? [], idempotent: true };
+    const withBreed = await existingQuery.eq("breed", breed);
+    let existing = withBreed.data;
+    if (withBreed.error) {
+      if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+      const fallback = await supabase
+        .from("challenge_disbursements")
+        .select("id,stakeholder,amount,status,stripe_transfer_id,user_id,horse_id")
+        .eq("quarter_id", quarter)
+        .limit(1000);
+      throwIfMissing(fallback.error);
+      existing = fallback.data;
+    }
+    return { quarter, breed, phase: "disbursed", transfers: existing ?? [], idempotent: true };
   }
 
   if (lock.status === "provisional" && now.getTime() < Date.parse(lock.provisional_until)) {
     return {
       quarter,
+      breed,
       phase: "provisional",
       provisionalUntil: lock.provisional_until,
       transfers: [],
@@ -93,27 +128,69 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
   }
 
   if (lock.status === "provisional") {
-    const { error } = await supabase
+    const lockedUpdate = await supabase
       .from("challenge_quarterly_payouts")
       .update({ payout_status: "locked" })
       .eq("quarter_id", quarter)
-      .eq("payout_status", "provisional");
-    throwIfMissing(error);
-    const { error: lockError } = await supabase
+      .eq("payout_status", "provisional")
+      .eq("breed", breed);
+    if (lockedUpdate.error) {
+      if (!breedColumnMissing(lockedUpdate.error)) throwIfMissing(lockedUpdate.error);
+      const fallback = await supabase
+        .from("challenge_quarterly_payouts")
+        .update({ payout_status: "locked" })
+        .eq("quarter_id", quarter)
+        .eq("payout_status", "provisional");
+      throwIfMissing(fallback.error);
+    }
+    const lockUpdate = await supabase
       .from("challenge_quarter_locks")
       .update({ status: "locked", locked_at: now.toISOString() })
-      .eq("quarter_id", quarter);
-    throwIfMissing(lockError);
+      .eq("quarter_id", quarter)
+      .eq("breed", breed);
+    if (lockUpdate.error) {
+      if (!breedColumnMissing(lockUpdate.error)) throwIfMissing(lockUpdate.error);
+      const { error: lockError } = await supabase
+        .from("challenge_quarter_locks")
+        .update({ status: "locked", locked_at: now.toISOString() })
+        .eq("quarter_id", quarter);
+      throwIfMissing(lockError);
+    }
     lock = { ...lock, status: "locked" };
   }
 
-  const { data: payouts, error: payoutError } = await supabase
+  let payoutQuery = supabase
     .from("challenge_quarterly_payouts")
-    .select("id,horse_id,owner_share,breeder_share,stallion_share,trainer_share,jockey_share,payout_status")
+    .select("id,horse_id,owner_share,breeder_share,stallion_share,trainer_share,jockey_share,payout_status,breed")
     .eq("quarter_id", quarter)
     .in("payout_status", ["locked", "disbursed"])
     .limit(200);
-  throwIfMissing(payoutError);
+  const payoutsWithBreed = await payoutQuery.eq("breed", breed);
+  let payouts: Array<{
+    id: string;
+    horse_id: string;
+    owner_share: number;
+    breeder_share: number;
+    stallion_share: number;
+    trainer_share: number;
+    jockey_share: number;
+    payout_status: string;
+    breed?: string;
+  }> | null = payoutsWithBreed.data;
+  if (payoutsWithBreed.error) {
+    if (!breedColumnMissing(payoutsWithBreed.error)) throwIfMissing(payoutsWithBreed.error);
+    if (breed === "TB") payouts = [];
+    else {
+      const fallback = await supabase
+        .from("challenge_quarterly_payouts")
+        .select("id,horse_id,owner_share,breeder_share,stallion_share,trainer_share,jockey_share,payout_status")
+        .eq("quarter_id", quarter)
+        .in("payout_status", ["locked", "disbursed"])
+        .limit(200);
+      throwIfMissing(fallback.error);
+      payouts = fallback.data;
+    }
+  }
 
   const horseIds = [...new Set((payouts ?? []).map((row) => row.horse_id))];
   const { data: horses } = horseIds.length
@@ -203,6 +280,7 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
       }
       const row = {
         quarter_id: quarter,
+        breed,
         payout_id: payout.id,
         horse_id: payout.horse_id,
         stakeholder: line.stakeholder,
@@ -229,9 +307,16 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         throwIfMissing(error);
         transfers.push(saved);
       } else {
-        const { data: saved, error } = await supabase.from("challenge_disbursements").insert(row).select("*").single();
-        throwIfMissing(error);
-        transfers.push(saved);
+        const inserted = await supabase.from("challenge_disbursements").insert(row).select("*").single();
+        if (inserted.error && breedColumnMissing(inserted.error)) {
+          const { breed: _breed, ...legacy } = row;
+          const fallback = await supabase.from("challenge_disbursements").insert(legacy).select("*").single();
+          throwIfMissing(fallback.error);
+          transfers.push(fallback.data);
+        } else {
+          throwIfMissing(inserted.error);
+          transfers.push(inserted.data);
+        }
       }
     }
     if (!payoutHeld) {
@@ -240,12 +325,20 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
   }
 
   if (heldForVerification === 0 && heldForTaxForm === 0) {
-    await supabase
+    const disbursedUpdate = await supabase
       .from("challenge_quarter_locks")
       .update({ status: "disbursed", disbursed_at: now.toISOString() })
-      .eq("quarter_id", quarter);
-    return { quarter, phase: "disbursed", dryRun, transfers, heldForVerification, heldForTaxForm };
+      .eq("quarter_id", quarter)
+      .eq("breed", breed);
+    if (disbursedUpdate.error) {
+      if (!breedColumnMissing(disbursedUpdate.error)) throwIfMissing(disbursedUpdate.error);
+      await supabase
+        .from("challenge_quarter_locks")
+        .update({ status: "disbursed", disbursed_at: now.toISOString() })
+        .eq("quarter_id", quarter);
+    }
+    return { quarter, breed, phase: "disbursed", dryRun, transfers, heldForVerification, heldForTaxForm };
   }
 
-  return { quarter, phase: "locked", dryRun, transfers, heldForVerification, heldForTaxForm };
+  return { quarter, breed, phase: "locked", dryRun, transfers, heldForVerification, heldForTaxForm };
 }

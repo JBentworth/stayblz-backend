@@ -40,28 +40,28 @@ export function challengeReadKey(
     | "waitlist",
   parts: Record<string, string | undefined> = {},
 ) {
-  if (kind === "config") return "challenge:config";
+  if (kind === "config") return `challenge:config:${cachePart(parts.breed, "QH")}`;
   if (kind === "config-row") return "challenge:config-row";
-  if (kind === "slots") return `challenge:slots:${cachePart(parts.breed, "ALL")}`;
+  if (kind === "slots") return `challenge:slots:${cachePart(parts.breed, "QH")}`;
   if (kind === "slot-rows") return "challenge:slot-rows";
   if (kind === "waitlist") return "challenge:waitlist";
-  if (kind === "activity") return `challenge:activity:${cachePart(parts.breed, "ALL")}`;
+  if (kind === "activity") return `challenge:activity:${cachePart(parts.breed, "QH")}`;
   if (kind === "ranking") {
     return `challenge:ranking:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}`;
   }
   if (kind === "leaderboard-board") {
-    return `challenge:leaderboard-board:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.breed, "ALL")}`;
+    return `challenge:leaderboard-board:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.breed, "QH")}`;
   }
   if (kind === "my-barn") {
     return `challenge:my-barn:${cachePart(parts.userId, "-")}:${cachePart(parts.quarter, "-")}`;
   }
   if (kind === "payout-ledger") {
-    return `challenge:payout-ledger:${cachePart(parts.userId, "-")}:${cachePart(parts.quarter, "-")}:${cachePart(parts.horseId, "-")}`;
+    return `challenge:payout-ledger:${cachePart(parts.userId, "-")}:${cachePart(parts.quarter, "-")}:${cachePart(parts.horseId, "-")}:${cachePart(parts.breed, "QH")}`;
   }
   if (kind === "pool-summary") {
-    return `challenge:pool-summary:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.breed, "ALL")}`;
+    return `challenge:pool-summary:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.breed, "QH")}`;
   }
-  return `challenge:leaderboard:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.division, "-")}:${cachePart(parts.breed, "ALL")}`;
+  return `challenge:leaderboard:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}:${cachePart(parts.division, "-")}:${cachePart(parts.breed, "QH")}`;
 }
 
 function shareInflight<T>(key: string, load: () => Promise<T>): Promise<T> {

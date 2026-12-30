@@ -10,10 +10,10 @@ import { loadSlotScarcity } from "./slots";
 
 async function warmChallengeReads() {
   await Promise.all([
-    rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig()),
-    rememberChallengeRead(challengeReadKey("slots", { breed: "ALL" }), () => loadSlotScarcity("ALL")),
-    rememberChallengeRead(challengeReadKey("pool-summary", { breed: "ALL" }), () => loadPoolSummary(undefined, undefined, "ALL")),
-    rememberChallengeRead(challengeReadKey("activity", { breed: "ALL" }), () => loadChallengeActivity(undefined)),
+    rememberChallengeRead(challengeReadKey("config", { breed: "QH" }), () => loadPublicFeeConfig("QH")),
+    rememberChallengeRead(challengeReadKey("slots", { breed: "QH" }), () => loadSlotScarcity("QH")),
+    rememberChallengeRead(challengeReadKey("pool-summary", { breed: "QH" }), () => loadPoolSummary(undefined, undefined, "QH")),
+    rememberChallengeRead(challengeReadKey("activity", { breed: "QH" }), () => loadChallengeActivity(undefined)),
   ]);
 }
 

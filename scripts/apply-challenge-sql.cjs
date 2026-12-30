@@ -16,8 +16,10 @@ const APPLY = [
   "202612300004_challenge_esign_w9.sql",
   "202612300005_challenge_breeds.sql",
   "202612300006_challenge_waves_swaps_activity.sql",
+  "202701070007_challenge_breed_programs.sql",
 ];
 const ROLLBACK = [
+  "202701070007_challenge_breed_programs.down.sql",
   "202612300006_challenge_waves_swaps_activity.down.sql",
   "202612300005_challenge_breeds.down.sql",
   "202612300004_challenge_esign_w9.down.sql",
@@ -62,7 +64,10 @@ const COLUMNS = [
   "challenge_config.open_wave_fee",
   "challenge_config.purse_pool_split",
   "challenge_config.small_book_multiplier",
+  "challenge_fee_ledger.breed",
   "challenge_nominations.breed",
+  "challenge_quarter_locks.breed",
+  "challenge_quarterly_payouts.breed",
   "challenge_stallion_slots.breed",
 ];
 const SERVICE_GRANTS = ["DELETE", "INSERT", "SELECT", "UPDATE"];
@@ -99,7 +104,7 @@ FROM (
   FROM information_schema.columns
   WHERE table_schema = 'public'
     AND (
-      (table_name IN ('challenge_stallion_slots', 'challenge_nominations') AND column_name = 'breed')
+      (table_name IN ('challenge_stallion_slots', 'challenge_nominations', 'challenge_fee_ledger', 'challenge_quarterly_payouts', 'challenge_quarter_locks') AND column_name = 'breed')
       OR (
         table_name = 'challenge_config'
         AND column_name IN (

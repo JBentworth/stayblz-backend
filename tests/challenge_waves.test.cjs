@@ -361,7 +361,11 @@ test("activity ticker filters by breed and lists newest events first", async () 
   const tb = await json("/api/challenge/activity?breed=TB");
   assert.equal(tb.status, 200);
   assert.ok(tb.body.events.every((row) => row.breed === "TB"));
-  const all = await json("/api/challenge/activity");
+  const omitted = await json("/api/challenge/activity");
+  assert.equal(omitted.body.breed, "QH");
+  assert.ok(omitted.body.events.every((row) => row.breed === "QH"));
+  const all = await json("/api/challenge/activity?breed=ALL");
+  assert.equal(all.body.breed, "ALL");
   assert.ok(all.body.events.length <= 20);
   if (all.body.events.length >= 2) {
     assert.ok(Date.parse(all.body.events[0].createdAt) >= Date.parse(all.body.events[1].createdAt));

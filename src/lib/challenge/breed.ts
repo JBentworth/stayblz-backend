@@ -18,12 +18,22 @@ export function normalizeStoredBreed(value: unknown): ChallengeBreed {
   return code === "TB" ? "TB" : "QH";
 }
 
-/** Query filter: omitted or ALL returns both breeds. Invalid values return null. */
+/** Query filter: omitted defaults to QH. ALL is explicit and never implied. Invalid values return null. */
 export function parseBreedFilter(value: unknown): ChallengeBreedFilter | null {
-  if (value == null || value === "") return "ALL";
+  if (value == null || value === "") return "QH";
   if (typeof value !== "string") return null;
   const code = value.trim().toUpperCase();
-  if (!code || code === "ALL") return "ALL";
+  if (!code) return "QH";
+  if (code === "ALL") return "ALL";
+  return isChallengeBreed(code) ? code : null;
+}
+
+/** Program writes and money paths: omitted defaults to QH. ALL is not a program. */
+export function parseProgramBreed(value: unknown): ChallengeBreed | null {
+  if (value == null || value === "") return "QH";
+  if (typeof value !== "string") return null;
+  const code = value.trim().toUpperCase();
+  if (!code) return "QH";
   return isChallengeBreed(code) ? code : null;
 }
 
@@ -48,6 +58,10 @@ export function breedColumnMissing(error: { code?: string; message?: string } | 
     ["42703", "PGRST204"].includes(code) ||
     /column .*breed.* does not exist|Could not find the ['"]breed['"] column/i.test(message)
   );
+}
+
+export function programBreedColumnMissing(error: { code?: string; message?: string } | null | undefined): boolean {
+  return breedColumnMissing(error);
 }
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {

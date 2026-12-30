@@ -8,6 +8,8 @@ import { daysRemaining, quarterBounds } from "./quarters";
 import { parseChallengePeriod, yearBounds, type ChallengePeriod } from "./period";
 import { connectionsFor, loadHorseConnections } from "./connections";
 import {
+  CHALLENGE_BREEDS,
+  breedColumnMissing,
   breedMatches,
   normalizeStoredBreed,
   selectWithBreedFallback,
@@ -162,7 +164,7 @@ function emptyBreedCounts() {
   };
 }
 
-type LedgerRow = { amount: number | string; quarter_id: string };
+type LedgerRow = { amount: number | string; quarter_id: string; breed: ChallengeBreed };
 
 type PoolInputs = {
   ledger: LedgerRow[];
@@ -170,11 +172,29 @@ type PoolInputs = {
   nominations: Array<{ id: string; horse_id: string; status: string; active_quarter: string | null; breed: ChallengeBreed }>;
 };
 
+async function loadLedgerRows(period: ChallengePeriod): Promise<LedgerRow[]> {
+  const scoped = (query: any) => (period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id));
+  const withBreed = await scoped(supabase.from("challenge_fee_ledger").select("amount,quarter_id,breed")).limit(5000);
+  if (!withBreed.error) {
+    return ((withBreed.data ?? []) as Array<{ amount: number | string; quarter_id: string; breed?: unknown }>).map((row) => ({
+      amount: row.amount,
+      quarter_id: row.quarter_id,
+      breed: normalizeStoredBreed(row.breed),
+    }));
+  }
+  if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+  const fallback = await scoped(supabase.from("challenge_fee_ledger").select("amount,quarter_id")).limit(5000);
+  throwIfMissing(fallback.error);
+  return ((fallback.data ?? []) as Array<{ amount: number | string; quarter_id: string }>).map((row) => ({
+    amount: row.amount,
+    quarter_id: row.quarter_id,
+    breed: "QH" as const,
+  }));
+}
+
 async function loadPoolInputsUncached(period: ChallengePeriod): Promise<PoolInputs> {
   const [ledger, slots, nominations] = await Promise.all([
-    loadAll<LedgerRow>("challenge_fee_ledger", "amount,quarter_id", (query) =>
-      period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id),
-    ),
+    loadLedgerRows(period),
     selectWithBreedFallback<{ id: string; status: string }>(
       "challenge_stallion_slots",
       "id,status,breed",
@@ -225,8 +245,20 @@ function poolSummaryFromBundle(
     scopedHorseIds.add(nomination.horse_id || nomination.id);
   }
   const filteredSlots = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
-  const grossInflows = roundMoney(bundle.ledger.reduce((sum, row) => sum + asNumber(row.amount), 0));
-  const { bonusPool, adminReserve } = poolFromInflows(grossInflows, config);
+  const pools = {
+    QH: poolFromInflows(
+      roundMoney(bundle.ledger.filter((row) => row.breed === "QH").reduce((sum, row) => sum + asNumber(row.amount), 0)),
+      config,
+    ),
+    TB: poolFromInflows(
+      roundMoney(bundle.ledger.filter((row) => row.breed === "TB").reduce((sum, row) => sum + asNumber(row.amount), 0)),
+      config,
+    ),
+  };
+  const programBreed: ChallengeBreed = breedFilter === "TB" ? "TB" : "QH";
+  const scopedLedger = breedFilter === "ALL" ? [] : bundle.ledger.filter((row) => breedMatches(row.breed, breedFilter));
+  const grossInflows = breedFilter === "ALL" ? null : roundMoney(scopedLedger.reduce((sum, row) => sum + asNumber(row.amount), 0));
+  const split = breedFilter === "ALL" ? { bonusPool: null, adminReserve: null } : poolFromInflows(grossInflows ?? 0, config);
   const today = utahToday();
   const currentQuarter = period.quarters.includes(config.activeQuarter) ? config.activeQuarter : period.quarters[period.quarters.length - 1];
   return {
@@ -235,8 +267,8 @@ function poolSummaryFromBundle(
     year: period.year,
     quartersIncluded: period.quarters,
     grossInflows,
-    bonusPool,
-    adminReserve,
+    bonusPool: split.bonusPool,
+    adminReserve: split.adminReserve,
     pursePoolSplit: config.pursePoolSplit,
     adminReserveSplit: config.adminReserveSplit,
     activeStallionSlots: breedFilter === "ALL" ? slots.length : filteredSlots.length,
@@ -248,13 +280,33 @@ function poolSummaryFromBundle(
     currentQuarter,
     breed: breedFilter,
     breeds,
+    pools: {
+      QH: {
+        grossInflows: roundMoney(bundle.ledger.filter((row) => row.breed === "QH").reduce((sum, row) => sum + asNumber(row.amount), 0)),
+        bonusPool: pools.QH.bonusPool,
+        adminReserve: pools.QH.adminReserve,
+      },
+      TB: {
+        grossInflows: roundMoney(bundle.ledger.filter((row) => row.breed === "TB").reduce((sum, row) => sum + asNumber(row.amount), 0)),
+        bonusPool: pools.TB.bonusPool,
+        adminReserve: pools.TB.adminReserve,
+      },
+    },
+    ...(breedFilter === "ALL"
+      ? {
+          combinedPool: true,
+          combinedGrossInflows: roundMoney(bundle.ledger.reduce((sum, row) => sum + asNumber(row.amount), 0)),
+          combinedBonusPool: roundMoney(pools.QH.bonusPool + pools.TB.bonusPool),
+          combinedAdminReserve: roundMoney(pools.QH.adminReserve + pools.TB.adminReserve),
+        }
+      : { programBreed }),
   };
 }
 
 export async function loadPoolSummary(
   quarterId?: string,
   periodId?: string,
-  breedFilter: ChallengeBreedFilter = "ALL",
+  breedFilter: ChallengeBreedFilter = "QH",
   preloaded?: ChallengeConfig,
 ) {
   const config = preloaded ?? (await loadChallengeConfig());
@@ -433,7 +485,7 @@ async function rankedDivision(
   division: ChallengeDivision,
   config: ChallengeConfig,
   bonusPool: number,
-  breedFilter: ChallengeBreedFilter = "ALL",
+  breedFilter: ChallengeBreedFilter = "QH",
 ) {
   const inputs = await loadLeaderboardInputs(period);
   return rankedDivisionFromInputs(period, division, config, bonusPool, breedFilter, inputs);
@@ -451,8 +503,12 @@ type LeaderboardBoard = {
   year: number;
   quartersIncluded: string[];
   breed: ChallengeBreedFilter;
-  bonusPool: number;
+  bonusPool: number | null;
   byDivision: Record<ChallengeDivision, LeaderboardRow[]>;
+  pools?: {
+    QH: { bonusPool: number };
+    TB: { bonusPool: number };
+  };
 };
 
 async function loadLeaderboardBoard(
@@ -465,10 +521,17 @@ async function loadLeaderboardBoard(
     async () => {
       const [inputs, pool] = await Promise.all([loadLeaderboardInputs(period), loadPoolInputs(period)]);
       const summary = poolSummaryFromBundle(period, breedFilter, config, pool);
-      const ranked = CHALLENGE_DIVISIONS.map((division) =>
-        rankedDivisionFromInputs(period, division, config, summary.bonusPool, breedFilter, inputs).slice(0, 50),
-      );
-      const connected = await attachLeaderboardConnections(ranked.flat(), period, inputs);
+      const rankedBoards =
+        breedFilter === "ALL"
+          ? CHALLENGE_BREEDS.flatMap((breed) =>
+              CHALLENGE_DIVISIONS.map((division) =>
+                rankedDivisionFromInputs(period, division, config, summary.pools[breed].bonusPool, breed, inputs).slice(0, 50),
+              ),
+            )
+          : CHALLENGE_DIVISIONS.map((division) =>
+              rankedDivisionFromInputs(period, division, config, summary.bonusPool ?? 0, breedFilter, inputs).slice(0, 50),
+            );
+      const connected = await attachLeaderboardConnections(rankedBoards.flat(), period, inputs);
       const byDivision = {
         "2YO_CG": [] as LeaderboardRow[],
         "2YO_F": [] as LeaderboardRow[],
@@ -483,6 +546,10 @@ async function loadLeaderboardBoard(
         quartersIncluded: period.quarters,
         breed: breedFilter,
         bonusPool: summary.bonusPool,
+        pools: {
+          QH: { bonusPool: summary.pools.QH.bonusPool },
+          TB: { bonusPool: summary.pools.TB.bonusPool },
+        },
         byDivision,
       };
     },
@@ -493,7 +560,7 @@ export async function loadLeaderboard(
   quarterId: string | undefined,
   divisionId: string | undefined,
   periodId?: string,
-  breedFilter: ChallengeBreedFilter = "ALL",
+  breedFilter: ChallengeBreedFilter = "QH",
 ) {
   const config = await loadChallengeConfig();
   const period = resolvePeriod(quarterId, periodId, config.activeQuarter);
@@ -509,6 +576,7 @@ export async function loadLeaderboard(
     division,
     breed: board.breed,
     bonusPool: board.bonusPool,
+    pools: board.pools,
     horses,
   };
 }
@@ -555,18 +623,19 @@ export async function loadDivisionStandings(
   quarterId: string | undefined,
   division: ChallengeDivision,
   periodId?: string,
-  breedFilter: ChallengeBreedFilter = "ALL",
+  breedFilter: ChallengeBreedFilter = "QH",
 ) {
   const config = await loadChallengeConfig();
   const period = resolvePeriod(quarterId, periodId, config.activeQuarter);
   const [inputs, pool] = await Promise.all([loadLeaderboardInputs(period), loadPoolInputs(period)]);
-  const summary = poolSummaryFromBundle(period, breedFilter, config, pool);
+  const summary = poolSummaryFromBundle(period, breedFilter === "ALL" ? "QH" : breedFilter, config, pool);
+  const programBreed: ChallengeBreed = breedFilter === "TB" ? "TB" : "QH";
   return {
     quarter: period.id,
     division,
-    breed: breedFilter,
+    breed: programBreed,
     bonusPool: summary.bonusPool,
-    horses: rankedDivisionFromInputs(period, division, config, summary.bonusPool, breedFilter, inputs),
+    horses: rankedDivisionFromInputs(period, division, config, summary.bonusPool ?? 0, programBreed, inputs),
   };
 }
 
@@ -574,69 +643,100 @@ export async function loadBarnStandings(quarterId?: string) {
   const config = await loadChallengeConfig();
   const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter) ?? parseChallengePeriod({}, config.activeQuarter)!;
   const [inputs, pool] = await Promise.all([loadLeaderboardInputs(period), loadPoolInputs(period)]);
-  const summary = poolSummaryFromBundle(period, "ALL", config, pool);
   return {
     quarter: period.id,
     divisions: CHALLENGE_DIVISIONS.map((division) => ({
       division,
-      horses: rankedDivisionFromInputs(period, division, config, summary.bonusPool, "ALL", inputs),
+      horses: CHALLENGE_BREEDS.flatMap((breed) => {
+        const summary = poolSummaryFromBundle(period, breed, config, pool);
+        return rankedDivisionFromInputs(period, division, config, summary.bonusPool ?? 0, breed, inputs);
+      }),
     })),
   };
 }
 
-export async function persistProvisionalPayouts(quarterId?: string) {
+async function insertPayoutRows(payload: Array<Record<string, unknown>>) {
+  if (!payload.length) return;
+  const withBreed = await supabase.from("challenge_quarterly_payouts").insert(payload);
+  if (!withBreed.error) return;
+  if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+  if (payload.some((row) => row.breed === "TB")) {
+    throw new ChallengeUnavailable("Thoroughbred Challenge payouts need the breed-program migration.");
+  }
+  const legacy = payload.map(({ breed: _breed, ...row }) => row);
+  const { error } = await supabase.from("challenge_quarterly_payouts").insert(legacy);
+  throwIfMissing(error);
+}
+
+export async function persistProvisionalPayouts(quarterId?: string, breed?: ChallengeBreed) {
   const config = await loadChallengeConfig();
   const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
   const period = resolvePeriod(quarter, undefined, config.activeQuarter);
+  const breeds = breed ? [breed] : [...CHALLENGE_BREEDS];
   const [inputs, pool] = await Promise.all([loadLeaderboardInputs(period), loadPoolInputs(period)]);
-  const summary = poolSummaryFromBundle(period, "ALL", config, pool);
-  const { error: deleteError } = await supabase
-    .from("challenge_quarterly_payouts")
-    .delete()
-    .eq("quarter_id", quarter)
-    .eq("payout_status", "provisional");
-  throwIfMissing(deleteError);
 
-  for (const division of ["2YO_CG", "2YO_F", "3YO_OPEN", "OLDER_3PLUS"] as ChallengeDivision[]) {
-    const rows = await rankedDivision(period, division, config, summary.bonusPool, "ALL");
-    const divisionPool = roundMoney((summary.bonusPool * (config.rules.divisionPoolPct[division] ?? 0)) / 100);
-    const payload = rows
-      .filter((row) => row.rank <= 10)
-      .map((row) => {
-        const { weightPct, totalAward } = awardForRank(divisionPool, row.rank, config.rules.payoutWeights);
-        const shares = splitAward(totalAward, config);
-        return {
-          quarter_id: quarter,
-          division,
-          horse_id: row.horseId,
-          rank: row.rank,
-          purse_weight_pct: weightPct,
-          total_award: totalAward,
-          owner_share: shares.ownerShare,
-          breeder_share: shares.breederShare,
-          stallion_share: shares.stallionShare,
-          trainer_share: shares.trainerShare,
-          jockey_share: shares.jockeyShare,
-          payout_status: "provisional",
-        };
-      });
-    if (payload.length) {
-      const { error } = await supabase.from("challenge_quarterly_payouts").insert(payload);
-      throwIfMissing(error);
+  for (const programBreed of breeds) {
+    const summary = poolSummaryFromBundle(period, programBreed, config, pool);
+    let deleteQuery = supabase.from("challenge_quarterly_payouts").delete().eq("quarter_id", quarter).eq("payout_status", "provisional");
+    const withBreedDelete = await deleteQuery.eq("breed", programBreed);
+    if (withBreedDelete.error) {
+      if (!breedColumnMissing(withBreedDelete.error)) throwIfMissing(withBreedDelete.error);
+      if (programBreed === "TB") continue;
+      const fallback = await supabase
+        .from("challenge_quarterly_payouts")
+        .delete()
+        .eq("quarter_id", quarter)
+        .eq("payout_status", "provisional");
+      throwIfMissing(fallback.error);
     }
 
-    const snapshots = rows.map((row) => ({
-      quarter_id: quarter,
-      division,
-      horse_id: row.horseId,
-      previous_rank: row.rank + row.rankDelta,
-      current_rank: row.rank,
-    }));
-    if (snapshots.length) {
-      const { error } = await supabase.from("challenge_rank_snapshots").upsert(snapshots, {
-        onConflict: "quarter_id,division,horse_id",
-      });
-      throwIfMissing(error);
+    for (const division of ["2YO_CG", "2YO_F", "3YO_OPEN", "OLDER_3PLUS"] as ChallengeDivision[]) {
+      const rows = rankedDivisionFromInputs(period, division, config, summary.bonusPool ?? 0, programBreed, inputs);
+      const divisionPool = roundMoney(((summary.bonusPool ?? 0) * (config.rules.divisionPoolPct[division] ?? 0)) / 100);
+      const payload = rows
+        .filter((row) => row.rank <= 10)
+        .map((row) => {
+          const { weightPct, totalAward } = awardForRank(divisionPool, row.rank, config.rules.payoutWeights);
+          const shares = splitAward(totalAward, config);
+          return {
+            quarter_id: quarter,
+            breed: programBreed,
+            division,
+            horse_id: row.horseId,
+            rank: row.rank,
+            purse_weight_pct: weightPct,
+            total_award: totalAward,
+            owner_share: shares.ownerShare,
+            breeder_share: shares.breederShare,
+            stallion_share: shares.stallionShare,
+            trainer_share: shares.trainerShare,
+            jockey_share: shares.jockeyShare,
+            payout_status: "provisional",
+          };
+        });
+      await insertPayoutRows(payload);
+
+      const snapshots = rows.map((row) => ({
+        quarter_id: quarter,
+        breed: programBreed,
+        division,
+        horse_id: row.horseId,
+        previous_rank: row.rank + row.rankDelta,
+        current_rank: row.rank,
+      }));
+      if (snapshots.length) {
+        const withBreed = await supabase.from("challenge_rank_snapshots").upsert(snapshots, {
+          onConflict: "quarter_id,division,horse_id",
+        });
+        if (withBreed.error) {
+          if (!breedColumnMissing(withBreed.error)) throwIfMissing(withBreed.error);
+          const legacy = snapshots.map(({ breed: _breed, ...row }) => row);
+          const { error } = await supabase.from("challenge_rank_snapshots").upsert(legacy, {
+            onConflict: "quarter_id,division,horse_id",
+          });
+          throwIfMissing(error);
+        }
+      }
     }
   }
 }

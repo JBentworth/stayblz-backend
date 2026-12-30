@@ -7,20 +7,24 @@ process.env.NODE_ENV = "test";
 const {
   parseBreedFilter,
   parseBreedInput,
+  parseProgramBreed,
   normalizeStoredBreed,
   breedMatches,
   breedColumnMissing,
 } = require("../dist/lib/challenge/breed");
 const { parseLeaderboardDivision } = require("../dist/lib/challenge/ranking");
 
-test("breed filters accept QH, TB, and ALL without regard to case", () => {
-  assert.equal(parseBreedFilter(undefined), "ALL");
-  assert.equal(parseBreedFilter(""), "ALL");
+test("breed filters default to QH and accept TB or explicit ALL without regard to case", () => {
+  assert.equal(parseBreedFilter(undefined), "QH");
+  assert.equal(parseBreedFilter(""), "QH");
   assert.equal(parseBreedFilter("all"), "ALL");
   assert.equal(parseBreedFilter("qh"), "QH");
   assert.equal(parseBreedFilter("Tb"), "TB");
   assert.equal(parseBreedFilter("paint"), null);
   assert.equal(parseBreedFilter(1), null);
+  assert.equal(parseProgramBreed(undefined), "QH");
+  assert.equal(parseProgramBreed("tb"), "TB");
+  assert.equal(parseProgramBreed("ALL"), null);
 });
 
 test("breed writes default to QH and reject unknown values", () => {

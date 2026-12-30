@@ -1,3 +1,9 @@
+# Supreme Q separate QH and TB programs
+
+Pre-merge `main` is `2aaa4966`. Supreme Q Racing Challenge now runs Quarter Horse and Thoroughbred as separate programs. Pools, Founding 50 waves, rankings, quarter locks, and payouts stay inside one breed. Migration `migrations/202701070007_challenge_breed_programs.sql` is additive and is not applied by deploy. Pair: `migrations/202701070007_challenge_breed_programs.down.sql`. Apply or undo by hand with Actions → "Apply Challenge migrations". Until it is applied, QH Challenge reads keep working and TB money paths stay on the earlier shared tables. Stripe stays test mode only. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2aaa4966`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
 Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.

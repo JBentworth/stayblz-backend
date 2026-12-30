@@ -1,7 +1,13 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
-import { breedMatches, selectWithBreedFallback, type ChallengeBreedFilter } from "./breed";
+import {
+  breedMatches,
+  normalizeStoredBreed,
+  selectWithBreedFallback,
+  type ChallengeBreed,
+  type ChallengeBreedFilter,
+} from "./breed";
 import { challengeReadKey, rememberChallengeRead } from "./readCache";
 import {
   MAX_SWAPS_PER_SEASON,
@@ -80,6 +86,10 @@ export async function loadAllSlotRows(): Promise<SlotListRow[]> {
   return rememberChallengeRead(challengeReadKey("slot-rows"), loadAllSlotRowsUncached);
 }
 
+function rowsForBreed(rows: SlotListRow[], breed: ChallengeBreed): SlotListRow[] {
+  return rows.filter((row) => normalizeStoredBreed(row.breed) === breed);
+}
+
 function foundingClaimedFromRows(rows: SlotListRow[], foundingWaveSlots: number): number {
   return rows.filter((row) => row.is_founding_slot === true || Number(row.slot_number) <= foundingWaveSlots).length;
 }
@@ -88,11 +98,11 @@ function nextSlotFromRows(rows: SlotListRow[]): number {
   return rows.reduce((max, row) => Math.max(max, Number(row.slot_number) || 0), 0) + 1;
 }
 
-export async function claimedFoundingSlotCount(foundingWaveSlots: number): Promise<number> {
-  return foundingClaimedFromRows(await loadAllSlotRows(), foundingWaveSlots);
+export async function claimedFoundingSlotCount(foundingWaveSlots: number, breed: ChallengeBreed = "QH"): Promise<number> {
+  return foundingClaimedFromRows(rowsForBreed(await loadAllSlotRows(), breed), foundingWaveSlots);
 }
 
-export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL") {
+export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "QH") {
   const [config, allSlots, waitlist] = await Promise.all([
     loadChallengeConfig(),
     loadAllSlotRows(),
@@ -104,11 +114,20 @@ export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL"
   ]);
   const slots = allSlots.filter((slot) => slot.status === "pending" || slot.status === "active" || slot.status === "grace_period");
   const visible = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
-  const filled = slots.length;
-  const nextSlot = nextSlotFromRows(allSlots);
-  const foundingClaimed = foundingClaimedFromRows(allSlots, config.foundingWaveSlots);
+  const programBreed: ChallengeBreed = breedFilter === "TB" ? "TB" : "QH";
+  const programRows = breedFilter === "ALL" ? rowsForBreed(allSlots, "QH") : rowsForBreed(allSlots, programBreed);
+  const filled = breedFilter === "ALL" ? slots.length : visible.length;
+  const nextSlot = nextSlotFromRows(programRows);
+  const foundingClaimed = foundingClaimedFromRows(programRows, config.foundingWaveSlots);
   const remaining = foundingSlotsRemaining(foundingClaimed, config.foundingWaveSlots);
   const currentWave = currentWaveForNextSlot(nextSlot, config);
+  const programs =
+    breedFilter === "ALL"
+      ? {
+          QH: programWaveSummary(rowsForBreed(allSlots, "QH"), config.foundingWaveSlots, config),
+          TB: programWaveSummary(rowsForBreed(allSlots, "TB"), config.foundingWaveSlots, config),
+        }
+      : undefined;
   return {
     filled,
     max: null,
@@ -121,6 +140,7 @@ export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL"
     currentWave,
     nextSlotNumber: nextSlot,
     feeSchedule: waveScheduleFromConfig(config),
+    ...(programs ? { programs, combinedSlots: true } : {}),
     slots: visible.map((slot) => ({
       id: slot.id,
       stallionName: slot.stallion_name,
@@ -187,8 +207,23 @@ export async function loadMySlots(userId: string) {
   };
 }
 
-export async function nextSlotNumber(): Promise<number> {
-  return nextSlotFromRows(await loadAllSlotRows());
+function programWaveSummary(
+  rows: SlotListRow[],
+  foundingWaveSlots: number,
+  config: Awaited<ReturnType<typeof loadChallengeConfig>>,
+) {
+  const nextSlot = nextSlotFromRows(rows);
+  const foundingClaimed = foundingClaimedFromRows(rows, foundingWaveSlots);
+  return {
+    filled: rows.filter((slot) => slot.status === "pending" || slot.status === "active" || slot.status === "grace_period").length,
+    foundingSlotsRemaining: foundingSlotsRemaining(foundingClaimed, foundingWaveSlots),
+    currentWave: currentWaveForNextSlot(nextSlot, config),
+    nextSlotNumber: nextSlot,
+  };
+}
+
+export async function nextSlotNumber(breed: ChallengeBreed = "QH"): Promise<number> {
+  return nextSlotFromRows(rowsForBreed(await loadAllSlotRows(), breed));
 }
 
 export async function addWaitlistEntry(userId: string, stallionName: string, equibaseSireId: string) {
@@ -207,10 +242,11 @@ export async function addWaitlistEntry(userId: string, stallionName: string, equ
   return data.id as string;
 }
 
-export async function loadStallionPricingQuote(maresBred: number) {
+export async function loadStallionPricingQuote(maresBred: number, breed: ChallengeBreed = "QH") {
   const [config, rows] = await Promise.all([loadChallengeConfig(), loadAllSlotRows()]);
-  const nextSlot = nextSlotFromRows(rows);
-  const foundingClaimed = foundingClaimedFromRows(rows, config.foundingWaveSlots);
+  const programRows = rowsForBreed(rows, breed);
+  const nextSlot = nextSlotFromRows(programRows);
+  const foundingClaimed = foundingClaimedFromRows(programRows, config.foundingWaveSlots);
   return {
     ...quoteStallionPrice({
       nextSlotNumber: nextSlot,
@@ -218,6 +254,7 @@ export async function loadStallionPricingQuote(maresBred: number) {
       maresBred,
       config,
     }),
+    breed,
     feeSchedule: waveScheduleFromConfig(config),
   };
 }
