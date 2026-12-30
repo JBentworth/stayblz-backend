@@ -1,3 +1,9 @@
+# Horsemen's Hub and groups
+
+Pre-merge `main` is `e2dc2c8`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c8`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `e2dc2c8`.
+
 # Jameson feedback webhook
 
 Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.

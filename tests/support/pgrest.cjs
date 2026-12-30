@@ -520,6 +520,8 @@ const MIGRATIONS = [
   "202701070004_horse_web_lookup_billing.sql",
   "202701070005_keeneland_catalog_loader.sql",
   "202701070006_shanghai_tariff_seed.sql",
+  // Not applied to production. Horsemen's Hub, groups, and regional horse listings.
+  "202701070007_horsemen_hub.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
