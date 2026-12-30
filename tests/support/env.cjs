@@ -40,6 +40,8 @@ for (const name of [
   // Stall rentals stay off in the suite unless a test turns the flag on.
   "FEATURE_STALL_RENTALS",
   "EMAIL_PROVIDER", "RESEND_API_KEY", "EMAIL_FROM",
+  // A developer's Jameson webhook must not be called from the suite. The webhook test sets its own local URL.
+  "JAMESON_WEBHOOK_URL", "JAMESON_WEBHOOK_SECRET",
   "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY",
 ])
   process.env[name] = "";

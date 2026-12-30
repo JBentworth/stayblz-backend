@@ -1,12 +1,18 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-30 was `2aaa496649ec4138a44efb910470d10a17006d59`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-30 was `e2dc2c850682847ad9f78c9a6530265fa084338b`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202701030006_stall_rentals.sql` is additive and is not applied by deploy. Pair: `migrations/202701030006_stall_rentals.down.sql`. Apply by hand with Actions → "Apply stall rentals migration". If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`. Flag stays off by default. Hand-run: Actions → "Turn on stall rentals" / "Turn off stall rentals".
 
-To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `2aaa496649ec4138a44efb910470d10a17006d59`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+
+# Jameson feedback webhook
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`.
 
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
