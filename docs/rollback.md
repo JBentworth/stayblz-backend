@@ -1,8 +1,14 @@
 # Supreme Q separate QH and TB programs
 
-Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Supreme Q Racing Challenge now runs Quarter Horse and Thoroughbred as separate programs. Pools, Founding 50 waves, rankings, quarter locks, and payouts stay inside one breed. Migration `migrations/202701070007_challenge_breed_programs.sql` is additive and is not applied by deploy. Pair: `migrations/202701070007_challenge_breed_programs.down.sql`. Apply or undo by hand with Actions → "Apply Challenge migrations". Until it is applied, QH Challenge reads keep working and TB money paths stay on the earlier shared tables. Stripe stays test mode only. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. Supreme Q Racing Challenge now runs Quarter Horse and Thoroughbred as separate programs. Pools, Founding 50 waves, rankings, quarter locks, and payouts stay inside one breed. Migration `migrations/202701070007_challenge_breed_programs.sql` is additive and is not applied by deploy. Pair: `migrations/202701070007_challenge_breed_programs.down.sql`. Apply or undo by hand with Actions → "Apply Challenge migrations". Until it is applied, QH Challenge reads keep working and TB money paths stay on the earlier shared tables. Stripe stays test mode only. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. If the migration was applied, run the rollback direction after the previous API is deployed.
+To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 
 # Jameson feedback webhook
 
