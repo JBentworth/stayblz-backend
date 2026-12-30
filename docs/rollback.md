@@ -1510,6 +1510,8 @@ The down file drops the search index and `search_alerts`, and the `search` notif
 
 `FEATURE_CATALOG_PAYWALL` is off unless it is exactly `on`. Off means a page that passes the accuracy gate is free and Stripe is not called. On, the price is `CATALOG_PAGE_PRICE_CENTS` (default 1500) plus the card fee of 3.9 percent plus 30 cents, the same half-up rule as `billing_rate`. Fifteen dollars is a fee of 89 cents, total $15.89. The card is captured only after the gate accepts the page and font emphasis is known. A page whose emphasis cannot be read is shown free, with a note to see the official catalog, and is never charged. A failed fetch or a mismatch returns the official link and does not charge.
 
+Unlock checkout (branch `cursor/catalog-unlock-start-7cce`): `POST /api/catalog-hips/:id/unlock` starts a PaymentIntent and returns the checkout quote. `POST /api/catalog-hips/:id/settle` captures only if the page is found. Revert the squash commit to restore the previous unlock handler. No migration. Restricted Stripe keys are accepted for catalog PaymentIntents; confirm the live restricted key can write PaymentIntents.
+
 Apply, after catalog search:
 
 `migrations/202612140001_catalog_hip_index.sql`
