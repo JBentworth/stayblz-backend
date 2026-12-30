@@ -1,8 +1,14 @@
 # Horsemen's Hub and groups
 
-Pre-merge `main` is `e2dc2c8`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
+Pre-merge `main` is `015974ade5334a81c77cd9802513ad1e6a1c0edf`. `/api/horsemen` adds groups, join requests, posts, meetings, polls, and a regional horse inventory browse. `FEATURE_HORSEMEN_HUB` stays off unless exactly `on`. Migration `migrations/202701070007_horsemen_hub.sql` adds the hub tables and raises the member cap only for chats linked to a horsemen group. Pair: `migrations/202701070007_horsemen_hub.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Horsemen hub migration". Until it is applied, writes answer `503` `schema_pending`. Ordinary chats stay at 30 people.
 
-To roll this back, revert the squash-merge, or deploy `e2dc2c8`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `e2dc2c8`.
+To roll this back, revert the squash-merge, or deploy `015974ade5334a81c77cd9802513ad1e6a1c0edf`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `015974ade5334a81c77cd9802513ad1e6a1c0edf`.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
 
 # Jameson feedback webhook
 
