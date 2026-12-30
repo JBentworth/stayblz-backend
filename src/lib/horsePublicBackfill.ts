@@ -6,7 +6,7 @@
  */
 import { supabase } from "./supabase";
 import { horsePublicLookupV2On } from "./features";
-import { enqueueHorseLookup, jobNeedsLookup } from "./horseCareerStore";
+import { enqueueHorseLookup, jobNeedsLookup, retryableLookupReason } from "./horseCareerStore";
 import { schemaMissing, warnOnce } from "./schemaGap";
 
 let timer: NodeJS.Timeout | null = null;
@@ -44,13 +44,13 @@ export function sendLookupErrorAlert(errorJobs: number, errorRuns = 0) {
   return true;
 }
 
-type JobRow = { owner_horse_id?: string | null; racing_horse_id?: string | null; status?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null };
+type JobRow = { owner_horse_id?: string | null; racing_horse_id?: string | null; status?: string | null; reason?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null };
 
 async function loadJobs() {
-  const found = await supabase.from("horse_public_lookup_jobs").select("owner_horse_id,racing_horse_id,status,next_retry_at,started_at,updated_at").limit(5000);
+  const found = await supabase.from("horse_public_lookup_jobs").select("owner_horse_id,racing_horse_id,status,reason,next_retry_at,started_at,updated_at").limit(5000);
   if (found.error) {
     if (schemaMissing(found.error) || /racing_horse_id|column/i.test(found.error.message ?? "")) {
-      const legacy = await supabase.from("horse_public_lookup_jobs").select("owner_horse_id,status,next_retry_at,started_at,updated_at").limit(5000);
+      const legacy = await supabase.from("horse_public_lookup_jobs").select("owner_horse_id,status,reason,next_retry_at,started_at,updated_at").limit(5000);
       if (legacy.error) {
         if (schemaMissing(legacy.error)) warnOnce("horse-public-backfill-jobs", "horse_public_lookup_jobs could not be read for backfill.");
         return { owner: new Map<string, JobRow>(), racing: new Map<string, JobRow>(), errorJobs: 0 };
