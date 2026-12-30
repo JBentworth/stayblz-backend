@@ -29,6 +29,9 @@ const DEFAULT_TIMEOUT_MS = 40_000;
 const HIT_ACTIVE_MS = 7 * 24 * 60 * 60 * 1000;
 const HIT_RETIRED_MS = 180 * 24 * 60 * 60 * 1000;
 const MISS_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_GAP_MS = 400;
+const DEFAULT_BACKOFF_MS = 500;
 
 export type HorsePublicLookupFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -46,6 +49,12 @@ let fetcher: HorsePublicLookupFetch | null = null;
 const inflight = new Map<string, Promise<HorsePublicLookupResult>>();
 const minuteHits = new Map<string, number[]>();
 const dayHits = { day: "", global: 0, backfill: 0, users: new Map<string, number>(), usd: 0 };
+let activeCalls = 0;
+let lastCallAt = 0;
+const slotWaiters: Array<() => void> = [];
+let peakCalls = 0;
+let geminiOpenUntil = 0;
+let geminiCircuit: "payment_required" | "quota" | null = null;
 
 export function setHorsePublicLookupFetch(fn: HorsePublicLookupFetch | null) {
   fetcher = fn;
@@ -60,6 +69,83 @@ export function resetHorsePublicLookupForTests() {
   dayHits.backfill = 0;
   dayHits.users.clear();
   dayHits.usd = 0;
+  activeCalls = 0;
+  lastCallAt = 0;
+  slotWaiters.length = 0;
+  peakCalls = 0;
+  geminiOpenUntil = 0;
+  geminiCircuit = null;
+}
+
+export function geminiCooloffMs() {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_GEMINI_COOLDOWN_MS);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 24 * 60 * 60 * 1000 ? Math.floor(raw) : 60 * 60 * 1000;
+}
+
+export function lookupProviderStatus() {
+  if (geminiCircuit && geminiOpenUntil > Date.now()) return { gemini: geminiCircuit };
+  return { gemini: "ok" as const };
+}
+
+function tripGemini(status: "payment_required" | "quota") {
+  geminiCircuit = status;
+  geminiOpenUntil = Date.now() + geminiCooloffMs();
+}
+
+function geminiCircuitOpen() {
+  if (geminiOpenUntil > Date.now() && geminiCircuit) return geminiCircuit;
+  geminiCircuit = null;
+  geminiOpenUntil = 0;
+  return null;
+}
+
+function quotaError(status: number, body: string) {
+  if (status === 402) return "payment_required" as const;
+  if (status !== 403) return null;
+  return /quota|billing|payment|resource_exhausted|exceeded/i.test(body) ? "quota" as const : null;
+}
+
+export function lookupThrottlePeakForTests() {
+  return peakCalls;
+}
+
+export function lookupConcurrency() {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_CONCURRENCY);
+  return Number.isFinite(raw) && raw >= 1 && raw <= 8 ? Math.floor(raw) : DEFAULT_CONCURRENCY;
+}
+
+export function lookupGapMs() {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_GAP_MS);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 10_000 ? Math.floor(raw) : DEFAULT_GAP_MS;
+}
+
+export function retryDelayMs(attempt: number, random = Math.random) {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_BACKOFF_MS);
+  const base = Number.isFinite(raw) && raw >= 0 && raw <= 30_000 ? raw : DEFAULT_BACKOFF_MS;
+  const exp = base * 2 ** Math.max(0, attempt);
+  const jitter = Math.floor(random() * Math.max(1, base));
+  return exp + jitter;
+}
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+async function withProviderSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeCalls >= lookupConcurrency()) {
+    await new Promise<void>((resolve) => slotWaiters.push(resolve));
+  }
+  activeCalls += 1;
+  peakCalls = Math.max(peakCalls, activeCalls);
+  try {
+    const wait = Math.max(0, lookupGapMs() - (Date.now() - lastCallAt));
+    if (wait) await sleep(wait);
+    lastCallAt = Date.now();
+    return await work();
+  } finally {
+    activeCalls -= 1;
+    slotWaiters.shift()?.();
+  }
 }
 
 function send() {
@@ -206,7 +292,7 @@ function researchPrompt(query: HorseLookupQuery, topic: "career" | "sales" | "ca
   ].join(" ");
 }
 
-function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citation[]) {
+function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citation[], strict = false) {
   return [
     `Extract structured facts for ${query.name} from the research notes below.`,
     query.sire ? `Known sire: ${query.sire}.` : "",
@@ -216,6 +302,7 @@ function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citati
     "Each fact object includes citations: [{label, url}]. Unknown fields are null or empty. Catalog urls only on keeneland.com, fasigtipton.com, obscatalog.com, obssales.com, or ocala-breeders.",
     "Photos only when a catalog or sale-house page clearly shows this horse.",
     "Do not invent values.",
+    strict ? "Return one JSON object and nothing else. No markdown fences, no commentary, no trailing commas." : "",
     `Citations already found: ${citations.map((row) => row.url).filter(Boolean).join(" ")}`,
     "Research notes:",
     notes.slice(0, 20_000),
@@ -225,26 +312,58 @@ function extractPrompt(query: HorseLookupQuery, notes: string, citations: Citati
 async function callGemini(model: string, prompt: string, grounded: boolean, thinking: boolean, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> | null }> {
   const key = geminiKey();
   if (!key) return { status: 0, body: null };
+  const blockedStatus = () => {
+    const open = geminiCircuitOpen();
+    return open ? (open === "quota" ? 403 : 402) : null;
+  };
+  const early = blockedStatus();
+  if (early) return { status: early, body: null };
   const endpoint = `${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  try {
-    const response = await send()(endpoint, {
-      method: "POST",
-      signal,
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        ...(grounded ? { tools: [{ google_search: {} }] } : {}),
-        generationConfig: thinking ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 8192 } : { maxOutputTokens: 8192 },
-      }),
-    });
-    if (!response.ok) {
-      console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
-      return { status: response.status, body: null };
+  const payload = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    ...(grounded ? { tools: [{ google_search: {} }] } : {}),
+    generationConfig: thinking ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 8192 } : { maxOutputTokens: 8192 },
+  });
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const response = await withProviderSlot(async () => {
+        const blocked = blockedStatus();
+        if (blocked) return new Response("", { status: blocked });
+        const live = await send()(endpoint, {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
+          body: payload,
+        });
+        if (live.status === 402 || live.status === 403) {
+          const detail = await live.clone().text().catch(() => "");
+          const quota = quotaError(live.status, detail);
+          if (quota) tripGemini(quota);
+        }
+        return live;
+      });
+      if (response.status === 429) {
+        console.warn(`[horse-public-lookup] Gemini returned HTTP 429 for ${model}`);
+        if (attempt < 3) await sleep(retryDelayMs(attempt));
+        continue;
+      }
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        const blocked = quotaError(response.status, detail);
+        if (blocked) {
+          tripGemini(blocked);
+          if (detail) console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
+          return { status: response.status, body: null };
+        }
+        console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
+        return { status: response.status, body: null };
+      }
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    } catch (error) {
+      return { status: aborted(error) ? 408 : 0, body: null };
     }
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-  } catch (error) {
-    return { status: aborted(error) ? 408 : 0, body: null };
   }
+  return { status: 429, body: null };
 }
 
 async function geminiResearch(prompt: string, signal: AbortSignal): Promise<LiveAnswer | { error: string }> {
@@ -281,18 +400,47 @@ async function geminiExtract(prompt: string, signal: AbortSignal): Promise<strin
   return answer.body ? geminiTexts(answer.body) : null;
 }
 
+async function xaiExtract(prompt: string, signal: AbortSignal): Promise<string | null> {
+  if (process.env.NODE_ENV === "test" && !fetcher) return null;
+  if (!webSearchEnabled()) return null;
+  const connection = aiConnection();
+  if (!connection) return null;
+  try {
+    const response = await withProviderSlot(() => send()(`${connection.baseUrl}/responses`, {
+      method: "POST",
+      signal,
+      headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
+      body: JSON.stringify({ model: connection.model, input: prompt }),
+    }));
+    if (!response.ok) return null;
+    const body = (await response.json()) as Record<string, unknown>;
+    return typeof body.output_text === "string" && body.output_text.trim() ? body.output_text : null;
+  } catch {
+    return null;
+  }
+}
+
+async function extractFacts(query: HorseLookupQuery, notes: string, citations: Citation[], signal: AbortSignal) {
+  const first = await geminiExtract(extractPrompt(query, notes, citations), signal);
+  const parsedFirst = first ? parseLookupJson(first, citations) : null;
+  if (parsedFirst) return parsedFirst;
+  const strict = extractPrompt(query, notes, citations, true);
+  const second = (await geminiExtract(strict, signal)) ?? (await xaiExtract(strict, signal));
+  return second ? parseLookupJson(second, citations) : parseLookupJson(notes, citations);
+}
+
 async function xaiResearch(prompt: string, signal: AbortSignal): Promise<LiveAnswer | { error: string }> {
   if (process.env.NODE_ENV === "test" && !fetcher) return { error: "tests_offline" };
   if (!webSearchEnabled()) return { error: "xai_off" };
   const connection = aiConnection();
   if (!connection) return { error: "xai_key_missing" };
   try {
-    const response = await send()(`${connection.baseUrl}/responses`, {
+    const response = await withProviderSlot(() => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt, tools: [{ type: "web_search" }] }),
-    });
+    }));
     if (!response.ok) return { error: `xai_http_${response.status}` };
     const body = (await response.json()) as Record<string, unknown>;
     const text = typeof body.output_text === "string" ? body.output_text : "";
@@ -340,6 +488,7 @@ async function researchTopic(query: HorseLookupQuery, topic: "career" | "sales" 
     if (!("error" in gemini)) return gemini;
     const xai = await xaiResearch(prompt, signal);
     if (!("error" in xai)) return xai;
+    if (/^gemini_http_(429|402|403)$/.test(gemini.error)) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
     return { error: gemini.error === "no_grounding" ? xai.error : gemini.error };
   });
 }
@@ -495,8 +644,7 @@ export async function lookupHorsePublic(
         const reason = errors.includes("timeout") ? "timeout" : errors[0] || "lookup_failed";
         return fail(reason);
       }
-      const extracted = await withTimeout(timeoutMs(), (signal) => geminiExtract(extractPrompt({ ...query, name }, notes.join("\n\n"), citations), signal));
-      const parsed = extracted ? parseLookupJson(extracted, citations) : parseLookupJson(notes.join("\n"), citations);
+      const parsed = await withTimeout(Math.min(120_000, timeoutMs() * 2), (signal) => extractFacts({ ...query, name }, notes.join("\n\n"), citations, signal));
       if (!parsed) return fail("json_parse_failed");
       const facts = mergeGrounding(parsed, citations);
       const matched = identityMatches({ ...query, name }, facts);
