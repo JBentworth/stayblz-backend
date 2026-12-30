@@ -107,7 +107,8 @@ function produceFacts(produce: Record<string, unknown> | null): CatalogProduceFa
 function produceNotesFrom(text: string): string[] {
   return text
     .split(/\n+/)
-    .map((line) => line.trim())
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line && !/[<>]/.test(line))
     .filter((line) => /\b(\d+(st|nd|rd|th) foal|produce record|yearling)\b/i.test(line) && !/^in foal\b/i.test(line) && !/^a yearling\.?$/i.test(line));
 }
 
@@ -176,28 +177,36 @@ function fasigDigitalUrl(url: string): boolean {
   }
 }
 
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#x0*3c;/gi, "<")
+    .replace(/&#x0*3e;/gi, ">")
+    .replace(/&#0*60;/g, "<")
+    .replace(/&#0*62;/g, ">")
+    .replace(/&amp;/gi, "&");
+}
+
 function plain(value: unknown): string {
   let text = String(value ?? "");
-  for (let pass = 0; pass < 4; pass++) {
-    const next = text
+  for (let pass = 0; pass < 8; pass++) {
+    let next = decodeEntities(text)
       .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/p>/gi, "\n")
-      .replace(/<[^>]*>/g, "");
-    if (next === text) break;
-    text = next;
-  }
-  for (let pass = 0; pass < 2; pass++) {
-    const next = text
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, "'")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&");
+      .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n");
+    for (let strip = 0; strip < 8; strip++) {
+      const stripped = next.replace(/<[^>]*>/g, "");
+      if (stripped === next) break;
+      next = stripped;
+    }
     if (next === text) break;
     text = next;
   }
   return text
+    .replace(/[<>]/g, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{2,}/g, "\n")
     .replace(/[ \t]{2,}/g, " ")
