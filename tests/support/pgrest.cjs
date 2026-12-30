@@ -512,6 +512,8 @@ const MIGRATIONS = [
   "202701010007_pay_preview_message.sql",
   // Not applied to production. Lets owners and managers edit an open unpaid invoice.
   "202701060001_billing_invoice_edit.sql",
+  // Not applied to production. Jameson per-group setting and product-feedback copies.
+  "202701070001_jameson_feedback.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

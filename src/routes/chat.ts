@@ -32,6 +32,16 @@ import {
   writeMediaCache,
 } from "../lib/chatMediaCache";
 import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, withPlayCopies, writeStream } from "../lib/chatVideoTranscode";
+import {
+  JAMESON_SCHEMA_PENDING,
+  attachJameson,
+  captureJamesonMessage,
+  isStaffRole,
+  markJamesonRemoved,
+  readJameson,
+  setJameson,
+  updateJamesonBody,
+} from "../lib/jameson";
 
 /**
  * Stayblz Chat endpoints shared by personal chats (/api/messages) and team chats (/api/team-messages).
@@ -94,7 +104,10 @@ export async function loadThread(req: Request, kind: ChatKind, id: string, befor
     p_since: null,
     p_limit: PAGE_SIZE,
   });
-  if (!result.error && result.data) decorate(kind, user(req).id, result.data);
+  if (!result.error && result.data) {
+    decorate(kind, user(req).id, result.data);
+    await attachJameson(kind, result.data, user(req));
+  }
   return result;
 }
 
@@ -252,6 +265,7 @@ export function chatRoutes(kind: ChatKind) {
       });
       if (error) return chatError(res, error);
       decorate(kind, user(req).id, data, version);
+      await attachJameson(kind, data, user(req));
       res.json(data);
     }),
   );
@@ -290,6 +304,7 @@ export function chatRoutes(kind: ChatKind) {
       if (data?.id) {
         messageArrived(kind, req.params.id, user(req).id);
         void notifyChat(kind, req.params.id, user(req).id, { type: "message", messageId: data.id });
+        void captureJamesonMessage({ kind, conversationId: req.params.id, message: data });
       }
     }),
   );
@@ -420,6 +435,7 @@ export function chatRoutes(kind: ChatKind) {
       if (!existing && data?.id) {
         messageArrived(kind, req.params.id, me.id);
         void notifyChat(kind, req.params.id, me.id, { type: "message", messageId: data.id });
+        void captureJamesonMessage({ kind, conversationId: req.params.id, message: data });
         if (rule.video) {
           queueVideoTranscode({
             label: `chat ${data.id}`,
@@ -556,6 +572,7 @@ export function chatRoutes(kind: ChatKind) {
       if (error) return chatError(res, error);
       res.json({ message: data });
       bumpChat(kind, req.params.id);
+      if (data?.id) void updateJamesonBody(kind, data.id, data.body ?? "");
     }),
   );
 
@@ -586,6 +603,7 @@ export function chatRoutes(kind: ChatKind) {
       if (data?.removePath) await chatStorage.remove(withPlayCopies([data.removePath])).catch(() => undefined);
       res.json({ message: data?.message });
       bumpChat(kind, req.params.id);
+      void markJamesonRemoved(kind, req.params.message);
     }),
   );
 
@@ -678,6 +696,36 @@ export function chatRoutes(kind: ChatKind) {
       const { data, error } = await supabase.rpc("chat_links", { ...chatScope(req, kind), p_conversation: req.params.id });
       if (error) return chatError(res, error);
       res.json({ messages: data ?? [] });
+    }),
+  );
+
+  // Jameson on/off for a group. The person who created the group, or a platform admin in the chat, can change it.
+  router.post(
+    "/:id/jameson",
+    asyncRoute(async (req, res) => {
+      if (!isUuid(req.params.id)) return res.status(404).json({ error: "Conversation not found." });
+      if (typeof req.body?.enabled !== "boolean")
+        return res.status(400).json({ error: "Say whether Jameson is on or off." });
+      const { data: chat, error: chatErr } = await supabase.rpc("chat_get", {
+        ...chatScope(req, kind),
+        p_conversation: req.params.id,
+      });
+      if (chatErr) return chatError(res, chatErr);
+      if (!chat) return res.status(404).json({ error: "Conversation not found." });
+      if (chat.kind !== "group") return res.status(400).json({ error: "Jameson works in group chats." });
+      const me = user(req);
+      if (chat.created_by !== me.id && !isStaffRole(me.role))
+        return res.status(403).json({ error: "Only the person who created the group, or an admin, can turn Jameson on or off." });
+      const saved = await setJameson({
+        kind,
+        conversationId: req.params.id,
+        enabled: req.body.enabled,
+        actorId: me.id,
+      });
+      if ("pending" in saved) return res.status(503).json(JAMESON_SCHEMA_PENDING);
+      const state = await readJameson(kind, req.params.id);
+      res.json({ jameson: { enabled: state.enabled, canToggle: true, available: state.available } });
+      bumpChat(kind, req.params.id);
     }),
   );
 
