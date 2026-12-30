@@ -65,6 +65,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
   `delete_site_update` (each write is recorded in `account_events`); readers get published posts via the API, and
   members-only posts need a signed-in account. Post text is plain text (no `<`), rendered without HTML.
 - Suspension also bans the identity at Supabase, so no new session can start.
+- Signed-in account deletion (`docs/account-deletion.md`, `docs/account-deletion-api.md`) stays off unless `FEATURE_ACCOUNT_DELETION` is exactly `on`. The person confirms with `DELETE` and a password or a session from the last 15 minutes. The account row is closed and anonymized; shared barns, horses in someone else's care, other people's messages, and billing records stay.
 - Optional 2-step login (TOTP authenticator apps). When it's on, a password-only session can only enter the
   code or sign out. Turning it off requires a fresh code and signs out every session.
 - `REQUIRE_STAFF_MFA=true` (Render env) makes 2-step login mandatory before admins open Administration.
