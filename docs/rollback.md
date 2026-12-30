@@ -1,3 +1,9 @@
+# Catalog pages free
+
+Pre-merge `main` is `54214ebbf84331597293395f3451667c649ac045`. Catalog pages open free. `ops/server-flags.env` sets `FEATURE_CATALOG_PAYWALL=off`, and Apply server flags writes that value after deploy. With the flag off, `GET /api/features` reports `catalogPaywall: false`, catalog pages return without Stripe, and the paid checkout code stays behind the flag. No migration.
+
+To roll this back, set `FEATURE_CATALOG_PAYWALL=on` in `ops/server-flags.env` and let Apply server flags run, or redeploy `54214ebbf84331597293395f3451667c649ac045`. Turning the paywall back on would show Unlock again. Rollback SHA: `54214ebbf84331597293395f3451667c649ac045`.
+
 # Pregnancy duplicate guard and soft delete
 
 Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
@@ -1509,6 +1515,8 @@ The down file drops the search index and `search_alerts`, and the `search` notif
 `FEATURE_CATALOG_LOOKUP` is off unless it is exactly `on`. Off, `GET /api/catalog-hips/:id/page`, the unlock and confirm routes, and hip-index hits on catalog search stop. Suggested matches disappear from a horse's catalog pages. Pages already stored stay.
 
 `FEATURE_CATALOG_PAYWALL` is off unless it is exactly `on`. Off means a page that passes the accuracy gate is free and Stripe is not called. On, the price is `CATALOG_PAGE_PRICE_CENTS` (default 1500) plus the card fee of 3.9 percent plus 30 cents, the same half-up rule as `billing_rate`. Fifteen dollars is a fee of 89 cents, total $15.89. The card is captured only after the gate accepts the page and font emphasis is known. A page whose emphasis cannot be read is shown free, with a note to see the official catalog, and is never charged. A failed fetch or a mismatch returns the official link and does not charge.
+
+Unlock checkout (branch `cursor/catalog-unlock-start-7cce`): `POST /api/catalog-hips/:id/unlock` starts a PaymentIntent and returns the checkout quote. `POST /api/catalog-hips/:id/settle` captures only if the page is found. Revert the squash commit to restore the previous unlock handler. No migration. Restricted Stripe keys are accepted for catalog PaymentIntents; confirm the live restricted key can write PaymentIntents.
 
 Apply, after catalog search:
 

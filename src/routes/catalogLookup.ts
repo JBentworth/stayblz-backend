@@ -4,8 +4,8 @@ import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } fro
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { catalogHipRecord, confirmHip, dismissHip, findIndexedHipId, openIndexedHip, refundPurchase, unlinkHip } from "../lib/auction/catalogLookup";
-import { remember } from "../lib/freshCache";
+import { catalogHipRecord, confirmHip, dismissHip, findIndexedHipId, openIndexedHip, refundPurchase, settleCatalogUnlock, startCatalogUnlock, unlinkHip } from "../lib/auction/catalogLookup";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
 
 const readLimit = authLimit("catalog-lookup", 30, 60_000);
 const unlockLimit = authLimit("catalog-unlock", 10, 60 * 60_000);
@@ -21,7 +21,8 @@ router.get(
   asyncRoute(async (req: Request, res: Response) => {
     const hipId = await findIndexedHipId(req.params.id);
     if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
-    const record = await catalogHipRecord(hipId);
+    const buyer = (req as Partial<AuthenticatedRequest>).user?.id ?? null;
+    const record = await catalogHipRecord(hipId, buyer);
     if (!record) return res.status(404).json({ error: "That catalog hip is not on file." });
     res.json(record);
   }),
@@ -44,7 +45,7 @@ router.get(
   }),
 );
 
-/** POST /api/catalog-hips/:id/unlock Authorize, then capture only if the page passes the accuracy gate. */
+/** POST /api/catalog-hips/:id/unlock Start checkout. Capture happens only after settle finds the page. */
 router.post(
   "/:id/unlock",
   requireAuth,
@@ -52,15 +53,33 @@ router.post(
   asyncRoute(async (req: Request, res: Response) => {
     const hipId = await findIndexedHipId(req.params.id);
     if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
-    const key = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
-    const opened = await openIndexedHip({
+    const bodyKey = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+    const headerKey = typeof req.headers["idempotency-key"] === "string" ? req.headers["idempotency-key"].trim() : "";
+    const opened = await startCatalogUnlock({
       hipIndexId: hipId,
       buyerId: (req as AuthenticatedRequest).user.id,
-      idempotencyKey: key || null,
-      unlock: true,
+      idempotencyKey: bodyKey || headerKey || null,
     });
     if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
-    res.status(opened.state === "page" ? 200 : 200).json(opened);
+    res.json(opened);
+  }),
+);
+
+/** POST /api/catalog-hips/:id/settle Capture only if the page is found. A miss cancels the hold. */
+router.post(
+  "/:id/settle",
+  requireAuth,
+  unlockLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const opened = await settleCatalogUnlock({
+      hipIndexId: hipId,
+      buyerId: (req as AuthenticatedRequest).user.id,
+    });
+    if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
+    dropFreshPrefix(`catalog-hip-page:${hipId}:`);
+    res.json(opened);
   }),
 );
 
