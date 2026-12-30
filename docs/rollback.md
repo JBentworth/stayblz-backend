@@ -1,12 +1,18 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-30 was `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-30 was `2aaa496649ec4138a44efb910470d10a17006d59`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202701030006_stall_rentals.sql` is additive and is not applied by deploy. Pair: `migrations/202701030006_stall_rentals.down.sql`. Apply by hand with Actions → "Apply stall rentals migration". If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`. Flag stays off by default. Hand-run: Actions → "Turn on stall rentals" / "Turn off stall rentals".
 
-To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
+To roll this back, turn `FEATURE_STALL_RENTALS` off, deploy `2aaa496649ec4138a44efb910470d10a17006d59`, and reload. Saved rows stay until someone applies the down file after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+
+# Horse public lookup, career summaries, and Keeneland catalog coverage
+
+Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
+
+To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
 
 # Jameson product-feedback assistant
 
