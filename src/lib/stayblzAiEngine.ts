@@ -441,6 +441,14 @@ function isAiStaff(user: User) {
 
 async function paymentOnFile(userId: string) {
   try {
+    const { appleEntitlementActive } = await import("./appleIap.js");
+    if (await appleEntitlementActive(userId, "stayblz.ai")) {
+      return { hasPaymentMethod: true, billingDown: false };
+    }
+  } catch {
+    /* Apple purchases are optional until that migration is applied. */
+  }
+  try {
     const status = await hasActivePaymentMethod(userId);
     return { hasPaymentMethod: status.hasPaymentMethodOnFile, billingDown: false };
   } catch (error) {
