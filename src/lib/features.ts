@@ -95,7 +95,13 @@ export function featureFlags() {
     horsePublicLookupV2: horsePublicLookupV2On(),
     horseCareerSummary: horseCareerSummaryOn(),
     pregnancyDelete: pregnancyDeleteOn(),
+    catalogBreedingStatus: catalogBreedingStatusOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Catalog breeding facts stay hidden otherwise. */
+export function catalogBreedingStatusOn() {
+  return (process.env.FEATURE_CATALOG_BREEDING_STATUS ?? "").trim().toLowerCase() === "on";
 }
 
 /** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
