@@ -18,6 +18,8 @@ import {
   loadOneFoaledPregnancy,
   loadPregnancyRow,
   pregnancyDeleteOn,
+  pregnancyCheckedOpenOn,
+  closePregnancyAsOpen,
   readPregnancyIdempotency,
   withDeletedAtFallback,
   withMarePregnancyLock,
@@ -447,11 +449,29 @@ staff.get(
     const foaling = await loadMareFoaling(st(req).id, horse.id as string, (visiblePregnancy?.id as string | undefined) ?? null);
     if (foaling.error) return missingSchema(res, foaling.error) ? undefined : unavailable(res);
     const summary = summaries.data.get(horse.id as string) ?? emptyMareSummary();
+    let pregnancyHistory: ReturnType<typeof pregnancyOut>[] = [];
+    if (pregnancyCheckedOpenOn()) {
+      const history = await withDeletedAtFallback((live) => {
+        let query = supabase
+          .from("repro_pregnancies")
+          .select("*")
+          .eq("stable_id", st(req).id)
+          .eq("carrying_horse_id", horse.id)
+          .in("status", ["open", "lost", "foaled"])
+          .order("updated_at", { ascending: false })
+          .limit(20);
+        if (live) query = livePregnancies(query);
+        return query;
+      });
+      if (history.error) return missingSchema(res, history.error) ? undefined : unavailable(res);
+      pregnancyHistory = (history.data ?? []).map((row) => pregnancyOut(row as Record<string, unknown>));
+    }
     res.json({
       mare: mareOut(data as Record<string, unknown>, horse, summary),
       cycles: (cycles.data ?? []).map((row) => cycleOut(row as Record<string, unknown>)),
       checks: (checks.data ?? []).map((row) => checkOut(row as Record<string, unknown>)),
       pregnancy: visiblePregnancy ? pregnancyOut(visiblePregnancy) : null,
+      pregnancyHistory,
       foaling: foaling.data ? foalingOut(foaling.data as Record<string, unknown>) : null,
       breedDates: summary.breedDates,
     });
@@ -1298,6 +1318,10 @@ staff.post(
       });
       await supabase.from("repro_mares").update({ reproductive_status: "in_foal", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", horse.id);
     }
+    if (pregnancyCheckedOpenOn() && data.pregnancy_status === "open") {
+      const closed = await closePregnancyAsOpen(st(req).id, horse.id as string);
+      if (closed.error) return missingSchema(res, closed.error) ? undefined : unavailable(res);
+    }
     const recommendation = recommendTiming({
       leftFollicleMm: data.left_follicle_mm == null ? null : Number(data.left_follicle_mm),
       rightFollicleMm: data.right_follicle_mm == null ? null : Number(data.right_follicle_mm),
@@ -1335,6 +1359,10 @@ staff.patch(
     );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That check");
+    if (pregnancyCheckedOpenOn() && data.pregnancy_status === "open") {
+      const closed = await closePregnancyAsOpen(st(req).id, data.member_horse_id as string);
+      if (closed.error) return missingSchema(res, closed.error) ? undefined : unavailable(res);
+    }
     res.json({ check: checkOut(data as Record<string, unknown>) });
   }),
 );

@@ -111,6 +111,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     horseCareerSummary: false,
     pregnancyDelete: false,
     catalogBreedingStatus: false,
+    pregnancyCheckedOpen: false,
     reproduction: true,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

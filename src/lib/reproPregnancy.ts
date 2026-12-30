@@ -25,6 +25,48 @@ export function pregnancyDeleteOn() {
   return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
 }
 
+export function pregnancyCheckedOpenOn() {
+  return (process.env.FEATURE_PREGNANCY_CHECKED_OPEN ?? "").trim() === "on";
+}
+
+/** Close the mare's active pregnancy as checked open. The row stays in history. */
+export async function closePregnancyAsOpen(stableId: string, horseId: string) {
+  const active = await loadOneActivePregnancy(stableId, horseId);
+  if (active.error) return { pregnancy: null as PregnancyRow | null, error: active.error };
+  if (!active.data?.id) return { pregnancy: null as PregnancyRow | null, error: null };
+  const now = new Date().toISOString();
+  const updated = await withDeletedAtFallback((live) => {
+    let query = supabase
+      .from("repro_pregnancies")
+      .update({ status: "open", updated_at: now })
+      .eq("id", active.data!.id)
+      .eq("stable_id", stableId)
+      .in("status", [...ACTIVE]);
+    if (live) query = livePregnancies(query);
+    return query.select("*").maybeSingle();
+  });
+  if (updated.error) return { pregnancy: null as PregnancyRow | null, error: updated.error };
+  await supabase
+    .from("repro_mares")
+    .update({ reproductive_status: "open", updated_at: now })
+    .eq("stable_id", stableId)
+    .eq("member_horse_id", horseId);
+  await supabase
+    .from("repro_reminders")
+    .update({ status: "dismissed", updated_at: now })
+    .eq("stable_id", stableId)
+    .eq("pregnancy_id", active.data.id)
+    .eq("status", "pending");
+  await supabase
+    .from("repro_reminders")
+    .update({ status: "dismissed", updated_at: now })
+    .eq("stable_id", stableId)
+    .eq("member_horse_id", horseId)
+    .eq("status", "pending")
+    .in("reminder_type", ["preg_check_14", "preg_check_25", "preg_check_45", "foal_watch"]);
+  return { pregnancy: (updated.data as PregnancyRow | null) ?? active.data, error: null };
+}
+
 export function normalizeStallionName(value: unknown) {
   return String(value ?? "")
     .trim()

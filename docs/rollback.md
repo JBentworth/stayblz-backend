@@ -1,3 +1,9 @@
+# Checked open
+
+Pre-merge `main` is `38c9f1845eadaaaf01d6e2bfe1981db195bd5859`. Recording an Open pregnancy check stays hidden unless `FEATURE_PREGNANCY_CHECKED_OPEN=on`. An Open check then closes the active pregnancy as `open`, keeps that row in history, sets the mare Open, and dismisses her pending pregnancy and foal-watch reminders. Migration `migrations/202701080004_pregnancy_checked_open.sql` adds `open` to the pregnancy status check. Pair: `migrations/202701080004_pregnancy_checked_open.down.sql`. Deploy does not apply it. Do not turn the flag on or apply the migration until asked.
+
+To roll this back, leave `FEATURE_PREGNANCY_CHECKED_OPEN` off and revert the squash-merge, or deploy `38c9f1845eadaaaf01d6e2bfe1981db195bd5859`. If the migration was applied, run the down file only when no pregnancy status is `open`.
+
 # Catalog produce notes
 
 Pre-merge `main` is `b5803d765a318a8a1edfa75c2222a6e23609e417`. Produce notes decode Fasig entities before stripping tags, so catalog breeding notes stay plain text. To roll back, redeploy `b5803d765a318a8a1edfa75c2222a6e23609e417`. No migration.

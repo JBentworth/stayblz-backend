@@ -96,7 +96,13 @@ export function featureFlags() {
     horseCareerSummary: horseCareerSummaryOn(),
     pregnancyDelete: pregnancyDeleteOn(),
     catalogBreedingStatus: catalogBreedingStatusOn(),
+    pregnancyCheckedOpen: pregnancyCheckedOpenOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Checked-open stays hidden otherwise. */
+export function pregnancyCheckedOpenOn() {
+  return (process.env.FEATURE_PREGNANCY_CHECKED_OPEN ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Catalog breeding facts stay hidden otherwise. */
