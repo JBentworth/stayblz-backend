@@ -164,6 +164,14 @@ export function emptyFacts(): HorseLookupFacts {
   };
 }
 
+export function stripCodeFences(text: string) {
+  return text
+    .replace(/^\uFEFF/, "")
+    .replace(/```(?:json|javascript|js)?\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+}
+
 export function repairJsonText(text: string) {
   return text
     .replace(/[\u201C\u201D]/g, '"')
@@ -171,25 +179,14 @@ export function repairJsonText(text: string) {
     .replace(/,\s*([}\]])/g, "$1");
 }
 
-export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = repairJsonText(raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim());
-  const tryParse = (text: string) => {
-    try {
-      const parsed = JSON.parse(repairJsonText(text)) as unknown;
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-    } catch {
-      return null;
-    }
-  };
-  const direct = tryParse(trimmed);
-  if (direct) return direct;
-  for (let start = 0; start < trimmed.length; start += 1) {
-    if (trimmed[start] !== "{") continue;
+function firstBalancedObject(text: string): string | null {
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== "{") continue;
     let depth = 0;
     let inString = false;
     let escape = false;
-    for (let index = start; index < trimmed.length; index += 1) {
-      const ch = trimmed[index];
+    for (let index = start; index < text.length; index += 1) {
+      const ch = text[index];
       if (inString) {
         if (escape) escape = false;
         else if (ch === "\\") escape = true;
@@ -200,13 +197,29 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
       else if (ch === "{") depth += 1;
       else if (ch === "}") {
         depth -= 1;
-        if (depth === 0) {
-          const found = tryParse(trimmed.slice(start, index + 1));
-          if (found) return found;
-          break;
-        }
+        if (depth === 0) return text.slice(start, index + 1);
       }
     }
+  }
+  return null;
+}
+
+export function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = repairJsonText(stripCodeFences(raw));
+  const tryParse = (text: string) => {
+    try {
+      const parsed = JSON.parse(repairJsonText(text)) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(trimmed);
+  if (direct) return direct;
+  const balanced = firstBalancedObject(trimmed);
+  if (balanced) {
+    const found = tryParse(balanced);
+    if (found) return found;
   }
   return null;
 }
