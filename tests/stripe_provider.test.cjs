@@ -52,8 +52,11 @@ const STRIPE_CALLS = [
   "accounts.retrieve",
   "accounts.update",
   "accountLinks.create",
+  "balance.retrieve",
+  "balanceTransactions.list",
   "balanceSettings.update",
   "payouts.create",
+  "payouts.list",
   "transfers.create",
   "transfers.retrieve",
   "transfers.list",
@@ -508,6 +511,43 @@ test("a stable's status: the payout bank is shown by name and last 4; a refused 
   const refused = await stripe.merchantStatus(ACCT);
   assert.equal(refused.chargesEnabled, false);
   assert.match(refused.requirements[0], /Stripe can't accept this account/);
+});
+
+test("a connected account's available balance, pending date, and first-payout wait come from Stripe", async () => {
+  const { stripe, called } = make({
+    "balance.retrieve": async () => ({
+      available: [{ amount: 0, currency: "usd" }],
+      pending: [{ amount: 960, currency: "usd" }],
+    }),
+    "balanceTransactions.list": async () => ({
+      data: [{ id: "txn_1TestPending000001", amount: 1030, net: 960, currency: "usd", status: "pending", available_on: Date.parse("2027-01-02T00:00:00Z") / 1000 }],
+      has_more: false,
+    }),
+    "payouts.list": async () => ({ data: [], has_more: false }),
+  });
+  assert.deepEqual(await stripe.readBalance({ merchantRef: ACCT }), {
+    availableCents: 0,
+    pendingCents: 960,
+    availableOn: "2027-01-02",
+    pending: [{ amountCents: 1030, netCents: 960, availableOn: "2027-01-02" }],
+    firstPayoutWaiting: true,
+  });
+  assert.deepEqual(called("balance.retrieve")[0].args[1], { stripeAccount: ACCT, timeout: 2_000, maxNetworkRetries: 0 });
+  assert.equal(called("payouts.list").length, 1);
+  const fresh = make({
+    "balance.retrieve": async () => ({ available: [{ amount: 0, currency: "usd" }], pending: [{ amount: 960, currency: "usd" }] }),
+    "balanceTransactions.list": async () => ({ data: [], has_more: false }),
+    "payouts.list": async () => ({ data: [], has_more: false }),
+  });
+  await fresh.stripe.readBalance({ merchantRef: ACCT, fresh: true });
+  assert.deepEqual(fresh.called("balance.retrieve")[0].args[1], { stripeAccount: ACCT, timeout: 8_000, maxNetworkRetries: 1 });
+  const paid = make({
+    "balance.retrieve": async () => ({ available: [{ amount: 960, currency: "usd" }], pending: [{ amount: 0, currency: "usd" }] }),
+    "balanceTransactions.list": async () => ({ data: [], has_more: false }),
+    "payouts.list": async () => ({ data: [{ id: "po_1TestPayout000001", status: "paid" }], has_more: false }),
+  });
+  assert.equal((await paid.stripe.readBalance({ merchantRef: ACCT })).firstPayoutWaiting, false);
+  assert.equal((await paid.stripe.readBalance({ merchantRef: ACCT })).availableOn, null);
 });
 
 test("payouts come from the stable's own Stripe account, once per payout", async () => {
