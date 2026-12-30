@@ -4,6 +4,13 @@ Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. Followers of a h
 
 To roll this back, turn `FEATURE_RACE_TUNE_IN` off, deploy `7492f1f920cd487d8611efca364ae88304709284`, and reload. If the migration was applied, run the down file only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
 
+# Horse public lookup, career summaries, and Keeneland catalog coverage
+
+Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
+
+To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
+
+
 # Jameson product-feedback assistant
 
 Pre-merge `main` is `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. Group owners and platform admins in a group chat can turn Jameson on. Customer messages in those chats are captured for admin review. Progress posts happen only after an admin confirms. Migration `migrations/202701070001_jameson_feedback.sql` adds `jameson_channels` and `jameson_feedback`. Pair: `migrations/202701070001_jameson_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Jameson feedback migration". Until it is applied, writes answer `503` `schema_pending`. `FEATURE_JAMESON=off` hides the feature. pm2 stays fork mode, 1 instance.
