@@ -47,9 +47,11 @@ jobs:
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
           cp migrations/202701080002_ai_payment_reminders.sql "$stage/"
           cp migrations/202701080002_ai_payment_reminders.down.sql "$stage/"
+          cp migrations/202701080003_ai_payment_reminder_rules.sql "$stage/"
+          cp migrations/202701080003_ai_payment_reminder_rules.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-payment-reminders-sql.cjs" apply "$stage/202701080002_ai_payment_reminders.sql"; then
+          if node "$stage/apply-payment-reminders-sql.cjs" apply "$stage/202701080002_ai_payment_reminders.sql" "$stage/202701080003_ai_payment_reminder_rules.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -139,9 +141,11 @@ jobs:
             unset url raw value
             if [ "$DIRECTION" = "apply" ]; then
               node "$work/apply-payment-reminders-sql.cjs" apply \
-                "$work/202701080002_ai_payment_reminders.sql"
+                "$work/202701080002_ai_payment_reminders.sql" \
+                "$work/202701080003_ai_payment_reminder_rules.sql"
             else
               node "$work/apply-payment-reminders-sql.cjs" rollback \
+                "$work/202701080003_ai_payment_reminder_rules.down.sql" \
                 "$work/202701080002_ai_payment_reminders.down.sql"
             fi
             unset DATABASE_URL

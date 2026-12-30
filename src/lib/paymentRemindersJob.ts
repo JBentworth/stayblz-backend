@@ -1,6 +1,6 @@
 /**
  * Suggested-reminder tick. Starts only when FEATURE_AI_PAYMENT_REMINDERS is exactly "on".
- * The tick writes drafts for barns that turned suggestions on. It never sends a client message.
+ * The tick drafts reminders for barns that turned reminders on. It sends only when that barn set the matching rule to Send automatically.
  */
 import { aiPaymentRemindersOn } from "./features";
 import { runReminderSweep } from "./paymentReminders";

@@ -12,6 +12,7 @@ import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptan
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import { clientFacingInvoice } from "../lib/invoiceEmail";
 import { isPayToken, readPayPreview } from "../lib/billing/payToken";
+import { markPayLinkViewed } from "../lib/paymentReminders";
 import * as input from "../lib/billing/input";
 
 /**
@@ -97,6 +98,7 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    void markPayLinkViewed(invoice.id, invoice.stableId);
     const fees = platformFeeConfig();
     res.json({
       invoice: { ...clientFacingInvoice(invoice), livemode: invoice.test === false },

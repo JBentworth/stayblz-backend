@@ -98,8 +98,11 @@ test("a barn reviews a suggested reminder before anything is sent", async () => 
   assert.equal(made.status, 200, JSON.stringify(made.data));
   assert.equal(made.data.created.length, 1);
   assert.match(made.data.created[0].body, /\$500\.00/);
+  assert.match(made.data.created[0].body, /\/pay\/|Pay:/);
   assert.equal(made.data.created[0].tone, "firm");
   const listed = await call("/api/workspace/billing/reminders", { stable: stableA });
+  assert.equal(listed.data.invoices.length, 1);
+  assert.match(listed.data.invoices[0].chip, /Overdue/);
   assert.equal(listed.data.drafts.length, 1);
   const draftId = listed.data.drafts[0].id;
 
@@ -141,5 +144,51 @@ test("a barn reviews a suggested reminder before anything is sent", async () => 
 
   const disabled = await call("/api/workspace/billing/reminders/settings", { method: "PUT", stable: stableA, body: { enabled: false } });
   assert.equal(disabled.data.settings.enabled, false);
+  mail.useTransactionalEmailFetch(null);
+});
+
+test("an automatic rule sends only after the barn turns Send automatically on", async () => {
+  process.env.FEATURE_AI_PAYMENT_REMINDERS = "on";
+  const clientB = "d4444444-4444-4444-8444-444444444444";
+  await db.query("insert into billing_clients(id, stable_id, name, email) values ($1, $2, 'Bea', 'bea@example.test')", [clientB, stableA]);
+  await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
+     values ('stable', $1, 'stable', 'open', 'A-2', $2, 25000, 0, '2026-11-01', '{"name":"Bea","email":"bea@example.test"}')`,
+    [stableA, clientB],
+  );
+  const rules = [
+    { slot: 1, enabled: true, offsetDays: 59, tone: "friendly", sendMode: "review", subject: "[Amount] open", body: "Hi [Client name], [Amount] is due [Due date]. Pay: [Pay link]" },
+    { slot: 2, enabled: false, offsetDays: 0, tone: "firm", sendMode: "review", subject: "due", body: "due" },
+    { slot: 3, enabled: false, offsetDays: 7, tone: "final", sendMode: "review", subject: "late", body: "late" },
+  ];
+  const saved = await call("/api/workspace/billing/reminders/settings", {
+    method: "PUT",
+    stable: stableA,
+    body: { enabled: true, rules },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.settings.rules[0].sendMode, "review");
+  const { runReminderSweep } = require("../dist/lib/paymentReminders");
+  process.env.EMAIL_PROVIDER = "resend";
+  process.env.RESEND_API_KEY = "re_test_not_a_real_key";
+  process.env.EMAIL_FROM = "Stayblz <no-reply@stayblz-app.com>";
+  process.env.TRANSACTIONAL_EMAIL_LIVE = "on";
+  const mailed = [];
+  mail.useTransactionalEmailFetch(async (url, init) => {
+    mailed.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    return { ok: true, status: 200, json: async () => ({ id: "email_reminder_auto" }) };
+  });
+  await runReminderSweep(new Date("2026-12-30T18:00:00Z"));
+  assert.equal(mailed.length, 0);
+  const review = await call("/api/workspace/billing/reminders", { stable: stableA });
+  assert.equal(review.data.drafts.some((draft) => draft.clientName === "Bea"), true);
+  const bea = review.data.drafts.find((draft) => draft.clientName === "Bea");
+  await call(`/api/workspace/billing/reminders/${bea.id}/dismiss`, { method: "POST", stable: stableA, body: {} });
+  rules[0].sendMode = "automatic";
+  const automatic = await call("/api/workspace/billing/reminders/settings", { method: "PUT", stable: stableA, body: { rules } });
+  assert.equal(automatic.data.settings.rules[0].sendMode, "automatic");
+  await runReminderSweep(new Date("2026-12-30T18:00:00Z"));
+  assert.equal(mailed.length, 1);
+  assert.deepEqual(mailed[0].body.to, ["bea@example.test"]);
   mail.useTransactionalEmailFetch(null);
 });

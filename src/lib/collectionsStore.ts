@@ -323,7 +323,7 @@ function validEmail(value: unknown) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 254 ? raw : "";
 }
 
-async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice[]) {
+export async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice[]) {
   for (const invoice of invoices) {
     if (invoice.status !== "open" || invoice.payPath) continue;
     const token = await issuePayToken();

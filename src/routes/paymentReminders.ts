@@ -48,8 +48,21 @@ router.put(
         cadenceDays: Array.isArray(req.body?.cadenceDays) ? req.body.cadenceDays : undefined,
         quietStartHour: req.body?.quietStartHour,
         quietEndHour: req.body?.quietEndHour,
+        rules: Array.isArray(req.body?.rules) ? req.body.rules : undefined,
       }, me(req).id);
       res.json({ settings });
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/invoices/:invoiceId/draft",
+  asyncRoute(async (req, res) => {
+    try {
+      const draft = await reminders.ensureInvoiceDraft(st(req).id, String(req.params.invoiceId ?? ""), me(req).id);
+      res.json({ draft });
     } catch (error) {
       fail(res, error);
     }

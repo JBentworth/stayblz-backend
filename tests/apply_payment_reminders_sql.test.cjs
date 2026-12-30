@@ -10,6 +10,7 @@ test("apply runs the payment reminders migration, and rollback runs the down fil
   assert.deepEqual(filesFor("apply"), APPLY);
   assert.deepEqual(filesFor("rollback"), ROLLBACK);
   assert.equal(APPLY[0], "202701080002_ai_payment_reminders.sql");
+  assert.equal(APPLY[1], "202701080003_ai_payment_reminder_rules.sql");
   assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
   assertFiles("rollback", filesFor("rollback").map((name) => path.join(dir, name)));
 });
