@@ -1,14 +1,21 @@
 # Jameson product feedback
 
-Pre-merge `main` is `305553af`. Jameson can be turned on for a Stayblz Chat group. New messages in that group are copied for admin review. Migration `migrations/202701070001_jameson_feedback.sql` is additive and is not applied by deploy. Pair: `migrations/202701070001_jameson_feedback.down.sql`. Apply or undo it with Actions → "Apply Jameson migration". Until it is applied, chat reads stay as they are and Jameson writes answer `503` `schema_pending`. Do not merge until asked.
+Pre-merge `main` is `e4db4e8b`. Jameson can be turned on for a Stayblz Chat group. New messages in that group are copied for admin review. Migration `migrations/202701070001_jameson_feedback.sql` is additive and is not applied by deploy. Pair: `migrations/202701070001_jameson_feedback.down.sql`. Apply or undo it with Actions → "Apply Jameson migration". Until it is applied, chat reads stay as they are and Jameson writes answer `503` `schema_pending`. Do not merge until asked.
 
-To roll this back, revert the squash-merge, or deploy `305553af`. If the migration was applied, run Actions → "Apply Jameson migration" with `direction=rollback` after the code rollback. Rollback SHA: `305553af`.
+To roll this back, revert the squash-merge, or deploy `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. If the migration was applied, run Actions → "Apply Jameson migration" with `direction=rollback` after the code rollback. Rollback SHA: `e4db4e8b5392786850254badba3e40d4ecfa7f7b`.
+
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
 
 # Barn Office payouts Available vs Stripe
 
 Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
 
 # Client horse save with blank age or saddlecloth
 
