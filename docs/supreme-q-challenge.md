@@ -22,9 +22,13 @@ Stripe **test mode only**. Live keys are refused. If `STRIPE_SECRET_KEY` is miss
 
 A related party must have a `verified` ownership/role record before lock-and-disburse will dry-run or send that share. Unverified claimants stay `pending_verification`. Every owner, breeder, stallion owner/farm, trainer, and jockey also needs a `verified` W-9 in `challenge_w9_submissions`; missing or unverified tax forms stay `pending_tax_form`. Stripe Connect transfers also require Connect `ready`. Native Stayblz ESIGN/UETA signatures are stored in `challenge_signatures`.
 
+## Access while the Challenge is unfinished
+
+Every Challenge HTTP route except `POST /api/challenge/webhook` is limited to the signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS` (comma-separated). Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Anyone else, including signed-out callers, gets `404`. The Stripe webhook and the internal nightly Stayblz/Equibase sync are not gated. `POST /api/challenge/cron/equibase-sync` is an admin HTTP route a user can call, so it is gated.
+
 ## Endpoints
 
-Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`, `GET /api/challenge/config`, `GET /api/challenge/pricing-quote`, `GET /api/challenge/activity`, `GET /api/challenge/horses/:horseId`.
+Allowlisted: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`, `GET /api/challenge/config`, `GET /api/challenge/pricing-quote`, `GET /api/challenge/activity`, `GET /api/challenge/horses/:horseId`.
 
 Stallion program slots are transferable and uncapped. Default wave ladder, all configurable: slots 1–10 Early Founding `$500`, 11–25 Founding Tier 2 `$1,500`, 26–50 Founding Tier 3 `$2,500`, 51–100 Growth `$4,000`, 101+ Open `$5,000`. Mares-bred book size scales that base: 1–24 mares `0.6×`, 25–59 `1.0×`, 60+ `1.4×`. Founding slots lock that enrollment fee as the renewal rate while the slot stays active. `GET /api/challenge/pricing-quote?role=stallion&maresBred=30` returns the next slot price. `GET /api/challenge/config` and `GET /api/challenge/slots` expose the current wave, founding slots remaining out of 50, and the full fee schedule.
 

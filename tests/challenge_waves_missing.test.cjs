@@ -5,11 +5,14 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { CHALLENGE_DEMO_OWNERS } = require("../dist/lib/challenge/seed");
 
-let database, db, server, origin;
+let database, db, server, origin, token;
 
 before(async () => {
   database = await installDatabase(supabase);
@@ -36,17 +39,25 @@ before(async () => {
   await db.query("alter table challenge_config drop column if exists founding_2_end");
   await db.query("alter table challenge_config drop column if exists founding_wave_slots");
   await db.query("alter table challenge_config drop column if exists growth_wave_end");
+  token = auth.createSession({
+    id: CHALLENGE_DEMO_OWNERS[0].id,
+    username: CHALLENGE_DEMO_OWNERS[0].email,
+    displayName: "Riley Hart",
+    role: "member",
+    email: CHALLENGE_DEMO_OWNERS[0].email,
+  });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
 });
 
 after(async () => {
+  auth.destroySession(token);
   await new Promise((resolve) => server.close(resolve));
 });
 
 async function get(path) {
-  const res = await fetch(origin + path);
+  const res = await fetch(origin + path, { headers: { authorization: "Bearer " + token } });
   return { status: res.status, body: await res.json() };
 }
 

@@ -39,6 +39,7 @@ for (const name of [
   "WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME",
   "EMAIL_PROVIDER", "RESEND_API_KEY", "EMAIL_FROM",
   "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY",
+  "RACING_CHALLENGE_ALLOWED_USER_IDS",
 ])
   process.env[name] = "";
 // Existing notification tests expect the earlier immediate push path. Alert-rule tests turn this on.

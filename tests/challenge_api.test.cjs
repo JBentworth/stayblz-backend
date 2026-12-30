@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -51,7 +52,7 @@ after(async () => {
 });
 
 async function get(path) {
-  const res = await fetch(origin + path);
+  const res = await fetch(origin + path, { headers: { authorization: "Bearer " + token } });
   return { status: res.status, body: await res.json() };
 }
 
@@ -115,7 +116,7 @@ test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ kind: "offspring" }),
   });
-  assert.equal(denied.status, 401);
+  assert.equal(denied.status, 404);
 
   const res = await fetch(origin + "/api/challenge/nominate", {
     method: "POST",
@@ -161,7 +162,7 @@ test("GET /api/challenge/config returns public fees, splits, and wave schedule",
 
 test("GET /api/challenge/nomination-catalog lists the signed-in user's horses and stallion slots", async () => {
   const denied = await fetch(origin + "/api/challenge/nomination-catalog");
-  assert.equal(denied.status, 401);
+  assert.equal(denied.status, 404);
   const res = await fetch(origin + "/api/challenge/nomination-catalog", {
     headers: { authorization: "Bearer " + token },
   });
@@ -235,7 +236,7 @@ test("GET /api/challenge/horses/:id keeps 404 for an un-nominated horse unless o
 
 test("GET /api/challenge/my-barn returns the signed-in user's best horse per division", async () => {
   const denied = await fetch(origin + "/api/challenge/my-barn");
-  assert.equal(denied.status, 401);
+  assert.equal(denied.status, 404);
   const res = await fetch(origin + "/api/challenge/my-barn?quarter=2027-Q1", {
     headers: { authorization: "Bearer " + token },
   });

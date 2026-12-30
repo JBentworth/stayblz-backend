@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -46,14 +47,14 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-async function get(path, token) {
-  const res = await fetch(origin + path, token ? { headers: { authorization: "Bearer " + token } } : undefined);
+async function get(path, bearer = ownerToken) {
+  const res = await fetch(origin + path, bearer ? { headers: { authorization: "Bearer " + bearer } } : undefined);
   return { status: res.status, body: await res.json() };
 }
 
 test("GET /api/challenge/my-slots requires auth and returns only the caller's stallion slots", async () => {
-  const denied = await get("/api/challenge/my-slots");
-  assert.equal(denied.status, 401);
+  const denied = await get("/api/challenge/my-slots", null);
+  assert.equal(denied.status, 404);
 
   const mine = await get("/api/challenge/my-slots", ownerToken);
   assert.equal(mine.status, 200);

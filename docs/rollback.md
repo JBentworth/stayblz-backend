@@ -1,3 +1,9 @@
+# Supreme Q Racing Challenge allowlist
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. Challenge HTTP routes except `POST /api/challenge/webhook` answer only for signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS`. Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Everyone else gets `404`. The Stripe webhook and the internal nightly sync stay open. No migration. pm2 stays fork mode, 1 instance.
+
+To open the Challenge to every signed-in member later, set `RACING_CHALLENGE_ALLOWED_USER_IDS` to the accounts that should keep access, or revert this change. To roll the code back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
 Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.

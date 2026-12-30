@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -138,7 +139,7 @@ test("submit ownership proof and list the claimant's verification statuses", asy
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ role: "owner" }),
   });
-  assert.equal(denied.status, 401);
+  assert.equal(denied.status, 404);
 
   const bad = await fetch(origin + "/api/challenge/verifications", {
     method: "POST",

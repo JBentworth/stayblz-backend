@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -194,10 +195,11 @@ test("YTD leaderboard and pool summary roll up across quarters", async () => {
   );
   await syncStayblzResults({ from: "2027-01-01", to: "2027-12-31" });
 
-  const q1 = await fetch(origin + "/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG");
-  const ytd = await fetch(origin + "/api/challenge/leaderboard?period=ytd&quarter=2027-Q1&division=2YO_CG");
-  const named = await fetch(origin + "/api/challenge/leaderboard?quarter=2027-YTD&division=2YO_CG");
-  const pool = await fetch(origin + "/api/challenge/pool-summary?period=ytd&quarter=2027-Q2");
+  const authHeader = { headers: { authorization: "Bearer " + admin } };
+  const q1 = await fetch(origin + "/api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG", authHeader);
+  const ytd = await fetch(origin + "/api/challenge/leaderboard?period=ytd&quarter=2027-Q1&division=2YO_CG", authHeader);
+  const named = await fetch(origin + "/api/challenge/leaderboard?quarter=2027-YTD&division=2YO_CG", authHeader);
+  const pool = await fetch(origin + "/api/challenge/pool-summary?period=ytd&quarter=2027-Q2", authHeader);
   assert.equal(q1.status, 200);
   assert.equal(ytd.status, 200);
   assert.equal(named.status, 200);

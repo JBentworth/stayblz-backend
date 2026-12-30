@@ -1,5 +1,6 @@
 import express, { Router } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
+import { requireRacingChallengeAccess } from "../middleware/racingChallengeAccess";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
@@ -31,6 +32,12 @@ import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
 const esignJson = express.json({ limit: CHALLENGE_ESIGN_JSON_LIMIT });
+
+// Hide every Challenge HTTP route except the Stripe webhook. Internal schedules call lib/challenge directly.
+router.use((req, res, next) => {
+  if (req.path === "/webhook") return next();
+  return requireRacingChallengeAccess(req, res, next);
+});
 
 function queryFlag(value: unknown) {
   if (typeof value !== "string") return false;

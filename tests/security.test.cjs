@@ -46,14 +46,7 @@ const post = (body, headers = {}) => ({
  */
 const PUBLIC_ROUTES = [
   'GET /api/features/', // which care-network features are switched on; booleans only, no private data
-  'GET /api/challenge/pool-summary', // Supreme Q quarterly pool totals; no account or payment details
-  'GET /api/challenge/leaderboard', // Supreme Q division standings; horse names and points only
-  'GET /api/challenge/slots', // Supreme Q stallion slot scarcity; counts only
-  'GET /api/challenge/config', // Supreme Q fees, splits, wave schedule, and founding slots remaining; no account data
-  'GET /api/challenge/pricing-quote', // Supreme Q stallion program-slot price preview; fees only
-  'GET /api/challenge/activity', // Supreme Q public activity ticker; headlines and counts only
-  'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse, or optional nominated:false; no owner contact data
-  'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
+  'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event. Challenge HTTP routes otherwise 404 until launch.
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
@@ -243,7 +236,8 @@ test('every route not on the public list refuses signed-out visitors', async () 
       headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
       body: method === 'GET' ? undefined : '{}',
     });
-    if (res.status !== 401) open.push(`${route} → ${res.status}`);
+    const hiddenChallenge = pattern.startsWith("/api/challenge") && pattern !== "/api/challenge/webhook";
+    if (hiddenChallenge ? res.status !== 404 : res.status !== 401) open.push(`${route} → ${res.status}`);
     await res.arrayBuffer();
   }
   assert.deepEqual(open, [], 'these routes answer without sign-in (add requireAuth, or list them in PUBLIC_ROUTES with a reason)');

@@ -5,6 +5,7 @@ import { warnOnce } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { parseBreedFilter, type ChallengeBreed, type ChallengeBreedFilter } from "./breed";
 import { activityTableMissing, formatUsdFromCents, poolDeltaCents } from "./waves";
+import { racingChallengeUserAllowed } from "../../middleware/racingChallengeAccess";
 
 export const ACTIVITY_EVENT_TYPES = [
   "stallion_enrolled",
@@ -213,6 +214,7 @@ export function notifyOffspringOwnersOfEnrolledSire(input: {
       const recipients: string[] = [];
       for (const horse of data) {
         if (!horse.owner_id) continue;
+        if (!racingChallengeUserAllowed(horse.owner_id)) continue;
         pendingSireAlerts.push({
           ownerUserId: horse.owner_id,
           horseId: horse.id,

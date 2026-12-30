@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -56,7 +57,7 @@ after(async () => {
 });
 
 test("slot scarcity reports filled founding slots and stays uncapped past the old waitlist wall", async () => {
-  const summary = await fetch(origin + "/api/challenge/slots");
+  const summary = await fetch(origin + "/api/challenge/slots", { headers: { authorization: "Bearer " + token } });
   const body = await summary.json();
   assert.equal(summary.status, 200);
   assert.equal(body.uncapped, true);

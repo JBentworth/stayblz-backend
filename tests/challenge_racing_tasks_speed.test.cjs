@@ -6,6 +6,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+require("./support/challengeAccess.cjs").allowChallengeTestUsers();
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -53,7 +54,9 @@ test("four Challenge leaderboard divisions share one ranked board", async () => 
   const divisions = ["2YO_CG", "2YO_F", "3YO_OPEN", "OLDER_3PLUS"];
   const bodies = await Promise.all(
     divisions.map(async (division) => {
-      const res = await fetch(`${origin}/api/challenge/leaderboard?quarter=2027-Q1&division=${division}`);
+      const res = await fetch(`${origin}/api/challenge/leaderboard?quarter=2027-Q1&division=${division}`, {
+        headers: { authorization: "Bearer " + token },
+      });
       assert.equal(res.status, 200);
       return res.json();
     }),
@@ -77,8 +80,8 @@ test("GET /api/challenge/my-barn ranks every division from one standings load", 
 });
 
 test("GET /api/challenge/slots and pool-summary stay consistent after the shared slot read", async () => {
-  const slots = await fetch(origin + "/api/challenge/slots");
-  const pool = await fetch(origin + "/api/challenge/pool-summary?quarter=2027-Q1");
+  const slots = await fetch(origin + "/api/challenge/slots", { headers: { authorization: "Bearer " + token } });
+  const pool = await fetch(origin + "/api/challenge/pool-summary?quarter=2027-Q1", { headers: { authorization: "Bearer " + token } });
   const slotBody = await slots.json();
   const poolBody = await pool.json();
   assert.equal(slots.status, 200);

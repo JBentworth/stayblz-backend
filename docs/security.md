@@ -45,6 +45,9 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
   Challenge e-sign (`POST /api/challenge/signatures` and `POST /api/challenge/w9`) reads up to 2 MB only after
   sign-in, so a drawn iPhone Retina signature can be stored. Other routes keep the 32 KB cap.
   `tests/challenge_esign_w9.test.cjs`.
+  Until launch, Challenge HTTP routes except `POST /api/challenge/webhook` answer only for accounts in
+  `RACING_CHALLENGE_ALLOWED_USER_IDS` (unset = Jason Berry). Everyone else gets 404.
+  `tests/challenge_access.test.cjs`.
 - ✔ Team tasks (`/api/team-tasks`): `requireBoard` on every route = admins (acting as admin) or accounts with
   `accounts.team_tasks` (set only by SQL `set_team_tasks_access`, which re-checks the caller is an active admin and logs
   `account_events`). Members get the board only, no other admin tool. Task files: signature-checked pictures/MP4/MOV/WebM/PDF,
