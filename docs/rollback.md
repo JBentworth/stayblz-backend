@@ -1,8 +1,14 @@
 # Supreme Q Racing Challenge allowlist
 
-Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. Challenge HTTP routes except `POST /api/challenge/webhook` answer only for signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS`. Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Everyone else gets `404`. The Stripe webhook and the internal nightly sync stay open. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. Challenge HTTP routes except `POST /api/challenge/webhook` answer only for signed-in accounts in `RACING_CHALLENGE_ALLOWED_USER_IDS`. Unset uses `fee2bc5f-3d44-4e28-a92f-635c3e97876a`. Everyone else gets `404`. The Stripe webhook and the internal nightly sync stay open. No migration. pm2 stays fork mode, 1 instance.
 
-To open the Challenge to every signed-in member later, set `RACING_CHALLENGE_ALLOWED_USER_IDS` to the accounts that should keep access, or revert this change. To roll the code back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`. Rollback SHA: `2aaa496649ec4138a44efb910470d10a17006d59`.
+To open the Challenge to every signed-in member later, set `RACING_CHALLENGE_ALLOWED_USER_IDS` to the accounts that should keep access, or revert this change. To roll the code back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Rollback SHA: `e2dc2c850682847ad9f78c9a6530265fa084338b`.
+
+# Jameson feedback webhook
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`.
 
 # Horse public lookup, career summaries, and Keeneland catalog coverage
 
