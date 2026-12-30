@@ -26,6 +26,8 @@ for (const name of [
   "CAREER_WEB_USER_DAILY_CAP", "CAREER_WEB_GEMINI_DAILY_CAP", "CAREER_WEB_GEMINI_TIMEOUT_MS",
   "FEATURE_HORSE_AI_FILL", "HORSE_AI_FILL_USER_DAILY_CAP", "HORSE_AI_FILL_GEMINI_DAILY_CAP", "HORSE_AI_FILL_GEMINI_TIMEOUT_MS",
   "FEATURE_HORSE_PAGE_HISTORY_1223",
+  "FEATURE_HORSE_PUBLIC_LOOKUP_V2",
+  "FEATURE_HORSE_CAREER_SUMMARY",
   "FEATURE_SEARCH_UPCOMING_ENTRIES_1223",
   "FEATURE_COMMUNITY_HORSE_PROFILE_1223",
   "FEATURE_GUEST_ACH",
@@ -43,3 +45,6 @@ for (const name of [
 if (!process.env.ALERT_RULES) process.env.ALERT_RULES = "off";
 if (!process.env.ALERT_SCHEDULER) process.env.ALERT_SCHEDULER = "off";
 if (!process.env.ALERT_BUNDLE_MS) process.env.ALERT_BUNDLE_MS = "0";
+// Existing horse-page and public-facts tests expect the earlier answers. New tests turn these on.
+process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "off";
+process.env.FEATURE_HORSE_CAREER_SUMMARY = "off";

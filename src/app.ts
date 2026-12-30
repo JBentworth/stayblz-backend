@@ -319,9 +319,38 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceDataDetail: formFavFailure(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
+    horseLookup: await horseLookupHealth().catch(() => null),
+    catalogCoverage: await catalogCoverageHealth().catch(() => null),
     time: new Date().toISOString(),
   });
 });
+
+async function horseLookupHealth() {
+  const { horsePublicLookupV2On } = await import("./lib/features.js");
+  if (!horsePublicLookupV2On()) return { enabled: false };
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase.from("horse_public_lookup_runs").select("status").gte("created_at", since).limit(5000);
+  if (error) return { enabled: true, ready: false };
+  const rows = data ?? [];
+  const count = (status: string) => rows.filter((row) => row.status === status).length;
+  const total = rows.length;
+  return {
+    enabled: true,
+    ready: true,
+    runs24h: total,
+    found: count("found"),
+    partial: count("partial"),
+    notFound: count("not_found"),
+    error: count("error"),
+    emptyRate: total ? Number(((count("not_found") + count("error")) / total).toFixed(4)) : 0,
+    successRate: total ? Number(((count("found") + count("partial")) / total).toFixed(4)) : 0,
+  };
+}
+
+async function catalogCoverageHealth() {
+  const { catalogCoverageBySale } = await import("./lib/auction/keenelandCatalogLoader.js");
+  return catalogCoverageBySale();
+}
 
 app.use("/api/auth", authRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
