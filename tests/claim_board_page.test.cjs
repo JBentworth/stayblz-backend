@@ -71,8 +71,10 @@ before(async () => {
 
   await card("gulfstream", soon, 1, { track: "Gulfstream Park", raceClass: "Claiming $10,000", claiming: "$10,000" });
   await entry("gulfstream", soon, 1, { key: "gallops|form dam filly", name: "Form Dam Filly", sire: "Form Sire", dam: "Stakes Mare", trainer: "Form Trainer", jockey: "Form Jockey" });
+  const fillyYear = Number(soon.slice(0, 4)) - 3;
   await db.query(
-    "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Form Dam Filly', 'filly', 'Form Sire', 'Stakes Mare', 'Broodmare Sire', 2022)",
+    "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Form Dam Filly', 'filly', 'Form Sire', 'Stakes Mare', 'Broodmare Sire', $1)",
+    [fillyYear],
   );
 
   for (let race = 1; race <= 12; race += 1) {
@@ -101,10 +103,11 @@ before(async () => {
     [day],
   )).rows[0].id;
   const horse = (await db.query(
-    "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Race Dam Filly', 'filly', 'Race Sire', 'Stakes Mare', 'Broodmare Sire', 2022) returning id",
+    "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Race Dam Filly', 'filly', 'Race Sire', 'Stakes Mare', 'Broodmare Sire', $1) returning id",
+    [fillyYear],
   )).rows[0].id;
   await db.query("insert into racing_runners (race_id, horse_id, program_number, post_position, claiming_price, morning_line) values ($1, $2, '3', 3, 15000, '5-2')", [race, horse]);
-  await db.query("insert into racing_horses (name, sex, sire, dam, foaled_year) values ('Ahead Dam Filly', 'filly', 'Ahead Sire', 'Stakes Mare', 2022)");
+  await db.query("insert into racing_horses (name, sex, sire, dam, foaled_year) values ('Ahead Dam Filly', 'filly', 'Ahead Sire', 'Stakes Mare', $1)", [fillyYear]);
 
   await db.query(
     `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
