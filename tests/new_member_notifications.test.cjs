@@ -47,6 +47,9 @@ const people = {
 const tokens = new Map();
 const pushed = [];
 let db, database, server, origin;
+// Fixed clocks so fan-out never compares a batch close time with the wall clock.
+const DAY = Date.parse("2026-12-30T18:00:00.000Z"); // 11:00 AM Mountain
+const NIGHT = Date.parse("2026-12-30T05:30:00.000Z"); // 10:30 PM Mountain on Dec 29
 
 const device = (id) => `https://fcm.googleapis.com/fcm/send/${id}`;
 const alertsOf = async (id) =>
@@ -117,9 +120,9 @@ test("the flag is on only for the exact string on, and /api/features reports it"
 test("a nameless sign-up is not queued, and a named join waits for the batch window", async () => {
   await resetJoins();
   process.env.NEW_MEMBER_BATCH_MS = String(10 * 60_000);
-  assert.equal(await notes.queueNewMemberJoin(blank), false);
-  assert.equal(await notes.queueNewMemberJoin(newbie), true);
-  const early = await notes.runNewMemberFanout(Date.now());
+  assert.equal(await notes.queueNewMemberJoin(blank, DAY), false);
+  assert.equal(await notes.queueNewMemberJoin(newbie, DAY), true);
+  const early = await notes.runNewMemberFanout(DAY);
   assert.equal(early.saved, 0);
   assert.equal((await alertsOf(host)).length, 0);
   process.env.NEW_MEMBER_BATCH_MS = "0";
@@ -127,8 +130,8 @@ test("a nameless sign-up is not queued, and a named join waits for the batch win
 
 test("fan-out tells other active members, skips self, private, blocked, deactivated and test accounts", async () => {
   await resetJoins();
-  assert.equal(await notes.queueNewMemberJoin(newbie), true);
-  const result = await notes.runNewMemberFanout(Date.now() + 1);
+  assert.equal(await notes.queueNewMemberJoin(newbie, DAY), true);
+  const result = await notes.runNewMemberFanout(DAY + 1);
   assert.ok(result.saved >= 2, "at least the two ordinary members");
   const hostRows = await alertsOf(host);
   assert.equal(hostRows.length, 1);
@@ -150,7 +153,7 @@ test("fan-out tells other active members, skips self, private, blocked, deactiva
 test("several joins in one window become one batched notification", async () => {
   await resetJoins();
   process.env.NEW_MEMBER_BATCH_MS = String(10 * 60_000);
-  const start = Date.now();
+  const start = DAY;
   assert.equal(await notes.queueNewMemberJoin(newbie, start), true);
   assert.equal(await notes.queueNewMemberJoin(second, start + 60_000), true);
   const result = await notes.runNewMemberFanout(start + 10 * 60_000 + 1);
@@ -164,7 +167,7 @@ test("several joins in one window become one batched notification", async () => 
 
 test("each member gets at most one new-member notification per hour", async () => {
   await resetJoins();
-  const start = Date.now();
+  const start = DAY;
   assert.equal(await notes.queueNewMemberJoin(newbie, start), true);
   await notes.runNewMemberFanout(start + 1);
   assert.equal((await alertsOf(pal)).length, 1);
@@ -184,9 +187,9 @@ test("New members preference off saves nothing; bell-only skips push; quiet hour
     "insert into alert_prefs(user_id, timezone, quiet_start, quiet_end, daily_push_cap, live_racing) values ($1,'America/Denver',21,7,5,true) on conflict (user_id) do update set timezone='America/Denver'",
     [host],
   );
-  assert.equal(await notes.queueNewMemberJoin(newbie), true);
-  const night = Date.parse("2026-12-30T05:30:00.000Z"); // 10:30 PM Mountain on Dec 29
-  await notes.runNewMemberFanout(night);
+  const queuedAt = NIGHT - 60_000;
+  assert.equal(await notes.queueNewMemberJoin(newbie, queuedAt), true);
+  await notes.runNewMemberFanout(NIGHT);
   assert.equal((await alertsOf(pal)).length, 0, "preference off");
   assert.equal((await alertsOf(quiet)).length, 1, "bell only still saves");
   assert.equal((await alertsOf(host)).length, 1);
