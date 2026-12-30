@@ -1,3 +1,5 @@
+- 2026-12-30: Merged `origin/main` `fb464a6` into the horse-page branch. Update server env can set `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, `npm test` (2081 passed, 1 skip). Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Do not merge until asked.
+
 - 2026-12-30: Merged `origin/main` `3419726` into the horse-page branch. Date-boundary tests and the deploy upload path from main stay. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, `npm test` (2081 passed, 1 skip). Rollback SHA: `3419726d8d6d157359787cd68b2cdbd9cfb1c539`. Do not merge until asked.
 
 - 2026-12-30: Year-end CI on the horse-page branch failed two tests after Utah midnight on December 30. Claim-board fillies foaled in 2022 became 5-year-old mares once the race date rolled into 2027. The nominations month board looked for a deadline two days ahead in the previous month. The claim-board fillies now foal three years before the race year, and the nominations check reads the upcoming deadline from its own month. Checks: `npx tsc --noEmit`, `npm test` (2081 passed, 1 skip). `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rollback SHA: `3182fe2aafa4d823a6aa885876b1a2c7c17a92a8`. Do not merge until asked.
@@ -43,6 +45,8 @@
 - 2026-12-29: Merged main `7492f1f` into the horse-page branch. Main's horse-follow `/h/ff_…?promptFollow=1` links and the 2027 track season board stay. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, `npm test` (1974 passed, 1 skip).
 
 - 2026-12-29: Merged main `89b30d7` into the horse-page branch. Main's QuickBooks and Plaid server env passthrough and the Claim Game Valuation V2 on/off workflows stay. `GET /api/public/horses/:id/profile` still answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. Rose Bowl still uses the Casselman and Los Alamitos match. Checks: `npx tsc --noEmit`, nomination seed tests (4), `npm test` (1972 passed, 1 skip).
+
+- 2026-12-30: Update server env can set `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` through `feature_flags`. Blank still leaves a flag untouched. Checks: `tests/github_workflows_validation.test.cjs`.
 
 - 2026-12-30: Date-boundary tests. On Utah Dec 30, claim-board races two days out fall in 2027, so a 2022 filly is age 5 and the board labels her a mare. Those fixtures now foal three years before the race year. The nominations month-board test now reads Week Dash from the due date's month. App code is unchanged.
 
