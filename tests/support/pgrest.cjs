@@ -514,6 +514,8 @@ const MIGRATIONS = [
   "202701060001_billing_invoice_edit.sql",
   // Not applied to production. Jameson product-feedback channels and captured items.
   "202701070001_jameson_feedback.sql",
+  // Not applied to production. Stayblz pool texting add-on and sticky client routes.
+  "202701070002_sms_self_serve_numbers.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

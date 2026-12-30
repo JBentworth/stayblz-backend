@@ -7,6 +7,7 @@ import { afterFailure, afterPayment } from "./outcomes";
 import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
 import { shortDay } from "../appTime";
+import { recordDueSmsNumberFees } from "../smsNumbers";
 
 /**
  * The billing schedule (every minute while the server is awake, and once when it starts):
@@ -201,6 +202,10 @@ async function cycle(out: SweepReport) {
     );
 }
 
+async function smsNumberFees(_out: SweepReport) {
+  await recordDueSmsNumberFees();
+}
+
 async function collect(out: SweepReport) {
   const due = await rpc<{ invoiceId: string; accountId: string | null; attempts: number; method: { id: string; type: "card" | "bank" } | null }[]>(
     supabase,
@@ -243,7 +248,7 @@ export function runBillingSweep(): Promise<SweepReport> {
   if (running) return running;
   running = (async () => {
     const out = report();
-    for (const step of [reconcile, settle, refunds, disputes, cycle, collect]) {
+    for (const step of [reconcile, settle, refunds, disputes, cycle, collect, smsNumberFees]) {
       try {
         await step(out);
       } catch (error) {
