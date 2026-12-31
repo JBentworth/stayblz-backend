@@ -551,6 +551,8 @@ const MIGRATIONS = [
   "202701080006_barn_purse_credits.sql",
   // Not applied to production. Race-day owner recaps and start costs.
   "202701080007_barn_race_recap.sql",
+  // Not applied to production. A barn can send a draft before payment settings are saved.
+  "202701080009_invoice_send_without_payments.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
