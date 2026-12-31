@@ -1,6 +1,6 @@
 # Stallion photo-first directory order
 
-Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. Migration `202701080005_stallion_photo_sort.sql` is not applied by deploy. To undo after it is applied, run `migrations/202701080005_stallion_photo_sort.down.sql`.
+Pre-merge `main` is `7cefc39`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. No migration. To roll this back, deploy `7cefc39`.
 
 # Checked open flag
 
