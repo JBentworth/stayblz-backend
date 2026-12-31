@@ -50,7 +50,7 @@ export const ANNA_ARTICLES: AnnaArticle[] = [
     title: "Invoices",
     path: "/workspace/billing/invoices",
     highlight: "invoices",
-    body: "Invoices start as drafts. Send gives the invoice a number and a pay link. Email goes out only when you press Send. Texting an invoice needs FEATURE_SMS and the barn's sending number. The invoice lists each horse and line.",
+    body: "Invoices start as drafts. Send gives the invoice a number and a pay link. Email goes out only when you press Send. Texting an invoice needs texting turned on for the barn. You can send a bill before card payments are set up. The client can still pay cash or check. The invoice lists each horse and line.",
     keywords: ["invoice", "draft", "send", "bill"],
   },
   {
@@ -58,7 +58,7 @@ export const ANNA_ARTICLES: AnnaArticle[] = [
     title: "Pay links",
     path: "/workspace/billing/invoices",
     highlight: "pay",
-    body: "A sent invoice has a pay link the owner can open without a Stayblz account. They pay by card. Guest bank pay stays off unless FEATURE_GUEST_ACH is on. You can also record cash or a cheque on the invoice.",
+    body: "A sent invoice has a pay link the owner can open without a Stayblz account. Card pay works after the barn finishes payment setup. You can also record cash or a cheque on the invoice.",
     keywords: ["pay link", "card", "payment", "cheque", "cash"],
   },
   {
@@ -98,7 +98,7 @@ export const ANNA_ARTICLES: AnnaArticle[] = [
     title: "Late payments",
     path: "/workspace/billing/invoices",
     highlight: "invoices",
-    body: "Open invoices show who still owes. Anna can list aging and draft reminders. A reminder is not sent until you confirm the card. Collections autopilot is a separate paid feature behind FEATURE_AI_COLLECTIONS.",
+    body: "Open invoices show who still owes. Anna can list aging and draft reminders. A reminder is not sent until you confirm the card. Collections autopilot is a separate paid feature.",
     keywords: ["late", "overdue", "reminder", "collections", "owes"],
   },
 ];

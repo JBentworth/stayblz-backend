@@ -419,14 +419,15 @@ test("stable billing is for the owner and managers only; setup and payouts are t
   assert.equal((await call(eve, "/api/workspace/billing/overview")).status, 403, "the stable header is required");
   assert.equal((await sb(cat, "/overview")).status, 200, "a manager can");
   assert.equal((await sb(cat, "/setup", { method: "PUT", body: { legalName: "X", businessType: "company", statementName: "X", invoicePrefix: "XX", acceptTerms: true } })).status, 403);
-  // Not set up yet: invoices can be drafted but not sent.
+  // Not set up yet: a draft can still be sent. Card and bank stay off until payment settings are saved.
   const c = await client("Early Client");
   const d = await sb(ben, "/invoices", { body: { clientId: c, lines: [{ category: "board", description: "Board", quantity: 1, unitCents: 1000 }] } });
   assert.equal(d.status, 201);
-  const notReady = await sb(ben, `/invoices/${d.data.invoice.id}/send`, { body: {} });
-  assert.equal(notReady.status, 409);
-  assert.equal(notReady.data.code, "payments_not_set_up");
-  assert.equal((await sb(ben, `/invoices/${d.data.invoice.id}/void`, { body: {} })).data.deleted, true);
+  const sentEarly = await sb(ben, `/invoices/${d.data.invoice.id}/send`, { body: { email: false } });
+  assert.equal(sentEarly.status, 200, JSON.stringify(sentEarly.data));
+  assert.equal(sentEarly.data.invoice.status, "open");
+  assert.match(String(sentEarly.data.invoice.number), /^INV-\d{4}$/);
+  assert.equal(sentEarly.data.invoice.allowCard ?? sentEarly.data.invoice.allow_card, false);
   assert.equal((await sb(ben, "/setup", { method: "PUT", body: { legalName: "Bishop Racing LLC", businessType: "company", statementName: "BISHOP", invoicePrefix: "BR" } })).status, 400, "the terms must be accepted");
   await setupStable();
   const setup = await sb(ben, "/setup");
