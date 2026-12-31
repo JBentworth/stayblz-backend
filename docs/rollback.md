@@ -2,9 +2,14 @@
 
 Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Private shared horse groups stay hidden unless the watch-groups migration is applied. `FEATURE_HORSE_WATCH_GROUPS=off` hides the routes. Migration `migrations/202701090001_horse_watch_groups.sql` is additive. Pair: `migrations/202701090001_horse_watch_groups.down.sql`. Deploy does not apply it. Apply with Actions → "Apply horse watch groups migration". To roll back, redeploy `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Run the down file only after this API is no longer deployed.
 
+# Barn racing books flag
+
+Pre-flag `main` is `7aa5ba3436530044fd94115b09441016dff31130`. Purse ledger migrations are applied. `ops/server-flags.env` sets `FEATURE_BARN_RACING_BOOKS=on`. To hide claim handoff and the purse ledger, set that value to `off` and let Apply server flags run. The migrations stay.
+
+
 # Barn race recap
 
-Pre-merge purse credits are on `cursor/barn-purse-credits-fd67`. Confirming a race recap writes start-cost charges. To roll back, revert the squash-merge. If `202701080007_barn_race_recap.sql` was applied, run `migrations/202701080007_barn_race_recap.down.sql`.
+Pre-merge purse credits are on `cursor/barn-purse-credits-fd67`. Confirming a race recap writes start-cost charges. To roll back, revert the squash-merge. If `202701080007_barn_race_recap.sql` was applied, run `migrations/202701080007_barn_race_recap.down.sql`. Actions → "Apply barn race recap migration" applies the up file after deploy.
 
 # Barn purse credits
 
