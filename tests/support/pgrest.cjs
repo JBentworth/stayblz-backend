@@ -553,6 +553,8 @@ const MIGRATIONS = [
   "202701080007_barn_race_recap.sql",
   // Not applied to production. Vet and farrier owner-approval threshold.
   "202701080008_barn_care_approval.sql",
+  // Not applied to production. A barn can send a draft before payment settings are saved.
+  "202701080009_invoice_send_without_payments.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

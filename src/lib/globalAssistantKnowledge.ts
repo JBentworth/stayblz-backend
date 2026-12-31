@@ -157,7 +157,7 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     title: "Invoices and pay links",
     path: "/workspace/billing/invoices",
     highlight: "invoices",
-    summary: "Invoices start as drafts. Send numbers the invoice and creates a pay link. Email goes out on Send. SMS needs FEATURE_SMS and the barn number. Clients can pay by card on the pay link.",
+    summary: "Invoices start as drafts. Send numbers the invoice and creates a pay link. Email goes out on Send. Texting needs texting turned on for the barn. You can send before card payments are set up. Clients can pay cash or check.",
     howTo: "Open Barn Office → Invoices. Open a draft, check the horse lines, then Send. Record cash or a cheque on the invoice if they paid outside the link.",
     keywords: ["invoice", "send invoice", "pay link", "email invoice", "sms invoice"],
     routes: ["/workspace/billing/invoices"],
