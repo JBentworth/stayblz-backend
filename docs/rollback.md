@@ -4,7 +4,7 @@ Pre-merge care approval is on `cursor/barn-care-approval-fd67`. Collections adds
 
 # Barn care approval
 
-Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`.
+Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`. Actions → "Apply barn care approval migration" applies the up file after deploy.
 
 # Barn racing books flag
 
