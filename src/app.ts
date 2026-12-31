@@ -98,6 +98,7 @@ import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
 import { markHttpRequest } from "./lib/dbGate";
+import { isDatabaseBusy } from "./lib/dbBusy";
 import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
@@ -520,6 +521,13 @@ app.use((_req: Request, res: Response) => {
 });
 
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (isDatabaseBusy(error)) {
+    res.status(503).json({
+      error: "Stayblz is busy right now. Please try again.",
+      code: "database_busy",
+    });
+    return;
+  }
   const status =
     error?.type === "entity.too.large"
       ? 413

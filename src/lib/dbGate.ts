@@ -8,9 +8,11 @@
  * that set the switch on purpose. `DB_REQUEST_GATE_LIMIT` is how many database calls may be in
  * flight (default 16, at most 64).
  *
- * A call that finds the cap full waits up to 2 seconds for a free slot, then fails. It does not sit
- * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
- * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
+ * A background call that finds the cap full waits up to 2 seconds for a free slot, then fails.
+ * A live page read waits up to 6 seconds, because a hard reload starts many reads at once and a
+ * slow PostgREST call can hold a slot longer than 2 seconds. It still does not sit behind a call
+ * hung on the 15 second abort. Reads that fail fast (502/503/504) are tried once more. A live read
+ * that hits a full cap is also tried once more. A timeout is not tried again.
  * Background jobs share a quarter of the cap so live reads, billing, and nominations keep headroom.
  */
 
@@ -23,6 +25,8 @@ const deadlines = new AsyncLocalStorage<number>();
 const httpRequests = new AsyncLocalStorage<boolean>();
 const backgroundJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
+/** Live page reads wait longer than a background job. A hard reload can fill the 16-slot cap. */
+const HTTP_QUEUE_MS = 6_000;
 const SLOW_MS = 2_000;
 
 let liveHttp = 0;
@@ -117,7 +121,7 @@ function acquire(): Promise<void> {
       const index = waiters.indexOf(waiter);
       if (index >= 0) waiters.splice(index, 1);
       reject(new DatabaseBusyError());
-    }, QUEUE_MS);
+    }, http ? HTTP_QUEUE_MS : QUEUE_MS);
     waiters.push(waiter);
   });
 }
@@ -173,6 +177,10 @@ async function once(base: Fetch, input: RequestInfo | URL, init: RequestInit | u
   }
 }
 
+function pause(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
 /** The fetch Supabase uses. Reads that fail fast on a busy pool are tried once more. Writes are not. */
 export function databaseFetch(base: Fetch): Fetch {
   return async (input, init) => {
@@ -186,7 +194,13 @@ export function databaseFetch(base: Fetch): Fetch {
       await first.body?.cancel().catch(() => undefined);
       return send();
     } catch (error) {
-      if (!read(method) || timedOut(error)) throw error;
+      if (!read(method)) throw error;
+      // A live page read that lost the 6 second queue can succeed once the reload burst drains.
+      if (error instanceof DatabaseBusyError && httpRequests.getStore()) {
+        await pause(250);
+        return send();
+      }
+      if (timedOut(error)) throw error;
       return send();
     }
   };

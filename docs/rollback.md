@@ -1,3 +1,7 @@
+# Live read pool wait
+
+Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. A live page read that finds the PostgREST cap full waits up to 6 seconds, then tries once more. A background job still waits 2 seconds. An escaped `database_busy` answers HTTP 503. To roll back, deploy `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. No migration.
+
 # Checked open flag
 
 Pre-flag `main` is `8b790c0f62c37eb65c3b9dc42cd3e4364d6e56ed`. Migration apply run 52905142015 applied `202701080004_pregnancy_checked_open.sql`. `ops/server-flags.env` sets `FEATURE_PREGNANCY_CHECKED_OPEN=on`. To hide checked open, set that value to `off` and let Apply server flags run. The migration stays. The down file runs only when no pregnancy status is `open`.

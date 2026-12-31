@@ -205,3 +205,43 @@ test("background jobs cannot take every PostgREST slot", async () => {
     resetDatabaseGate();
   }
 });
+
+test("a live page read waits past 2 seconds for a free PostgREST slot", async () => {
+  const previousEnv = process.env.NODE_ENV;
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "8";
+    resetDatabaseGate();
+    let release;
+    let hang = true;
+    const held = [];
+    const capped = databaseFetch(() => {
+      if (!hang) return Promise.resolve(new Response("ok", { status: 200 }));
+      return new Promise((resolve) => {
+        held.push(() => resolve(new Response("ok", { status: 200 })));
+        if (held.length === 8) release = () => held.splice(0, 8).forEach((go) => go());
+      });
+    });
+    const filling = runAsHttp(() => Promise.all(Array.from({ length: 8 }, () => capped("http://db.example/rest"))));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const started = Date.now();
+    const live = runAsHttp(() => capped("http://db.example/live"));
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    assert.equal(held.length, 8, "the live read should still be waiting after 2 seconds");
+    hang = false;
+    release();
+    assert.equal((await live).status, 200);
+    assert.ok(Date.now() - started >= 2_400, "the live read gave up at the old 2 second queue");
+    await filling;
+  } finally {
+    process.env.NODE_ENV = previousEnv;
+    if (previousGate === undefined) delete process.env.DB_REQUEST_GATE;
+    else process.env.DB_REQUEST_GATE = previousGate;
+    if (previousLimit === undefined) delete process.env.DB_REQUEST_GATE_LIMIT;
+    else process.env.DB_REQUEST_GATE_LIMIT = previousLimit;
+    resetDatabaseGate();
+  }
+});
