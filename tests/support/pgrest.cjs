@@ -549,6 +549,8 @@ const MIGRATIONS = [
   "202701080005_barn_purse_ledger.sql",
   // Not applied to production. Purse credits stored on a confirmed start.
   "202701080006_barn_purse_credits.sql",
+  // Not applied to production. Race-day owner recaps and start costs.
+  "202701080007_barn_race_recap.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
