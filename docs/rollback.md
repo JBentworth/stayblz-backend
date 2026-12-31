@@ -1,3 +1,7 @@
+# Invoice send without payments
+
+Pre-merge `main` is `7cefc39735258ec35246af79c8e96412c0f8359f`. A barn can send a draft before payment settings are saved. To roll back, revert the squash-merge and run `migrations/202701080009_invoice_send_without_payments.down.sql`. Actions → "Apply invoice send without payments migration" applies the up file after deploy.
+
 # Stallion photo-first directory order
 
 Pre-merge `main` is `7cefc39`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. No migration. To roll this back, deploy `7cefc39`.
