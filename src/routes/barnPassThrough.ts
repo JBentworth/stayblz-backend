@@ -7,7 +7,8 @@ import { isUuid } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { supabase } from "../lib/supabase";
-import { categoryFromBill, parseBillText, passThroughSummary, readReceipt, savePassThrough } from "../lib/barnPassThrough";
+import { categoryFromBill, parseBillText, passThroughSummary, readReceipt } from "../lib/barnPassThrough";
+import { holdOrSaveCareBill } from "../lib/barnCareApproval";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -53,7 +54,7 @@ router.post("/", asyncRoute(async (req, res) => {
           bytes: Buffer.from(req.body.receiptBase64, "base64"),
         }
       : null;
-    res.json(await savePassThrough({
+    res.json(await holdOrSaveCareBill({
       stableId: st(req).id,
       userId: me(req).id,
       horseId: typeof req.body?.horseId === "string" && isUuid(req.body.horseId) ? req.body.horseId : null,
@@ -62,6 +63,8 @@ router.post("/", asyncRoute(async (req, res) => {
       description: typeof req.body?.description === "string" ? req.body.description : "Pass-through charge",
       costCents: Number(req.body?.costCents),
       markupBps: Number(req.body?.markupBps) || 0,
+      emergency: req.body?.emergency === true,
+      emergencyReason: typeof req.body?.emergencyReason === "string" ? req.body.emergencyReason : "",
       receipt,
     }));
   } catch (error) {
