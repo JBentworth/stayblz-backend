@@ -5,6 +5,7 @@
  */
 import { supabase } from "./supabase";
 import { BillingError } from "./billing/errors";
+import { isPayToken, issuePayToken } from "./billing/payToken";
 import { money } from "./collectionsMath";
 import { nominationDues } from "./barnAssistantNominations";
 
@@ -13,6 +14,36 @@ type ClientRow = { id: string; stable_id: string; name: string; email: string };
 export async function clientsForOwner(userId: string, _email: string) {
   const linked = await supabase.from("billing_clients").select("id,stable_id,name,email").eq("linked_user_id", userId).eq("archived", false);
   return (linked.data ?? []) as ClientRow[];
+}
+
+/** Linked owners can open bills that were saved before the invite, including imported invoices with no bill-to email. */
+export async function attachLinkedClientBills(userId: string) {
+  const clients = await clientsForOwner(userId, "");
+  for (const client of clients) {
+    await supabase
+      .from("billing_invoices")
+      .update({ account_id: userId })
+      .eq("client_id", client.id)
+      .eq("stable_id", client.stable_id)
+      .is("account_id", null);
+  }
+}
+
+async function payPathFor(invoice: { id: string; stable_id: string; pay_token: string | null }) {
+  if (isPayToken(invoice.pay_token)) return `/pay/${invoice.pay_token}`;
+  const token = await issuePayToken();
+  const saved = await supabase
+    .from("billing_invoices")
+    .update({ pay_token: token, updated_at: new Date().toISOString() })
+    .eq("id", invoice.id)
+    .eq("stable_id", invoice.stable_id)
+    .eq("status", "open")
+    .is("pay_token", null)
+    .select("pay_token")
+    .maybeSingle();
+  if (isPayToken(saved.data?.pay_token)) return `/pay/${saved.data.pay_token}`;
+  const again = await supabase.from("billing_invoices").select("pay_token").eq("id", invoice.id).eq("stable_id", invoice.stable_id).maybeSingle();
+  return isPayToken(again.data?.pay_token) ? `/pay/${again.data.pay_token}` : null;
 }
 
 async function ownScope(userId: string, email: string) {
@@ -24,6 +55,7 @@ async function ownScope(userId: string, email: string) {
 }
 
 export async function ownerAnnaStatus(userId: string, email: string) {
+  await attachLinkedClientBills(userId);
   const scope = await ownScope(userId, email);
   return {
     name: "Anna",
@@ -33,6 +65,7 @@ export async function ownerAnnaStatus(userId: string, email: string) {
 }
 
 export async function ownerAnnaTurn(userId: string, email: string, message: string) {
+  await attachLinkedClientBills(userId);
   const scope = await ownScope(userId, email);
   const text = message.trim().toLowerCase();
   const { data: invoices } = await supabase
@@ -45,7 +78,7 @@ export async function ownerAnnaTurn(userId: string, email: string, message: stri
   if (/\b(pay|payment link)\b/.test(text)) {
     const invoice = open[0];
     if (!invoice) return { reply: "You have no open bill to pay.", payPath: null as string | null, speaker: "Anna" };
-    const payPath = invoice.pay_token ? `/pay/${invoice.pay_token}` : `/billing/invoices/${invoice.id}`;
+    const payPath = await payPathFor(invoice);
     return { reply: `You can pay invoice ${invoice.number} for ${money(Number(invoice.total_cents) - Number(invoice.amount_paid_cents))}.`, payPath, speaker: "Anna" };
   }
   if (/\bnominat/.test(text)) {

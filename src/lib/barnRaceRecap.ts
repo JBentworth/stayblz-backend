@@ -5,6 +5,10 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { BillingError } from "./billing/errors";
+import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
+import { deliverText, SmsError } from "./smsDelivery";
+import { smsAvailable } from "./sms";
+import { siteOrigin } from "./site";
 
 export type StartCost = { category: "race_fees" | "jockey" | "transport" | "other"; description: string; amountCents: number };
 
@@ -112,7 +116,79 @@ export async function saveRaceRecap(stableId: string, userId: string, input: {
     if (missing(saved.error)) throw new BillingError(503, "race_recap_unavailable", "Race recaps aren't ready yet.");
     throw saved.error;
   }
-  return { id: String(saved.data.id), ...preview, chargeIds };
+  const delivery = await notifyRaceRecapOwners(stableId, userId, preview);
+  return { id: String(saved.data.id), ...preview, chargeIds, delivery };
+}
+
+function recapText(preview: { horseName: string; raceDate: string; track: string; finish: string; notes: string; startCostCents: number }, barn: string) {
+  const where = preview.track ? ` at ${preview.track}` : "";
+  const notes = preview.notes ? ` ${preview.notes}` : "";
+  const costs = preview.startCostCents ? ` Start costs ${(preview.startCostCents / 100).toFixed(2)} are on the barn bill.` : "";
+  return `${barn}: ${preview.horseName} finished ${preview.finish}${where} on ${preview.raceDate}.${notes}${costs}`;
+}
+
+async function notifyRaceRecapOwners(stableId: string, userId: string, preview: {
+  horseId: string;
+  horseName: string;
+  raceDate: string;
+  track: string;
+  finish: string;
+  notes: string;
+  startCostCents: number;
+}) {
+  const emailed: string[] = [];
+  const texted: string[] = [];
+  const skipped: string[] = [];
+  try {
+    const [{ data: stable }, { data: shares }] = await Promise.all([
+      supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle(),
+      supabase.from("billing_horse_owners").select("client_id").eq("stable_id", stableId).eq("horse_id", preview.horseId),
+    ]);
+    const barn = String(stable?.name ?? "Your barn").trim() || "Your barn";
+    const clientIds = [...new Set((shares ?? []).map((row) => String(row.client_id)).filter(Boolean))];
+    if (!clientIds.length) return { emailed, texted, skipped: ["No owner share is on this horse."] };
+    const { data: clients } = await supabase.from("billing_clients").select("id,name,email,phone").eq("stable_id", stableId).in("id", clientIds);
+    const body = recapText(preview, barn);
+    for (const client of clients ?? []) {
+      const email = String(client.email ?? "").trim().toLowerCase();
+      const name = String(client.name ?? "there").trim() || "there";
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254) {
+        const sent = await sendTransactionalEmail({
+          to: email,
+          subject: `${barn}: ${preview.horseName} finished ${preview.finish}`,
+          text: `Hi ${name},\n\n${body}\n`,
+          html: stayblzEmailHtml({
+            preview: body,
+            kicker: "Race recap",
+            title: `${preview.horseName} finished ${preview.finish}`,
+            bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(name)}, ${escapeHtml(body)}</p>`,
+            buttonLabel: "Open Stayblz",
+            buttonUrl: `${siteOrigin()}/billing`,
+            footer: "This race-night recap went only to the owners on this horse.",
+          }),
+        });
+        if (sent.sent) emailed.push(String(client.id));
+        else skipped.push(`${name}: email was not sent.`);
+      } else {
+        skipped.push(`${name}: no email on file.`);
+      }
+      const phone = String(client.phone ?? "").trim();
+      if (phone && smsAvailable()) {
+        try {
+          await deliverText({ stableId, accountId: userId, clientId: String(client.id), to: phone, text: body });
+          texted.push(String(client.id));
+        } catch (error) {
+          skipped.push(`${name}: ${error instanceof SmsError ? error.message : "text was not sent."}`);
+        }
+      } else if (phone) {
+        skipped.push(`${name}: texting is off.`);
+      }
+    }
+  } catch (error) {
+    console.error("[race-recap] owner notice failed");
+    skipped.push("Owner notice could not be sent.");
+  }
+  return { emailed, texted, skipped };
 }
 
 export async function listRaceRecaps(stableId: string, horseId: string) {

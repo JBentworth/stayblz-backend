@@ -13,6 +13,7 @@ import { consentRequestMeta } from "../lib/paidFeatures";
 import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
 import { clientFacingInvoice } from "../lib/invoiceEmail";
 import ownerAnnaRoutes from "./ownerAnna";
+import { attachLinkedClientBills } from "../lib/ownerAnna";
 
 /**
  * Your Billing (signed in): plans, cards and bank accounts, invoices and receipts, bills from stables, autopay.
@@ -72,6 +73,7 @@ router.get(
   "/overview",
   handle(async (req, res) => {
     const provider = paymentProvider();
+    await attachLinkedClientBills(me(req).id);
     const body = await rememberUser(me(req).id, "billing-overview", async () => {
       const [data, usable] = await Promise.all([
         rpc<{ methods?: { id: string }[] } & Record<string, unknown>>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" }),
