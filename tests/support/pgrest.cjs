@@ -557,6 +557,8 @@ const MIGRATIONS = [
   "202701080009_invoice_send_without_payments.sql",
   // Not applied to production. Private shared horse watch groups and claiming alerts.
   "202701090001_horse_watch_groups.sql",
+  // Not applied to production. Charge-type split rules and dated owner-share changes.
+  "202701090002_barn_split_rules.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

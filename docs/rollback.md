@@ -1,3 +1,7 @@
+# Barn split rules
+
+Pre-merge bill check is on `main` after #571. Split rules and dated share changes are on `cursor/barn-split-rules-fd67`. To roll back, revert the squash-merge. If `202701090002_barn_split_rules.sql` was applied, run `migrations/202701090002_barn_split_rules.down.sql`. Actions → "Apply barn split rules migration" applies the up file after deploy.
+
 # Bill check
 
 Pre-merge `main` is `f4ea62f51ace5ddb5f2857014066fa8cfb43f5ab`. The pre-bill check is on `cursor/barn-bill-check-fd67`. No migration. To roll back, revert the squash-merge.
