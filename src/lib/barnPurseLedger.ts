@@ -89,5 +89,97 @@ export async function savePurseStart(stableId: string, userId: string, input: {
     if (missing(saved.error)) throw new BillingError(503, "purse_unavailable", "The purse ledger isn't ready yet.");
     throw saved.error;
   }
-  return { id: saved.data.id, ...preview, creditBill: input.creditBill === true, credited: false };
+  const startId = String(saved.data.id);
+  if (input.creditBill !== true) {
+    return { id: startId, ...preview, creditBill: false, credited: false, creditChargeIds: [] as string[] };
+  }
+  try {
+    const creditChargeIds = await creditPartnerBills(stableId, userId, startId, input.raceDate, input.track, preview);
+    return { id: startId, ...preview, creditBill: true, credited: creditChargeIds.length > 0, creditChargeIds };
+  } catch (error) {
+    await supabase.from("barn_purse_starts").delete().eq("id", startId).eq("stable_id", stableId);
+    throw error;
+  }
+}
+
+async function creditPartnerBills(
+  stableId: string,
+  userId: string,
+  startId: string,
+  raceDate: string,
+  track: string,
+  preview: Awaited<ReturnType<typeof previewPurse>>,
+) {
+  const partners = preview.partners.filter((partner) => partner.netCents > 0);
+  if (!partners.length) {
+    throw new BillingError(400, "owners_required", "Add owner shares before crediting a purse to a bill.");
+  }
+  const creditChargeIds: string[] = [];
+  for (const partner of partners) {
+    const credit = -partner.netCents;
+    const inserted = await supabase.from("billing_charges").insert({
+      stable_id: stableId,
+      horse_id: preview.horseId,
+      horse_name: preview.horseName.slice(0, 120),
+      client_id: partner.clientId,
+      category: "credit",
+      description: `Purse credit ${raceDate}${track ? ` ${track}` : ""}: ${partner.name}`.slice(0, 200),
+      quantity: 1,
+      unit_cents: credit,
+      amount_cents: credit,
+      service_on: raceDate,
+      status: "unbilled",
+      created_by: userId,
+    }).select("id").single();
+    if (inserted.error || !inserted.data?.id) {
+      if (creditChargeIds.length) {
+        await supabase.from("billing_charges").delete().eq("stable_id", stableId).in("id", creditChargeIds).eq("status", "unbilled");
+      }
+      throw inserted.error ?? new BillingError(500, "purse_credit_failed", "The purse credit could not be saved.");
+    }
+    creditChargeIds.push(String(inserted.data.id));
+  }
+  const marked = await supabase.from("barn_purse_starts").update({ credited_charge_ids: creditChargeIds }).eq("id", startId).eq("stable_id", stableId);
+  if (marked.error && !missing(marked.error)) {
+    await supabase.from("billing_charges").delete().eq("stable_id", stableId).in("id", creditChargeIds).eq("status", "unbilled");
+    throw marked.error;
+  }
+  return creditChargeIds;
+}
+
+export async function listPurseStarts(stableId: string, horseId: string) {
+  const listed = await supabase
+    .from("barn_purse_starts")
+    .select("id,race_date,track,earnings_cents,trainer_cents,stake_cents,net_cents,credit_bill,splits,credited_charge_ids")
+    .eq("stable_id", stableId)
+    .eq("horse_id", horseId)
+    .order("race_date", { ascending: false })
+    .limit(40);
+  let data = listed.data as Record<string, unknown>[] | null;
+  let error = listed.error;
+  if (error && /credited_charge_ids/i.test(String(error.message ?? ""))) {
+    const fallback = await supabase
+      .from("barn_purse_starts")
+      .select("id,race_date,track,earnings_cents,trainer_cents,stake_cents,net_cents,credit_bill,splits")
+      .eq("stable_id", stableId)
+      .eq("horse_id", horseId)
+      .order("race_date", { ascending: false })
+      .limit(40);
+    data = fallback.data as Record<string, unknown>[] | null;
+    error = fallback.error;
+  }
+  if (error && missing(error)) return [];
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    raceDate: String(row.race_date).slice(0, 10),
+    track: String(row.track ?? ""),
+    earningsCents: Number(row.earnings_cents),
+    trainerCents: Number(row.trainer_cents),
+    stakeCents: Number(row.stake_cents),
+    netCents: Number(row.net_cents),
+    creditBill: row.credit_bill === true,
+    credited: Array.isArray(row.credited_charge_ids) && row.credited_charge_ids.length > 0,
+    partners: Array.isArray(row.splits) ? row.splits : [],
+  }));
 }
