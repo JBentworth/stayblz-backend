@@ -58,7 +58,8 @@ router.post("/preview", asyncRoute(async (req, res) => {
 
 router.post("/apply", asyncRoute(async (req, res) => {
   try {
-    res.json(await applyLateFees(st(req).id, me(req).id, req.body?.confirm === true));
+    const placement = req.body?.placement === "next_invoice" ? "next_invoice" : "separate";
+    res.json(await applyLateFees(st(req).id, me(req).id, req.body?.confirm === true, placement));
   } catch (error) {
     fail(res, error);
   }

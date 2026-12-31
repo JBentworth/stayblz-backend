@@ -924,6 +924,7 @@ async function annaTurn(input: {
   route: string;
   stableId: string | null;
   role: "owner" | "manager" | "member" | null;
+  attachments?: AssistantImageAttachment[];
 }): Promise<Pick<GlobalChatTurn, "reply" | "speaker" | "navigateTo" | "highlight" | "chips" | "choices" | "pendingAction" | "facts" | "unanswered"> | null> {
   if (input.stableId && (input.role === "owner" || input.role === "manager")) {
     try {
@@ -933,6 +934,7 @@ async function annaTurn(input: {
         user: { id: input.user.id, role: input.user.role },
         message: input.message,
         threadId: null,
+        attachments: input.attachments,
         betaFree: true,
       });
       return {
@@ -1232,6 +1234,7 @@ export async function runGlobalChat(input: {
       route,
       stableId: member?.stableId ?? requestedStableId ?? null,
       role: member?.role ?? null,
+      attachments,
     });
     if (anna) {
       reply = anna.reply;
