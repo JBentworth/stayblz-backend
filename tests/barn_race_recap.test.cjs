@@ -52,6 +52,8 @@ test("confirming a race recap saves the finish and writes start costs", async ()
     assert.equal(listed[0].finish, "2nd");
     assert.equal(listed[0].photoName, "finish.jpg");
     assert.equal(listed[0].billed, true);
+    assert.equal(Array.isArray(saved.delivery.emailed), true);
+    assert.equal(saved.delivery.emailed.length, 0);
   } finally {
     await database.close();
   }

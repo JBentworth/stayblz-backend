@@ -1,3 +1,7 @@
+# Owner Anna pay and race recap
+
+Pre-merge `main` is `855f980a0401cf9ae283000bf1a61e16c78f13dc`. Owner Anna pay links and race-recap owner notices are on `cursor/owner-anna-pay-recap-fd67`. No migration. To roll back, revert the squash-merge.
+
 # Horse watch groups
 
 Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Private shared horse groups stay hidden unless the watch-groups migration is applied. `FEATURE_HORSE_WATCH_GROUPS=off` hides the routes. Migration `migrations/202701090001_horse_watch_groups.sql` is additive. Pair: `migrations/202701090001_horse_watch_groups.down.sql`. Deploy does not apply it. Apply with Actions → "Apply horse watch groups migration". To roll back, redeploy `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Run the down file only after this API is no longer deployed.

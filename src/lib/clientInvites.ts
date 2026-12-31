@@ -565,5 +565,11 @@ export async function claimClientInvite(userId: string, token: unknown) {
       throw saved.error;
     }
   }
+  await supabase
+    .from("billing_invoices")
+    .update({ account_id: userId })
+    .eq("client_id", invite.client_id)
+    .eq("stable_id", invite.stable_id)
+    .is("account_id", null);
   return { ok: true as const, alreadyAccepted };
 }
