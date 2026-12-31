@@ -28,6 +28,7 @@ import barnDayRateRoutes from "./barnDayRates";
 import barnPassThroughRoutes from "./barnPassThrough";
 import barnLateFeeRoutes from "./barnLateFees";
 import barnStatementRoutes from "./barnStatements";
+import barnClaimHandoffRoutes from "./barnClaimHandoff";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
@@ -77,6 +78,7 @@ router.use("/day-rates", barnDayRateRoutes);
 router.use("/pass-through", barnPassThroughRoutes);
 router.use("/late-fees", barnLateFeeRoutes);
 router.use("/statements", barnStatementRoutes);
+router.use("/claim-handoffs", barnClaimHandoffRoutes);
 router.use(smsBillingRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {
