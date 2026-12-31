@@ -1,0 +1,1 @@
+Apply 202701080009_invoice_send_without_payments.sql on push to main. The down file stays migrations/202701080009_invoice_send_without_payments.down.sql.
