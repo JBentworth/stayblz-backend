@@ -1,0 +1,1 @@
+Apply 202701080005_barn_purse_ledger.sql and 202701080006_barn_purse_credits.sql on push to main. The down files stay in migrations.
