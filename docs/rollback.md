@@ -1,3 +1,7 @@
+# Barn collections pack
+
+Pre-merge care approval is on `cursor/barn-care-approval-fd67`. Collections adds early warnings and an evidence pack. To roll back, revert the squash-merge. No migration.
+
 # Barn care approval
 
 Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`.
