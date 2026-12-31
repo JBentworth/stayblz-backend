@@ -2,6 +2,10 @@
 
 Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Private shared horse groups stay hidden unless the watch-groups migration is applied. `FEATURE_HORSE_WATCH_GROUPS=off` hides the routes. Migration `migrations/202701090001_horse_watch_groups.sql` is additive. Pair: `migrations/202701090001_horse_watch_groups.down.sql`. Deploy does not apply it. Apply with Actions → "Apply horse watch groups migration". To roll back, redeploy `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Run the down file only after this API is no longer deployed.
 
+# Invoice send without payments
+
+Pre-merge `main` is `7cefc39735258ec35246af79c8e96412c0f8359f`. A barn can send a draft before payment settings are saved. To roll back, revert the squash-merge and run `migrations/202701080009_invoice_send_without_payments.down.sql`. Actions → "Apply invoice send without payments migration" applies the up file after deploy.
+
 # Stallion photo-first directory order
 
 Pre-merge `main` is `7cefc39`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. No migration. To roll this back, deploy `7cefc39`.
