@@ -71,6 +71,28 @@ test("late fees stay hidden, then wait for approval and create a separate line",
   assert.equal(again.data.created.length, 0);
 });
 
+test("a late fee can go on the client's next draft invoice", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const draft = await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, client_id, total_cents, amount_paid_cents, bill_to)
+     values ('stable', $1, 'stable', 'draft', $2, 1000, 0, '{"name":"Ada"}') returning id`,
+    [stableA, clientA],
+  );
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents)
+     values ($1, 0, 'board', 'December board', 1, 1000, 1000)`,
+    [draft.rows[0].id],
+  );
+  await db.query("delete from barn_late_fee_applied where stable_id=$1", [stableA]);
+  const applied = await call("/api/workspace/billing/late-fees/apply", { method: "POST", body: { confirm: true, placement: "next_invoice" } });
+  assert.equal(applied.status, 200, JSON.stringify(applied.data));
+  assert.equal(applied.data.created.length, 1);
+  assert.equal(applied.data.created[0].feeInvoiceId, draft.rows[0].id);
+  const lines = await db.query("select category, description from billing_invoice_lines where invoice_id=$1 order by position", [draft.rows[0].id]);
+  assert.equal(lines.rows.length, 2);
+  assert.equal(lines.rows[1].category, "late_fee");
+});
+
 test("a standing late-fee rule still refuses an unconfirmed apply", async () => {
   process.env.FEATURE_BARN_ASSISTANT = "on";
   const saved = await call("/api/workspace/billing/late-fees", {

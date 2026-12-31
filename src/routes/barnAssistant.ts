@@ -18,6 +18,7 @@ import {
   runAssistantTurn,
   setupChecklist,
 } from "../lib/barnAssistant";
+import { parseAssistantAttachments } from "../lib/globalAssistantVision";
 import { listSchedules } from "../lib/barnAssistantSchedules";
 
 const router = Router();
@@ -58,7 +59,8 @@ router.post(
     try {
       const message = typeof req.body?.message === "string" ? req.body.message : "";
       const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
-      res.json(await runAssistantTurn({ stableId: st(req).id, userId: me(req).id, user: me(req), message, threadId }));
+      const attachments = parseAssistantAttachments(req.body?.attachments);
+      res.json(await runAssistantTurn({ stableId: st(req).id, userId: me(req).id, user: me(req), message, threadId, attachments }));
     } catch (error) {
       fail(res, error);
     }
