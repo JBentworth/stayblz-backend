@@ -22,6 +22,8 @@ import { preferShortPayToken } from "./billing/payToken";
 import { accrueDayRates, explainDayRates, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
 import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
+import { photoLooksLikeBill, readBarnPhotoText } from "./barnPhotoRead";
+import type { AssistantImageAttachment } from "./globalAssistantVision";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
@@ -540,10 +542,13 @@ export async function runAssistantTurn(input: {
   user?: { id: string; role: string };
   message: string;
   threadId?: string | null;
+  attachments?: AssistantImageAttachment[];
   /** Global assistant beta: skip the paid Barn Assistant consent. Confirm cards still apply. */
   betaFree?: boolean;
 }): Promise<AssistantTurn> {
-  const message = input.message.trim().slice(0, 4000);
+  let message = input.message.trim().slice(0, 4000);
+  const attachments = input.attachments ?? [];
+  if (!message && attachments.length) message = "Please read this photo.";
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Anna to do.");
   if (!allowHour(input.stableId)) throw new BillingError(429, "rate_limited", "Anna is busy. Try again in a little while.");
 
@@ -567,7 +572,7 @@ export async function runAssistantTurn(input: {
   if (isNaturalBillingAsk(message, intent) && barnAssistantModelAllowed() && (geminiAssistantConnection() || aiConnection())) {
     usedModel = true;
   }
-  if (WRITE_INTENTS.has(intent.kind) && input.user && !input.betaFree) {
+  if ((WRITE_INTENTS.has(intent.kind) || attachments.length > 0) && input.user && !input.betaFree) {
     await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
   await bumpUsage(input.stableId, usedModel);
@@ -582,7 +587,43 @@ export async function runAssistantTurn(input: {
   let navigateTo: string | null = null;
   let highlight: string | null = null;
 
-  if (isNaturalBillingAsk(message, intent) && intent.kind !== "remind_late" && intent.kind !== "bill_owners" && intent.kind !== "monthly_schedule" && intent.kind !== "promise") {
+  if (attachments.length) {
+    const photoText = await readBarnPhotoText(attachments);
+    if (!photoText) {
+      reply = "I couldn't read that photo. Try a clearer picture of the whiteboard or the bill, or type the names and amounts.";
+    } else if (photoLooksLikeBill(photoText)) {
+      const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
+      const named = (horses ?? []).map((row) => ({ id: String(row.id), name: String((row.inventory as { horseName?: string } | null)?.horseName ?? "") })).filter((row) => row.name);
+      const lines = parseBillText(photoText, named);
+      if (!lines.length) {
+        reply = "I read the photo, but I couldn't find a horse and an amount. Type the bill, one line per horse, and I'll show a confirm card.";
+      } else {
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "save_pass_through",
+          title: "Save pass-through charges",
+          summary: `${passThroughSummary(lines, 0)}\nI read this from the photo. Owner shares are applied when you bill owners. Nothing is saved until you confirm.`,
+          payload: { category: categoryFromBill(photoText), lines, markupBps: 0 },
+          confirmLabel: "Save pass-through charges",
+        });
+        reply = `I read the bill from the photo.\n${passThroughSummary(lines, 0)}\nConfirm the card to save these charges.`;
+        facts = { photoText, lines };
+      }
+    } else {
+      const { data: account } = await supabase.from("accounts").select("email").eq("id", input.userId).maybeSingle();
+      const setup = await continueSetup({
+        stableId: input.stableId,
+        userId: input.userId,
+        email: text(account?.email),
+        message: `Whiteboard photo\n${photoText}`,
+      });
+      reply = setup.reply;
+      facts = { photoText, horses: setup.draft.horses };
+      navigateTo = setup.navigateTo;
+    }
+  } else if (isNaturalBillingAsk(message, intent) && intent.kind !== "remind_late" && intent.kind !== "bill_owners" && intent.kind !== "monthly_schedule" && intent.kind !== "promise") {
     const answered = await naturalBillingAnswer(input.stableId, message);
     reply = answered.reply;
     facts = answered.facts;

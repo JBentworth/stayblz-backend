@@ -85,6 +85,7 @@ export function featureFlags() {
     communityHorseProfile1223: communityHorseProfile1223Flag(),
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
+    barnRacingBooks: barnRacingBooksOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
@@ -179,6 +180,11 @@ export function quickbooksImportOn() {
 /** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
 export function barnAssistantOn() {
   return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Claim handoff and later racing books stay hidden otherwise. */
+export function barnRacingBooksOn() {
+  return (process.env.FEATURE_BARN_RACING_BOOKS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
