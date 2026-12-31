@@ -1,5 +1,5 @@
 # Applies ops/server-flags.env to the API server's .env and reloads pm2.
-# Runs after a push to main that changes that file, or by hand.
+# Runs after a push to main that changes that file or this workflow, or by hand.
 name: Apply server flags
 
 on:
@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - ops/server-flags.env
+      - .github/workflows/apply-server-flags.yml
   workflow_dispatch:
 
 permissions:
@@ -59,15 +60,35 @@ jobs:
     needs: [wait-for-deploy]
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.wait-for-deploy.result == 'success') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Wait until no production deploy is running
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 2400))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            json=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow=deploy.yml --limit 10 --json databaseId,status,conclusion,createdAt)
+            echo "$json"
+            busy=$(node -e '
+              const runs = JSON.parse(process.argv[1] || "[]");
+              const active = runs.some((run) => run.status === "queued" || run.status === "in_progress" || run.status === "pending" || run.status === "waiting");
+              console.log(active ? "yes" : "no");
+            ' "$json")
+            if [ "$busy" = "no" ]; then
+              echo "No Deploy to EC2 run is queued or in progress"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Timed out waiting for Deploy to EC2 to finish"
+          exit 1
 
       - name: Validate ops/server-flags.env
         id: flags
