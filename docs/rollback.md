@@ -1,3 +1,7 @@
+# Bill check
+
+Pre-merge `main` is `f4ea62f51ace5ddb5f2857014066fa8cfb43f5ab`. The pre-bill check is on `cursor/barn-bill-check-fd67`. No migration. To roll back, revert the squash-merge.
+
 # Owner Anna pay and race recap
 
 Pre-merge `main` is `855f980a0401cf9ae283000bf1a61e16c78f13dc`. Owner Anna pay links and race-recap owner notices are on `cursor/owner-anna-pay-recap-fd67`. No migration. To roll back, revert the squash-merge.
