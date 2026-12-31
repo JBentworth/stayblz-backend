@@ -47,6 +47,12 @@ before(async () => {
     "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner'), ($3, $2, 'Ann Archer', 'owner'), ($4, $5, 'Cara Cole', 'owner'), ($6, $7, 'Bea Bishop', 'member')",
     [stableA, ann, stableB, stableC, cara, stableA, beaOwner],
   );
+  await db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17'),
+            ($3, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
+    [stableA, ann, stableB],
+  );
   await db.query("insert into billing_clients(id, stable_id, name, email, created_by) values ($1, $2, 'Ada', 'ada@example.test', $3), ($4, $5, 'Bea', 'bea.client@example.test', $6)", [
     clientA,
     stableA,
