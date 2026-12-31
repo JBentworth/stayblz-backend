@@ -33,23 +33,29 @@ after(async () => {
   await database.close();
 });
 
-async function chat(message) {
-  const response = await fetch(origin + "/api/workspace/billing/assistant/chat", {
+async function chat(path, message) {
+  const response = await fetch(origin + path, {
     method: "POST",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Stayblz-Stable": stableA },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, route: "/workspace/billing" }),
   });
   return { status: response.status, data: await response.json().catch(() => null) };
 }
 
 test("teach mode answers before Anna is approved", async () => {
-  const taught = await chat("How do I send an invoice?");
+  const taught = await chat("/api/workspace/billing/assistant/chat", "How do I send an invoice?");
   assert.equal(taught.status, 200, JSON.stringify(taught.data));
   assert.match(taught.data.reply, /invoice/i);
+  const globalTaught = await chat("/api/ai/assistant/chat", "How do I send an invoice?");
+  assert.equal(globalTaught.status, 200, JSON.stringify(globalTaught.data));
+  assert.match(globalTaught.data.reply, /invoice/i);
 });
 
 test("a billing write still waits for Anna approval", async () => {
-  const blocked = await chat("Bill all my owners on the 1st of every month for board $800");
+  const blocked = await chat("/api/workspace/billing/assistant/chat", "Bill all my owners on the 1st of every month for board $800");
   assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
   assert.equal(blocked.data.code, "FEATURE_CONSENT_REQUIRED");
+  const globalBlocked = await chat("/api/ai/assistant/chat", "Send a reminder to everyone 15+ days late");
+  assert.equal(globalBlocked.status, 402, JSON.stringify(globalBlocked.data));
+  assert.equal(globalBlocked.data.code, "FEATURE_CONSENT_REQUIRED");
 });
