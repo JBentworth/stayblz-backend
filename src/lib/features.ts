@@ -98,7 +98,15 @@ export function featureFlags() {
     pregnancyDelete: pregnancyDeleteOn(),
     catalogBreedingStatus: catalogBreedingStatusOn(),
     pregnancyCheckedOpen: pregnancyCheckedOpenOn(),
+    horseWatchGroups: horseWatchGroupsOn(),
   };
+}
+
+/** Unset means on. Set FEATURE_HORSE_WATCH_GROUPS to off, false, 0, or no to hide shared horse groups. */
+export function horseWatchGroupsOn() {
+  const raw = (process.env.FEATURE_HORSE_WATCH_GROUPS ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
 }
 
 /** Off unless the value is exactly "on". Checked-open stays hidden otherwise. */

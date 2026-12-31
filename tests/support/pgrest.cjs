@@ -555,6 +555,8 @@ const MIGRATIONS = [
   "202701080008_barn_care_approval.sql",
   // Not applied to production. A barn can send a draft before payment settings are saved.
   "202701080009_invoice_send_without_payments.sql",
+  // Not applied to production. Private shared horse watch groups and claiming alerts.
+  "202701090001_horse_watch_groups.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

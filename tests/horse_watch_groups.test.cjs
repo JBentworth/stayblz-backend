@@ -1,0 +1,162 @@
+// Private shared horse watch groups: create, invite, add a horse with a target, comment, simulate an entry alert.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { installDatabase } = require("./support/pgrest.cjs");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const { notifySettled } = require("../dist/lib/notify");
+const { raceKindOf } = require("../dist/lib/horseWatchAlerts");
+
+const owner = "91111111-1111-4111-8111-111111111111";
+const partner = "92222222-2222-4222-8222-222222222222";
+const outsider = "93333333-3333-4333-8333-333333333333";
+const tokens = {};
+let database, db, server, origin;
+
+before(async () => {
+  database = await installDatabase(supabase);
+  db = database.db;
+  for (const [id, name] of [[owner, "Olive"], [partner, "George"], [outsider, "Otto"]]) {
+    const email = name.toLowerCase() + "@example.test";
+    await db.query("insert into auth.users(id,email) values($1,$2)", [id, email]);
+    await db.query(
+      "insert into public.accounts(id,email,first_name,last_name,status) values($1,$2,$3,'Test','active') on conflict (id) do update set first_name = excluded.first_name, email = excluded.email, status = 'active'",
+      [id, email, name],
+    );
+    tokens[id] = auth.createSession({ id, username: email, displayName: name + " Test", role: "member", email });
+  }
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+});
+
+after(async () => {
+  Object.values(tokens).forEach((t) => auth.destroySession(t));
+  await new Promise((resolve) => server.close(resolve));
+  await database.close();
+});
+
+async function call(path, { as, method, json } = {}) {
+  const headers = as ? { Authorization: "Bearer " + tokens[as] } : {};
+  if (json !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(origin + path, {
+    method: method ?? (json !== undefined ? "POST" : "GET"),
+    headers,
+    body: json !== undefined ? JSON.stringify(json) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+test("race kind treats optional claiming separately from a straight tag", () => {
+  assert.equal(raceKindOf("Optional Claiming 20000", "", 20000), "optional_claiming");
+  assert.equal(raceKindOf("Claiming 20000", "", 20000), "claiming");
+  assert.equal(raceKindOf("Allowance", "", null), "allowance");
+});
+
+test("members can share a group, add a horse, comment, and get one entry alert", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Pinhooking" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+  assert.equal(created.data.group.name, "Pinhooking");
+  assert.match(created.data.group.inviteUrl, /\/watch-groups\/join\/[0-9a-f]{48}$/);
+
+  const invited = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { query: "george@example.test" } });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  const token = invited.data.invite.inviteUrl.split("/").pop();
+
+  const preview = await call(`/api/public/watch-groups/${token}`);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.valid, true);
+  assert.equal(preview.data.groupName, "Pinhooking");
+
+  const hidden = await call(`/api/watch-groups/${groupId}`, { as: outsider });
+  assert.equal(hidden.status, 404);
+
+  const joined = await call(`/api/watch-groups/join/${token}`, { as: partner, json: {} });
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+
+  const added = await call(`/api/watch-groups/${groupId}/horses`, {
+    as: partner,
+    json: {
+      horseName: "Test Mare",
+      horseKey: "gallops|test mare",
+      code: "gallops",
+      targetClaimUsd: 20000,
+      comment: "Would claim at 20k, skip 40k.",
+    },
+  });
+  assert.equal(added.status, 201, JSON.stringify(added.data));
+  const horseId = added.data.horse.id;
+  assert.equal(added.data.horse.targetClaimUsd, 20000);
+  assert.equal(added.data.horse.addedBy.includes("George"), true);
+
+  const comments = await call(`/api/watch-groups/${groupId}/horses/${horseId}/comments`, { as: owner });
+  assert.equal(comments.status, 200);
+  assert.equal(comments.data.comments.length, 1);
+
+  const reply = await call(`/api/watch-groups/${groupId}/horses/${horseId}/comments`, {
+    as: owner,
+    json: { body: "Agreed, wait for the drop.", parentId: comments.data.comments[0].id },
+  });
+  assert.equal(reply.status, 201, JSON.stringify(reply.data));
+
+  const simulated = await call(`/api/watch-groups/${groupId}/horses/${horseId}/simulate-entry`, {
+    as: owner,
+    json: { track: "Oaklawn", raceNumber: 4, claimingPrice: 20000, raceDate: "2026-12-31", postTime: "2:15 PM", raceKind: "claiming" },
+  });
+  assert.equal(simulated.status, 200, JSON.stringify(simulated.data));
+  assert.equal(simulated.data.nextEntry.atOrBelowTarget, true);
+  assert.equal(simulated.data.nextEntry.claimingPrice, 20000);
+  await notifySettled();
+
+  const again = await call(`/api/watch-groups/${groupId}/horses/${horseId}/simulate-entry`, {
+    as: owner,
+    json: { track: "Oaklawn", raceNumber: 4, claimingPrice: 20000, raceDate: "2026-12-31", postTime: "2:15 PM", raceKind: "claiming" },
+  });
+  assert.equal(again.status, 200);
+  assert.equal(again.data.sent, 0);
+
+  const page = await call(`/api/watch-groups/${groupId}?sort=priority`, { as: partner });
+  assert.equal(page.status, 200);
+  assert.equal(page.data.group.horses[0].atOrBelowTarget, true);
+  assert.equal(page.data.group.horses[0].nextEntry.track, "Oaklawn");
+
+  const alerts = await db.query("select user_id, kind, chat_title, body, link from chat_alerts where kind = 'watch_group_entry'");
+  const recipients = new Set(alerts.rows.map((row) => row.user_id));
+  assert.equal(recipients.has(owner), true);
+  assert.equal(recipients.has(partner), true);
+  assert.equal(alerts.rows.length, 2);
+  assert.match(alerts.rows[0].chat_title, /tag|entered/i);
+  assert.match(alerts.rows[0].body, /Oaklawn/);
+  assert.match(alerts.rows[0].body, /race 4/);
+  assert.match(alerts.rows[0].body, /20,000|20000/);
+  assert.match(alerts.rows[0].link, /\/watch-groups\//);
+});
+
+test("only the owner can rename, remove members, or delete", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Claiming mares" } });
+  const groupId = created.data.group.id;
+  const invite = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { query: "george@example.test" } });
+  const token = invite.data.invite.inviteUrl.split("/").pop();
+  await call(`/api/watch-groups/join/${token}`, { as: partner, json: {} });
+
+  const rename = await call(`/api/watch-groups/${groupId}`, { as: partner, method: "PATCH", json: { name: "Nope" } });
+  assert.equal(rename.status, 403);
+
+  const renamed = await call(`/api/watch-groups/${groupId}`, { as: owner, method: "PATCH", json: { name: "Mares" } });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.group.name, "Mares");
+
+  const removed = await call(`/api/watch-groups/${groupId}/members/${partner}`, { as: owner, method: "DELETE" });
+  assert.equal(removed.status, 200);
+  const gone = await call(`/api/watch-groups/${groupId}`, { as: partner });
+  assert.equal(gone.status, 404);
+
+  const deleted = await call(`/api/watch-groups/${groupId}`, { as: owner, method: "DELETE" });
+  assert.equal(deleted.status, 200);
+});
