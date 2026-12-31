@@ -370,3 +370,33 @@ test("speech route caps text and falls back to 503 when Gemini fails", async () 
     mocked.restore();
   }
 });
+
+test("speech route uses xAI TTS when Gemini fails", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+  process.env.XAI_API_KEY = "test-xai-key";
+  const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 1, 2, 3, 4]);
+  const mocked = mockUpstream(async (url, init) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) {
+      return new Response("nope", { status: 402 });
+    }
+    assert.match(String(url), /api\.x\.ai\/v1\/tts/);
+    assert.equal(init.headers.Authorization, "Bearer test-xai-key");
+    const body = JSON.parse(String(init.body ?? "{}"));
+    assert.equal(body.language, "en");
+    assert.equal(body.voice_id, "eve");
+    assert.match(body.text, /Ada owes \$500/);
+    return new Response(mp3, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+  });
+  try {
+    const spoken = await call("/api/ai/assistant/speech", {
+      method: "POST",
+      raw: true,
+      body: { text: "**Ada owes $500.**" },
+    });
+    assert.equal(spoken.status, 200);
+    assert.match(spoken.contentType, /audio\/mpeg/);
+    assert.deepEqual(spoken.bytes, mp3);
+  } finally {
+    mocked.restore();
+  }
+});
