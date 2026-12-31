@@ -57,6 +57,22 @@ router.get(
   }),
 );
 
+router.get(
+  "/evidence",
+  asyncRoute(async (req, res) => {
+    try {
+      const clientId = typeof req.query.clientId === "string" ? req.query.clientId : "";
+      if (!clientId) {
+        res.status(400).json({ error: "Pick a client first.", code: "client_required" });
+        return;
+      }
+      res.json(await store.evidencePack(st(req).id, clientId));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
 router.post(
   "/draft",
   aiLimit,
