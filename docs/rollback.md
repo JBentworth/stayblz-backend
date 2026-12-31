@@ -1,3 +1,7 @@
+# Stallion photo-first directory order
+
+Pre-merge `main` is `7cefc39`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. No migration. To roll this back, deploy `7cefc39`.
+
 # Checked open flag
 
 Pre-flag `main` is `8b790c0f62c37eb65c3b9dc42cd3e4364d6e56ed`. Migration apply run 52905142015 applied `202701080004_pregnancy_checked_open.sql`. `ops/server-flags.env` sets `FEATURE_PREGNANCY_CHECKED_OPEN=on`. To hide checked open, set that value to `off` and let Apply server flags run. The migration stays. The down file runs only when no pregnancy status is `open`.
