@@ -162,8 +162,45 @@ export async function collectionBoard(stableId: string, now = new Date()) {
     aging: totals.buckets,
     trend: trendLabel(totals.outstanding, prior),
     chase,
+    earlyWarnings: chase.filter((row) => row.risk !== "on_time").map((row) => ({
+      clientId: row.clientId,
+      clientName: row.clientName,
+      risk: row.risk,
+      reason: row.reason,
+      balanceCents: row.balanceCents,
+      days: row.days,
+    })),
     settings: { ...settings, sms: smsAvailable() },
     digest: sentence,
+  };
+}
+
+export async function evidencePack(stableId: string, clientId: string, now = new Date()) {
+  const today = denverToday(now);
+  const invoices = (await loadStableInvoices(stableId)).filter((invoice) => invoice.clientId === clientId);
+  if (!invoices.length) throw new BillingError(404, "not_found", "That client has no invoices in this barn.");
+  const chase = rankClients(invoices, today, historyFrom(invoices, today))[0] ?? null;
+  const payments = await loadPayments(stableId, invoices.map((invoice) => invoice.id));
+  const activity = await activityFor(stableId, clientId);
+  return {
+    clientId,
+    clientName: invoices[0]?.clientName || "Client",
+    generatedAt: now.toISOString(),
+    risk: chase?.risk ?? "on_time",
+    reason: chase?.reason ?? "Open balances are not past due.",
+    balanceCents: invoices.reduce((sum, invoice) => sum + balanceCents(invoice), 0),
+    invoices: invoices.map((invoice) => ({
+      id: invoice.id,
+      number: invoice.number,
+      status: invoice.status,
+      totalCents: invoice.totalCents,
+      paidCents: invoice.paidCents,
+      balanceCents: balanceCents(invoice),
+      dueOn: invoice.dueOn,
+      days: Math.max(0, daysOverdue(invoice.dueOn, today)),
+    })),
+    payments,
+    activity,
   };
 }
 

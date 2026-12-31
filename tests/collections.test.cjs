@@ -154,6 +154,12 @@ test("collections stays hidden until the flag is exactly on, and a manager only 
   assert.equal(mine.status, 200, JSON.stringify(mine.data));
   assert.equal(mine.data.summary.outstandingCents, 50000);
   assert.equal(mine.data.chase.some((row) => row.clientName === "Bea"), false);
+  assert.equal(Array.isArray(mine.data.earlyWarnings), true);
+  const pack = await call(`/api/workspace/billing/collections/evidence?clientId=${clientA}`, { stable: stableA });
+  assert.equal(pack.status, 200, JSON.stringify(pack.data));
+  assert.equal(pack.data.clientId, clientA);
+  assert.equal(Array.isArray(pack.data.invoices), true);
+  assert.equal(pack.data.invoices.length > 0, true);
   assert.match(mine.data.summary.sentence, /You're owed \$500\.00 across 1 client/);
   const member = await call("/api/workspace/billing/collections", { stable: stableA, who: other });
   assert.equal(member.status, 403);
