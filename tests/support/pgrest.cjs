@@ -547,6 +547,8 @@ const MIGRATIONS = [
   "202701080004_pregnancy_checked_open.sql",
   // Not applied to production. Barn purse ledger.
   "202701080005_barn_purse_ledger.sql",
+  // Not applied to production. Purse credits stored on a confirmed start.
+  "202701080006_barn_purse_credits.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

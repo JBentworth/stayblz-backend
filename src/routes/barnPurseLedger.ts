@@ -5,7 +5,7 @@ import type { StableRequest } from "../middleware/stable";
 import { isUuid } from "../middleware/stable";
 import { barnRacingBooksOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
-import { previewPurse, savePurseStart } from "../lib/barnPurseLedger";
+import { listPurseStarts, previewPurse, savePurseStart } from "../lib/barnPurseLedger";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -24,6 +24,16 @@ function fail(res: Response, error: unknown) {
   console.error("[purse]", error);
   res.status(500).json({ error: "The purse ledger is unavailable right now.", code: "purse_unavailable" });
 }
+
+router.get("/:horseId", asyncRoute(async (req, res) => {
+  try {
+    const horseId = String(req.params.horseId || "");
+    if (!isUuid(horseId)) throw new BillingError(404, "not_found", "That horse is not in this barn.");
+    res.json({ starts: await listPurseStarts(st(req).id, horseId) });
+  } catch (error) {
+    fail(res, error);
+  }
+}));
 
 router.post("/preview", asyncRoute(async (req, res) => {
   try {

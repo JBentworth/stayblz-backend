@@ -1,3 +1,7 @@
+# Barn purse credits
+
+Pre-merge purse ledger is on `cursor/barn-purse-ledger-fd67`. Confirming a purse start with credit-the-bill writes partner credits. To roll back, revert the squash-merge. If `202701080006_barn_purse_credits.sql` was applied, run `migrations/202701080006_barn_purse_credits.down.sql`. If `202701080005_barn_purse_ledger.sql` was applied, run `migrations/202701080005_barn_purse_ledger.down.sql` after that. Actions → "Apply barn purse ledger migrations" can apply or roll back.
+
 # Checked open flag
 
 Pre-flag `main` is `8b790c0f62c37eb65c3b9dc42cd3e4364d6e56ed`. Migration apply run 52905142015 applied `202701080004_pregnancy_checked_open.sql`. `ops/server-flags.env` sets `FEATURE_PREGNANCY_CHECKED_OPEN=on`. To hide checked open, set that value to `off` and let Apply server flags run. The migration stays. The down file runs only when no pregnancy status is `open`.
