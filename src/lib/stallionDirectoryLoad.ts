@@ -235,9 +235,18 @@ function matches(stallion: Row, q: Query, savedIds: Set<string>, videoIds: Set<s
   return true;
 }
 
-function sortRows(rows: Array<Row & { saves_n: number; views_n: number; runners_n: number; featured_now: boolean }>, sort: string) {
+function hasDirectoryPhoto(stallion: Row, files: Row[]) {
+  // Same picture the card can show: a stored photo_url, an uploaded photo, or a video still.
+  if (text(stallion.photo_url).trim()) return true;
+  return files.some((file) => file.kind === "photo" || (file.kind === "video" && file.poster_key != null));
+}
+
+function sortRows(rows: Array<Row & { saves_n: number; views_n: number; runners_n: number; featured_now: boolean; has_photo: boolean }>, sort: string) {
   return [...rows].sort((a, b) => {
     if (sort === "popular") {
+      // Default order: photographed stallions first, then the existing popular order.
+      const photo = Number(b.has_photo) - Number(a.has_photo);
+      if (photo) return photo;
       const featured = Number(b.featured_now) - Number(a.featured_now);
       if (featured) return featured;
       const score = b.saves_n * 5 + b.views_n - (a.saves_n * 5 + a.views_n);
@@ -306,6 +315,7 @@ export async function loadStallionDirectoryFast(who: string, q: Query) {
       views_n: viewsBy.get(text(stallion.id)) ?? 0,
       runners_n: runners,
       featured_now: !!stallion.featured_until && text(stallion.featured_until) > new Date().toISOString(),
+      has_photo: hasDirectoryPhoto(stallion, filesBy.get(text(stallion.id)) ?? []),
     };
   });
   const kept = decorated.filter((stallion) => matches(stallion, q, savedIds, videoIds, stallion.runners_n));
