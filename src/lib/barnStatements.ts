@@ -5,6 +5,7 @@
 import { supabase } from "./supabase";
 import { BillingError } from "./billing/errors";
 import { listPurseStarts } from "./barnPurseLedger";
+import { listRaceRecaps } from "./barnRaceRecap";
 
 function horseName(inventory: unknown) {
   return String((inventory as { horseName?: string } | null)?.horseName ?? "Horse");
@@ -62,6 +63,7 @@ export async function horseStatement(stableId: string, horseId: string, clientId
   }
   const share = clientId ? partners.find((partner) => partner.clientId === clientId)?.shareBps ?? 10000 : 10000;
   const purses = await listPurseStarts(stableId, horseId).catch(() => []);
+  const recaps = await listRaceRecaps(stableId, horseId).catch(() => []);
   return {
     horse: { id: horseId, name, photoUrl: photoUrl(horseId, horse.inventory) },
     partners,
@@ -102,5 +104,6 @@ export async function horseStatement(stableId: string, horseId: string, clientId
         credited: row.credited,
       };
     }),
+    recaps,
   };
 }
