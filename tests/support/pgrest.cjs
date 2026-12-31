@@ -545,6 +545,8 @@ const MIGRATIONS = [
   "202701080003_care_record_paper_kinds.sql",
   // Not applied to production. A pregnancy can close as checked open and stay in history.
   "202701080004_pregnancy_checked_open.sql",
+  // Not applied to production. Private shared horse watch groups and claiming alerts.
+  "202701090001_horse_watch_groups.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

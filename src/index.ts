@@ -134,6 +134,10 @@ async function startLightSchedulers() {
     if (startHorseHandoffReminders()) console.log('Horse handoff follow-ups on (24h, 72h, 7d until accepted).');
   }
   {
+    const { startHorseWatchAlerts } = await import('./lib/horseWatchAlerts.js');
+    if (startHorseWatchAlerts()) console.log('Horse watch group entry checks on (stored cards only, every 10 minutes).');
+  }
+  {
     const { startKeenelandCatalogLoader } = await import('./lib/auction/keenelandCatalogLoader.js');
     if (startKeenelandCatalogLoader()) console.log('Keeneland catalog loader on.');
   }

@@ -30,6 +30,7 @@ import updatesRoutes from "./routes/updates";
 import adminRacingRoutes from "./routes/adminRacing";
 import marketplaceRoutes from "./routes/marketplace";
 import tvRoutes from "./routes/tv";
+import horseWatchGroupRoutes, { publicWatchGroupRoutes } from "./routes/horseWatchGroups";
 import { horseWorkouts, workoutAdmin, workoutIngestAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
 import { workoutIndexRoutes } from "./routes/workoutIndex";
 import paddockRoutes from "./routes/paddock";
@@ -407,6 +408,8 @@ app.use("/api/public/invites", carePublic);
 app.use("/api/public/client-invites", clientInviteRoutes);
 app.use("/api/public/handoffs", publicHandoffRoutes);
 app.use("/api/horse-handoffs", horseHandoffRoutes);
+app.use("/api/public/watch-groups", publicWatchGroupRoutes);
+app.use("/api/watch-groups", horseWatchGroupRoutes);
 // Member invite preview for /join?ref=<member id>: display name, role label, and up to 4 member-visible horses.
 app.use("/api/public", invitePreviewRoutes);
 app.use("/api/public", publicRacingRoutes);
