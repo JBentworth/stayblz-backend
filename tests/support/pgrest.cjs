@@ -545,6 +545,8 @@ const MIGRATIONS = [
   "202701080003_care_record_paper_kinds.sql",
   // Not applied to production. A pregnancy can close as checked open and stay in history.
   "202701080004_pregnancy_checked_open.sql",
+  // Not applied to production. A barn can send a draft before payment settings are saved.
+  "202701080009_invoice_send_without_payments.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
