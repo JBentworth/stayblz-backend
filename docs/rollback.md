@@ -1,3 +1,7 @@
+# Barn care approval
+
+Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`.
+
 # Barn racing books flag
 
 Pre-flag `main` is `7aa5ba3436530044fd94115b09441016dff31130`. Purse ledger migrations are applied. `ops/server-flags.env` sets `FEATURE_BARN_RACING_BOOKS=on`. To hide claim handoff and the purse ledger, set that value to `off` and let Apply server flags run. The migrations stay.
