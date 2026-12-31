@@ -935,7 +935,6 @@ async function annaTurn(input: {
         message: input.message,
         threadId: null,
         attachments: input.attachments,
-        betaFree: true,
       });
       return {
         reply: turn.reply,

@@ -140,7 +140,6 @@ const WRITE_INTENTS = new Set([
   "bill_owners",
   "monthly_schedule",
   "promise",
-  "setup",
   "day_rate",
   "pass_through",
   "late_fee",
@@ -543,7 +542,7 @@ export async function runAssistantTurn(input: {
   message: string;
   threadId?: string | null;
   attachments?: AssistantImageAttachment[];
-  /** Global assistant beta: skip the paid Barn Assistant consent. Confirm cards still apply. */
+  /** Kept for older callers. Paid writes still need the barn's Anna approval. */
   betaFree?: boolean;
 }): Promise<AssistantTurn> {
   let message = input.message.trim().slice(0, 4000);
@@ -572,7 +571,7 @@ export async function runAssistantTurn(input: {
   if (isNaturalBillingAsk(message, intent) && barnAssistantModelAllowed() && (geminiAssistantConnection() || aiConnection())) {
     usedModel = true;
   }
-  if ((WRITE_INTENTS.has(intent.kind) || attachments.length > 0) && input.user && !input.betaFree) {
+  if ((WRITE_INTENTS.has(intent.kind) || attachments.length > 0) && input.user) {
     await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
   await bumpUsage(input.stableId, usedModel);
