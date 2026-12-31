@@ -543,6 +543,8 @@ const MIGRATIONS = [
   "202701080002_pregnancy_soft_delete.sql",
   // Not applied to production. Paper kinds on care records, so owner papers share Records storage.
   "202701080003_care_record_paper_kinds.sql",
+  // Not applied to production. A pregnancy can close as checked open and stay in history.
+  "202701080004_pregnancy_checked_open.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
