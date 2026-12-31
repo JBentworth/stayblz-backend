@@ -9,6 +9,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
+import { requirePaidFeatureConsent } from "./paidFeatures";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
 import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
@@ -935,7 +936,6 @@ async function annaTurn(input: {
         message: input.message,
         threadId: null,
         attachments: input.attachments,
-        betaFree: true,
       });
       return {
         reply: turn.reply,
@@ -949,7 +949,7 @@ async function annaTurn(input: {
         unanswered: false,
       };
     } catch (error) {
-      if (error instanceof BillingError && (error.status === 429 || error.status === 400)) throw error;
+      if (error instanceof BillingError && (error.status === 429 || error.status === 400 || error.status === 402 || error.code === "consent_unavailable")) throw error;
       const article = findAnnaArticle(input.message);
       const page = pageForRoute("/workspace/billing");
       return {
@@ -1597,6 +1597,7 @@ export async function confirmGlobalAnnaAction(user: User, stableId: string, acti
   if (!member || (member.role !== "owner" && member.role !== "manager")) {
     throw new BillingError(403, "stable_access_denied", "Only this stable's owner or managers can confirm that card.");
   }
+  await requirePaidFeatureConsent(user, "barn_assistant", stableId);
   return confirmAssistantAction(stableId, user.id, actionId, meta);
 }
 
