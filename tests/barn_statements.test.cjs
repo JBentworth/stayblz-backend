@@ -60,6 +60,7 @@ test("owner statements stay hidden until the flag is on, then show share and pho
   assert.match(statement.data.horse.photoUrl, /inventory-photos/);
   assert.equal(statement.data.partners[0].shareBps, 5000);
   assert.equal(statement.data.charges[0].ownerCents, 40000);
+  assert.equal(Array.isArray(statement.data.purses), true);
 });
 
 test("a shared horse name does not pull invoice lines from another barn", async () => {
