@@ -1,8 +1,9 @@
 /**
  * Natural US English speech for the signed-in Stayblz assistant.
- * Gemini TTS is preferred when GEMINI_API_KEY is set. OpenAI TTS is used when
- * that key is configured. A missing key or a failed upstream call returns null
- * so the route can answer 503 and the website can fall back to a browser voice.
+ * Gemini TTS is preferred when GEMINI_API_KEY is set. OpenAI TTS is next.
+ * xAI TTS is used when those miss and an xAI key is configured. A missing key
+ * or a failed upstream call returns null so the route can answer 503 and the
+ * website can fall back to a browser voice.
  */
 
 export const SPEECH_TEXT_MAX = 1500;
@@ -11,6 +12,7 @@ const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
 const DEFAULT_GEMINI_TTS_VOICE = "Aoede";
 const OPENAI_SPEECH_URL = "https://api.openai.com/v1/audio/speech";
+const XAI_SPEECH_URL = "https://api.x.ai/v1/tts";
 
 export type AssistantSpeechAudio = {
   bytes: Buffer;
@@ -186,8 +188,67 @@ async function openaiSpeech(text: string, key: string): Promise<AssistantSpeechA
   return null;
 }
 
+function xaiSpeechKey() {
+  const xai = envValue("XAI_API_KEY");
+  if (xai) return xai;
+  const stayblz = envValue("STAYBLZ_AI_API_KEY");
+  if (!stayblz) return null;
+  const base = envValue("STAYBLZ_AI_BASE_URL");
+  if (!base) return stayblz;
+  try {
+    const host = new URL(base).hostname.toLowerCase();
+    if (host === "api.x.ai" || host === "api.grok.com") return stayblz;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function xaiSpeech(text: string, key: string): Promise<AssistantSpeechAudio | null> {
+  const voice = envValue("XAI_TTS_VOICE") ?? "eve";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SPEECH_TIMEOUT_MS);
+  try {
+    const response = await fetch(XAI_SPEECH_URL, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzAssistantSpeech/1.0",
+      },
+      body: JSON.stringify({
+        text,
+        voice_id: voice,
+        language: "en",
+        output_format: { codec: "mp3", sample_rate: 24000 },
+      }),
+    });
+    if (!response.ok) return null;
+    const type = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (type.includes("application/json")) {
+      const body = await readJson(response);
+      const data = typeof body?.audio === "string" ? body.audio : "";
+      if (!data) return null;
+      const bytes = Buffer.from(data, "base64");
+      if (!bytes.length) return null;
+      if (isWav(bytes)) return { bytes, contentType: "audio/wav" };
+      return { bytes, contentType: "audio/mpeg" };
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) return null;
+    if (isWav(bytes)) return { bytes, contentType: "audio/wav" };
+    if (isMpeg(bytes)) return { bytes, contentType: "audio/mpeg" };
+    return { bytes, contentType: "audio/mpeg" };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function assistantSpeechConfigured() {
-  return !!(envValue("GEMINI_API_KEY") || envValue("OPENAI_API_KEY"));
+  return !!(envValue("GEMINI_API_KEY") || envValue("OPENAI_API_KEY") || xaiSpeechKey());
 }
 
 export async function synthesizeAssistantSpeech(text: string): Promise<AssistantSpeechAudio | null> {
@@ -199,6 +260,11 @@ export async function synthesizeAssistantSpeech(text: string): Promise<Assistant
     if (gemini) return gemini;
   }
   const openaiKey = envValue("OPENAI_API_KEY");
-  if (openaiKey) return openaiSpeech(spoken, openaiKey);
+  if (openaiKey) {
+    const openai = await openaiSpeech(spoken, openaiKey);
+    if (openai) return openai;
+  }
+  const xaiKey = xaiSpeechKey();
+  if (xaiKey) return xaiSpeech(spoken, xaiKey);
   return null;
 }
