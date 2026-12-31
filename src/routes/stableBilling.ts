@@ -33,6 +33,7 @@ import barnPurseLedgerRoutes from "./barnPurseLedger";
 import barnRaceRecapRoutes from "./barnRaceRecap";
 import barnCareApprovalRoutes from "./barnCareApproval";
 import barnBillCheckRoutes from "./barnBillCheck";
+import barnSplitRuleRoutes from "./barnSplitRules";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
@@ -87,6 +88,7 @@ router.use("/purses", barnPurseLedgerRoutes);
 router.use("/race-recaps", barnRaceRecapRoutes);
 router.use("/care-approvals", barnCareApprovalRoutes);
 router.use("/bill-check", barnBillCheckRoutes);
+router.use("/split-rules", barnSplitRuleRoutes);
 router.use(smsBillingRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {
