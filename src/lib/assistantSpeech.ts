@@ -193,8 +193,14 @@ function xaiSpeechKey() {
   if (xai) return xai;
   const stayblz = envValue("STAYBLZ_AI_API_KEY");
   if (!stayblz) return null;
-  const base = (envValue("STAYBLZ_AI_BASE_URL") ?? "").toLowerCase();
-  if (!base || base.includes("api.x.ai") || base.includes("api.grok.com")) return stayblz;
+  const base = envValue("STAYBLZ_AI_BASE_URL");
+  if (!base) return stayblz;
+  try {
+    const host = new URL(base).hostname.toLowerCase();
+    if (host === "api.x.ai" || host === "api.grok.com") return stayblz;
+  } catch {
+    return null;
+  }
   return null;
 }
 

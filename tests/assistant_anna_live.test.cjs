@@ -376,10 +376,12 @@ test("speech route uses xAI TTS when Gemini fails", async () => {
   process.env.XAI_API_KEY = "test-xai-key";
   const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 1, 2, 3, 4]);
   const mocked = mockUpstream(async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    const host = new URL(String(url)).hostname;
+    if (host === "generativelanguage.googleapis.com") {
       return new Response("nope", { status: 402 });
     }
-    assert.match(String(url), /api\.x\.ai\/v1\/tts/);
+    assert.equal(host, "api.x.ai");
+    assert.equal(new URL(String(url)).pathname, "/v1/tts");
     assert.equal(init.headers.Authorization, "Bearer test-xai-key");
     const body = JSON.parse(String(init.body ?? "{}"));
     assert.equal(body.language, "en");
