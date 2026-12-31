@@ -1,3 +1,7 @@
+# Barn care approval
+
+Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`.
+
 # Barn race recap
 
 Pre-merge purse credits are on `cursor/barn-purse-credits-fd67`. Confirming a race recap writes start-cost charges. To roll back, revert the squash-merge. If `202701080007_barn_race_recap.sql` was applied, run `migrations/202701080007_barn_race_recap.down.sql`.
