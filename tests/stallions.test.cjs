@@ -168,6 +168,24 @@ test("guests browse the directory; filters and sorts work", async () => {
   assert.deepEqual(names(await search(null, "breed=unicorn")).length, 2, "an unknown filter is ignored, not an error");
 });
 
+test("the default directory lists stallions with a photo first; an explicit sort still wins", async () => {
+  await db.query(
+    "update stallions set photo_url=$2, photo_credit='Farm', photo_license_url='https://example.test/license', photo_page_url='https://example.test/sprinter', photo_source='farm' where id=$1",
+    [sprinter.id, "https://example.test/sprinter.jpg"],
+  );
+  try {
+    assert.deepEqual(names(await search(null)), ["Quick Sprinter", "Ledger Line"], "photo first, then the popular order");
+    assert.deepEqual(names(await search(null, "sort=popular")), ["Quick Sprinter", "Ledger Line"]);
+    assert.deepEqual(names(await search(null, "sort=name")), ["Ledger Line", "Quick Sprinter"], "Name A-Z ignores photo presence");
+    assert.deepEqual(names(await search(null, "sort=fee-asc")), ["Ledger Line", "Quick Sprinter"], "fee sort ignores photo presence");
+  } finally {
+    await db.query(
+      "update stallions set photo_url='', photo_credit='', photo_license_url='', photo_page_url='', photo_source='' where id=$1",
+      [sprinter.id],
+    );
+  }
+});
+
 test("Quarter Horse discipline filters the directory and a blank split stays in Racing", async () => {
   assert.equal(sprinter.discipline, "", "a listing without a discipline stays blank");
   assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=racing")), ["Quick Sprinter"]);
