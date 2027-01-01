@@ -22,6 +22,7 @@ const barnWatchEscalation = require("../dist/lib/barnWatchEscalation");
 const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchMares = require("../dist/lib/barnWatchMares");
+const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -42,6 +43,7 @@ function resetAll() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
   barnWatchMares.resetBarnWatchMares();
+  barnWatchFeedback.resetBarnWatchFeedback();
 }
 
 function camerasJson(map) {

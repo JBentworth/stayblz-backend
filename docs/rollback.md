@@ -1,6 +1,10 @@
 # Barn Watch mare assignment
 
-Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824`. Barn Watch cameras can be linked to a mare on the existing foaling list. Device config `cameras` returns only Foaling-mode cameras with mare names and due-date posture. Migration `migrations/202701090010_barn_watch_mares.sql` is additive. Pair: `migrations/202701090010_barn_watch_mares.down.sql`. To roll back the API, redeploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Run the down file only after this API is no longer deployed.
+Pre-merge `main` is `2ca35d14fc20caf1e2c73b758b78d60a7255dfee` after #607. Barn Watch cameras can be linked to a mare on the existing foaling list. Device config `cameras` returns only Foaling-mode cameras with mare names and due-date posture. Migration `migrations/202701090012_barn_watch_mares.sql` is additive. Pair: `migrations/202701090012_barn_watch_mares.down.sql`. To roll back the API, redeploy `2ca35d14fc20caf1e2c73b758b78d60a7255dfee`. Run the down file only after this API is no longer deployed.
+
+# Barn Watch alert feedback
+
+Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824` after #606. Alert history returns event time, timezone, severity, and snapshot path. Feedback is stored with reason. Device tuning never changes critical or safety types. Migration `migrations/202701090010_barn_watch_feedback.sql` is additive. Pair: `migrations/202701090010_barn_watch_feedback.down.sql`. Deploy does not apply it. Merging `db/apply-requests/202701090010_barn_watch_feedback.apply` runs Apply migration. To roll back the API, redeploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Run the down file only after this API is no longer deployed.
 
 # Backend QA SB-033 through SB-094
 
