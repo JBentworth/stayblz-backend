@@ -206,6 +206,8 @@ test("deploy records PREV, gates on health version, and rolls back a bad release
   assert.match(text, /wait_for_gate "\$NEW_VER"/);
   assert.match(text, /https:\/\/api\.stayblz-app\.com\/api\/health/);
   assert.match(text, /git checkout --force "\$PREV"/);
+  assert.match(text, /Barn Watch self-test/);
+  assert.match(text, /\/api\/barn-watch\/self-test/);
   assert.match(text, /pm2 restart stayblz-api --update-env/);
   assert.match(text, /exec_mode!=="fork_mode"/);
   assert.match(text, /Tests and security guards/);

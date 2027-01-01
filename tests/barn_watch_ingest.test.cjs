@@ -219,7 +219,7 @@ test("dead-man opens one offline alert and resolves when heartbeats recover", as
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
-  const staleTs = new Date(Date.now() - 4 * 60 * 1000).toISOString();
+  const staleTs = new Date(Date.now() - 6 * 60 * 1000).toISOString();
   const beat = await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
@@ -230,7 +230,7 @@ test("dead-man opens one offline alert and resolves when heartbeats recover", as
   assert.equal(first.offline, 1);
   const opened = barnWatch.barnWatchEventsForBarn(barnId).filter((event) => event.type === "foal_watch_offline");
   assert.equal(opened.length, 1);
-  assert.equal(opened[0].title, "Foal watch offline");
+  assert.match(opened[0].title, /Barn Watch has stopped watching/);
   const second = await barnWatchWatchdog.tickBarnWatchWatchdog();
   assert.equal(second.offline, 0);
   assert.equal(barnWatch.barnWatchEventsForBarn(barnId).filter((event) => event.type === "foal_watch_offline").length, 1);
@@ -245,7 +245,7 @@ test("dead-man opens one offline alert and resolves when heartbeats recover", as
   const after = barnWatch.barnWatchEventById(opened[0].id);
   assert.equal(Boolean(after.resolvedAt), true);
   const notices = (await db.query("select body from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
-  assert.equal(notices.some((row) => /back online/i.test(row.body)), true);
+  assert.equal(notices.some((row) => /watching restored/i.test(row.body)), true);
 });
 
 test("critical escalation goes in-app, then SMS, then call, and an ack stops the rest", async () => {
@@ -264,6 +264,8 @@ test("critical escalation goes in-app, then SMS, then call, and an ack stops the
   await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
   await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
   assert.equal((await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner, manager] } })).status, 200);
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true } });
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: managerToken, body: { sms: true, call: true } });
 
   const placed = [];
   barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
@@ -373,7 +375,7 @@ test("video_restored resolves an open offline alert", async () => {
   await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
-    body: { type: "heartbeat", camera: "stall-1", ts: new Date(Date.now() - 4 * 60 * 1000).toISOString(), video_ok: false, last_frame_age_s: 40 },
+    body: { type: "heartbeat", camera: "stall-1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: false, last_frame_age_s: 40 },
   });
   await barnWatchWatchdog.tickBarnWatchWatchdog();
   const opened = barnWatchWatchdog.openOfflineEventId(barnId, "stall-1");
@@ -547,6 +549,7 @@ test("voice calls use the voice number and SMS stays on the Stayblz sender", asy
   await armFoaling();
   await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
   await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner] } });
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true } });
   const placed = [];
   barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
     placed.push({
