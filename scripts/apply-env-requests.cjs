@@ -35,9 +35,21 @@ function parseEnv(text) {
   return { lines, values };
 }
 
+function needsQuotes(value) {
+  return value === "" || /[\s#"'\\=&]/.test(value);
+}
+
 function formatValue(value) {
-  if (/[\s#"'\\=&]/.test(value) || value === "") return JSON.stringify(value);
-  return value;
+  if (!needsQuotes(value)) return value;
+  // loadEnv takes a single-quoted value verbatim.
+  if (!value.includes("'") && !value.includes("\n") && !value.includes("\r")) {
+    return "'" + value + "'";
+  }
+  // Double quotes: loadEnv unescapes only \n. A literal \n sequence cannot round-trip.
+  if (value.includes("\r") || value.includes("\\n")) {
+    throw new Error("Env value cannot be represented exactly.");
+  }
+  return '"' + value.replace(/\n/g, "\\n") + '"';
 }
 
 function upsertEnv(text, updates) {
@@ -132,4 +144,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ALLOWED, collectUpdates, decryptRequest, parseEnv, readObject, upsertEnv };
+module.exports = { ALLOWED, collectUpdates, decryptRequest, formatValue, parseEnv, readObject, upsertEnv };

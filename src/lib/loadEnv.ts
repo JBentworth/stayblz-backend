@@ -12,7 +12,7 @@ import path from "node:path";
  */
 const FILES = [path.resolve(process.cwd(), ".env"), "/etc/secrets/.env"];
 
-function parse(text: string): Record<string, string> {
+export function parse(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
