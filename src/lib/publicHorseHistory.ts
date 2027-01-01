@@ -31,7 +31,8 @@ import { ensureStayblzHorse } from "./searchUpcomingEntries";
 import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
-import { remember } from "./freshCache";
+import { FreshTimeout, peekFresh, remember } from "./freshCache";
+import { loadEntriesAheadCards } from "./entriesAheadCards";
 import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
@@ -470,23 +471,6 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
   return out;
 }
 
-async function loadEntriesAheadCards(): Promise<Row[]> {
-  const today = nyToday();
-  const until = new Date(Date.parse(`${today}T12:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
-  const cards = await remember(`entries-ahead-cards:${today}`, ENTRIES_AHEAD_CACHE, async () => {
-    const rows = await quiet<Row[]>(() =>
-      supabase
-        .from("entries_ahead_cards")
-        .select("race_date,code,track_name,races")
-        .gte("race_date", today)
-        .lte("race_date", until)
-        .limit(ENTRIES_AHEAD_LIMIT),
-    );
-    return rows ?? [];
-  });
-  return cards ?? [];
-}
-
 async function entriesAheadHistory(code: string, name: string): Promise<HistoryRace[]> {
   if (!searchUpcomingEntries1223On()) return [];
   const cards = await loadEntriesAheadCards();
@@ -882,8 +866,63 @@ function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
 }
 
 const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true };
-const ENTRIES_AHEAD_CACHE = { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 4_000, keepLast: true };
-const ENTRIES_AHEAD_LIMIT = 80;
+const EARNINGS_FILL_MS = 700;
+const STAYBLZ_SCORE_MS = 700;
+const STORED_FALLBACK_MS = 1_200;
+
+function historyTimeoutMs() {
+  if (process.env.NODE_ENV === "test") {
+    const n = Number(process.env.PUBLIC_HORSE_HISTORY_TIMEOUT_MS);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return HISTORY_CACHE.timeoutMs;
+}
+
+function historyCacheOpts() {
+  return { ...HISTORY_CACHE, timeoutMs: historyTimeoutMs() };
+}
+
+export function canonicalHorseName(name: string) {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function historyCacheKey(code: string, name: string) {
+  const page = horsePageHistory1223On() ? ":page" : "";
+  return `horse-history:${code}:${canonicalHorseName(name)}${page}`;
+}
+
+function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+export function emptyPublicHorseHistory(code: "gallops" | "harness", name: string): PublicHorseHistory {
+  return {
+    code,
+    name,
+    races: [],
+    careerStats: null,
+    videoCoverageNote: null,
+    photo: null,
+    historyRefreshing: true,
+    sources: [],
+    canBackfillWithWeb: false,
+    webBackfillPriceCents: 10,
+    profileRefreshing: true,
+  };
+}
 
 async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
   const key = horseKey(name, code);
@@ -957,7 +996,8 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   } catch {
     webPrice = 10;
   }
-  await fillRacingHorseEarnings(name, races);
+  const earningsBudget = process.env.NODE_ENV === "test" && process.env.PUBLIC_HORSE_SHARE_TIGHT_BUDGET !== "on" ? 8_000 : EARNINGS_FILL_MS;
+  const earningsFilled = await withBudget(fillRacingHorseEarnings(name, races).then(() => true), earningsBudget);
   for (const race of races) {
     race.video = matchVideo(race, name, clips);
     race.replayUrl = race.video?.embedUrl ?? null;
@@ -990,6 +1030,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     videoCoverageNote: coverageNote(races, clips),
     photo,
     historyRefreshing:
+      !earningsFilled ||
       career.refreshing ||
       formFavCareerRefreshing(code, name) ||
       horsePhotoRefreshing({ name, code, breed, sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20), foalYear: int(racing.horse?.foaled_year) }),
@@ -1052,7 +1093,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     fillProfileGaps(body, claims, horseProfile, racingIdentity);
     alignProfileCareer(body);
     attachPedigreeLinks(body);
-    await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
+    await attachStayblzScoreBudgeted(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
     return body;
   }
   if (horseProfile) {
@@ -1112,8 +1153,27 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   fillProfileGaps(body, claims, horseProfile, racingIdentity);
   alignProfileCareer(body);
   attachPedigreeLinks(body);
-  await attachStayblzScore(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
+  await attachStayblzScoreBudgeted(body, { code, name, claims, horseProfile, identity: racingIdentity, prefetch: scorePrefetch });
   return body;
+}
+
+async function attachStayblzScoreBudgeted(
+  body: PublicHorseHistory,
+  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null; identity: { sire?: string | null; dam?: string | null }; prefetch?: ClaimScorePrefetch },
+) {
+  const scoreBudget = process.env.NODE_ENV === "test" && process.env.PUBLIC_HORSE_SHARE_TIGHT_BUDGET !== "on" ? 8_000 : STAYBLZ_SCORE_MS;
+  const scored = await withBudget(attachStayblzScore(body, input).then(() => true), scoreBudget);
+  if (scored) return;
+  body.historyRefreshing = true;
+  if (body.stayblzScore == null) {
+    Object.assign(body, stayblzScoreFromPublicFacts({
+      horseName: input.name,
+      sex: body.sex ?? input.horseProfile?.sex ?? null,
+      age: body.age ?? input.horseProfile?.age ?? null,
+      history: body,
+      earningsUsd: body.careerStats?.earnings ?? null,
+    }));
+  }
 }
 
 /**
@@ -1258,12 +1318,59 @@ async function attachStayblzScore(
   }
 }
 
+async function loadPublicHorseHistoryStored(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
+  const key = horseKey(name, code);
+  const [history, entries, racing, claims, profile] = await Promise.all([
+    formfavHistory(code, name),
+    formfavEntries(code, name),
+    racingHistory(name),
+    claimRows(name),
+    quiet<Row>(() =>
+      supabase.from("formfav_horse_profiles").select("career_prize,details,sex,horse_name,sire,dam").eq("horse_key", key).maybeSingle(),
+    ),
+  ]);
+  const stored = mergeHistoryRows([...history, ...entries, ...racing.races]);
+  for (const claim of claims) {
+    const extra = hrnRace(claim);
+    if (!extra) continue;
+    if (!stored.some((row) => row.date === extra.date)) stored.push(extra);
+  }
+  stored.sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
+  const fromStarts = statsFromRaces(stored);
+  const fromClaim = parseRecord(text(claims[0]?.record_text, 200));
+  if (fromClaim && money(claims[0]?.earnings_usd) != null) fromClaim.earnings = money(claims[0]?.earnings_usd);
+  const body = emptyPublicHorseHistory(code, name);
+  body.races = stored;
+  body.careerStats = fromStarts ?? fromClaim;
+  body.sources = [...new Set(stored.map((row) => row.source).filter((value): value is string => !!value))];
+  body.sire = text(profile?.sire) ?? text(racing.horse?.sire);
+  body.dam = text(profile?.dam) ?? text(racing.horse?.dam);
+  body.historyRefreshing = true;
+  body.profileRefreshing = true;
+  return body;
+}
+
+async function historyTimeoutFallback(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory> {
+  const kept = peekFresh<PublicHorseHistory>(historyCacheKey(code, name));
+  if (kept) return { ...kept, historyRefreshing: true };
+  const stored = await withBudget(loadPublicHorseHistoryStored(code, name), STORED_FALLBACK_MS);
+  if (stored) return stored;
+  return emptyPublicHorseHistory(code, name);
+}
+
 export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {
   const code = codeRaw.trim().toLowerCase();
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
-  const page = horsePageHistory1223On() ? ":page" : "";
-  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  const key = historyCacheKey(code, name);
+  try {
+    return await remember(key, historyCacheOpts(), () => loadPublicHorseHistoryUncached(code, name));
+  } catch (error) {
+    if (error instanceof FreshTimeout || (error instanceof Error && error.message === "fresh_timeout")) {
+      return historyTimeoutFallback(code as "gallops" | "harness", name);
+    }
+    throw error;
+  }
 }
 
 function storedEquibaseEarnings(details: unknown): number | null {

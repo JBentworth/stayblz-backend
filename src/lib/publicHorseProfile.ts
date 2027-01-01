@@ -27,6 +27,40 @@ import {
 import { dropFreshPrefix } from "./freshCache";
 import { horseNameKey } from "./claimValueProfile";
 
+const NEGATIVE_CHECK_TTL_MS = 60 * 60_000;
+type NegativeCheck = { equibaseAt?: number; pqAt?: number; fillFailedAt?: number };
+const negativeChecks = new Map<string, NegativeCheck>();
+
+function profileCheckKey(code: string, name: string) {
+  return horseKey(name, code);
+}
+
+function recentAt(at: number | undefined) {
+  return typeof at === "number" && Date.now() - at < NEGATIVE_CHECK_TTL_MS;
+}
+
+export function recordNegativeProfileCheck(code: string, name: string, kind: "equibase" | "pq" | "fill") {
+  const key = profileCheckKey(code, name);
+  const current = negativeChecks.get(key) ?? {};
+  if (kind === "equibase") current.equibaseAt = Date.now();
+  else if (kind === "pq") current.pqAt = Date.now();
+  else current.fillFailedAt = Date.now();
+  negativeChecks.set(key, current);
+}
+
+export function clearPublicHorseProfileChecks() {
+  negativeChecks.clear();
+}
+
+function negativeCheck(code: string, name: string): NegativeCheck {
+  return negativeChecks.get(profileCheckKey(code, name)) ?? {};
+}
+
+function profileBackoffFresh(code: string, name: string) {
+  const check = negativeCheck(code, name);
+  return recentAt(check.fillFailedAt);
+}
+
 type Row = Record<string, unknown>;
 
 export type ProfileYearStat = {
@@ -736,8 +770,14 @@ async function fillProfile(
     if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
   }
   if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
-  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
+  let equibase: Awaited<ReturnType<typeof lookupEquibaseProfile>> = null;
+  try {
+    equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
+  } catch {
+    equibase = null;
+  }
   profile.equibaseCheckedAt = new Date().toISOString();
+  if (!equibase) recordNegativeProfileCheck(code, name, "equibase");
   if (equibase) {
     if (!sources.includes("equibase")) sources.push("equibase");
     profile.breeder = equibase.breeder ?? profile.breeder;
@@ -780,6 +820,7 @@ async function fillProfile(
     if (profile.workouts.length && !workouts.length && !sources.includes("formfav")) sources.push("formfav");
   }
   profile.pqCheckedAt = new Date().toISOString();
+  if (!pq) recordNegativeProfileCheck(code, name, "pq");
   const storedPrize = await quiet<Row>(() =>
     supabase.from("formfav_horse_profiles").select("career_prize").eq("horse_key", horseKey(name, code)).maybeSingle(),
   );
@@ -882,18 +923,34 @@ async function fillProfile(
   return profile;
 }
 
-function isFresh(profile: PublicHorseProfile | null) {
-  if (!profile?.fetchedAt || profile.refreshing) return false;
+function recentStamp(value: string | null | undefined, ttlMs: number) {
+  if (!value) return false;
+  const age = Date.now() - Date.parse(value);
+  return Number.isFinite(age) && age < ttlMs;
+}
+
+export function isFresh(profile: PublicHorseProfile | null) {
+  if (!profile) return false;
+  const checks = negativeCheck(profile.code, profile.name);
+  if (profileBackoffFresh(profile.code, profile.name) && (profile.fetchedAt || profile.sire || profile.career || recentAt(checks.equibaseAt) || recentAt(checks.pqAt))) {
+    return true;
+  }
+  if (!profile.fetchedAt || profile.refreshing) return false;
   if (profile.fillVersion !== PROFILE_FILL_VERSION) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
-  if (!Number.isFinite(age) || age >= FRESH_MS || !(profile.sire || profile.career)) return false;
+  if (!Number.isFinite(age) || age >= FRESH_MS) return false;
+  const equibaseChecked = recentStamp(profile.equibaseCheckedAt, EQUIBASE_RETRY_MS) || recentAt(checks.equibaseAt);
+  const pqChecked = recentStamp(profile.pqCheckedAt, PQ_RETRY_MS) || recentAt(checks.pqAt);
+  if (!(profile.sire || profile.career)) {
+    if (profile.code === "gallops" && !equibaseChecked) return false;
+    if ((profile.pedigree?.length ?? 0) < 6 && !pqChecked) return false;
+    return equibaseChecked || pqChecked || profile.code !== "gallops";
+  }
   if (profile.code === "gallops" && !(profile.sources ?? []).includes("equibase")) {
-    const checked = profile.equibaseCheckedAt ? Date.now() - Date.parse(profile.equibaseCheckedAt) : Number.POSITIVE_INFINITY;
-    if (!Number.isFinite(checked) || checked >= EQUIBASE_RETRY_MS) return false;
+    if (!equibaseChecked) return false;
   }
   if ((profile.pedigree?.length ?? 0) >= 6) return true;
-  const checked = profile.pqCheckedAt ? Date.now() - Date.parse(profile.pqCheckedAt) : Number.POSITIVE_INFINITY;
-  return Number.isFinite(checked) && checked < PQ_RETRY_MS;
+  return pqChecked;
 }
 
 /** Wait for the stored profile fill. Page requests use loadPublicHorseProfile and do not wait. */
@@ -903,7 +960,8 @@ export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return;
   const key = horseKey(name, code);
   const cached = await readCache(key);
-  if (isFresh(cached)) return;
+  if (isFresh(cached) || (cached && profileBackoffFresh(code, name))) return;
+  if (!cached && profileBackoffFresh(code, name)) return;
   const lookupHints: CareerLookupHints = hints ?? { name };
   if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name, { liveSearch: true });
   const running = inflight.get(key);
@@ -913,6 +971,10 @@ export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, h
       .then(async (profile) => {
         await writeCache(code, name, profile);
         return profile;
+      })
+      .catch((error) => {
+        recordNegativeProfileCheck(code, name, "fill");
+        throw error;
       })
       .finally(() => {
         if (inflight.get(key) === work) inflight.delete(key);
@@ -927,7 +989,8 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const key = horseKey(name, code);
   const cached = await readCache(key);
-  if (isFresh(cached)) return cached;
+  if (isFresh(cached) || (cached && profileBackoffFresh(code, name))) return cached;
+  if (!cached && profileBackoffFresh(code, name)) return { ...emptyProfile(code, name), refreshing: false };
   const lookupHints: CareerLookupHints = hints ?? { name };
   if (!lookupHints.recentStarts?.length) {
     lookupHints.recentStarts = await lastKnownStartHint(code, name);
@@ -939,6 +1002,10 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
       .then(async (profile) => {
         await writeCache(code, name, profile);
         return profile;
+      })
+      .catch((error) => {
+        recordNegativeProfileCheck(code, name, "fill");
+        throw error;
       })
       .finally(() => {
         if (inflight.get(key) === work) inflight.delete(key);
