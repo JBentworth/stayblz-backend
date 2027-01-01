@@ -87,6 +87,19 @@ import {
   trainingClips,
   type FeedbackLabel,
 } from "../lib/barnWatchMonitor";
+import {
+  assignCameraMare,
+  cameraProducesFoalingAlerts,
+  clearCameraMare,
+  foalingDeviceCameras,
+  hydrateBarnWatchMares,
+  isFoalingAlertType,
+  listFoalWatchMares,
+  listFoalingPicker,
+  mareWatchView,
+  markCameraFoaled,
+  saveMareSigns,
+} from "../lib/barnWatchMares";
 import { fanOutBarnWatchEvent, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
 import {
   acknowledgeBarnWatchEvent,
@@ -738,6 +751,180 @@ router.put(
   }),
 );
 
+router.get(
+  "/:barnId/watch-foaling",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireBarnAccess(req, res, barnId))) return;
+    await hydrateBarnWatchMares(barnId);
+    const mares = await listFoalWatchMares(barnId);
+    const cameras = await Promise.all(
+      camerasForBarn(barnId).map(async (camera) => ({
+        id: camera.id,
+        name: camera.name,
+        mode: getMonitoring(barnId, camera.id).mode,
+        mare: await mareWatchView(barnId, camera.id, camera.name),
+      })),
+    );
+    res.json({ mares, cameras });
+  }),
+);
+
+router.get(
+  "/:barnId/watch-mares/picker",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can assign a mare.", "barn_watch_staff_only");
+      return;
+    }
+    res.json({ mares: await listFoalingPicker(barnId) });
+  }),
+);
+
+router.put(
+  "/:barnId/cameras/:cameraId/mare",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can assign a mare.", "barn_watch_staff_only");
+      return;
+    }
+    const camera = cameraForBarn(barnId, cameraId);
+    if (!camera) {
+      hidden(res);
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    if (body.clear === true) {
+      await clearCameraMare(barnId, cameraId);
+      res.json({ mare: null });
+      return;
+    }
+    const mareName = typeof body.mareName === "string" ? body.mareName : typeof body.name === "string" ? body.name : "";
+    const memberHorseId = typeof body.memberHorseId === "string" ? body.memberHorseId : null;
+    if (!memberHorseId && !mareName.trim()) {
+      fail(res, 400, "Pick a mare from the foaling list, or type her name.", "barn_watch_mare_invalid");
+      return;
+    }
+    await assignCameraMare(barnId, cameraId, {
+      memberHorseId,
+      pregnancyId: typeof body.pregnancyId === "string" ? body.pregnancyId : null,
+      mareName,
+      stallionName: typeof body.stallionName === "string" ? body.stallionName : null,
+      coverDate: typeof body.coverDate === "string" ? body.coverDate : null,
+      dueDate: typeof body.dueDate === "string" ? body.dueDate : null,
+    });
+    res.json({ mare: await mareWatchView(barnId, cameraId, camera.name) });
+  }),
+);
+
+router.post(
+  "/:barnId/cameras/:cameraId/foal-signs",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can log foaling signs.", "barn_watch_staff_only");
+      return;
+    }
+    const camera = cameraForBarn(barnId, cameraId);
+    if (!camera) {
+      hidden(res);
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const saved = await saveMareSigns(
+      barnId,
+      cameraId,
+      {
+        waxing: body.waxing === true,
+        baggingUp: body.baggingUp === true,
+        udderScore: typeof body.udderScore === "number" ? body.udderScore : null,
+        tailheadRelaxation: typeof body.tailheadRelaxation === "number" ? body.tailheadRelaxation : null,
+        milkCalciumPpm: typeof body.milkCalciumPpm === "number" ? body.milkCalciumPpm : null,
+        milkPh: typeof body.milkPh === "number" ? body.milkPh : null,
+        markedHighAlert: body.markedHighAlert === true,
+      },
+      (req as AuthenticatedRequest).user.id,
+    );
+    if (!saved) {
+      fail(res, 400, "Assign a mare to this camera before logging signs.", "barn_watch_mare_missing");
+      return;
+    }
+    res.json({ mare: await mareWatchView(barnId, cameraId, camera.name) });
+  }),
+);
+
+router.post(
+  "/:barnId/cameras/:cameraId/foaled",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can mark a foaling.", "barn_watch_staff_only");
+      return;
+    }
+    const camera = cameraForBarn(barnId, cameraId);
+    if (!camera) {
+      hidden(res);
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const saved = await markCameraFoaled(
+      barnId,
+      cameraId,
+      {
+        foaledAt: typeof body.foaledAt === "string" ? body.foaledAt : null,
+        foalSex: typeof body.foalSex === "string" ? body.foalSex : null,
+        foalColor: typeof body.foalColor === "string" ? body.foalColor : null,
+        notes: typeof body.notes === "string" ? body.notes : null,
+        keepPostFoalingWatch: body.keepPostFoalingWatch !== false,
+      },
+      (req as AuthenticatedRequest).user.id,
+    );
+    if (!saved) {
+      fail(res, 400, "Assign a mare to this camera before marking foaled.", "barn_watch_mare_missing");
+      return;
+    }
+    if (body.leaveFoalingMode === true) {
+      const monitoring = getMonitoring(barnId, cameraId);
+      setMonitoring(barnId, cameraId, { ...monitoring, mode: "watch", watchdogEnabled: saved.keepPostFoalingWatch });
+    }
+    res.json({
+      ...saved,
+      mare: await mareWatchView(barnId, cameraId, camera.name),
+      promptLeaveFoalingMode: true,
+    });
+  }),
+);
+
 router.post(
   "/:barnId/watch-events/:eventId/feedback",
   requireAuth,
@@ -962,9 +1149,11 @@ router.get(
     }
     if (!(await requireBarnAccess(req, res, barnId))) return;
     const cameras = camerasForBarn(barnId);
+    await hydrateBarnWatchMares(barnId);
     const listed = await Promise.all(
       cameras.map(async (camera) => {
         const ok = await probeCamera(barnId, camera);
+        const mare = await mareWatchView(barnId, camera.id, camera.name);
         return {
           id: camera.id,
           name: camera.name,
@@ -975,6 +1164,13 @@ router.get(
           playbackPath: playbackPath(barnId, camera.id),
           mainPlaybackPath: camera.hasMain ? playbackPath(barnId, camera.id, "main") : null,
           snapshotPath: camera.hasSnapshot ? snapshotPath(barnId, camera.id) : null,
+          mode: getMonitoring(barnId, camera.id).mode,
+          mareName: mare?.mareName || null,
+          dueDate: mare?.dueDate || null,
+          daysUntilDue: mare?.daysUntilDue ?? null,
+          gestationDay: mare?.gestationDay ?? null,
+          posture: mare?.posture ?? null,
+          mareSummary: mare?.summary ?? null,
         };
       }),
     );
@@ -1049,6 +1245,10 @@ router.post(
     });
     if (!gated.ok) {
       res.status(202).json({ accepted: false, dropped: true, reason: gated.reason });
+      return;
+    }
+    if (isFoalingAlertType(parsed.event.type) && !(await cameraProducesFoalingAlerts(barnId, cameraId))) {
+      res.status(202).json({ accepted: false, dropped: true, reason: "not_foaling_mode" });
       return;
     }
     const stored = {
@@ -1260,14 +1460,18 @@ barnWatchDevice.get(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
+    await hydrateBarnWatchMares(barnId);
     const config = deviceConfigFor(barnId, camerasForBarn(barnId).map((camera) => ({ id: camera.id, name: camera.name })));
     const secrets = new Map(deviceCameraSecrets(barnId).map((row) => [row.id, row]));
+    const withSecrets = config.cameras.map((camera) => ({
+      ...camera,
+      ...(secrets.get(camera.id) ?? {}),
+    }));
+    const foalingCameras = await foalingDeviceCameras(barnId, withSecrets);
     res.json({
       ...config,
-      cameras: config.cameras.map((camera) => ({
-        ...camera,
-        ...(secrets.get(camera.id) ?? {}),
-      })),
+      cameras: foalingCameras,
+      allCameras: withSecrets,
     });
   }),
 );
@@ -1454,7 +1658,9 @@ barnWatchDevice.post(
         rememberNoVideo(auth.barnId, parsed.event.camera, stored.event.id);
       }
       const camera = cameraForBarn(auth.barnId, parsed.event.camera);
-      await handleBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera).catch(() => undefined);
+      if (!isFoalingAlertType(parsed.event.type) || (await cameraProducesFoalingAlerts(auth.barnId, parsed.event.camera))) {
+        await handleBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera).catch(() => undefined);
+      }
       results.push({
         eventId: stored.event.id,
         duplicate: false,

@@ -571,6 +571,8 @@ const MIGRATIONS = [
   "202701090006_community_search_name_idx.sql",
   // Not applied to production. Public horse and nomination read indexes. Reads work without them.
   "202701090007_qa_read_indexes.sql",
+  // Not applied to production. Barn Watch per-camera mare assignment linked to the foaling list.
+  "202701090010_barn_watch_mares.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

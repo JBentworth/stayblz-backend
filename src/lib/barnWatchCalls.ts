@@ -315,7 +315,7 @@ export async function handleBarnWatchCallEvent(type: string, payload: Record<str
       payload: state.speak
         || (state.test
           ? `TEST: Barn Watch daily check for ${state.barnName}. Reply SEEN. Press 1 to acknowledge.`
-          : `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`),
+          : state.speak || `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`),
       voice: "female",
       language: "en-US",
       minimum_digits: 1,

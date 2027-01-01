@@ -1,3 +1,7 @@
+# Barn Watch mare assignment
+
+Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824`. Barn Watch cameras can be linked to a mare on the existing foaling list. Device config `cameras` returns only Foaling-mode cameras with mare names and due-date posture. Migration `migrations/202701090010_barn_watch_mares.sql` is additive. Pair: `migrations/202701090010_barn_watch_mares.down.sql`. To roll back the API, redeploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Run the down file only after this API is no longer deployed.
+
 # Backend QA SB-033 through SB-094
 
 Pre-merge `main` is `28b818ff`. Nomination counts, race-watch records, history starts, Stayblz Data meetings, deadline dedupe, status freshness, breed, racing age, briefing records, and payment amount labels are on `cursor/qa-backend-sb033-094-5353`. Migration `migrations/202701090007_qa_read_indexes.sql` is additive and is not applied by deploy. Pair: `migrations/202701090007_qa_read_indexes.down.sql`. The apply request is a separate PR and needs Jason's OK. To roll back the API, redeploy `28b818ff`. Run the down file only after this API is no longer deployed.
