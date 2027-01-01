@@ -8,6 +8,7 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { billingPeriod } = require("../dist/lib/stayblzAiEngine");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -29,25 +30,31 @@ describe("Stayblz AI usage breakdown and outcomes", { concurrency: 1 }, () => {
     }
     const stable = (await db.query("insert into member_stables (name, owner_id) values ('Ann Barn', $1) returning id", [ann])).rows[0].id;
     await db.query("insert into stable_memberships (stable_id, user_id, display_name, role) values ($1, $2, 'Ann', 'owner')", [stable, ann]);
+    // Usage is counted on the Denver billing month. Keep these rows inside that month, and keep the
+    // invoice and listing after the matching AI runs so a New Year rollover does not drop them.
+    const periodStart = Date.parse(billingPeriod().start);
+    const followAtMs = Math.max(Date.now(), periodStart + 5);
+    const usageAt = (msBeforeFollow) => new Date(Math.max(periodStart, followAtMs - msBeforeFollow)).toISOString();
+    const followAt = new Date(followAtMs).toISOString();
     await db.query(
       `insert into stayblz_ai_usage_logs (user_id, feature, credits_used, overage_cents, input_tokens, output_tokens, model, status, created_at)
        values
-         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', now() - interval '2 hours'),
-         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', now() - interval '1 hours'),
-         ($1, 'barn_copilot', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', now() - interval '3 hours'),
-         ($2, 'stallion_match', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', now() - interval '90 minutes'),
-         ($2, 'listing_writer', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', now() - interval '80 minutes')`,
-      [ann, ben],
+         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $3),
+         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $4),
+         ($1, 'barn_copilot', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $5),
+         ($2, 'stallion_match', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $6),
+         ($2, 'listing_writer', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $7)`,
+      [ann, ben, usageAt(4000), usageAt(3000), usageAt(5000), usageAt(2000), usageAt(1500)],
     );
     await db.query(
       `insert into billing_invoices (issuer, stable_id, kind, status, total_cents, amount_paid_cents, bill_to, created_by, created_at)
-       values ('stable', $1, 'stable', 'draft', 9500, 0, '{"name":"Ada"}', $2, now() - interval '30 minutes')`,
-      [stable, ann],
+       values ('stable', $1, 'stable', 'draft', 9500, 0, '{"name":"Ada"}', $2, $3)`,
+      [stable, ann, followAt],
     );
     await db.query(
       `insert into marketplace_listings (seller_id, seller_name, name, price, breed, discipline, horse_type, gender, color, age, height_in, location, created_at)
-       values ($1, 'Ben Bishop', 'Listed Colt', 5000, 'Thoroughbred', 'Racing', 'Colt', 'Colt', 'Bay', 3, 64, 'Kentucky', now() - interval '20 minutes')`,
-      [ben],
+       values ($1, 'Ben Bishop', 'Listed Colt', 5000, 'Thoroughbred', 'Racing', 'Colt', 'Colt', 'Bay', 3, 64, 'Kentucky', $2)`,
+      [ben, followAt],
     );
     member = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
     other = auth.createSession({ id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "member", email: "ben@example.test" });
