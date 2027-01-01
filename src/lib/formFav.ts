@@ -17,7 +17,8 @@ import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS } from "./hrnRaceMoney";
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
-import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
+import { archiveRaceResults, catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, storedResultsAreOfficial, type SavedBody } from "./formFavSaved";
+import { clearFormFavUsage, noteFormFavCall, noteFormFavStore } from "./formFavUsage";
 import { liveHttpCount, liveHttpRequest, runAsBackground, DatabaseBusyError } from "./dbGate";
 import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
@@ -138,7 +139,10 @@ export function setFormFavFetch(fn: Fetcher | null) {
   raceAnswer.clear();
   raceInflight.clear();
   meetingWarm.clear();
+  clearFormFavUsage();
 }
+
+export { formFavUsage } from "./formFavUsage";
 
 /** Drop the short FormFav answers. The last good meeting day is kept. */
 export function clearFormFavReadCache() {
@@ -211,6 +215,7 @@ async function probeRaceData(timeoutMs: number) {
   const date = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
   const url = urlFor("/form/meetings", { date, race_code: "gallops", timezone: "America/New_York" });
   try {
+    noteFormFavCall(url);
     const res = await (fetcher ?? fetch)(url, {
       headers: { "X-API-Key": key, Accept: "application/json" },
       signal: AbortSignal.timeout(timeoutMs),
@@ -490,6 +495,8 @@ export function storedDecision(url: string, saved: { savedAt: string; body: unkn
   const tomorrow = shiftDay(today, 1);
   const refreshMs = refreshWindowMs(url, saved.body, now);
   if (isResultsUrl(url)) {
+    // An official finish already stored is not requested again, even on race day.
+    if (storedResultsAreOfficial(saved.body)) return { use: true, stale: false };
     if (refreshMs && now - savedMs > refreshMs) return { use: false, stale: formFavOutage() };
     return { use: true, stale: formFavOutage() };
   }
@@ -515,6 +522,7 @@ function retryAfterMs(res: Response) {
 
 function useSaved(url: string, saved: SavedBody, stale: boolean) {
   fetchMarks.set(url, { savedAt: saved.savedAt, source: saved.source, stale });
+  noteFormFavStore(url);
   return saved.body;
 }
 
@@ -555,6 +563,7 @@ async function fetchUrlOnce(url: string): Promise<any> {
   }
   let res: Response;
   try {
+    noteFormFavCall(url);
     res = await (fetcher ?? fetch)(url, { headers: { "X-API-Key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
     const reason = timeoutError(error) ? "timeout" : "upstream";
@@ -1417,19 +1426,16 @@ function predictions(w: RaceWhere) {
   }));
 }
 
-function results(w: RaceWhere) {
-  // A race still running changes quickly; a final result practically never does.
-  const ttl = (b: any) => (b?.resultStatus === "final" ? 60 * MIN : MIN);
-  return call("/results", raceParams(w), ttl, (b) => {
-    const placings = list(b?.placings, 40);
-    const money = raceMoneyFields({
-      prizeMoney: b?.prizeMoney,
-      country: w.country,
-      raceClass: b?.raceClass,
-      name: b?.raceName,
-      runnerPrices: placings.map(runnerClaimTag),
-    });
-    return {
+function shapeResults(w: RaceWhere, b: any) {
+  const placings = list(b?.placings, 40);
+  const money = raceMoneyFields({
+    prizeMoney: b?.prizeMoney,
+    country: w.country,
+    raceClass: b?.raceClass,
+    name: b?.raceName,
+    runnerPrices: placings.map(runnerClaimTag),
+  });
+  return {
     status: str(b?.resultStatus),
     updatedAt: str(b?.resultUpdatedAt),
     revised: bool(b?.resultRevised),
@@ -1447,7 +1453,37 @@ function results(w: RaceWhere) {
       claimingPrice: money.perRunner[index] ?? null,
     })),
   };
-  });
+}
+
+function results(w: RaceWhere) {
+  // A race still running changes quickly; a final result practically never does.
+  const ttl = (b: any) => (b?.resultStatus === "final" ? 60 * MIN : MIN);
+  return call("/results", raceParams(w), ttl, (b) => shapeResults(w, b));
+}
+
+type StoredOfficialResults = {
+  results: Record<string, unknown>;
+  savedAt: string | null;
+  source: "stayblz" | "saved";
+};
+
+/** Official finish Stayblz already stored. Archive first, then a stored FormFav /results body. */
+async function storedOfficialResults(w: RaceWhere): Promise<StoredOfficialResults | null> {
+  const archive = await archiveRaceResults(w).catch(() => null);
+  if (archive?.results) {
+    noteFormFavStore("/results");
+    return { results: archive.results, savedAt: archive.savedAt, source: "stayblz" };
+  }
+  const url = urlFor("/results", raceParams(w));
+  const saved = await readSavedResponse(url).catch(() => null);
+  if (!saved || !storedResultsAreOfficial(saved.body)) return null;
+  noteFormFavStore("/results");
+  return { results: shapeResults(w, saved.body) as Record<string, unknown>, savedAt: saved.savedAt, source: "saved" };
+}
+
+function resultsOrStored(w: RaceWhere, stored: StoredOfficialResults | null) {
+  if (stored) return Promise.resolve(stored.results);
+  return results(w);
 }
 
 async function savedCard(w: RaceWhere) {
@@ -1457,8 +1493,10 @@ async function savedCard(w: RaceWhere) {
 async function ownRace(w: RaceWhere) {
   const own = await racingRace(w).catch(() => null);
   if (!own?.form) return null;
+  const stored = own.results ? null : await storedOfficialResults(w);
+  const results = own.results ?? stored?.results ?? null;
   const body = await applyHrnRace(
-    { form: own.form, predictions: own.predictions, results: own.results } as {
+    { form: own.form, predictions: own.predictions, results } as {
       form: typeof own.form;
       predictions: typeof own.predictions;
       results: typeof own.results;
@@ -1467,7 +1505,8 @@ async function ownRace(w: RaceWhere) {
     RACE_HRN_BUDGET_MS,
   );
   const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-  return { ...markedCard, saved: true as const, stale: false, savedAt: own.savedAt, source: own.source };
+  const source = stored?.source === "stayblz" && !own.results ? "stayblz" : own.source;
+  return { ...markedCard, saved: true as const, stale: false, savedAt: own.savedAt ?? stored?.savedAt ?? null, source };
 }
 
 /** The race card alone (cached like the rest): what lib/formFavSync.ts reads a horse's sex, age and pedigree from. */
@@ -1515,7 +1554,10 @@ async function storedCatalogCard(w: RaceWhere) {
   const settled = status === "final" || status === "abandoned";
   const decision = settled ? { use: true, stale: false } : storedDecision(formUrl, { savedAt: card.savedAt, body: {} });
   if (!decision.use) return null;
-  return { ...card, stale: decision.stale };
+  if (card.results) return { ...card, stale: decision.stale };
+  const stored = await storedOfficialResults(w);
+  if (!stored) return { ...card, stale: decision.stale };
+  return { ...card, results: stored.results, savedAt: card.savedAt ?? stored.savedAt, stale: false, source: stored.source };
 }
 
 const RACE_ANSWER_MS = 30_000;
@@ -1660,25 +1702,33 @@ async function raceUncached(w: RaceWhere) {
     const savedMs = own.savedAt ? Date.parse(own.savedAt) : NaN;
     const due = (w.date === today || w.date === tomorrow) && (!Number.isFinite(savedMs) || Date.now() - savedMs > FORM_REFRESH_MS);
     if (!due) {
+      noteFormFavStore("/race");
+      const stored = own.results ? null : await storedOfficialResults(w);
+      const source = stored?.source === "stayblz" ? "stayblz" : own.source;
       return enrichRaceCard(
-        { form: own.form, predictions: own.predictions, results: own.results },
+        { form: own.form, predictions: own.predictions, results: own.results ?? stored?.results ?? null },
         w,
-        { saved: true as const, stale: false, savedAt: own.savedAt, source: own.source },
+        { saved: true as const, stale: false, savedAt: own.savedAt ?? stored?.savedAt ?? null, source },
       );
     }
   }
   const stored = await storedP;
   if (stored) {
+    noteFormFavStore("/race");
+    const archive = stored.results ? null : await storedOfficialResults(w);
+    const source = (stored as { source?: string }).source === "stayblz" || archive?.source === "stayblz" ? "stayblz" : "saved";
     return enrichRaceCard(
-      { form: stored.form, predictions: stored.predictions, results: stored.results },
+      { form: stored.form, predictions: stored.predictions, results: stored.results ?? archive?.results ?? null },
       w,
-      { saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const },
+      { saved: true as const, stale: stored.stale, savedAt: stored.savedAt ?? archive?.savedAt ?? null, source },
     );
   }
-  const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
+  const officialP = storedOfficialResults(w);
+  const official = await officialP;
+  const [f, p, r] = await Promise.allSettled([form(w), predictions(w), resultsOrStored(w, official)]);
   let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
   let predictionsValue: Record<string, unknown> | null = p.status === "fulfilled" ? (p.value as Record<string, unknown>) : null;
-  let resultsValue: Record<string, unknown> | null = r.status === "fulfilled" ? (r.value as Record<string, unknown>) : null;
+  let resultsValue: Record<string, unknown> | null = r.status === "fulfilled" ? (r.value as Record<string, unknown>) : official?.results ?? null;
   let fallback: { saved: true; stale: true; savedAt: string | null; source: "saved" } | null = null;
   if (!formValue) {
     const reason = f.status === "rejected" ? f.reason : new FormFavError(503, "upstream");
@@ -1690,10 +1740,17 @@ async function raceUncached(w: RaceWhere) {
     if (!saved) throw reason;
     formValue = saved.form;
     predictionsValue = (saved.predictions as Record<string, unknown> | null) ?? null;
-    resultsValue = (saved.results as Record<string, unknown> | null) ?? null;
+    resultsValue = (saved.results as Record<string, unknown> | null) ?? official?.results ?? null;
     fallback = { saved: true, stale: true, savedAt: saved.savedAt, source: "saved" };
   }
-  const stamp = fallback ?? liftSaved([formValue, predictionsValue, resultsValue]);
+  const formSaved = !!(formValue && (formValue as { saved?: boolean }).saved === true);
+  const predictionsSaved = !predictionsValue || (predictionsValue as { saved?: boolean }).saved === true;
+  const lifted = fallback ?? liftSaved([formValue, predictionsValue, resultsValue]);
+  const stamp =
+    official && formSaved && predictionsSaved
+      ? { saved: true as const, stale: false, savedAt: official.savedAt ?? lifted.savedAt ?? null, source: official.source }
+      : lifted;
+  if (formSaved || official) noteFormFavStore("/race");
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
   return enrichRaceCard(
     { form: formValue, predictions: predictionsValue, results: resultsValue },

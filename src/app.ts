@@ -58,7 +58,7 @@ import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import resultsArchiveRoutes from "./routes/resultsArchive";
-import { formFavFailure, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
+import { formFavFailure, formFavUsage, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
 import { stayblzAiProviderStatus } from "./lib/stayblzAiProviderStatus";
 import { indexStatus } from "./lib/formFavIndex";
 import billingRoutes from "./routes/billing";
@@ -369,6 +369,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceDataDetail: formFavFailure(),
     // Today's and tomorrow's live card refresh. A failed upstream fetch is named here and in the API log.
     raceRefresh: raceRefreshHealth(),
+    // Live FormFav calls still needed, and answers served from Stayblz's stored copy. No key is included.
+    formfavUsage: formFavUsage(),
     raceSheets: sheets,
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
