@@ -7,6 +7,7 @@
 import { annaHelpCatalog } from "./annaKnowledge";
 import type { AssistantChip } from "./globalAssistantNav";
 import { normalizeAssistantSpeech } from "./globalAssistantVoice";
+import { ppsOn } from "./features";
 
 export type StayblzKnowledgeArticle = {
   id: string;
@@ -70,7 +71,7 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     path: "/stayblz-data",
     highlight: "stayblz-data",
     summary: "Stayblz Data is Entries & Results. Pick a day and a track to open a FormFav race card, post times, runners, and stored results.",
-    howTo: "Open Stayblz Data, choose the date, then the track. Open a race for the card. Past performances and the results archive are on the same racing screens.",
+    howTo: "Open Stayblz Data, choose the date, then the track. Open a race for the card. The results archive is on the same racing screens.",
     keywords: ["stayblz data", "formfav", "race card", "entries", "meetings", "post time", "results archive"],
     routes: ["/stayblz-data", "/entries", "/results"],
   },
@@ -339,6 +340,10 @@ export const STAYBLZ_TERMS: StayblzTerm[] = [
   },
 ];
 
+function visibleKnowledge() {
+  return ppsOn() ? STAYBLZ_KNOWLEDGE : STAYBLZ_KNOWLEDGE.filter((article) => article.id !== "pps");
+}
+
 function messageHay(message: string) {
   return normalizeAssistantSpeech(message).toLowerCase();
 }
@@ -358,10 +363,11 @@ function scoreArticle(article: StayblzKnowledgeArticle, message: string) {
 }
 
 export function knowledgeMapIndex() {
-  const sections = [...new Set(STAYBLZ_KNOWLEDGE.map((row) => row.section))];
+  const knowledge = visibleKnowledge();
+  const sections = [...new Set(knowledge.map((row) => row.section))];
   return sections.map((section) => ({
     section,
-    screens: STAYBLZ_KNOWLEDGE.filter((row) => row.section === section).map((row) => ({
+    screens: knowledge.filter((row) => row.section === section).map((row) => ({
       title: row.title,
       path: row.path,
       summary: row.summary,
@@ -370,8 +376,9 @@ export function knowledgeMapIndex() {
 }
 
 export function selectKnowledgeForPrompt(route: string, message: string) {
-  const current = STAYBLZ_KNOWLEDGE.filter((article) => onRoute(article, route));
-  const ranked = STAYBLZ_KNOWLEDGE.map((article) => ({ article, score: scoreArticle(article, message) }))
+  const knowledge = visibleKnowledge();
+  const current = knowledge.filter((article) => onRoute(article, route));
+  const ranked = knowledge.map((article) => ({ article, score: scoreArticle(article, message) }))
     .filter((row) => row.score > 0)
     .sort((a, b) => b.score - a.score)
     .map((row) => row.article);
@@ -430,7 +437,7 @@ export function expertAssistantAnswer(message: string, route: string): {
   if (!isHelpAsk(spoken) && !/\b(claiming race|nomination payment|equibase id|sire id)\b/i.test(spoken)) return null;
   const hay = spoken.toLowerCase();
   const term = STAYBLZ_TERMS.find((row) => row.keywords.some((word) => hay.includes(word)));
-  const ranked = STAYBLZ_KNOWLEDGE.map((article) => ({ article, score: scoreArticle(article, spoken) })).sort((a, b) => b.score - a.score);
+  const ranked = visibleKnowledge().map((article) => ({ article, score: scoreArticle(article, spoken) })).sort((a, b) => b.score - a.score);
   const best = ranked[0];
   if (term && (/\b(what is|what's|whats|explain|define)\b/i.test(spoken) || !/\b(my|mine)\b/i.test(spoken))) {
     return {

@@ -101,7 +101,19 @@ export function featureFlags() {
     catalogBreedingStatus: catalogBreedingStatusOn(),
     pregnancyCheckedOpen: pregnancyCheckedOpenOn(),
     horseWatchGroups: horseWatchGroupsOn(),
+    pps: ppsOn(),
+    stakesPage: stakesPageOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Past Performances stays hidden otherwise. */
+export function ppsOn() {
+  return (process.env.FEATURE_PPS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The standalone /stakes page stays hidden otherwise. */
+export function stakesPageOn() {
+  return (process.env.FEATURE_STAKES_PAGE ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_HORSE_WATCH_GROUPS to off, false, 0, or no to hide shared horse groups. */
