@@ -11,6 +11,7 @@ import {
   deviceLastSeenMs,
 } from "./barnWatchIngest";
 import { cameraWatchFor, lastEventForBarn, latestDeviceHeartbeatMs, outageFor } from "./barnWatchHeartbeatStore";
+import { workerBeatsForCamera } from "./barnWatchWorkers";
 
 export function barnWatchHealth(barnId: string, now = Date.now()) {
   const deviceSeen = deviceLastSeenMs(barnId) || latestDeviceHeartbeatMs(barnId);
@@ -37,6 +38,13 @@ export function barnWatchHealth(barnId: string, now = Date.now()) {
       stale,
       lastEventAt: stored?.lastEventAt ?? null,
       lastEventType: stored?.lastEventType ?? null,
+      workers: workerBeatsForCamera(barnId, camera.id).map((row) => ({
+        worker: row.workerId,
+        lastHeartbeatAt: row.lastSeen,
+        lastHeartbeatAgeMs: Math.max(0, now - row.lastSeenMs),
+        videoOk: row.videoOk,
+        status: row.status,
+      })),
       outage: outageFor(barnId, camera.id) ?? outageFor(barnId, "barn"),
     };
   });

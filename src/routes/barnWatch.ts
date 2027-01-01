@@ -139,6 +139,7 @@ import {
 } from "../lib/barnWatchPush";
 import { barnWatchHealth } from "../lib/barnWatchHealth";
 import { barnWatchSelfTestAuthorized, runBarnWatchSelfTest } from "../lib/barnWatchSelfTest";
+import { findMerge, higherSeverity, rememberMerge, workerIdFrom } from "../lib/barnWatchWorkers";
 import express from "express";
 
 const router = Router();
@@ -1466,7 +1467,7 @@ barnWatchDevice.post(
   deviceBeatLimit,
   asyncRoute(async (req, res) => {
     const sent = deviceToken(req);
-    const recorded = await recordDeviceHeartbeat(sent, req.body);
+    const recorded = await recordDeviceHeartbeat(sent, req.body, String(req.get("X-Barn-Watch-Worker") ?? ""));
     if (!recorded.ok) {
       if (recorded.status === 404) {
         hidden(res);
@@ -1535,13 +1536,52 @@ barnWatchDevice.post(
         hidden(res);
         return;
       }
+      const worker = workerIdFrom(req.get("X-Barn-Watch-Worker"), item) ?? "default";
+      const openMerge = findMerge(auth.barnId, parsed.event.camera, parsed.event.type, Date.now());
+      if (openMerge) {
+        const previousSeverity = openMerge.severity;
+        const nextSeverity = higherSeverity(openMerge.severity, parsed.event.severity);
+        openMerge.severity = nextSeverity;
+        openMerge.workers.push({
+          worker,
+          clientEventId: parsed.event.clientEventId,
+          severity: parsed.event.severity,
+          ts: parsed.event.ts,
+        });
+        await rememberMerge(openMerge);
+        const existing = barnWatchEventById(openMerge.eventId);
+        if (existing) {
+          existing.severity = nextSeverity;
+          existing.details = {
+            ...(existing.details && typeof existing.details === "object" && !Array.isArray(existing.details) ? existing.details as Record<string, unknown> : {}),
+            workers: openMerge.workers,
+          };
+          if (nextSeverity === "critical" && previousSeverity !== "critical") {
+            const camera = cameraForBarn(auth.barnId, parsed.event.camera);
+            await handleBarnWatchAlert(existing, camera?.name ?? parsed.event.camera).catch(() => undefined);
+          }
+        }
+        results.push({
+          eventId: openMerge.eventId,
+          duplicate: true,
+          merged: true,
+          camera: parsed.event.camera,
+          type: parsed.event.type,
+          severity: nextSeverity,
+          workers: openMerge.workers.map((row) => row.worker),
+        });
+        continue;
+      }
       const stored = storeDeviceEvent({
         barnId: auth.barnId,
         cameraId: parsed.event.camera,
         ts: parsed.event.ts,
         type: parsed.event.type,
         severity: parsed.event.severity,
-        details: parsed.event.details,
+        details: {
+          ...(parsed.event.details && typeof parsed.event.details === "object" && !Array.isArray(parsed.event.details) ? parsed.event.details as Record<string, unknown> : { raw: parsed.event.details }),
+          workers: [{ worker, clientEventId: parsed.event.clientEventId, severity: parsed.event.severity, ts: parsed.event.ts }],
+        },
         snapshotJpeg: parsed.event.snapshotJpeg,
         snapshotUrl: parsed.event.snapshotRef,
         clientEventId: parsed.event.clientEventId,
@@ -1553,6 +1593,15 @@ barnWatchDevice.post(
         results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
         continue;
       }
+      await rememberMerge({
+        barnId: auth.barnId,
+        cameraId: parsed.event.camera,
+        type: parsed.event.type,
+        eventId: stored.event.id,
+        severity: String(stored.event.severity),
+        openedAtMs: Date.now(),
+        workers: [{ worker, clientEventId: parsed.event.clientEventId, severity: parsed.event.severity, ts: parsed.event.ts }],
+      });
       if (parsed.event.type === "video_restored") {
         await resolveOfflineForCamera(auth.barnId, parsed.event.camera);
         const noVideoId = clearNoVideo(auth.barnId, parsed.event.camera);

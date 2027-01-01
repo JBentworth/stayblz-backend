@@ -364,6 +364,103 @@ test("self-test runs the dry-run pipeline and never sends", async () => {
   assert.equal(internal.data.sent, false);
 });
 
+test("two workers reporting the same restless event notify once and keep both observations", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const before = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows.length;
+  const first = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { id: "primary-restless-1", worker: "barnwatch-1", ts: "2027-01-01T16:00:00.000Z", camera: "foalingstall1", type: "restless", severity: "warning", details: {} },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.duplicate, false);
+  const second = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { id: "standby-restless-1", worker: "barnwatch-standby", ts: "2027-01-01T16:00:20.000Z", camera: "foalingstall1", type: "restless", severity: "critical", details: {} },
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(second.data.duplicate, true);
+  assert.equal(second.data.merged, true);
+  assert.equal(second.data.eventId, first.data.eventId);
+  assert.equal(second.data.severity, "critical");
+  assert.deepEqual(second.data.workers, ["barnwatch-1", "barnwatch-standby"]);
+  const stored = barnWatch.barnWatchEventById(first.data.eventId);
+  assert.equal(stored.details.workers.length, 2);
+  const after = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows.length;
+  assert.equal(after, before + 1);
+});
+
+test("a type change from restless to down_long is a new alert, and one worker alone still alerts", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const restless = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { id: "solo-restless-1", ts: "2027-01-01T16:10:00.000Z", camera: "stall-1", type: "restless", severity: "warning", details: {} },
+  });
+  assert.equal(restless.status, 200, JSON.stringify(restless.data));
+  assert.equal(restless.data.duplicate, false);
+  const down = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1" },
+    body: { id: "standby-down-1", worker: "barnwatch-standby", ts: "2027-01-01T16:10:30.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: {} },
+  });
+  assert.equal(down.status, 200, JSON.stringify(down.data));
+  assert.equal(down.data.duplicate, false);
+  assert.notEqual(down.data.eventId, restless.data.eventId);
+});
+
+test("a camera stays healthy while any worker heartbeats it, and the dead-man waits until every worker is stale", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { type: "heartbeat", worker: "barnwatch-1", camera: "foalingstall1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: true },
+  });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { type: "heartbeat", worker: "barnwatch-standby", camera: "foalingstall1", ts: new Date().toISOString(), video_ok: true },
+  });
+  const covered = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  assert.equal(covered.offline, 0);
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { type: "heartbeat", worker: "barnwatch-standby", camera: "foalingstall1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: true },
+  });
+  const stale = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  assert.equal(stale.offline >= 1, true);
+});
+
+test("one worker silent for more than 10 minutes raises a low-priority redundancy notice", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { type: "heartbeat", worker: "barnwatch-1", camera: "foalingstall1", ts: new Date(Date.now() - 11 * 60 * 1000).toISOString(), video_ok: true },
+  });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { type: "heartbeat", worker: "barnwatch-standby", camera: "foalingstall1", ts: new Date().toISOString(), video_ok: true },
+  });
+  await barnWatchWatchdog.tickBarnWatchWatchdog();
+  const notices = (await db.query("select body from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
+  assert.equal(notices.some((row) => /barnwatch-1/.test(row.body) && /silent for more than 10 minutes/i.test(row.body)), true);
+  const health = await call(`/api/barns/${barnId}/watch-health`, { token: ownerToken });
+  assert.equal(health.status, 200, JSON.stringify(health.data));
+  assert.equal(health.data.cameras[0].workers.length, 2);
+});
+
 test("invites and viewers survive a simulated restart when persistence is merged", async (t) => {
   const persisted = typeof barnWatch.hydrateBarnWatchAccess === "function"
     || typeof barnWatch.reloadBarnWatchAccess === "function"

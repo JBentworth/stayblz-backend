@@ -27,6 +27,13 @@ import {
   rememberArmed,
 } from "./barnWatchHeartbeatStore";
 import { persistEventRecord } from "./barnWatchFeedback";
+import {
+  allWorkersStale,
+  cameraHealthyFromWorkers,
+  hydrateBarnWatchWorkers,
+  notifyRedundancyLost,
+  workerBeatsForCamera,
+} from "./barnWatchWorkers";
 
 export const WATCHDOG_TICK_MS = 30_000;
 export const STARTUP_GRACE_MS = 5 * 60 * 1000;
@@ -150,12 +157,21 @@ async function seedSupremeQ() {
 }
 
 function cameraUnhealthy(barnId: string, cameraId: string) {
+  const workers = workerBeatsForCamera(barnId, cameraId);
+  if (workers.length) {
+    const now = Date.now();
+    const fresh = workers.filter((row) => now - row.lastSeenMs <= HEARTBEAT_STALE_MS);
+    if (!fresh.length) return false;
+    return fresh.every((row) => cameraStatusUnhealthy(row.videoOk, row.status, null));
+  }
   const beat = cameraHeartbeat(barnId, cameraId);
   if (!beat) return false;
   return cameraStatusUnhealthy(beat.videoOk, beat.status, beat.producerOk);
 }
 
 function cameraHeartbeatStale(barnId: string, cameraId: string, now: number) {
+  const workersStale = allWorkersStale(barnId, cameraId, now, HEARTBEAT_STALE_MS);
+  if (workersStale !== null) return workersStale;
   const beat = cameraHeartbeat(barnId, cameraId);
   if (beat && now - beat.lastSeenMs > HEARTBEAT_STALE_MS) return true;
   const deviceSeen = deviceLastSeenMs(barnId);
@@ -179,6 +195,9 @@ function cameraIsStale(barnId: string, cameraId: string, now: number) {
 }
 
 function cameraIsHealthy(barnId: string, cameraId: string, now: number) {
+  const workerHealth = cameraHealthyFromWorkers(barnId, cameraId, now, HEARTBEAT_STALE_MS);
+  if (workerHealth === true) return true;
+  if (workerHealth === false && allWorkersStale(barnId, cameraId, now, HEARTBEAT_STALE_MS)) return false;
   const beat = cameraHeartbeat(barnId, cameraId);
   if (!beat || cameraUnhealthy(barnId, cameraId)) return false;
   if (now - beat.lastSeenMs > HEARTBEAT_STALE_MS) return false;
@@ -411,6 +430,7 @@ export async function recordTestAlert(barnId: string) {
 export async function tickBarnWatchWatchdog(now = Date.now()) {
   if (!barnWatchOn()) return { offline: 0, resolved: 0, tests: 0 };
   await ensureHydrated();
+  await hydrateBarnWatchWorkers();
   await seedSupremeQ();
   let offline = 0;
   let resolved = 0;
@@ -445,6 +465,7 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
         resolved += 1;
       }
     }
+    await notifyRedundancyLost(barnId, now);
     const schedule = getTestSchedule(barnId);
     if (!schedule.enabled) continue;
     const local = localParts(schedule.timezone, at);

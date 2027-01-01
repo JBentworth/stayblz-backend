@@ -22,6 +22,7 @@ import {
   persistLastEvent,
   latestDeviceHeartbeatMs,
 } from "./barnWatchHeartbeatStore";
+import { latestWorkerBeat, recordWorkerHeartbeat, resetBarnWatchWorkers, workerIdFrom } from "./barnWatchWorkers";
 
 export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
 export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
@@ -89,6 +90,7 @@ export function resetBarnWatchIngest() {
   openNoVideo.clear();
   const { resetBarnWatchHeartbeatStore } = require("./barnWatchHeartbeatStore") as typeof import("./barnWatchHeartbeatStore");
   resetBarnWatchHeartbeatStore();
+  resetBarnWatchWorkers();
 }
 
 export async function hydrateBarnWatchIngest() {
@@ -123,7 +125,33 @@ export async function hydrateBarnWatchIngest() {
 }
 
 export function cameraHeartbeat(barnId: string, cameraId: string) {
-  return cameraBeats.get(cameraKey(barnId, cameraId)) ?? null;
+  const beat = cameraBeats.get(cameraKey(barnId, cameraId)) ?? null;
+  const worker = latestWorkerBeat(barnId, cameraId);
+  if (!worker) return beat;
+  if (beat && beat.lastSeenMs > worker.lastSeenMs) return beat;
+  return {
+    ...(beat ?? {
+      barnId,
+      cameraId,
+      lastFrameAgeS: null,
+      fpsSampled: null,
+      cpu: null,
+      mem: null,
+      producerOk: null,
+      producerStatus: null,
+      pendingEvents: null,
+      uptimeS: null,
+      unhealthySince: worker.unhealthySinceMs ? new Date(worker.unhealthySinceMs).toISOString() : null,
+      unhealthySinceMs: worker.unhealthySinceMs,
+      extra: {},
+    }),
+    lastSeen: worker.lastSeen,
+    lastSeenMs: worker.lastSeenMs,
+    videoOk: worker.videoOk,
+    status: worker.status,
+    unhealthySince: worker.unhealthySinceMs ? new Date(worker.unhealthySinceMs).toISOString() : null,
+    unhealthySinceMs: worker.unhealthySinceMs,
+  };
 }
 
 export function cameraHeartbeatsForBarn(barnId: string) {
@@ -292,7 +320,7 @@ async function saveCameraBeat(beat: CameraHeartbeat) {
   });
 }
 
-export async function recordDeviceHeartbeat(sent: string, body: unknown) {
+export async function recordDeviceHeartbeat(sent: string, body: unknown, workerHeader?: string) {
   const barnId = barnIdForDeviceKey(sent);
   if (!barnId) return { ok: false as const, status: 401, error: "This barn camera device is not authorized.", code: "barn_watch_device_unauthorized" };
   const paired = pairedHeartbeat(sent, barnId);
@@ -330,6 +358,19 @@ export async function recordDeviceHeartbeat(sent: string, body: unknown) {
       const built = buildCameraBeat(barnId, cameraId, { ...item, ts: item.ts ?? row.ts }, now);
       if (!built.ok) return built;
       await saveCameraBeat(built.beat);
+      const workerId = workerIdFrom(workerHeader, item) ?? workerIdFrom(workerHeader, row);
+      if (workerId) {
+        await recordWorkerHeartbeat({
+          barnId,
+          cameraId,
+          workerId,
+          lastSeen: built.beat.lastSeen,
+          lastSeenMs: built.beat.lastSeenMs,
+          videoOk: built.beat.videoOk,
+          status: built.beat.status,
+          unhealthySinceMs: built.beat.unhealthySinceMs,
+        });
+      }
       cameras.push(built.beat);
     }
     return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: cameras[0] ?? null, cameras };
@@ -343,6 +384,19 @@ export async function recordDeviceHeartbeat(sent: string, body: unknown) {
   const built = buildCameraBeat(barnId, row.camera, row, now);
   if (!built.ok) return built;
   await saveCameraBeat(built.beat);
+  const workerId = workerIdFrom(workerHeader, row);
+  if (workerId) {
+    await recordWorkerHeartbeat({
+      barnId,
+      cameraId: built.beat.cameraId,
+      workerId,
+      lastSeen: built.beat.lastSeen,
+      lastSeenMs: built.beat.lastSeenMs,
+      videoOk: built.beat.videoOk,
+      status: built.beat.status,
+      unhealthySinceMs: built.beat.unhealthySinceMs,
+    });
+  }
   return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: built.beat, cameras: [built.beat] };
 }
 
