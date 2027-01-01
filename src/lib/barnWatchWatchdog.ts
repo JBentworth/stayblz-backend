@@ -28,6 +28,7 @@ import {
 } from "./barnWatchHeartbeatStore";
 
 export const WATCHDOG_TICK_MS = 30_000;
+export const STARTUP_GRACE_MS = 5 * 60 * 1000;
 
 export type TestSchedule = {
   enabled: boolean;
@@ -52,6 +53,7 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
 let supremeSeeded = false;
 let hydrated = false;
+let processStartedAt = Date.now();
 
 export function resetBarnWatchWatchdog() {
   schedules.clear();
@@ -60,6 +62,7 @@ export function resetBarnWatchWatchdog() {
   openOffline.clear();
   supremeSeeded = false;
   hydrated = false;
+  processStartedAt = Date.now();
   if (timer) {
     clearInterval(timer);
     timer = null;
@@ -191,7 +194,20 @@ function cameraWatched(barnId: string, camera: { id: string; name: string }) {
   if (watchdogOn(barnId, camera.id)) return true;
   // Monitoring defaults to watch and lives in memory, so a restart turns the
   // #588 dead-man off. Configured foaling cameras stay watched while Barn Watch is on.
-  return foalingCamera(camera);
+  if (foalingCamera(camera)) return true;
+  // The droplet can keep watching a camera the app still shows as watch mode.
+  return Boolean(cameraHeartbeat(barnId, camera.id));
+}
+
+function inStartupGrace(now: number) {
+  return now - processStartedAt < STARTUP_GRACE_MS;
+}
+
+function missingHeartbeatDuringGrace(barnId: string, cameraId: string | null, now: number) {
+  if (!inStartupGrace(now)) return false;
+  if (deviceLastSeenMs(barnId)) return false;
+  if (cameraId && cameraHeartbeat(barnId, cameraId)) return false;
+  return true;
 }
 
 function outageTitle(barnId: string, cameraId: string) {
@@ -399,7 +415,7 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
     const watched = camerasForBarn(barnId).filter((camera) => cameraWatched(barnId, camera));
     if (watched.length) await rememberArmed(barnId, armedAtMs(barnId) || now);
     const deviceSeen = deviceLastSeenMs(barnId);
-    const barnStale = watched.length > 0 && (
+    const barnStale = watched.length > 0 && !missingHeartbeatDuringGrace(barnId, null, now) && (
       (deviceSeen > 0 && now - deviceSeen > HEARTBEAT_STALE_MS)
       || (deviceSeen === 0 && armedAtMs(barnId) > 0 && now - armedAtMs(barnId) > HEARTBEAT_STALE_MS)
     );
@@ -413,6 +429,7 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
     }
     for (const camera of watched) {
       if (barnStale) continue;
+      if (missingHeartbeatDuringGrace(barnId, camera.id, now)) continue;
       if (cameraIsStale(barnId, camera.id, now)) {
         const before = openOfflineEventId(barnId, camera.id);
         const reason = cameraUnhealthyTooLong(barnId, camera.id, now) ? "no_video" : "heartbeat_stale";

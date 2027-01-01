@@ -272,10 +272,26 @@ test("dead-man fires for a configured foaling camera even when monitoring memory
   assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "watch");
   const armedAt = Date.now();
   await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt);
+  const duringGrace = await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt + 60 * 1000);
+  assert.equal(duringGrace.offline, 0);
   const silent = await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt + 6 * 60 * 1000);
   assert.equal(silent.offline >= 1, true);
   const opened = barnWatch.barnWatchEventsForBarn(barnId).find((event) => event.type === "foal_watch_offline");
   assert.match(opened.title, /Barn Watch has stopped watching/);
+});
+
+test("a watch-mode camera that is sending heartbeats is covered by the dead-man switch", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "paddock-1", name: "Paddock" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  assert.equal(barnWatchMonitor.getMonitoring(barnId, "paddock-1").mode, "watch");
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1" },
+    body: { type: "heartbeat", camera: "paddock-1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: true },
+  });
+  const stale = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  assert.equal(stale.offline >= 1, true);
 });
 
 test("dead-man fires on a stale heartbeat and on no_video, then sends watching restored", async () => {

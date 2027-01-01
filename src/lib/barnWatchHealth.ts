@@ -27,7 +27,7 @@ export function barnWatchHealth(barnId: string, now = Date.now()) {
     return {
       cameraId: camera.id,
       name: camera.name,
-      foaling: watchdogOn(barnId, camera.id) || /foaling/i.test(camera.id) || /foaling/i.test(camera.name),
+      foaling: watchdogOn(barnId, camera.id) || /foaling/i.test(camera.id) || /foaling/i.test(camera.name) || Boolean(beat || stored),
       lastHeartbeatAt: lastSeenMs ? new Date(lastSeenMs).toISOString() : null,
       lastHeartbeatAgeMs: lastSeenMs ? Math.max(0, now - lastSeenMs) : null,
       videoOk,
