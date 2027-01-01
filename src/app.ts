@@ -1,5 +1,6 @@
 import { remember } from "./lib/freshCache";
 import { probeTimedOut, statusResponse, type DatabaseState } from "./lib/apiStatus";
+import { barnWatchConfigHealth } from "./lib/barnWatchConfig";
 import { pushConfig } from "./lib/push";
 import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
@@ -363,6 +364,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceDataDetail: formFavFailure(),
     // Today's and tomorrow's live card refresh. A failed upstream fetch is named here and in the API log.
     raceRefresh: raceRefreshHealth(),
+    barnWatch: barnWatchConfigHealth(),
     raceSheets: sheets,
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,

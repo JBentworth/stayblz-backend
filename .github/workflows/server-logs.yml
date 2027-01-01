@@ -85,6 +85,56 @@ jobs:
             free -m
             echo "SERVER_LOGS uptime"
             uptime
+            echo "SERVER_LOGS barn-watch env presence"
+            pm2 jlist | node -e '
+              let s = "";
+              process.stdin.on("data", (d) => { s += d; });
+              process.stdin.on("end", () => {
+                const names = ["BARN_CAMERAS_JSON", "BARN_WATCH_TOKEN_SECRET", "BARN_WATCH_DEVICE_KEYS_JSON"];
+                const report = (name, raw) => {
+                  const present = typeof raw === "string" && raw.length > 0;
+                  const length = present ? raw.length : 0;
+                  let parses = false;
+                  let entries = 0;
+                  if (!present) {
+                    parses = false;
+                    entries = 0;
+                  } else if (name === "BARN_WATCH_TOKEN_SECRET") {
+                    parses = raw.trim().length > 0;
+                    entries = parses ? 1 : 0;
+                  } else {
+                    try {
+                      const parsed = JSON.parse(raw);
+                      parses = Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed));
+                      entries = parses ? Object.keys(parsed).length : 0;
+                    } catch {
+                      parses = false;
+                      entries = 0;
+                    }
+                  }
+                  console.log([
+                    "SERVER_LOGS barn-watch-env",
+                    "name=" + name,
+                    "present=" + (present ? "yes" : "no"),
+                    "length=" + length,
+                    "entries=" + entries,
+                    "parses=" + (parses ? "yes" : "no"),
+                  ].join(" "));
+                };
+                try {
+                  const list = JSON.parse(s);
+                  const proc = list.find((p) => p && (p.name === "stayblz-api" || (p.pm2_env && p.pm2_env.name === "stayblz-api"))) || list[0];
+                  const env = (proc && (proc.pm2_env || proc)) || {};
+                  const nested = env.env && typeof env.env === "object" ? env.env : {};
+                  for (const name of names) {
+                    const raw = typeof env[name] === "string" ? env[name] : (typeof nested[name] === "string" ? nested[name] : "");
+                    report(name, raw);
+                  }
+                } catch (e) {
+                  console.log("SERVER_LOGS barn-watch-env unread");
+                }
+              });
+            '
             echo "SERVER_LOGS pm2-app last ${PM2_N}"
             pm2 logs stayblz-api --nostream --lines "$PM2_N" 2>/dev/null | redact || true
             echo "SERVER_LOGS nginx-error last ${NGINX_N}"

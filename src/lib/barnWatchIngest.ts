@@ -27,7 +27,7 @@ export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
 export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
 export const OUTAGE_REMINDER_MS = 30 * 60 * 1000;
 export const SNAPSHOT_MAX_BYTES = 512 * 1024;
-export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored"] as const;
+export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored", "foal_watch_offline", "offline", "camera_offline"] as const;
 export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
 
 export type DeviceEventType = (typeof DEVICE_EVENT_TYPES)[number];
@@ -477,7 +477,11 @@ export function storeDeviceEvent(input: {
     const first = dedupe.keys().next().value;
     if (first) dedupe.delete(first);
   }
-  void noteBarnWatchEventDelivered(input.barnId, input.cameraId, input.type, event.receivedAt);
+  void noteBarnWatchEventDelivered(input.barnId, input.cameraId, input.type, event.receivedAt).catch((error) => {
+    if (process.env.NODE_ENV !== "test") {
+      console.error("[barn-watch] last-event persist failed", error instanceof Error ? error.message : "");
+    }
+  });
   return { event, duplicate: false };
 }
 

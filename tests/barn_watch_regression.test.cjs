@@ -23,6 +23,7 @@ const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchDryRun = require("../dist/lib/barnWatchDryRun");
 const heartbeatStore = require("../dist/lib/barnWatchHeartbeatStore");
+const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -43,6 +44,7 @@ function resetAll() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
   heartbeatStore.resetBarnWatchHeartbeatStore();
+  barnWatchFeedback.resetBarnWatchFeedback();
 }
 
 function camerasJson(map) {
@@ -239,6 +241,7 @@ test("event retries dedupe and dead-man cooldown keeps one outage alert", async 
   camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   const body = { id: "evt-dedupe-1", ts: "2027-01-01T11:00:00.000Z", camera: "stall-1", type: "restless", severity: "info", details: {} };
   const first = await call("/api/barn-watch/device/events", {
     method: "POST",
@@ -285,6 +288,7 @@ test("a watch-mode camera that is sending heartbeats is covered by the dead-man 
   camerasJson({ [barnId]: [{ id: "paddock-1", name: "Paddock" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   assert.equal(barnWatchMonitor.getMonitoring(barnId, "paddock-1").mode, "watch");
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { Authorization: "Bearer device-secret-1" },
@@ -299,6 +303,7 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
   camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { Authorization: "Bearer device-secret-1" },
@@ -313,7 +318,9 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
     headers: { Authorization: "Bearer device-secret-1" },
     body: { type: "heartbeat", camera: "stall-1", ts: new Date().toISOString(), video_ok: true },
   });
-  const restored = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  const warming = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  assert.equal(warming.resolved, 0);
+  const restored = await barnWatchWatchdog.tickBarnWatchWatchdog(Date.now() + 60_000);
   assert.equal(restored.resolved >= 1, true);
   const notices = (await db.query("select body from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
   assert.equal(notices.some((row) => /watching restored/i.test(row.body)), true);
@@ -323,6 +330,7 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
   process.env.BARN_CAMERAS_JSON = JSON.stringify({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { Authorization: "Bearer device-secret-1" },
@@ -341,7 +349,7 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
 
 test("self-test runs the dry-run pipeline and never sends", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: "https://example.test/stall-1.m3u8" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   stubProviders();
   const ran = await call("/api/barn-watch/self-test", {

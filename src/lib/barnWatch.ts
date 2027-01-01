@@ -38,11 +38,12 @@ export type BarnWatchCameraConfig = {
   upstreamHlsUrl: string;
   upstreamHeaders: Record<string, string>;
   isTest: boolean;
+  misconfigured: boolean;
   hasMain: boolean;
   hasSnapshot: boolean;
 };
 
-export type BarnWatchCameraStatus = "live" | "offline" | "test";
+export type BarnWatchCameraStatus = "live" | "offline" | "test" | "misconfigured";
 
 export type BarnWatchEvent = {
   id: string;
@@ -264,11 +265,11 @@ function cleanHeaders(input: unknown): Record<string, string> {
 const BARN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
-  const parsed = parseJsonEnv("BARN_CAMERAS_JSON");
+  const { parseBarnCamerasJson } = require("./barnWatchConfig") as typeof import("./barnWatchConfig");
+  const parsed = parseBarnCamerasJson();
   const map = new Map<string, BarnWatchCameraConfig[]>();
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return map;
   const forceTest = barnWatchTestStreamForced();
-  for (const [barnId, list] of Object.entries(parsed as Record<string, unknown>)) {
+  for (const [barnId, list] of Object.entries(parsed.barns)) {
     if (!BARN_ID.test(barnId) || !Array.isArray(list)) continue;
     const cameras: BarnWatchCameraConfig[] = [];
     for (const row of list) {
@@ -284,19 +285,21 @@ function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
       const parsedSub = rawSub ? allowedUpstreamUrl(rawSub) : null;
       const parsedMain = rawMain ? allowedUpstreamUrl(rawMain) : null;
       const parsedSnap = rawSnap ? allowedUpstreamUrl(rawSnap) : null;
-      const isTest = forceTest || !parsedSub;
+      const isTest = forceTest;
+      const misconfigured = !forceTest && !parsedSub;
       cameras.push({
         id: item.id,
         name: item.name.trim().slice(0, 80),
         barnId,
-        subUrl: isTest ? BARN_WATCH_TEST_HLS : parsedSub!.toString(),
-        mainUrl: isTest ? null : parsedMain?.toString() ?? null,
-        snapshotUrl: isTest ? null : parsedSnap?.toString() ?? null,
-        upstreamHlsUrl: isTest ? BARN_WATCH_TEST_HLS : parsedSub!.toString(),
-        upstreamHeaders: isTest ? {} : cleanHeaders(item.upstreamHeaders),
+        subUrl: isTest ? BARN_WATCH_TEST_HLS : parsedSub?.toString() ?? "",
+        mainUrl: isTest || misconfigured ? null : parsedMain?.toString() ?? null,
+        snapshotUrl: isTest || misconfigured ? null : parsedSnap?.toString() ?? null,
+        upstreamHlsUrl: isTest ? BARN_WATCH_TEST_HLS : parsedSub?.toString() ?? "",
+        upstreamHeaders: isTest || misconfigured ? {} : cleanHeaders(item.upstreamHeaders),
         isTest,
-        hasMain: Boolean(!isTest && parsedMain),
-        hasSnapshot: Boolean(!isTest && parsedSnap),
+        misconfigured,
+        hasMain: Boolean(!isTest && !misconfigured && parsedMain),
+        hasSnapshot: Boolean(!isTest && !misconfigured && parsedSnap),
       });
     }
     map.set(barnId, cameras);
@@ -319,6 +322,7 @@ export function camerasForBarn(barnId: string) {
       upstreamHlsUrl: "",
       upstreamHeaders: {},
       isTest: false,
+      misconfigured: true,
       hasMain: false,
       hasSnapshot: false,
     });
@@ -956,6 +960,7 @@ export async function probeCamera(barnId: string, camera: BarnWatchCameraConfig)
 }
 
 export function cameraStatus(camera: BarnWatchCameraConfig, probeOk: boolean): BarnWatchCameraStatus {
+  if (camera.misconfigured) return "misconfigured";
   if (!probeOk) return "offline";
   return camera.isTest ? "test" : "live";
 }

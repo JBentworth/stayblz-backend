@@ -558,11 +558,18 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
     ...(event.title ? { title: event.title } : {}),
     ...(event.acknowledgedBy ? { acknowledgedBy: event.acknowledgedBy } : {}),
     ...(event.resolvedAt ? { resolvedAt: event.resolvedAt } : {}),
+    ...(event.resolvedAt && event.type === "foal_watch_offline"
+      ? { recoveryNote: `recovered at ${event.resolvedAt}` }
+      : {}),
   };
 }
 
 export function listedWatchEvents(barnId: string, activeOnly: boolean) {
   return barnWatchEventsForBarn(barnId)
-    .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt : true))
+    .filter((event) => {
+      if (!activeOnly) return true;
+      const { eventIsActiveAlarm } = require("./barnWatchOfflineGuard") as typeof import("./barnWatchOfflineGuard");
+      return eventIsActiveAlarm(event);
+    })
     .map((event) => publicWatchEvent(barnId, event));
 }

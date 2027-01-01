@@ -221,6 +221,7 @@ test("dead-man opens one offline alert and resolves when heartbeats recover", as
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   const staleTs = new Date(Date.now() - 6 * 60 * 1000).toISOString();
   const beat = await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
@@ -242,7 +243,9 @@ test("dead-man opens one offline alert and resolves when heartbeats recover", as
     body: { type: "heartbeat", camera: "stall-1", ts: new Date().toISOString(), video_ok: true, last_frame_age_s: 0.4 },
   });
   assert.equal(recovered.status, 200);
-  const resolved = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  const warming = await barnWatchWatchdog.tickBarnWatchWatchdog();
+  assert.equal(warming.resolved, 0);
+  const resolved = await barnWatchWatchdog.tickBarnWatchWatchdog(Date.now() + 60_000);
   assert.equal(resolved.resolved, 1);
   const after = barnWatch.barnWatchEventById(opened[0].id);
   assert.equal(Boolean(after.resolvedAt), true);
@@ -374,6 +377,7 @@ test("video_restored resolves an open offline alert", async () => {
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
   await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
@@ -515,6 +519,11 @@ test("oversized JPEG snapshots return 413 and no_video critical escalates until 
     },
   });
   assert.equal(tooBig.status, 413, JSON.stringify(tooBig.data));
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "heartbeat", camera: "stall-1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: false, status: "no_video" },
+  });
   const lost = await call("/api/barn-watch/device/events", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
@@ -563,6 +572,11 @@ test("voice calls use the voice number and SMS stays on the Stayblz sender", asy
       return new Response(JSON.stringify({ data: { call_control_id: "cc-voice" } }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return new Response(JSON.stringify({ data: { id: "msg-sms" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "heartbeat", camera: "stall-1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: false, status: "no_video" },
   });
   const created = await call("/api/barn-watch/device/events", {
     method: "POST",
