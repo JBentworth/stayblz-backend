@@ -98,7 +98,7 @@ export type BarnWatchEvent = {
   barnId: string;
   cameraId: string;
   type: string;
-  confidence: number;
+  confidence: number | null;
   snapshotUrl: string | null;
   at: string;
   receivedAt: string;
@@ -109,7 +109,7 @@ export type BarnWatchEvent = {
   test?: boolean;
   resolvedAt?: string | null;
   title?: string;
-  suppressedReason?: "paused" | "quieted" | "rolled_up" | "watch_mode" | null;
+  suppressedReason?: "paused" | "quieted" | "rolled_up" | "watch_mode" | "below_threshold" | "outside_zone" | null;
   alertAction?: string | null;
   alertActionBy?: string | null;
   alertActionAt?: string | null;
@@ -983,7 +983,7 @@ export async function readSegmentBody(response: Response) {
 
 const EVENT_TYPES = /^[A-Za-z0-9._:-]{1,64}$/;
 
-export function parseBarnWatchEvent(body: unknown): { ok: true; event: Omit<BarnWatchEvent, "id" | "barnId" | "cameraId" | "receivedAt"> } | { ok: false; error: string } {
+export function parseBarnWatchEvent(body: unknown): { ok: true; event: Omit<BarnWatchEvent, "id" | "barnId" | "cameraId" | "receivedAt"> & { confidence: number } } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send a camera event." };
   const row = body as Record<string, unknown>;
   if (typeof row.type !== "string" || !EVENT_TYPES.test(row.type.trim())) return { ok: false, error: "Event type is required." };

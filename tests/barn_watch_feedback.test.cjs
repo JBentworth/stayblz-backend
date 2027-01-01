@@ -233,7 +233,7 @@ test("false alarm reasons persist and only chores restless marks desensitize a w
   assert.equal(camera.types.down_long.thresholdMultiplier, 1);
   assert.equal(camera.types.up_down.thresholdMultiplier, 1);
   assert.equal(camera.types.no_video.thresholdMultiplier, 1);
-  assert.equal(camera.types.down_long.tunable, false);
+  assert.equal(camera.types.down_long.tunable, true);
 
   const person = await postEvent({ id: "evt-person-1", ts: "2027-01-01T14:05:00.000Z", type: "restless" });
   await call(`/api/barns/${barnId}/watch-events/${person.data.eventId}/feedback`, {
@@ -295,12 +295,14 @@ test("critical and safety types are never suppressed by false-alarm feedback", a
   const camera = tuning.data.cameras[0];
   assert.equal(camera.restless.windows.length, 0);
   assert.equal(camera.types.restless.thresholdMultiplier, 1);
-  for (const type of ["down_long", "up_down", "no_video", "foal_watch_offline"]) {
+  for (const type of ["no_video", "foal_watch_offline"]) {
     assert.equal(camera.types[type].tunable, false);
     assert.equal(camera.types[type].thresholdMultiplier, 1);
   }
+  assert.equal(camera.types.down_long.thresholdMultiplier, 1);
+  assert.equal(camera.types.up_down.thresholdMultiplier, 1);
   assert.equal(tuning.data.rules.neverMute, true);
-  assert.deepEqual(tuning.data.rules.tunableTypes, ["restless"]);
+  assert.deepEqual(tuning.data.rules.tunableTypes, ["restless", "up_down", "down_long"]);
 });
 
 test("missed marks raise restless sensitivity within bounds and never change safety types", async () => {
@@ -339,6 +341,38 @@ test("missed marks raise restless sensitivity within bounds and never change saf
   assert.equal(camera.types.down_long.thresholdMultiplier, 1);
   assert.equal(camera.types.no_video.thresholdMultiplier, 1);
   assert.match(camera.learned, /More sensitive to restlessness on Foaling Stall 1/);
+});
+
+test("normal alert-action feedback can desense up_down and down_long by day, never at night", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  for (const type of ["up_down", "down_long"]) {
+    for (let i = 0; i < 3; i += 1) {
+      const created = await postEvent({
+        id: `evt-normal-${type}-${i}`,
+        ts: `2027-01-01T18:${String(10 + i).padStart(2, "0")}:00.000Z`,
+        type,
+        severity: "warning",
+      });
+      assert.equal(created.status, 200, JSON.stringify(created.data));
+      const marked = await call(`/api/barn-watch/${barnId}/alerts/${created.data.eventId}/action`, {
+        method: "POST",
+        token: ownerToken,
+        body: { action: "normal" },
+      });
+      assert.equal(marked.status, 200, JSON.stringify(marked.data));
+    }
+  }
+  const day = barnWatchFeedback.deriveCameraTuning(barnId, "foalingstall1", "Foaling Stall 1", Date.parse("2027-01-01T18:00:00.000Z"));
+  assert.equal(day.types.up_down.thresholdMultiplier > 1, true);
+  assert.equal(day.types.down_long.thresholdMultiplier > 1, true);
+  assert.equal(day.types.up_down.thresholdMultiplier <= 1.5, true);
+  const night = barnWatchFeedback.deriveCameraTuning(barnId, "foalingstall1", "Foaling Stall 1", Date.parse("2027-01-02T04:00:00.000Z"));
+  assert.equal(night.types.up_down.thresholdMultiplier, 1);
+  assert.equal(night.types.down_long.thresholdMultiplier, 1);
 });
 
 test("owner can read learned lines and reset training; manager cannot", async () => {
