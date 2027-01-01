@@ -8,11 +8,19 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
-const { billingPeriod } = require("../dist/lib/stayblzAiEngine");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
 const jay = "c3333333-3333-4333-8333-333333333333";
+
+// Stayblz AI usage is counted for the current America/Denver billing month.
+// Keep each seed on its original offset when that still falls in this month.
+// Just after the month boundary, park the row a fraction of the way through
+// the new month so the rows stay in range and keep their relative order.
+const BILLING_MONTH_START = "(date_trunc('month', now() AT TIME ZONE 'America/Denver') AT TIME ZONE 'America/Denver')";
+function monthSafeAgo(ago, slot) {
+  return `greatest(now() - interval '${ago}', ${BILLING_MONTH_START} + ((now() - ${BILLING_MONTH_START}) * ${slot}))`;
+}
 
 describe("Stayblz AI usage breakdown and outcomes", { concurrency: 1 }, () => {
   let database, db, server, origin, member, other, admin;
@@ -30,31 +38,25 @@ describe("Stayblz AI usage breakdown and outcomes", { concurrency: 1 }, () => {
     }
     const stable = (await db.query("insert into member_stables (name, owner_id) values ('Ann Barn', $1) returning id", [ann])).rows[0].id;
     await db.query("insert into stable_memberships (stable_id, user_id, display_name, role) values ($1, $2, 'Ann', 'owner')", [stable, ann]);
-    // Usage is counted on the Denver billing month. Keep these rows inside that month, and keep the
-    // invoice and listing after the matching AI runs so a New Year rollover does not drop them.
-    const periodStart = Date.parse(billingPeriod().start);
-    const followAtMs = Math.max(Date.now(), periodStart + 5);
-    const usageAt = (msBeforeFollow) => new Date(Math.max(periodStart, followAtMs - msBeforeFollow)).toISOString();
-    const followAt = new Date(followAtMs).toISOString();
     await db.query(
       `insert into stayblz_ai_usage_logs (user_id, feature, credits_used, overage_cents, input_tokens, output_tokens, model, status, created_at)
        values
-         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $3),
-         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $4),
-         ($1, 'barn_copilot', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $5),
-         ($2, 'stallion_match', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $6),
-         ($2, 'listing_writer', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', $7)`,
-      [ann, ben, usageAt(4000), usageAt(3000), usageAt(5000), usageAt(2000), usageAt(1500)],
+         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', ${monthSafeAgo("2 hours", 0.2)}),
+         ($1, 'invoice_draft', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', ${monthSafeAgo("1 hours", 0.5)}),
+         ($1, 'barn_copilot', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', ${monthSafeAgo("3 hours", 0.1)}),
+         ($2, 'stallion_match', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', ${monthSafeAgo("90 minutes", 0.3)}),
+         ($2, 'listing_writer', 1, 0, 1, 1, 'grok-3-mini', 'succeeded', ${monthSafeAgo("80 minutes", 0.4)})`,
+      [ann, ben],
     );
     await db.query(
       `insert into billing_invoices (issuer, stable_id, kind, status, total_cents, amount_paid_cents, bill_to, created_by, created_at)
-       values ('stable', $1, 'stable', 'draft', 9500, 0, '{"name":"Ada"}', $2, $3)`,
-      [stable, ann, followAt],
+       values ('stable', $1, 'stable', 'draft', 9500, 0, '{"name":"Ada"}', $2, ${monthSafeAgo("30 minutes", 0.7)})`,
+      [stable, ann],
     );
     await db.query(
       `insert into marketplace_listings (seller_id, seller_name, name, price, breed, discipline, horse_type, gender, color, age, height_in, location, created_at)
-       values ($1, 'Ben Bishop', 'Listed Colt', 5000, 'Thoroughbred', 'Racing', 'Colt', 'Colt', 'Bay', 3, 64, 'Kentucky', $2)`,
-      [ben, followAt],
+       values ($1, 'Ben Bishop', 'Listed Colt', 5000, 'Thoroughbred', 'Racing', 'Colt', 'Colt', 'Bay', 3, 64, 'Kentucky', ${monthSafeAgo("20 minutes", 0.8)})`,
+      [ben],
     );
     member = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
     other = auth.createSession({ id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "member", email: "ben@example.test" });
