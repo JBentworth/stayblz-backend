@@ -552,7 +552,7 @@ test("a monitoring read failure keeps last known settings and fails toward alert
     details: {},
   });
   assert.equal(first.data.suppressedReason, null);
-  barnWatchMonitor.forgetBarnWatchMonitorMemory();
+  barnWatchMonitor.markBarnWatchMonitorUnhydratedForTest();
   barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
   const created = await postEvent({
     id: "fail-open-1",
