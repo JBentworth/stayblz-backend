@@ -571,16 +571,6 @@ function refreshRateLimited(error: unknown) {
   return refreshErrorStatus(error) === 429 || code === "over_request_rate_limit";
 }
 
-/** Only a definite provider refusal means the refresh cookie is dead. Timeouts and 5xx keep the session. */
-function refreshDefinitelyInvalid(error: unknown) {
-  if (!error) return false;
-  if (refreshTokenAlreadyUsed(error)) return false;
-  const status = refreshErrorStatus(error);
-  if (status === 400 || status === 401 || status === 403) return true;
-  const code = refreshErrorCode(error).toLowerCase();
-  return ["invalid_grant", "refresh_token_not_found", "session_not_found", "user_banned", "bad_jwt"].includes(code);
-}
-
 async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt> {
   const existing = refreshInflight.get(refreshTokenKey(refreshToken));
   const rotation = existing ?? (async (): Promise<RefreshAttempt> => {
@@ -588,9 +578,6 @@ async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt>
       .client()
       .auth.refreshSession({ refresh_token: refreshToken });
     if (providerUnavailable(error) || refreshRateLimited(error)) return { kind: "unavailable" };
-    if (error && !refreshDefinitelyInvalid(error) && !refreshTokenAlreadyUsed(error)) {
-      return { kind: "unavailable" };
-    }
     if (error || !data.session || !data.user?.email_confirmed_at) {
       return { kind: "signed_out", alreadyUsed: refreshTokenAlreadyUsed(error) };
     }
