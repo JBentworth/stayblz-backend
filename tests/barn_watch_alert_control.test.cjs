@@ -25,6 +25,9 @@ const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 const barnWatchAlertControl = require("../dist/lib/barnWatchAlertControl");
+const barnWatchEventStore = require("../dist/lib/barnWatchEventStore");
+const webpush = require("web-push");
+const { randomUUID } = require("node:crypto");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -280,14 +283,12 @@ test("stall pause expires, hides restless and up_down, and never pauses offline"
   assert.equal(resumed.data.suppressedReason, null);
 });
 
-test("critical down_long during a cleaning pause sends one push and no SMS or call", async () => {
-  await arm();
+async function armPauseTelnyx() {
   process.env.FEATURE_BARN_WATCH_CALLS = "on";
   process.env.TELNYX_API_KEY = "test-telnyx";
   process.env.TELNYX_FROM_NUMBER = "+15555550999";
   process.env.TELNYX_CONNECTION_ID = "conn-test";
   process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
-  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
   const placed = [];
   barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
     placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
@@ -296,25 +297,154 @@ test("critical down_long during a cleaning pause sends one push and no SMS or ca
       headers: { "Content-Type": "application/json" },
     });
   });
-  const cleaning = await postEvent({ type: "restless", severity: "warning" });
-  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${cleaning.data.eventId}/action`, {
+  return placed;
+}
+
+async function pauseCamera() {
+  const paused = await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
     method: "POST",
     token: ownerToken,
-    body: { action: "cleaning", pauseMinutes: 30 },
+    body: { minutes: 30 },
   });
-  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
-  assert.equal(Boolean(tapped.data.pausedUntil), true);
-  const down = await postEvent({ type: "down_long", severity: "critical" });
-  assert.equal(down.status, 200, JSON.stringify(down.data));
-  const event = barnWatch.barnWatchEventById(down.data.eventId);
-  assert.match(String(event.title || ""), /during cleaning pause/);
-  assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId), null);
-  await sleep(50);
-  assert.equal(placed.some((row) => row.url.endsWith("/v2/messages")), false);
-  assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
-  const attempts = barnWatchEscalation.attemptsForEvent(barnId, down.data.eventId);
-  assert.equal(attempts.some((row) => row.channel === "sms" || row.channel === "call" || row.channel === "in_app"), false);
-  assert.equal(attempts.some((row) => row.channel === "push"), true);
+  assert.equal(paused.status, 200, JSON.stringify(paused.data));
+  assert.equal(Boolean(paused.data.pausedUntil), true);
+}
+
+async function clearPushDevices() {
+  await db.query("delete from push_subscriptions");
+  barnWatchPush.resetBarnWatchPush();
+}
+
+async function subscribePush(token, endpoint) {
+  const saved = await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token,
+    body: { endpoint, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } },
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+}
+
+function enableVapid() {
+  const keys = webpush.generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+}
+
+test("critical down_long during a cleaning pause sends one push and no SMS or call", async () => {
+  await arm();
+  enableVapid();
+  await clearPushDevices();
+  const placed = await armPauseTelnyx();
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [member, "+15555550102"]);
+  await subscribePush(ownerToken, "https://fcm.googleapis.com/fcm/send/pause-owner");
+  await subscribePush(managerToken, "https://fcm.googleapis.com/fcm/send/pause-manager");
+  await subscribePush(memberToken, "https://fcm.googleapis.com/fcm/send/pause-member");
+  const pushed = [];
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async (target, payload) => {
+    pushed.push({ endpoint: target.endpoint, payload: JSON.parse(payload) });
+  };
+  try {
+    await pauseCamera();
+    const down = await postEvent({ type: "down_long", severity: "critical" });
+    assert.equal(down.status, 200, JSON.stringify(down.data));
+    const event = barnWatch.barnWatchEventById(down.data.eventId);
+    assert.match(String(event.title || ""), /during cleaning pause/);
+    assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId), null);
+    await sleep(50);
+    assert.equal(pushed.length >= 3, true);
+    assert.equal(pushed.every((row) => String(row.payload.body || "").includes("during cleaning pause")), true);
+    assert.equal(placed.some((row) => row.url.endsWith("/v2/messages")), false);
+    assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
+    const attempts = barnWatchEscalation.attemptsForEvent(barnId, down.data.eventId);
+    assert.equal(attempts.some((row) => row.channel === "sms" || row.channel === "call" || row.channel === "in_app"), false);
+    assert.equal(attempts.filter((row) => row.channel === "push" && row.status === "sent").length, 3);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+    delete process.env.PUSH_VAPID_PUBLIC_KEY;
+    delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  }
+});
+
+test("paused down_long sends one SMS and no call when push is disabled", async () => {
+  await arm();
+  enableVapid();
+  await clearPushDevices();
+  const placed = await armPauseTelnyx();
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [member, "+15555550102"]);
+  assert.equal((await call(`/api/barns/${barnId}/watch-alerts/me`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { inApp: true, push: false, sms: true, email: true, call: true },
+  })).status, 200);
+  await subscribePush(managerToken, "https://fcm.googleapis.com/fcm/send/pause-manager-on");
+  await subscribePush(memberToken, "https://fcm.googleapis.com/fcm/send/pause-member-on");
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async () => undefined;
+  try {
+    await pauseCamera();
+    const down = await postEvent({ type: "down_long", severity: "critical" });
+    assert.equal(down.status, 200, JSON.stringify(down.data));
+    assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId), null);
+    await sleep(50);
+    const sms = placed.filter((row) => row.url.endsWith("/v2/messages"));
+    assert.equal(sms.length, 1);
+    assert.equal(sms[0].body.to, "+15555550100");
+    assert.match(String(sms[0].body.text || ""), /during cleaning pause/);
+    assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
+    const attempts = barnWatchEscalation.attemptsForEvent(barnId, down.data.eventId);
+    assert.equal(attempts.some((row) => row.channel === "sms" && row.recipientUserId === owner && row.status === "sent"), true);
+    assert.equal(attempts.some((row) => row.channel === "push" && row.recipientUserId === owner && row.status === "alerts_off"), true);
+    assert.equal(attempts.some((row) => row.channel === "sms" && row.recipientUserId === manager), false);
+    assert.equal(attempts.some((row) => row.channel === "push" && row.recipientUserId === manager && row.status === "sent"), true);
+    assert.equal(attempts.some((row) => row.channel === "call"), false);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+    delete process.env.PUSH_VAPID_PUBLIC_KEY;
+    delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  }
+});
+
+test("paused down_long sends one SMS and no call when the recipient has no push device", async () => {
+  await arm();
+  enableVapid();
+  await clearPushDevices();
+  const placed = await armPauseTelnyx();
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [member, "+15555550102"]);
+  await subscribePush(managerToken, "https://fcm.googleapis.com/fcm/send/pause-manager-device");
+  await subscribePush(memberToken, "https://fcm.googleapis.com/fcm/send/pause-member-device");
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async () => undefined;
+  try {
+    await pauseCamera();
+    const down = await postEvent({ type: "down_long", severity: "critical" });
+    assert.equal(down.status, 200, JSON.stringify(down.data));
+    assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId), null);
+    await sleep(50);
+    const sms = placed.filter((row) => row.url.endsWith("/v2/messages"));
+    assert.equal(sms.length, 1);
+    assert.equal(sms[0].body.to, "+15555550100");
+    assert.match(String(sms[0].body.text || ""), /during cleaning pause/);
+    assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
+    const attempts = barnWatchEscalation.attemptsForEvent(barnId, down.data.eventId);
+    assert.equal(attempts.some((row) => row.channel === "push" && row.recipientUserId === owner && row.status === "no_subscription"), true);
+    assert.equal(attempts.some((row) => row.channel === "sms" && row.recipientUserId === owner && row.status === "sent"), true);
+    assert.equal(attempts.some((row) => row.channel === "sms" && (row.recipientUserId === manager || row.recipientUserId === member)), false);
+    assert.equal(attempts.filter((row) => row.channel === "push" && row.status === "sent").length, 2);
+    const again = await barnWatchEscalation.notifyPausePushOnly(barnWatch.barnWatchEventById(down.data.eventId), "Foaling stall");
+    assert.equal(again.pausePush, true);
+    assert.equal(placed.filter((row) => row.url.endsWith("/v2/messages")).length, 1);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+    delete process.env.PUSH_VAPID_PUBLIC_KEY;
+    delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  }
 });
 
 test("non-critical restless and up_down roll up for 20 minutes", async () => {
@@ -356,6 +486,61 @@ test("clear-all acknowledges open non-critical alerts and leaves critical ones",
   assert.equal(cleared.data.skippedCritical.includes(critical.data.eventId), true);
   assert.equal(Boolean(barnWatch.barnWatchEventById(warn.data.eventId).acknowledgedAt), true);
   assert.equal(barnWatch.barnWatchEventById(critical.data.eventId).acknowledgedAt, null);
+});
+
+async function storeFoalingWarning(type) {
+  const at = new Date(clock).toISOString();
+  const event = {
+    id: randomUUID(),
+    barnId,
+    cameraId: "stall-1",
+    type,
+    confidence: 0.99,
+    snapshotUrl: null,
+    at,
+    receivedAt: at,
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    severity: "warning",
+  };
+  barnWatch.storeBarnWatchEvent(event);
+  await barnWatchEventStore.persistBarnWatchEvent(event);
+  return barnWatch.barnWatchEventById(event.id);
+}
+
+test("foaling types stay critical at warning severity for clear-all and normal quieting", async () => {
+  await arm();
+  const warn = await postEvent({ type: "up_down", severity: "warning" });
+  const foaling = await storeFoalingWarning("foaling");
+  const suspected = await storeFoalingWarning("foaling_suspected");
+  const prolonged = await storeFoalingWarning("mare_down_prolonged");
+  const cleared = await call(`/api/barn-watch/${barnId}/alerts/clear-all`, {
+    method: "POST",
+    token: memberToken,
+    body: {},
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+  assert.equal(cleared.data.cleared.includes(warn.data.eventId), true);
+  assert.equal(cleared.data.skippedCritical.includes(foaling.id), true);
+  assert.equal(cleared.data.skippedCritical.includes(suspected.id), true);
+  assert.equal(cleared.data.skippedCritical.includes(prolonged.id), true);
+  assert.equal(barnWatch.barnWatchEventById(foaling.id).acknowledgedAt, null);
+
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${foaling.id}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.quietUntil, null);
+  const later = await storeFoalingWarning("foaling");
+  const decision = await barnWatchAlertControl.decideBarnWatchDelivery(later);
+  assert.equal(decision.notify, true);
+  assert.equal(decision.suppressedReason, null);
+  assert.equal(later.suppressedReason ?? null, null);
+  const before = await noticeCount();
+  await barnWatchEscalation.handleBarnWatchAlert(later, "Foaling stall");
+  assert.equal(await noticeCount() > before, true);
 });
 
 test("alert actions and pause are barn-member only", async () => {

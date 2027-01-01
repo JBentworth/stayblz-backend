@@ -308,9 +308,17 @@ function quietMinutesForCount(count: number) {
   return QUIET_LADDER_MINUTES[3];
 }
 
+const ALWAYS_CRITICAL_TYPES = new Set([
+  "foaling",
+  "foaling_suspected",
+  "mare_down_prolonged",
+  "foal_watch_offline",
+  "test_alert",
+]);
+
 function isCriticalEvent(event: { type: string; severity?: string | null }) {
   const severity = String(event.severity ?? "").trim().toLowerCase();
-  return severity === "critical" || event.type === "foal_watch_offline" || event.type === "test_alert";
+  return severity === "critical" || ALWAYS_CRITICAL_TYPES.has(event.type);
 }
 
 function isNonCritical(event: { type: string; severity?: string | null }) {
@@ -753,7 +761,7 @@ export async function applyAlertAction(input: {
     });
   }
 
-  if (input.action === "normal") {
+  if (input.action === "normal" && !isCriticalEvent(event)) {
     const next = nextQuietWindow(event.barnId, event.cameraId, event.type);
     quiet = next.row;
     await persistQuiet(next.row);
