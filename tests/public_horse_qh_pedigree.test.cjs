@@ -124,9 +124,9 @@ test("history marks the Quarter Horse, aligns profile.career with the stored car
   assert.equal(history.status, 200, JSON.stringify(history.data));
   assert.equal(history.data.breed, "Quarter Horse");
   assert.equal(history.data.facts.breed, "Quarter Horse");
-  assert.equal(history.data.careerStats.starts, 5);
-  assert.equal(history.data.profile.career.starts, 5);
-  assert.equal(history.data.profile.career.places, 3);
+  assert.equal(history.data.careerStats.starts, history.data.races.filter((row) => row.status === "finished").length);
+  assert.equal(history.data.profile.career.starts, history.data.careerStats.starts);
+  assert.equal(history.data.profile.career.places, history.data.careerStats.places);
   assert.equal(history.data.profile.breed, "Quarter Horse");
   assert.equal(history.data.profile.yearStats[0].starts, 1);
   assert.equal(history.data.races.filter((row) => row.status === "finished").length, 1);

@@ -59,6 +59,7 @@ import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
+import { indexStatus } from "./lib/formFavIndex";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
@@ -266,6 +267,23 @@ app.get("/api/db-health", async (_req: Request, res: Response) => {
 let statusCache: { at: number; database: DatabaseState; databaseMs: number | null } | null = null;
 let statusProbe: Promise<void> | null = null;
 
+const RACE_SHEET_STALE_MS = 30 * 60_000;
+
+function raceSheetFreshness() {
+  const status = indexStatus();
+  const updatedAt = status.updatedAt ?? status.savedAt ?? null;
+  const ageMs = updatedAt ? Date.now() - Date.parse(updatedAt) : null;
+  const stale = status.stale || status.building || ageMs == null || ageMs > RACE_SHEET_STALE_MS;
+  return {
+    state: status.building ? "building" : stale ? "stale" : "working",
+    updatedAt,
+    savedAt: status.savedAt,
+    stale,
+    ageMs,
+    coverage: status.coverage,
+  };
+}
+
 async function readDatabaseStatus() {
   const started = Date.now();
   let database: DatabaseState = "down";
@@ -320,6 +338,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     lastErrorAt: picks.lastErrorAt,
   };
   const reported = statusResponse(statusCache.database, speed, { stallions, claimGame });
+  const sheets = raceSheetFreshness();
   res.status(reported.httpStatus).json({
     ok: reported.ok,
     status: reported.status,
@@ -344,6 +363,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceDataDetail: formFavFailure(),
     // Today's and tomorrow's live card refresh. A failed upstream fetch is named here and in the API log.
     raceRefresh: raceRefreshHealth(),
+    raceSheets: sheets,
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
     horseLookup: await horseLookupHealth().catch(() => null),

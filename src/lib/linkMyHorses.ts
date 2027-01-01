@@ -6,7 +6,7 @@
 import { coOwnedIds } from "./communityHorses";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
-import { utahToday } from "./appTime";
+import { racingAge, utahToday } from "./appTime";
 import { trackingInput } from "./workspace";
 
 export const LINK_MY_HORSES_CAP = 200;
@@ -61,7 +61,7 @@ export function inventoryFromPersonalHorse(
 ) {
   const name = text(horse.name);
   const foalYear = typeof horse.foaled_year === "number" ? horse.foaled_year : null;
-  const age = foalYear ? Math.max(0, Math.min(50, new Date().getUTCFullYear() - foalYear)) : 0;
+  const age = racingAge(foalYear) ?? 0;
   const category = text(horse.status) || "racing";
   return {
     horseName: name,

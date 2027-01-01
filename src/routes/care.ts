@@ -14,7 +14,7 @@ import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { canSeeHorse, careVisitOpen, coOwnedIds, horseAccess, horseRole, ownerContext, type HorseAccess } from "../lib/communityHorses";
 import { isMareSex, isPlaceholderHorseName, toInventoryMare, uniqueByIdAndName } from "../lib/inventoryMares";
-import { utahToday } from "../lib/appTime";
+import { racingAge, utahToday } from "../lib/appTime";
 import {
   HOLD_MS,
   OWNERSHIP_DISCLAIMER,
@@ -650,7 +650,7 @@ async function acceptInvite(res: Response, row: any, viewer: string) {
       const display = `${account?.first_name ?? ""} ${account?.last_name ?? ""}`.trim() || "Owner";
       await supabase.from("stable_memberships").insert({ stable_id: stableId, user_id: viewer, display_name: display, role: "owner" });
     }
-    const age = horse.foaled_year ? Math.max(0, new Date().getUTCFullYear() - horse.foaled_year) : 0;
+    const age = racingAge(horse.foaled_year) ?? 0;
     const { data: inventory, error: inventoryError } = await supabase
       .from("member_horses")
       .insert({

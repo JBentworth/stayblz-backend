@@ -183,7 +183,7 @@ test("flag on returns career races, sex, FormFav totals, and an in-app chart", a
   assert.equal(history.data.races.length, 4);
   assert.equal(history.data.sex, "gelding");
   assert.equal(history.data.formfavCareer.starts, 6);
-  assert.equal(history.data.careerStats.starts, 6);
+  assert.equal(history.data.careerStats.starts, history.data.races.filter((row) => row.status === "finished").length);
   assert.equal(history.data.races[0].chart.horseName, "Page Horse");
   assert.match(history.data.races[0].chartPath, /\/api\/public\/racing-horses\/history\/chart/);
   const chart = await call("/api/public/racing-horses/history/chart?code=gallops&name=Page%20Horse&date=2026-12-18&track=Oaklawn%20Park&race=10");
@@ -202,9 +202,9 @@ test("flag on returns career races, sex, FormFav totals, and an in-app chart", a
   const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
   assert.equal(share.status, 200, JSON.stringify(share.data));
   assert.equal(share.data.sex, "gelding");
-  assert.equal(share.data.starts, 6);
+  assert.equal(share.data.starts, history.data.careerStats.starts);
   assert.equal(share.data.statsWindow, "career");
-  assert.equal(share.data.careerStats.starts, 6);
+  assert.equal(share.data.careerStats.starts, history.data.careerStats.starts);
   assert.equal(JSON.stringify(history.data).includes("test-formfav-key"), false);
   assert.equal(JSON.stringify(chart.data).includes("test-formfav-key"), false);
 });

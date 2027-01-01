@@ -567,6 +567,8 @@ const MIGRATIONS = [
   "202701090005_barn_watch_ingest.sql",
   // Not applied to production. Community horse-name search index. Search works without it.
   "202701090006_community_search_name_idx.sql",
+  // Not applied to production. Public horse and nomination read indexes. Reads work without them.
+  "202701090007_qa_read_indexes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

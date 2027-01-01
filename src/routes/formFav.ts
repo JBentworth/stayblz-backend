@@ -12,6 +12,7 @@ import { entriesAheadOn, searchUpcomingEntries1223On } from "../lib/features";
 import { TRACK_TIMEZONES } from "../lib/trackTimezone";
 import { noteTrackView } from "../lib/alertTriggers";
 import { remember } from "../lib/freshCache";
+import { utahToday } from "../lib/appTime";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -43,7 +44,7 @@ function date(v: string | undefined) {
   if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== v) throw new Invalid();
   // FormFav serves 30 days back to 7 ahead; a day of slack either side covers time zones.
   // FEATURE_ENTRIES_AHEAD=on widens the forward bound to 28 days.
-  const today = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+  const today = Date.parse(utahToday() + "T00:00:00Z");
   const aheadDays = entriesAheadOn() ? ENTRIES_AHEAD_HARD_CAP : 8;
   if (at < today - 31 * DAY || at > today + aheadDays * DAY) throw new Invalid();
   return v;

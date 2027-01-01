@@ -1159,7 +1159,18 @@ router.get(
       decorated = new Map();
     }
     res.json({
-      payments: payments.map((payment) => withFeeFields({ ...payment, ...addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id)), fee: payment.fee, net: payment.net })),
+      payments: payments.map((payment) => {
+        const extra = addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id));
+        const breakdown = extra.breakdown;
+        return withFeeFields({
+          ...payment,
+          ...extra,
+          fee: payment.fee,
+          net: payment.net,
+          cardFee: breakdown?.cardFeePaid,
+          invoiceAmount: breakdown?.invoiceAmount,
+        });
+      }),
     });
   }),
 );

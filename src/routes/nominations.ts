@@ -283,7 +283,14 @@ router.get("/horses/:horseId/schedule", asyncRoute(async (req, res) => {
 
 router.get("/horses/:horseId/nominations", asyncRoute(async (req, res) => {
   try {
-    res.json(await nominations.listHorseNominations(me(req).id, req.params.horseId));
+    const viewer = me(req).id;
+    const key = `nominations-horse:${viewer}:${req.params.horseId}`;
+    const started = Date.now();
+    const body = await remember(key, { ttlMs: 15_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
+      nominations.listHorseNominations(viewer, req.params.horseId),
+    );
+    res.set("Server-Timing", `nominations-horse;dur=${Date.now() - started}`);
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }

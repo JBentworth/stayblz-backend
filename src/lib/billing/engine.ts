@@ -318,8 +318,13 @@ function chargeMetadata(c: ChargeContext): Record<string, string> {
 }
 
 /** Barn Office and the payer see gross, Stayblz fee, and net. `fee` / `net` stay for the current screens. */
-export function withFeeFields<T extends { fee: number; net: number }>(payment: T): T & { feeCents: number; netCents: number } {
-  return { ...payment, feeCents: payment.fee, netCents: payment.net };
+export function withFeeFields<T extends { fee: number; net: number; amount?: number; cardFee?: number; invoiceAmount?: number }>(
+  payment: T,
+): T & { feeCents: number; netCents: number; collectedCents: number; chargedCents: number; cardFeeCents: number } {
+  const chargedCents = typeof payment.amount === "number" ? payment.amount : payment.net + payment.fee;
+  const cardFeeCents = typeof payment.cardFee === "number" ? payment.cardFee : 0;
+  const collectedCents = typeof payment.invoiceAmount === "number" ? payment.invoiceAmount : Math.max(0, chargedCents - cardFeeCents);
+  return { ...payment, feeCents: payment.fee, netCents: payment.net, collectedCents, chargedCents, cardFeeCents };
 }
 
 function withPayFees(result: PayResult): PayResult {

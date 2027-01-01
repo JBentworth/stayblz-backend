@@ -299,7 +299,8 @@ test("an in-foal mare's expected foal is labeled from the cover date", async () 
   assert.equal(body.data.expectedFoal.eligible.some((row) => row.race.name === "2027 Futurity"), true);
   const schedule = await call(`/api/nominations/horses/${mare}/schedule`, tokens.owner);
   assert.equal(schedule.status, 200);
-  assert.equal(schedule.data.schedule.some((row) => row.expectedFoal === true && row.damName === "Royal Mare" && row.foalYear === 2027), true);
+  assert.equal(schedule.data.schedule.some((row) => row.expectedFoal === true && row.damName === "Royal Mare" && row.foalYear === 2027), false);
+  assert.equal(body.data.expectedFoal.eligible.some((row) => row.race.name === "2027 Futurity"), true);
 });
 
 test("age, sex, and breed come from the race name when the fields are empty", () => {

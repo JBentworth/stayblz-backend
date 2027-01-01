@@ -4,6 +4,7 @@ import { featureOn } from "./features";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
+import { racingAge } from "./appTime";
 import { publicNote } from "./publicNotes";
 import { getHorse, horseKey } from "./formFavIndex";
 import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
@@ -89,6 +90,7 @@ export function horseView(
     breed: h.breed,
     sex: h.sex,
     foaledYear: h.foaled_year,
+    age: racingAge(h.foaled_year),
     color: h.color,
     sire: parentForDisplay(h.name, h.sire),
     dam: parentForDisplay(h.name, h.dam),

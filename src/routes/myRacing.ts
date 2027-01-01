@@ -12,6 +12,8 @@ import { noteHorseFollowed } from "../lib/onboardingFunnel";
 import { noteHorseFollowedBy } from "../lib/alertTriggers";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
+import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
+import { loadStoredPublicHorseFacts } from "../lib/publicHorseFacts";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
 import { runAsBackground } from "../lib/dbGate";
 import { forgetUserKey, peekUser, rememberUser, storeUser, userCacheOn } from "../lib/userCache";
@@ -160,7 +162,7 @@ function sortWatchHorses<T extends { name: string; race?: WatchHorse["race"] }>(
  */
 async function raceWithHistory(name: string, code: string, waitMs = HISTORY_LOOKUP_MS) {
   const now = idx.raceStatus(name, code);
-  if (now?.lastStart) return { race: now, timedOut: false };
+  if (now?.lastStart && (now.starts ?? 0) > 0) return { race: now, timedOut: false };
   const cap = Math.min(HISTORY_LOOKUP_MS, Math.max(0, waitMs));
   if (cap <= 0) return { race: now, timedOut: true };
   let timedOut = false;
@@ -255,7 +257,7 @@ router.get(
     }
     try {
       const loadWatch = async () => {
-      const VCOLS = "id,user_id,stable_id,source,name,sire,dam,community_horse_id,racing_horse_id,formfav_name,formfav_code,formfav_key";
+      const VCOLS = "id,user_id,stable_id,source,name,breed,sire,dam,community_horse_id,racing_horse_id,formfav_name,formfav_code,formfav_key";
       const OCOLS = "id,owner_id,name,breed,sire,dam,dam_sire,status,cover_image_id,formfav_name,formfav_code,formfav_key";
       const [memberships, personal, mine, coOwned] = await Promise.all([
         supabase.from("stable_memberships").select("stable_id,member_stables(id,name)").eq("user_id", id),
@@ -319,6 +321,15 @@ router.get(
         if (extra.coverImageId && !row.coverImageId) row.coverImageId = extra.coverImageId;
         const breed = breedLabelFromRacing(h.breed) || (typeof h.breed === "string" ? h.breed : "");
         if (breed && (!row.breed || row.breed === "Thoroughbred")) row.breed = breed;
+        if ((!row.breed || row.breed === "Thoroughbred") && h.formfav_code === "gallops") {
+          const inferred = inferPublicBreed({
+            code: "gallops",
+            storedBreed: breed || row.breed,
+            sireStallionBreed: null,
+            damSireStallionBreed: null,
+          });
+          if (inferred === "Quarter Horse") row.breed = inferred;
+        }
         const pedigree = pedigreeOf(h, String(h.name ?? row.name));
         if (!row.sire && pedigree.sire) row.sire = pedigree.sire;
         if (!row.dam && pedigree.dam) row.dam = pedigree.dam;
@@ -351,6 +362,24 @@ router.get(
         if (!row.dam) row.dam = pedigree.dam;
         if (!row.damSire) row.damSire = pedigree.damSire;
       }
+      const communityIds = watchRows.map((row) => row.communityHorseId ?? "").filter(Boolean);
+      const ownedBreeds = communityIds.length
+        ? await supabase.from("owner_horses").select("id,breed").in("id", communityIds)
+        : { data: [] as Array<{ id: string; breed: string | null }>, error: null };
+      const breedByHorse = new Map((ownedBreeds.data ?? []).map((row) => [String(row.id), breedLabelFromRacing(row.breed) || String(row.breed ?? "")]));
+      await Promise.all(watchRows.map(async (row) => {
+        const ownedBreed = row.communityHorseId ? breedByHorse.get(row.communityHorseId) : "";
+        if (ownedBreed) row.breed = ownedBreed;
+        if (!row.raceData || namedBreed(row.breed) === "Quarter Horse") return;
+        const facts = await loadStoredPublicHorseFacts(row.raceData.code, row.raceData.name).catch(() => null);
+        const inferred = inferPublicBreed({
+          code: row.raceData.code,
+          storedBreed: ownedBreed || facts?.breed || row.breed,
+          sireStallionBreed: null,
+          damSireStallionBreed: null,
+        });
+        if (inferred) row.breed = inferred;
+      }));
       const deadline = Date.now() + HISTORY_ENRICH_BUDGET_MS;
       const building = idx.indexStatus().building;
       const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => {
