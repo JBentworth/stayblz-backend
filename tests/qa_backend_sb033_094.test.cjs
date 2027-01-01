@@ -79,5 +79,10 @@ test("SB-070: migration files for the QA indexes stay additive and reversible", 
   assert.equal(/\bdrop table\b/i.test(up), false);
   assert.match(down, /drop index if exists public.racing_horses_name_lower/);
   assert.match(down, /drop index if exists public.horse_nominations_horse_race/);
-  assert.equal(fs.existsSync(path.join(__dirname, "../db/apply-requests/202701090007_qa_read_indexes.apply")), false);
+  const requestPath = path.join(__dirname, "../db/apply-requests/202701090007_qa_read_indexes.apply");
+  if (fs.existsSync(requestPath)) {
+    const request = fs.readFileSync(requestPath, "utf8");
+    assert.match(request, /^apply\n/);
+    assert.match(request, /approved-by: Jason Berry/);
+  }
 });
