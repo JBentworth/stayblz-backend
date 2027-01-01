@@ -48,7 +48,9 @@ for (const name of [
   "EMAIL_PROVIDER", "RESEND_API_KEY", "EMAIL_FROM",
   // A developer's Jameson webhook must not be called from the suite. The webhook test sets its own local URL.
   "JAMESON_WEBHOOK_URL", "JAMESON_WEBHOOK_SECRET",
-  "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY",
+  "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY", "TELNYX_CONNECTION_ID",
+  "FEATURE_BARN_WATCH", "FEATURE_BARN_WATCH_CALLS", "BARN_CAMERAS_JSON", "BARN_WATCH_TEST_STREAM", "BARN_WATCH_TOKEN_SECRET", "BARN_WATCH_DEVICE_KEYS_JSON", "BARN_WATCH_VIEWERS_JSON", "BARN_WATCH_MAX_SUB_STREAMS",
+  "ESCALATION_SECONDS", "BARN_WATCH_CALL_ROUNDS",
 ])
   process.env[name] = "";
 // Existing notification tests expect the earlier immediate push path. Alert-rule tests turn this on.

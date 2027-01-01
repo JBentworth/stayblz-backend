@@ -86,6 +86,8 @@ export function featureFlags() {
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
     barnRacingBooks: barnRacingBooksOn(),
+    barnWatch: barnWatchOn(),
+    barnWatchCalls: barnWatchCallsOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
@@ -185,6 +187,16 @@ export function barnAssistantOn() {
 /** Off unless the value is exactly "on". Claim handoff and later racing books stay hidden otherwise. */
 export function barnRacingBooksOn() {
   return (process.env.FEATURE_BARN_RACING_BOOKS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Live barn cameras stay hidden otherwise. */
+export function barnWatchOn() {
+  return (process.env.FEATURE_BARN_WATCH ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Foaling voice calls stay hidden otherwise. */
+export function barnWatchCallsOn() {
+  return (process.env.FEATURE_BARN_WATCH_CALLS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */

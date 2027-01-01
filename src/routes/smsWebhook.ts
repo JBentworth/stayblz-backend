@@ -53,6 +53,17 @@ export const telnyxWebhook = [
     const type = event.data?.event_type ?? "";
     const payload = event.data?.payload ?? {};
     const alert = await applyAlertSmsEvent(type, payload).catch(() => ({ keyword: null as "stop" | "help" | "start" | null }));
+    if (type === "message.received") {
+      const from = phoneOf(payload.from);
+      const text = typeof payload.text === "string" ? payload.text.trim() : "";
+      if (from && text && !alert.keyword) {
+        const { barnWatchOn } = await import("../lib/barnWatch.js");
+        if (barnWatchOn()) {
+          const { acknowledgeByPhone } = await import("../lib/barnWatchCalls.js");
+          await acknowledgeByPhone(from, "sms").catch(() => undefined);
+        }
+      }
+    }
     if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
       if (alert.keyword === "help") {
         res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });
