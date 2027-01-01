@@ -4,7 +4,7 @@
  */
 import { supabase } from "./supabase";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
-import { barnWatchCallsOn, barnWatchOn, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
+import { barnWatchCallsOn, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
 import { siteOrigin } from "./site";
 
 export type EscalationState = {
@@ -177,6 +177,7 @@ async function nextCallee(state: EscalationState) {
   while (state.round <= callRounds()) {
     while (state.index < list.length) {
       const userId = list[state.index++];
+      if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
       const prefs = getAlertPrefs(state.barnId, userId);
       if (!prefs.call) continue;
       const phone = await phoneFor(userId);

@@ -18,7 +18,8 @@ import {
   acceptWatchInvite,
   barnWatchAccess,
   barnWatchIsOwner,
-  barnMembershipRole,
+  barnWatchCanConfigure,
+  barnWatchUserHasAccess,
   barnWatchOn,
   cameraForBarn,
   cameraStatus,
@@ -407,6 +408,12 @@ router.put(
       fail(res, 400, "Send the on-call people as an ordered list of account ids.", "barn_watch_oncall_invalid");
       return;
     }
+    for (const userId of raw) {
+      if (!(await barnWatchUserHasAccess(userId, barnId))) {
+        fail(res, 400, "On-call people must currently have access to this barn.", "barn_watch_oncall_invalid");
+        return;
+      }
+    }
     res.json({ userIds: setOnCallList(barnId, raw) });
   }),
 );
@@ -492,8 +499,7 @@ router.put(
       hidden(res);
       return;
     }
-    const role = await barnMembershipRole((req as AuthenticatedRequest).user.id, barnId).catch(() => null);
-    if (role !== "owner" && role !== "manager") {
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
       fail(res, 403, "Only this barn's owner and managers can change camera monitoring.", "barn_watch_staff_only");
       return;
     }
@@ -533,7 +539,7 @@ router.post(
     }
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : null;
     const monitoring = applyFeedback(barnId, event.cameraId, label as FeedbackLabel);
-    labelClipForEvent(eventId, label as FeedbackLabel, note);
+    labelClipForEvent(eventId, label as FeedbackLabel, note, barnId);
     res.json({ eventId, label, note, threshold: monitoring.threshold, cameraId: event.cameraId });
   }),
 );
@@ -602,6 +608,13 @@ router.post(
     const body = req.body;
     const eventQuery = singleQuery(req.query.eventId);
     const eventId = eventQuery && isUuid(eventQuery) ? eventQuery : null;
+    if (eventId) {
+      const event = barnWatchEventById(eventId);
+      if (!event || event.barnId !== barnId || event.cameraId !== cameraId) {
+        hidden(res);
+        return;
+      }
+    }
     const clip = storeClip({
       barnId,
       cameraId,
@@ -651,7 +664,7 @@ router.get(
       return;
     }
     if (!(await requireOwner(req, res, barnId))) return;
-    res.json(listDiscovered(barnId));
+    res.json(listDiscovered(barnId).map(({ ip: _ip, ...camera }) => camera));
   }),
 );
 

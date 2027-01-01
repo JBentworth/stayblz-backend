@@ -54,7 +54,7 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | --- | --- |
 | `FEATURE_BARN_WATCH` | Exactly `on` to open the routes. Default off. |
 | `FEATURE_BARN_WATCH_CALLS` | Exactly `on` to place foaling voice calls. Default off. |
-| `BARN_CAMERAS_JSON` | Map of barn id to `[{id, name, barnId?, subUrl?, mainUrl?, snapshotUrl?, upstreamHeaders?}]`. `upstreamHlsUrl` is accepted as `subUrl`. |
+| `BARN_CAMERAS_JSON` | Map of barn UUID to that barn's cameras `[{id, name, barnId?, subUrl?, mainUrl?, snapshotUrl?, upstreamHeaders?}]`. A camera is served only under its map key. If `barnId` is set, it must match that key. Supreme Q Racing cameras belong only under that barn's id. `upstreamHlsUrl` is accepted as `subUrl`. |
 | `BARN_WATCH_MAX_SUB_STREAMS` | Max concurrent live sub streams per signed-in viewer. Default 16. |
 | `BARN_WATCH_TEST_STREAM` | `1` forces the public test HLS stream |
 | `BARN_WATCH_TOKEN_SECRET` | HMAC secret for 10-minute playback tokens. Falls back to `SUPABASE_SECRET_KEY`. |
@@ -114,7 +114,7 @@ Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` wit
 
 `POST /api/barn-watch/device/cameras/discovered` device key, `[{ip, mac, model, manufacturer, rtspOk, onvifOk, needsCredentials}]`.
 
-`GET /api/barns/:barnId/watch-devices` and `GET /api/barns/:barnId/discovered-cameras` owner UI. Heartbeat online means a heartbeat in the last 90 seconds.
+`GET /api/barns/:barnId/watch-devices` and `GET /api/barns/:barnId/discovered-cameras` owner or admin. The browser list omits camera IPs. Heartbeat online means a heartbeat in the last 90 seconds.
 
 `POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode, username?, password?}`. Credentials are encrypted at rest, sent only in device config, and never returned to browsers.
 

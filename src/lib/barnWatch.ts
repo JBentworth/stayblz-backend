@@ -226,17 +226,20 @@ function cleanHeaders(input: unknown): Record<string, string> {
   return out;
 }
 
+const BARN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
   const parsed = parseJsonEnv("BARN_CAMERAS_JSON");
   const map = new Map<string, BarnWatchCameraConfig[]>();
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return map;
   const forceTest = barnWatchTestStreamForced();
   for (const [barnId, list] of Object.entries(parsed as Record<string, unknown>)) {
-    if (!Array.isArray(list)) continue;
+    if (!BARN_ID.test(barnId) || !Array.isArray(list)) continue;
     const cameras: BarnWatchCameraConfig[] = [];
     for (const row of list) {
       if (!row || typeof row !== "object") continue;
       const item = row as Record<string, unknown>;
+      if (typeof item.barnId === "string" && item.barnId.trim() && item.barnId.trim() !== barnId) continue;
       if (!isBarnWatchCameraId(item.id) || typeof item.name !== "string" || !item.name.trim()) continue;
       const rawSub = typeof item.subUrl === "string" ? item.subUrl.trim()
         : typeof item.upstreamHlsUrl === "string" ? item.upstreamHlsUrl.trim()
@@ -351,8 +354,31 @@ export async function barnMembershipRole(userId: string, barnId: string) {
 
 export async function barnWatchIsOwner(user: User, barnId: string) {
   if (user.passwordSetupRequired) return false;
+  if (isPlatformAdmin(user)) return true;
   try {
     return (await barnMembershipRole(user.id, barnId)) === "owner";
+  } catch {
+    return false;
+  }
+}
+
+export async function barnWatchCanConfigure(user: User, barnId: string) {
+  if (user.passwordSetupRequired) return false;
+  if (isPlatformAdmin(user)) return true;
+  try {
+    const role = await barnMembershipRole(user.id, barnId);
+    return role === "owner" || role === "manager";
+  } catch {
+    return false;
+  }
+}
+
+export async function barnWatchUserHasAccess(userId: string, barnId: string) {
+  try {
+    const role = await barnMembershipRole(userId, barnId);
+    if (role && STAFF_ROLES.has(role)) return true;
+    const viewers = await barnWatchViewerIds(barnId);
+    return viewers.has(userId);
   } catch {
     return false;
   }
@@ -693,12 +719,12 @@ export function rewritePlaylist(input: {
     const line = rawLine.trimEnd();
     if (!line) return rawLine;
     if (line.startsWith("#")) {
-      return line.replace(/URI="([^"]+)"/gi, (full, uri: string) => {
+      return line.replace(/URI="([^"]+)"/gi, (_full, uri: string) => {
         const next = rewriteOne(uri);
-        return next ? `URI="${next}"` : full;
+        return next ? `URI="${next}"` : 'URI=""';
       });
     }
-    return rewriteOne(line.trim()) ?? line;
+    return rewriteOne(line.trim()) ?? "";
   });
 
   rememberAllowed(input.barnId, input.cameraId, input.playlistUrl, allowed, quality);

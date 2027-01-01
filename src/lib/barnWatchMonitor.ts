@@ -257,9 +257,9 @@ export function trainingClips(barnId: string) {
     }));
 }
 
-export function labelClipForEvent(eventId: string, label: FeedbackLabel, note: string | null) {
+export function labelClipForEvent(eventId: string, label: FeedbackLabel, note: string | null, barnId?: string) {
   for (const clip of clips.values()) {
-    if (clip.eventId === eventId) {
+    if (clip.eventId === eventId && (!barnId || clip.barnId === barnId)) {
       clip.label = label;
       clip.note = note;
     }

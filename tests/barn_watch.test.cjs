@@ -836,3 +836,168 @@ test("a barn box pairs with a short code and reports discovered cameras", async 
   assert.equal(devices.data[0].online, true);
   assert.equal(devices.data[0].name, "Barn Mac");
 });
+
+test("a non-member is refused camera list, token, HLS, and snapshot", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{
+      id: "stall-1",
+      name: "Foaling stall",
+      subUrl: upstreamOrigin + "/live.m3u8",
+      snapshotUrl: upstreamOrigin + "/snap.jpg",
+    }],
+    [otherBarnId]: [{ id: "other-stall", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  for (const path of [
+    `/api/barns/${barnId}/cameras`,
+    `/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8`,
+    `/api/barns/${barnId}/cameras/stall-1/snapshot.jpg`,
+  ]) {
+    assert.equal((await call(path, { token: strangerToken })).status, 403, path);
+  }
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: strangerToken })).status, 403);
+});
+
+test("a barn A member cannot open barn B cameras under barn A or barn B paths", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8", snapshotUrl: upstreamOrigin + "/snap.jpg" }],
+    [otherBarnId]: [{ id: "other-stall", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8", snapshotUrl: upstreamOrigin + "/snap.jpg" }],
+  });
+  assert.equal((await call(`/api/barns/${barnId}/cameras/other-stall/token`, { method: "POST", token: ownerToken })).status, 404);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/other-stall/hls/index.m3u8`, { token: ownerToken })).status, 404);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/other-stall/snapshot.jpg`, { token: ownerToken })).status, 404);
+  assert.equal((await call(`/api/barns/${otherBarnId}/cameras`, { token: ownerToken })).status, 403);
+  assert.equal((await call(`/api/barns/${otherBarnId}/cameras/other-stall/hls/index.m3u8`, { token: ownerToken })).status, 403);
+  assert.equal((await call(`/api/barns/${otherBarnId}/cameras/stall-1/hls/index.m3u8`, { token: strangerToken })).status, 404);
+});
+
+test("a stream token swapped between cameras or barns is rejected", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [
+      { id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" },
+      { id: "stall-2", name: "Aisle", subUrl: upstreamOrigin + "/live.m3u8" },
+    ],
+    [otherBarnId]: [{ id: "stall-1", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  const minted = await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: ownerToken });
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+  const token = encodeURIComponent(minted.data.token);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8?t=${token}`)).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-2/hls/index.m3u8?t=${token}`)).status, 401);
+  assert.equal((await call(`/api/barns/${otherBarnId}/cameras/stall-1/hls/index.m3u8?t=${token}`)).status, 401);
+});
+
+test("camera and playlist responses never include upstream hosts, IPs, or rtsp URLs", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{
+      id: "stall-1",
+      name: "Foaling stall",
+      subUrl: upstreamOrigin + "/live.m3u8",
+      mainUrl: upstreamOrigin + "/main.m3u8",
+      snapshotUrl: upstreamOrigin + "/snap.jpg",
+      upstreamHeaders: { Authorization: "Bearer camera-secret" },
+    }],
+  });
+  const listed = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
+  const playlist = await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8`, { token: ownerToken });
+  const variant = await call(`/api/barns/${barnId}/cameras/stall-1/hls/low/index.m3u8`, { token: ownerToken });
+  const main = await call(`/api/barns/${barnId}/cameras/stall-1/hls/main/index.m3u8`, { token: ownerToken });
+  const missing = await call(`/api/barns/${barnId}/cameras/stall-1/hls/not-a-segment.ts`, { token: ownerToken });
+  for (const response of [listed, playlist, variant, main, missing]) {
+    assert.equal(String(response.text).includes(upstreamOrigin), false, response.text);
+    assert.equal(String(response.text).includes("127.0.0.1"), false, response.text);
+    assert.equal(String(response.text).includes("rtsp://"), false, response.text);
+    assert.equal(String(response.text).includes("camera-secret"), false, response.text);
+  }
+  const rewritten = barnWatch.rewritePlaylist({
+    text: "#EXTM3U\nhttp://192.168.1.20/cam/seg0.ts\nrtsp://192.168.1.20/stream\n",
+    playlistUrl: new URL(upstreamOrigin + "/live.m3u8"),
+    barnId,
+    cameraId: "stall-1",
+    camera: barnWatch.cameraForBarn(barnId, "stall-1"),
+    token: null,
+  });
+  assert.equal(rewritten.includes("192.168.1.20"), false);
+  assert.equal(rewritten.includes("rtsp://"), false);
+  assert.equal(rewritten.includes(upstreamOrigin), false);
+});
+
+test("device keys and alerts stay inside the camera barn", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
+    [otherBarnId]: [{ id: "other-stall", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({
+    [barnId]: "device-secret-1",
+    [otherBarnId]: "device-secret-2",
+  });
+  await armFoaling();
+  await call(`/api/barns/${otherBarnId}/cameras/other-stall/monitoring`, {
+    method: "PUT",
+    token: strangerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  const crossed = await call(`/api/barns/${otherBarnId}/cameras/other-stall/events`, {
+    method: "POST",
+    body: { type: "foaling", confidence: 0.95, at: "2027-01-01T09:00:00.000Z" },
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+  });
+  assert.equal(crossed.status, 401);
+  const foreignCamera = await call(`/api/barns/${barnId}/cameras/other-stall/events`, {
+    method: "POST",
+    body: { type: "foaling", confidence: 0.95, at: "2027-01-01T09:00:00.000Z" },
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+  });
+  assert.equal(foreignCamera.status, 404);
+
+  const strangerBefore = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [stranger])).rows.length;
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { inApp: true, sms: false, email: false, call: false } });
+  const event = await call(`/api/barns/${barnId}/cameras/stall-1/events`, {
+    method: "POST",
+    body: { type: "foaling", confidence: 0.97, at: "2027-01-01T09:10:00.000Z" },
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+  });
+  assert.equal(event.status, 202, JSON.stringify(event.data));
+  const strangerAfter = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [stranger])).rows.length;
+  assert.equal(strangerAfter, strangerBefore);
+  assert.equal((await call(`/api/barns/${otherBarnId}/watch-events?active=1`, { token: ownerToken })).status, 403);
+  assert.equal((await call(`/api/barns/${barnId}/watch-events/${event.data.eventId}/ack`, { method: "POST", token: strangerToken })).status, 403);
+
+  await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [barnId, manager]);
+  const managerBefore = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [manager])).rows.length;
+  barnWatch.resetBarnWatchState();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  await armFoaling();
+  const later = await call(`/api/barns/${barnId}/cameras/stall-1/events`, {
+    method: "POST",
+    body: { type: "foaling", confidence: 0.98, at: "2027-01-01T09:20:00.000Z" },
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+  });
+  assert.equal(later.status, 202, JSON.stringify(later.data));
+  const managerAfter = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [manager])).rows.length;
+  assert.equal(managerAfter, managerBefore);
+  await db.query(
+    "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Manager','manager')",
+    [barnId, manager],
+  );
+});
+
+test("camera config ignores a camera whose barnId does not match its barn", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [
+      { id: "stall-1", name: "Foaling stall", barnId, subUrl: upstreamOrigin + "/live.m3u8" },
+      { id: "stolen", name: "Wrong barn", barnId: otherBarnId, subUrl: upstreamOrigin + "/live.m3u8" },
+    ],
+  });
+  const listed = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.data.map((camera) => camera.id), ["stall-1"]);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stolen/token`, { method: "POST", token: ownerToken })).status, 404);
+});
