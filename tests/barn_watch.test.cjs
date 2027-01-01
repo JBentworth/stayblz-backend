@@ -1119,6 +1119,48 @@ test("go2rtc fMP4 keeps the mp4 query and serves init.mp4 and segment.m4s as vid
   }
 });
 
+test("a restarted proxy refreshes a live go2rtc session and returns 410 when that session is gone", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const prefix = "/secret-prefix/api";
+  let session = "sess-live";
+  const go2rtc = http.createServer((req, res) => {
+    if (req.url === prefix + "/stream.m3u8?src=foalingstall1") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nhls/playlist.m3u8?id=" + session + "\n");
+      return;
+    }
+    if (session === "sess-live" && req.url === prefix + "/hls/playlist.m3u8?id=sess-live") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\nseg0.ts?id=sess-live\n");
+      return;
+    }
+    res.writeHead(404);
+    res.end("missing");
+  });
+  await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
+  const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
+  try {
+    camerasJson({
+      [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1" }],
+    });
+    const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
+    assert.equal(master.status, 200, master.text);
+    barnWatch.resetBarnWatchState();
+    barnWatchCache.resetBarnWatchCache();
+    const revived = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/hls/playlist.m3u8?id=sess-live`, { token: ownerToken });
+    assert.equal(revived.status, 200, revived.text);
+    assert.match(revived.text, /seg0\.ts\?id=sess-live/);
+    barnWatch.resetBarnWatchState();
+    barnWatchCache.resetBarnWatchCache();
+    session = "sess-next";
+    const gone = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/hls/playlist.m3u8?id=sess-live`, { token: ownerToken });
+    assert.equal(gone.status, 410, gone.text);
+    assert.equal(gone.data.code, "barn_watch_session_gone");
+  } finally {
+    await new Promise((resolve) => go2rtc.close(resolve));
+  }
+});
+
 test("fMP4 init retries a transient upstream 404 and primes from the first segment", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   const prefix = "/secret-prefix/api";

@@ -856,6 +856,10 @@ function rememberAllowed(barnId: string, cameraId: string, playlistUrl: URL, tar
   allowCache.set(key, current);
 }
 
+export function rememberAllowedTarget(barnId: string, cameraId: string, target: URL, quality: BarnWatchQuality = "sub") {
+  rememberAllowed(barnId, cameraId, target, [target], quality);
+}
+
 export function isAllowedTarget(barnId: string, camera: BarnWatchCameraConfig, target: URL, quality: BarnWatchQuality = "sub") {
   const source = cameraQualityUrl(camera, quality);
   const upstream = source ? allowedUpstreamUrl(source) : null;
