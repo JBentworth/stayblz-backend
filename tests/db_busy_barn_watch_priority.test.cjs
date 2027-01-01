@@ -1,5 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { installDatabase } = require("./support/pgrest.cjs");
 
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
@@ -9,7 +10,11 @@ process.env.ENABLE_PUBLIC_DEMO = "false";
 process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "on";
 process.env.FEATURE_HORSE_CAREER_SUMMARY = "on";
 
-const { databaseFetch, resetDatabaseGate, runAsBackground, runAsBarnWatch, runAsHttp, DatabaseBusyError } = require("../dist/lib/dbGate");
+const { databaseFetch, resetDatabaseGate, runAsBackground, runAsBarnWatch, runAsHttp, barnWatchTagged, DatabaseBusyError } = require("../dist/lib/dbGate");
+const barnWatch = require("../dist/lib/barnWatch");
+const barnWatchIngest = require("../dist/lib/barnWatchIngest");
+const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
+const { lookupHorsePublic } = require("../dist/lib/horsePublicLookup");
 const formFav = require("../dist/lib/formFav");
 const { captureCards, resetFormFavCapture } = require("../dist/lib/formFavCapture");
 const { supabase } = require("../dist/lib/supabase");
@@ -159,3 +164,252 @@ test("a provider HTTP 402 pauses backfill and leaves horse lookup state untouche
     await database.close();
   }
 });
+
+test("Barn Watch is capped at 6 slots and does not starve other waiters", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  const previousEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "16";
+    resetDatabaseGate();
+    const barnReleases = [];
+    let barnStarted = 0;
+    const barnHeld = databaseFetch(() => new Promise((resolve) => {
+      barnStarted += 1;
+      barnReleases.push(() => resolve(new Response("ok", { status: 200 })));
+    }));
+    const barnJobs = runAsBarnWatch(() => Promise.all(Array.from({ length: 8 }, () => barnHeld("http://db.example/rest"))));
+    const waitBarn = Date.now();
+    while (barnStarted < 6 && Date.now() - waitBarn < 1_000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(barnStarted, 6, `barn-watch started ${barnStarted}`);
+
+    let httpStarted = 0;
+    const httpHeld = databaseFetch(async () => {
+      httpStarted += 1;
+      return new Response("ok", { status: 200 });
+    });
+    const httpAnswer = await runAsHttp(() => httpHeld("http://db.example/rest"));
+    assert.equal(httpAnswer.status, 200);
+    assert.equal(httpStarted, 1, "HTTP could not take a slot while Barn Watch was at its cap");
+
+    const drain = Date.now();
+    while (barnReleases.length < 8 && Date.now() - drain < 2_000) {
+      while (barnReleases.length) barnReleases.shift()();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    while (barnReleases.length) barnReleases.shift()();
+    await barnJobs;
+  } finally {
+    restoreGate(previousGate, previousLimit, previousEnv);
+    process.env.NODE_ENV = "test";
+  }
+});
+
+test("freed slots alternate when Barn Watch and HTTP are both waiting", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  const previousEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "2";
+    resetDatabaseGate();
+    const releases = [];
+    const held = databaseFetch(() => new Promise((resolve) => {
+      releases.push(() => resolve(new Response("ok", { status: 200 })));
+    }));
+    const filling = runAsHttp(() => Promise.all([held("http://db.example/rest"), held("http://db.example/rest")]));
+    const waitFill = Date.now();
+    while (releases.length < 2 && Date.now() - waitFill < 1_000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(releases.length, 2);
+
+    const order = [];
+    const barnWait = runAsBarnWatch(() => databaseFetch(async () => {
+      order.push("barn");
+      return new Response("ok", { status: 200 });
+    })("http://db.example/rest"));
+    const httpWait = runAsHttp(() => databaseFetch(async () => {
+      order.push("http");
+      return new Response("ok", { status: 200 });
+    })("http://db.example/rest"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    releases[0]();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    releases[1]();
+    await Promise.all([barnWait, httpWait, filling]);
+    assert.deepEqual(order.slice().sort(), ["barn", "http"]);
+    assert.equal(order.length, 2);
+    assert.notEqual(order[0], order[1]);
+  } finally {
+    restoreGate(previousGate, previousLimit, previousEnv);
+    process.env.NODE_ENV = "test";
+  }
+});
+
+test("only alert-critical Barn Watch work is tagged, and the tag does not leak", async () => {
+  const barns = fs.readFileSync("src/routes/barnWatch.ts", "utf8");
+  const me = fs.readFileSync("src/routes/barnWatchMe.ts", "utf8");
+  assert.equal(barns.includes("markBarnWatchRequest"), false);
+  assert.equal(me.includes("markBarnWatchRequest"), false);
+  assert.equal(barns.includes("router.use(markBarnWatchRequest)"), false);
+  assert.match(barns, /device\/events[\s\S]*runAsBarnWatch/);
+  assert.match(barns, /watch-events\/:eventId\/ack[\s\S]*runAsBarnWatch/);
+  assert.equal(barnWatchTagged(), false);
+  await runAsBarnWatch(async () => {
+    assert.equal(barnWatchTagged(), true);
+  });
+  assert.equal(barnWatchTagged(), false);
+});
+
+test("a 402 on any lookup topic pauses backfill even when another topic times out", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini";
+  process.env.XAI_API_KEY = "test-xai";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.HORSE_PUBLIC_LOOKUP_GAP_MS = "0";
+  process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS = "40";
+  process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "on";
+  resetHorsePublicLookupForTests();
+  resetBackfillPauseForTests();
+  setHorsePublicLookupFetch(async (url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const prompt = String(body.input ?? body.contents?.[0]?.parts?.[0]?.text ?? "");
+    if (prompt.includes("race career")) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const error = new Error("The operation was aborted due to timeout");
+      error.name = "TimeoutError";
+      throw error;
+    }
+    return new Response("payment required", { status: 402 });
+  });
+  try {
+    const result = await lookupHorsePublic(
+      { name: "Timeout Then Paywall", sire: "Sire", dam: "Dam", year: 2018 },
+      { trigger: "backfill", skipCache: true },
+    );
+    assert.equal(result.status, "error");
+    assert.equal(result.reason, "xai_http_402");
+  } finally {
+    setHorsePublicLookupFetch(null);
+    resetHorsePublicLookupForTests();
+    resetBackfillPauseForTests();
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.XAI_API_KEY;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.HORSE_PUBLIC_LOOKUP_GAP_MS;
+    delete process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS;
+  }
+});
+
+test("a live FormFav request retries after joining an in-flight background busy lookup", async () => {
+  formFav.resetBackgroundFormFavPause();
+  process.env.FORMFAV_API_KEY = "fk_test_only_key_never_in_responses";
+  let lookups = 0;
+  formFav.setFormFavFetch(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+  formFav.setFormFavSavedLookup(async () => {
+    lookups += 1;
+    if (!require("../dist/lib/dbGate").liveHttpRequest()) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      throw new DatabaseBusyError();
+    }
+    return { body: { meetings: [] }, savedAt: new Date().toISOString(), source: "archive" };
+  });
+  try {
+    const params = { date: "2027-01-01", track: "santa-anita", race: 3 };
+    const background = runAsBackground(() => formFav.fetchJson("/form", params));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const live = runAsHttp(() => formFav.fetchJson("/form", params));
+    await assert.rejects(() => background, (error) => error instanceof DatabaseBusyError);
+    const body = await live;
+    assert.deepEqual(body, { meetings: [] });
+    assert.ok(lookups >= 2);
+  } finally {
+    formFav.setFormFavSavedLookup(null);
+    formFav.setFormFavFetch(null);
+    formFav.resetBackgroundFormFavPause();
+    delete process.env.FORMFAV_API_KEY;
+  }
+});
+
+test("feedback snapshots stay bounded by count, bytes, expiry, and the 500-event list", async () => {
+  const previousMax = process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX;
+  const previousBytes = process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES;
+  const { supabase } = require("../dist/lib/supabase");
+  const database = await installDatabase(supabase);
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchIngest.resetBarnWatchIngest();
+  barnWatchFeedback.resetBarnWatchFeedback();
+  process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX = "2";
+  process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES = "2000";
+  const jpeg = (bytes) => {
+    const body = Buffer.alloc(bytes, 7);
+    body[0] = 0xff;
+    body[1] = 0xd8;
+    return body;
+  };
+  try {
+    const ids = [];
+    for (let i = 0; i < 4; i += 1) {
+      const stored = barnWatchIngest.storeDeviceEvent({
+        barnId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        cameraId: "stall-a",
+        ts: new Date(Date.UTC(2027, 0, 3, 0, 0, i)).toISOString(),
+        type: "restless",
+        severity: "warning",
+        details: null,
+        snapshotJpeg: jpeg(800),
+        snapshotUrl: null,
+        clientEventId: `fb-${i}`,
+      });
+      ids.push(stored.event.id);
+      barnWatchFeedback.rememberEventSnapshot(stored.event.id, stored.event.barnId, stored.event.cameraId, jpeg(800));
+    }
+    assert.ok(barnWatchFeedback.barnWatchFeedbackSnapshotSize() <= 2);
+    assert.ok(barnWatchFeedback.barnWatchFeedbackSnapshotBytes() <= 2000);
+    barnWatchFeedback.pruneBarnWatchFeedbackSnapshots(Date.now() + 7 * 60 * 60 * 1000);
+    assert.equal(barnWatchFeedback.barnWatchFeedbackSnapshotSize(), 0);
+
+    barnWatch.forgetBarnWatchEventRuntime();
+    barnWatchIngest.resetBarnWatchIngest();
+    barnWatchFeedback.resetBarnWatchFeedback();
+    process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX = "500";
+    process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES = String(16 * 1024 * 1024);
+    let firstId = "";
+    for (let i = 0; i < 501; i += 1) {
+      const stored = barnWatchIngest.storeDeviceEvent({
+        barnId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        cameraId: "stall-a",
+        ts: new Date(Date.UTC(2027, 0, 4, 0, 0, 0, i)).toISOString(),
+        type: "up_down",
+        severity: "warning",
+        details: null,
+        snapshotJpeg: jpeg(32),
+        snapshotUrl: null,
+        clientEventId: `fb-cap-${i}`,
+      });
+      if (i === 0) firstId = stored.event.id;
+      barnWatchFeedback.rememberEventSnapshot(stored.event.id, stored.event.barnId, stored.event.cameraId, jpeg(32));
+    }
+    barnWatchFeedback.pruneBarnWatchFeedbackSnapshots();
+    assert.equal(barnWatch.barnWatchEventById(firstId), null);
+    assert.ok(barnWatchFeedback.barnWatchFeedbackSnapshotSize() <= 500);
+  } finally {
+    if (previousMax === undefined) delete process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX;
+    else process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX = previousMax;
+    if (previousBytes === undefined) delete process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES;
+    else process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES = previousBytes;
+    barnWatch.forgetBarnWatchEventRuntime();
+    barnWatchIngest.resetBarnWatchIngest();
+    barnWatchFeedback.resetBarnWatchFeedback();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await database.close();
+  }
+});
+

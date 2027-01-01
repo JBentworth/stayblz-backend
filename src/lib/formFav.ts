@@ -600,7 +600,16 @@ async function fetchUrlOnce(url: string): Promise<any> {
 
 async function fetchUrl(url: string): Promise<any> {
   const running = fetchInflight.get(url);
-  if (running) return running;
+  if (running) {
+    try {
+      return await running;
+    } catch (error) {
+      if (liveHttpRequest() && (error instanceof DatabaseBusyError || isDatabaseBusy(error))) {
+        return fetchUrlOnce(url);
+      }
+      throw error;
+    }
+  }
   const job = fetchUrlOnce(url);
   fetchInflight.set(url, job);
   try {

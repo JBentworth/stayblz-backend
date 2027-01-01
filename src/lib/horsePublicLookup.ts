@@ -667,6 +667,8 @@ export async function lookupHorsePublic(
           if (!citations.some((row) => row.url === citation.url)) citations.push(citation);
         }
       }
+      const paymentRequired = errors.find((reason) => reason === "xai_http_402" || reason === "gemini_http_402");
+      if (paymentRequired) return fail(paymentRequired);
       if (!notes.length) {
         const reason = errors.includes("timeout") ? "timeout" : errors[0] || "lookup_failed";
         return fail(reason);

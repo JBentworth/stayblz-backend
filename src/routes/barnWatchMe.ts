@@ -8,7 +8,6 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { barnWatchOn, pendingInvitesForUser, watchInviteStatus } from "../lib/barnWatch";
 import { peekAccount } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
-import { markBarnWatchRequest } from "../lib/dbGate";
 import {
   barnWatchVapid,
   parsePushSubscription,
@@ -21,14 +20,6 @@ const router = Router();
 function hidden(res: Response) {
   res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 }
-
-router.use((req, res, next) => {
-  if (req.path !== "/push-subscriptions" && req.path !== "/barn-watch/invites") {
-    next();
-    return;
-  }
-  markBarnWatchRequest(req, res, next);
-});
 
 router.use((req, res, next) => {
   if (req.path !== "/push-subscriptions" && req.path !== "/barn-watch/invites") {

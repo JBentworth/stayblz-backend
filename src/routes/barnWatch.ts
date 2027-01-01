@@ -10,7 +10,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
-import { markBarnWatchRequest } from "../lib/dbGate";
+import { runAsBarnWatch } from "../lib/dbGate";
 import { normalizePhoneE164 } from "../lib/sms";
 import type { User } from "../types";
 import {
@@ -167,7 +167,6 @@ import { barnWatchSelfTestAuthorized, runBarnWatchSelfTest } from "../lib/barnWa
 import express from "express";
 
 const router = Router();
-router.use(markBarnWatchRequest);
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
 const previewGateLimit = rateLimit({
@@ -794,6 +793,7 @@ router.post(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await runAsBarnWatch(async () => {
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchEscalations();
     const event = barnWatchEventById(eventId);
@@ -809,6 +809,7 @@ router.post(
       eventId,
       via: state?.acknowledgedVia ?? "app",
       already: Boolean(state && state.acknowledged && state.acknowledgedBy !== userId),
+    });
     });
   }),
 );
@@ -1685,7 +1686,6 @@ router.get(
 );
 
 export const barnWatchDevice = Router();
-barnWatchDevice.use(markBarnWatchRequest);
 barnWatchDevice.use((_req, res, next) => {
   if (!barnWatchOn()) {
     hidden(res);
@@ -1866,6 +1866,7 @@ barnWatchDevice.post(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
+    await runAsBarnWatch(async () => {
     const auth = { barnId, sent };
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
@@ -1976,11 +1977,11 @@ barnWatchDevice.post(
     const deliveryFailed = results.some((row) => row.deliveryOk === false);
     res.status(deliveryFailed ? 503 : 200).json(results.length === 1 ? results[0] : { results, duplicate: results.every((row) => row.duplicate) });
     if (duplicate) return;
+    });
   }),
 );
 
 export const barnWatchPublic = Router();
-barnWatchPublic.use(markBarnWatchRequest);
 barnWatchPublic.use((_req, res, next) => {
   if (!barnWatchOn()) {
     hidden(res);
