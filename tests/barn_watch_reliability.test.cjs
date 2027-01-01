@@ -25,6 +25,9 @@ const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 const heartbeatStore = require("../dist/lib/barnWatchHeartbeatStore");
 const barnWatchConfig = require("../dist/lib/barnWatchConfig");
+const barnWatchStaleAlerts = require("../dist/lib/barnWatchStaleAlerts");
+const barnWatchEvents = require("../dist/lib/barnWatchEventStore");
+const { randomUUID } = require("node:crypto");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -46,6 +49,7 @@ function resetAll() {
   barnWatchFeedback.resetBarnWatchFeedback();
   heartbeatStore.resetBarnWatchHeartbeatStore();
   barnWatchConfig.resetBarnWatchConfigLog();
+  barnWatchEvents.resetBarnWatchEventStore();
 }
 
 function camerasJson(map) {
@@ -354,6 +358,125 @@ test("a watcher offline report escalates only after the backend confirms the out
   const active = await call(`/api/barns/${barnId}/watch-events?active=1`, { token: ownerToken });
   assert.equal(active.data.some((row) => row.id === posted.data.eventId), true);
   delete process.env.BARN_WATCH_OFFLINE_CONFIRM_MS;
+});
+
+async function insertOpenEvent({ cameraId, type, severity, at, title }) {
+  const id = randomUUID();
+  await db.query(
+    `insert into barn_watch_device_events
+      (id, stable_id, camera_id, event_ts, type, severity, title, acknowledged_at, resolved_at)
+     values ($1,$2,$3,$4,$5,$6,$7,null,null)`,
+    [id, barnId, cameraId, at, type, severity, title ?? type],
+  );
+  return id;
+}
+
+test("startup sweep recovers every older open offline alert when camera health is OK", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1", subUrl: "https://example.test/stall-1.m3u8" },
+      { id: "foalingstall2", name: "Foaling Stall 2", subUrl: "https://example.test/stall-2.m3u8" },
+    ],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-rel" });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const offlineIds = [];
+  for (let i = 0; i < 3; i += 1) {
+    offlineIds.push(await insertOpenEvent({
+      cameraId: "foalingstall2",
+      type: "foal_watch_offline",
+      severity: "critical",
+      at: new Date(Date.parse(old) + i * 1000).toISOString(),
+      title: "Barn Watch has stopped watching Foaling Stall 2",
+    }));
+  }
+  const downLong = await insertOpenEvent({
+    cameraId: "foalingstall1",
+    type: "down_long",
+    severity: "critical",
+    at: old,
+    title: "Foaling Stall 1 down_long",
+  });
+  const restlessOld = await insertOpenEvent({
+    cameraId: "foalingstall2",
+    type: "restless",
+    severity: "warning",
+    at: old,
+  });
+  const restlessNew = await insertOpenEvent({
+    cameraId: "foalingstall2",
+    type: "restless",
+    severity: "warning",
+    at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+  });
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-rel" },
+    body: {
+      type: "heartbeat",
+      cameras: [
+        { id: "foalingstall1", video_ok: true, last_frame_age_s: 1, ts: new Date().toISOString() },
+        { id: "foalingstall2", video_ok: true, last_frame_age_s: 1, ts: new Date().toISOString() },
+      ],
+    },
+  });
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchEvents.forgetBarnWatchEventMemory();
+  const health = await call(`/api/barns/${barnId}/watch-health`, { token: ownerToken });
+  assert.equal(health.status, 200, JSON.stringify(health.data));
+  const active = await call(`/api/barns/${barnId}/watch-events?active=1`, { token: ownerToken });
+  for (const id of offlineIds) {
+    assert.equal(active.data.some((row) => row.id === id), false);
+    const stored = await db.query("select resolved_at, title from barn_watch_device_events where id=$1", [id]);
+    assert.equal(Boolean(stored.rows[0].resolved_at), true);
+    assert.match(String(stored.rows[0].title), /recovered at /);
+  }
+  assert.equal(active.data.some((row) => row.id === downLong), true);
+  const critical = await db.query("select resolved_at, acknowledged_at from barn_watch_device_events where id=$1", [downLong]);
+  assert.equal(critical.rows[0].resolved_at, null);
+  assert.equal(critical.rows[0].acknowledged_at, null);
+  assert.equal(active.data.some((row) => row.id === restlessNew), true);
+  const collapsed = await db.query("select resolved_at, details from barn_watch_device_events where id=$1", [restlessOld]);
+  assert.equal(Boolean(collapsed.rows[0].resolved_at), true);
+  const again = await barnWatchStaleAlerts.sweepBarnWatchStaleAlerts(barnId);
+  assert.equal(again.recovered, 0);
+  const stillCritical = barnWatch.barnWatchEventById(downLong);
+  assert.equal(Boolean(stillCritical && !stillCritical.resolvedAt && !stillCritical.acknowledgedAt), true);
+});
+
+test("unhealthy camera collapses duplicate offline alerts and leaves one open", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({ [barnId]: [{ id: "foalingstall2", name: "Foaling Stall 2", subUrl: "https://example.test/stall-2.m3u8" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-rel" });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) {
+    ids.push(await insertOpenEvent({
+      cameraId: "foalingstall2",
+      type: "foal_watch_offline",
+      severity: "critical",
+      at: new Date(Date.now() - (3 - i) * 60 * 1000).toISOString(),
+    }));
+  }
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-rel" },
+    body: { type: "heartbeat", camera: "foalingstall2", ts: new Date().toISOString(), video_ok: false, status: "no_video" },
+  });
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchEvents.forgetBarnWatchEventMemory();
+  await barnWatch.hydrateBarnWatchEventLog();
+  const swept = await barnWatchStaleAlerts.sweepBarnWatchStaleAlerts(barnId);
+  assert.equal(swept.collapsed, 2);
+  const open = [];
+  for (const id of ids) {
+    const row = await db.query("select resolved_at from barn_watch_device_events where id=$1", [id]);
+    if (!row.rows[0].resolved_at) open.push(id);
+  }
+  assert.equal(open.length, 1);
+  assert.equal(open[0], ids[2]);
 });
 
 test("server-logs workflow reports Barn Watch env presence without values", () => {

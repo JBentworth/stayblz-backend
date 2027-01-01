@@ -524,6 +524,8 @@ router.get(
     if (!(await requireBarnMember(req, res, barnId))) return;
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchFeedback(barnId);
+    const { sweepBarnWatchStaleAlerts } = await import("../lib/barnWatchStaleAlerts.js");
+    await sweepBarnWatchStaleAlerts(barnId);
     const activeOnly = String(req.query.active ?? "") === "1";
     const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
       ...event,
@@ -1040,6 +1042,8 @@ router.get(
     }
     if (!(await requireOwner(req, res, barnId))) return;
     await hydrateBarnWatchFeedback(barnId);
+    const { sweepBarnWatchStaleAlerts } = await import("../lib/barnWatchStaleAlerts.js");
+    await sweepBarnWatchStaleAlerts(barnId);
     res.json(barnWatchHealth(barnId));
   }),
 );

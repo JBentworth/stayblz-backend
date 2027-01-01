@@ -409,6 +409,10 @@ async function ensureHydrated() {
       if (row.lastRunDay) lastTestDay.set(row.barnId, row.lastRunDay);
     }
     hydrated = true;
+    const { sweepBarnWatchStaleAlerts } = require("./barnWatchStaleAlerts") as typeof import("./barnWatchStaleAlerts");
+    for (const barnId of await barnIdsToScan()) {
+      await sweepBarnWatchStaleAlerts(barnId);
+    }
   } catch (error) {
     console.error("[barn-watch] persisted watchdog load failed; in-memory state was left unchanged", error instanceof Error ? error.message : error);
   }
@@ -493,6 +497,8 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
     await hydrateBarnWatchFeedback(barnId);
     const { tickWatcherOfflineConfirmations } = require("./barnWatchOfflineGuard") as typeof import("./barnWatchOfflineGuard");
     await tickWatcherOfflineConfirmations(barnId, now);
+    const { sweepBarnWatchStaleAlerts } = require("./barnWatchStaleAlerts") as typeof import("./barnWatchStaleAlerts");
+    await sweepBarnWatchStaleAlerts(barnId, now);
     const watched = camerasForBarn(barnId).filter((camera) => cameraWatched(barnId, camera));
     if (watched.length) await rememberArmed(barnId, armedAtMs(barnId) || now);
     const deviceSeen = deviceLastSeenMs(barnId);
