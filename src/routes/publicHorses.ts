@@ -76,6 +76,7 @@ function viewerOf(req: Request) {
 }
 
 const SHARE_CLAIM_MS = 800;
+const SHARE_STUD_MS = 400;
 
 function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -218,6 +219,10 @@ router.get(
       raceRef && horsePageHistory1223On()
         ? loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
         : Promise.resolve(null);
+    const claimWait = withBudget(
+      loadClaimValueProfile({ horseId: req.params.id, horseName: raceRef?.name ?? null }).catch(() => null),
+      SHARE_CLAIM_MS,
+    );
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
@@ -229,9 +234,9 @@ router.get(
           ? historyWait
           : loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
         : Promise.resolve(null),
-      withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
+      claimWait,
     ]);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history) : { card: loaded, photo: null };
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
     const card = filled.card;
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
@@ -251,7 +256,10 @@ router.get(
     const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {
-      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : card.sire, card.formfavCode === "harness").catch(() => null);
+      const studFee = await withBudget(
+        loadStudFeeForSire(typeof body.sire === "string" ? body.sire : card.sire, card.formfavCode === "harness").catch(() => null),
+        SHARE_STUD_MS,
+      );
       applyStayblzScore(body, stayblzScoreFromPublicFacts({
         horseName: card.name,
         sex: typeof body.sex === "string" ? body.sex : card.sex,
@@ -284,7 +292,7 @@ router.get(
       : null;
     if (cached) applyStayblzScore(value as unknown as Record<string, unknown>, stayblzPublicPayload(cached));
     else {
-      const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
+      const studFee = await withBudget(loadStudFeeForSire(value.sire).catch(() => null), SHARE_STUD_MS);
       applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
         horseName: value.horseName ?? "",
         sex: value.sex,
@@ -389,7 +397,7 @@ export const racingHorseShare = [
     const { enqueueRacingHorseByName } = await import("../lib/horseCareerStore.js");
     void enqueueRacingHorseByName(loaded.name);
     const history = loaded.formfavCode && loaded.name ? await historyWait : null;
-    const filled = await fillRaceDataHeader(loaded, history);
+    const filled = await fillRaceDataHeader(loaded, history ?? undefined);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
@@ -407,7 +415,10 @@ export const racingHorseShare = [
     const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
     if (fromHistory) applyStayblzScore(body, fromHistory);
     else {
-      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : filled.card.sire, filled.card.formfavCode === "harness").catch(() => null);
+      const studFee = await withBudget(
+        loadStudFeeForSire(typeof body.sire === "string" ? body.sire : filled.card.sire, filled.card.formfavCode === "harness").catch(() => null),
+        SHARE_STUD_MS,
+      );
       applyStayblzScore(body, stayblzScoreFromPublicFacts({
         horseName: filled.card.name,
         sex: typeof body.sex === "string" ? body.sex : filled.card.sex,

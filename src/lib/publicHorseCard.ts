@@ -71,7 +71,7 @@ export async function fillRaceDataHeader(
       next = { ...card, starts: null, wins: null, top3: null };
     }
   }
-  if (next.formfavCode && next.name && (!next.sire || !next.dam || !next.color || next.about == null)) {
+  if (!historyHint && next.formfavCode && next.name && (!next.sire || !next.dam || !next.color || next.about == null)) {
     const facts = await loadStoredPublicHorseFacts(next.formfavCode, next.name).catch(() => null);
     if (facts) {
       next = {
@@ -95,14 +95,15 @@ export async function fillRaceDataHeader(
     next = { ...next, winRate: rates.winRate, inTheMoneyPct: rates.inTheMoneyPct };
   }
   const photo =
-    historyHint?.photo ??
-    (await loadPublicHorsePhoto({
-      name: next.name,
-      code: next.formfavCode,
-      breed: next.breed,
-      sex: next.sex,
-      foalYear: next.foalYear,
-    }).catch(() => null));
+    historyHint
+      ? historyHint.photo ?? null
+      : await loadPublicHorsePhoto({
+          name: next.name,
+          code: next.formfavCode,
+          breed: next.breed,
+          sex: next.sex,
+          foalYear: next.foalYear,
+        }).catch(() => null);
   if (photo && !next.photoUrl) next = { ...next, photoUrl: photo.url };
   return { card: next, photo };
 }

@@ -8,6 +8,7 @@ import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { search } from "./formFav";
 import { lookupEquibaseProfile } from "./equibaseProfile";
+import { cleanPublicBreeder } from "./publicBreeder";
 import {
   formFavFamilyRecord,
   formFavPedigreeTree,
@@ -499,6 +500,43 @@ async function applyMergedCareer(profile: PublicHorseProfile, code: string, name
   );
 }
 
+function splitFinishTotal(row: ProfileSplit) {
+  return (row.wins ?? 0) + (row.places ?? 0) + (row.shows ?? 0);
+}
+
+/** Keep splits only when they agree with the career record. Inconsistent source rows are omitted. */
+export function splitsConsistentWithCareer(splits: ProfileSplit[] | null | undefined, career: ProfileYearStat | null | undefined): ProfileSplit[] {
+  if (!Array.isArray(splits) || !splits.length) return [];
+  for (const row of splits) {
+    const starts = row.starts ?? 0;
+    if (starts <= 0) return [];
+    if (splitFinishTotal(row) > starts) return [];
+  }
+  if (career?.starts != null) {
+    const starts = splits.reduce((sum, row) => sum + (row.starts ?? 0), 0);
+    if (starts !== career.starts) return [];
+    if (career.wins != null && splits.reduce((sum, row) => sum + (row.wins ?? 0), 0) !== career.wins) return [];
+    if (career.places != null && splits.every((row) => row.places != null) && splits.reduce((sum, row) => sum + (row.places ?? 0), 0) !== career.places) return [];
+    if (career.shows != null && splits.every((row) => row.shows != null) && splits.reduce((sum, row) => sum + (row.shows ?? 0), 0) !== career.shows) return [];
+  }
+  return splits;
+}
+
+export function storedProfileUsable(profile: PublicHorseProfile | null | undefined) {
+  return Boolean(profile && (profile.sire || profile.career?.starts || profile.breeder || profile.dam));
+}
+
+/** Clean stored sales text out of breeder and drop splits that disagree with the career record. */
+export function presentStoredProfile(profile: PublicHorseProfile): PublicHorseProfile {
+  const career = profile.career;
+  return {
+    ...profile,
+    breeder: cleanPublicBreeder(profile.breeder),
+    surfaceSplits: splitsConsistentWithCareer(profile.surfaceSplits, career),
+    distanceSplits: splitsConsistentWithCareer(profile.distanceSplits, career),
+  };
+}
+
 function splitRows(rows: unknown, labelKeys: string[]): ProfileSplit[] {
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((item) => {
@@ -675,7 +713,7 @@ async function fillProfile(
     profile.foalYear = profile.foalYear ?? pq.foalYear;
     profile.country = pq.country;
     profile.stateBred = pq.stateBred;
-    profile.breeder = pq.breeder;
+    profile.breeder = cleanPublicBreeder(pq.breeder);
     profile.owner = profile.owner ?? pq.owner;
     profile.sire = profile.sire ?? pq.sire;
     profile.dam = profile.dam ?? pq.dam;
@@ -710,7 +748,7 @@ async function fillProfile(
   profile.family.dam = familyFrom("dam", damPage);
   profile.family.damsire = familyFrom("damsire", damsirePage);
   if (damPage?.produceNote) profile.family.siblings = [damPage.produceNote];
-  if (!profile.breeder) profile.breeder = await storedBreeder(name);
+  if (!profile.breeder) profile.breeder = cleanPublicBreeder(await storedBreeder(name));
   if (!profile.pedigree.length && profile.sire && profile.dam) {
     const tree = await formFavPedigreeTree(code, { name, sire: profile.sire, dam: profile.dam });
     if (tree.length) {
@@ -740,7 +778,7 @@ async function fillProfile(
   profile.equibaseCheckedAt = new Date().toISOString();
   if (equibase) {
     if (!sources.includes("equibase")) sources.push("equibase");
-    profile.breeder = equibase.breeder ?? profile.breeder;
+    profile.breeder = cleanPublicBreeder(equibase.breeder) ?? profile.breeder;
     profile.stateBred = profile.stateBred ?? equibase.stateBred;
     profile.sire = profile.sire ?? equibase.sire;
     profile.dam = profile.dam ?? equibase.dam;
@@ -876,6 +914,9 @@ async function fillProfile(
     profile.refreshing = true;
     return profile;
   }
+  profile.breeder = cleanPublicBreeder(profile.breeder);
+  profile.surfaceSplits = splitsConsistentWithCareer(profile.surfaceSplits, profile.career);
+  profile.distanceSplits = splitsConsistentWithCareer(profile.distanceSplits, profile.career);
   profile.fetchedAt = new Date().toISOString();
   profile.fillVersion = PROFILE_FILL_VERSION;
   profile.refreshing = false;
@@ -927,7 +968,7 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const key = horseKey(name, code);
   const cached = await readCache(key);
-  if (isFresh(cached)) return cached;
+  if (isFresh(cached) && cached) return presentStoredProfile(cached);
   const lookupHints: CareerLookupHints = hints ?? { name };
   if (!lookupHints.recentStarts?.length) {
     lookupHints.recentStarts = await lastKnownStartHint(code, name);
@@ -946,7 +987,9 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
   if (!running) inflight.set(key, work);
   if (cached) {
     void work;
-    return { ...cached, refreshing: true };
+    const stored = presentStoredProfile(cached);
+    // A stored identity or career is enough for the page. Keep the refill in the background.
+    return { ...stored, refreshing: storedProfileUsable(stored) ? false : true };
   }
   if (process.env.NODE_ENV === "test") return work;
   void work;

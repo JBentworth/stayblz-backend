@@ -5,6 +5,9 @@
  * through the public reader at r.jina.ai. A field the page did not publish stays null.
  */
 import { namesAgree } from "./pedigreeQueryHorse";
+import { breederFromLabeledText, cleanPublicBreeder } from "./publicBreeder";
+
+export { cleanPublicBreeder };
 
 export type EquibaseWorkout = {
   date: string | null;
@@ -205,6 +208,10 @@ export function readerPageUseful(body: string) {
   return /Career Statistics|Breeder:|Workout History|has not been sold via public auction/i.test(body);
 }
 
+export function breederFromEquibaseText(text: string): string | null {
+  return breederFromLabeledText(text);
+}
+
 export function parseEquibaseProfile(html: string, expectedName: string, refno: string): EquibaseProfile | null {
   const text = plain(html);
   if (!text || /pardon our interruption|captcha|just a moment/i.test(text.slice(0, 400))) return null;
@@ -219,7 +226,7 @@ export function parseEquibaseProfile(html: string, expectedName: string, refno: 
   return {
     refno,
     name: expectedName,
-    breeder: text.match(/Breeder:\s*(.+?)(?=\s+(?:\d{4} Statistics|Career Statistics)|$)/i)?.[1]?.trim().slice(0, 120) ?? null,
+    breeder: breederFromEquibaseText(text),
     stateBred: text.match(/\(([A-Z]{2})\)/)?.[1] ?? null,
     sire: breeding.sire,
     dam: breeding.dam,
