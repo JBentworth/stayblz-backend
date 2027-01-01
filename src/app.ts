@@ -66,6 +66,7 @@ import { quickbooksCallback } from "./routes/quickbooksImport";
 import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
+import smsAlertRoutes from "./routes/smsAlerts";
 import { adminSmsRouter } from "./routes/smsBilling";
 import payRoutes, { payProcessor } from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
@@ -363,6 +364,20 @@ async function catalogCoverageHealth() {
   return catalogCoverageBySale();
 }
 
+const LONG_REQUEST = /\/(alerts|updates|stream|live)(\/|$|\?)/;
+app.use("/api", (req, res, next) => {
+  if (LONG_REQUEST.test(req.path) || req.path.startsWith("/paddock/")) return next();
+  const timer = setTimeout(() => {
+    if (res.headersSent) return;
+    console.error("[api] request timed out", req.method, req.path);
+    res.status(503).json({ error: "Stayblz took too long to answer. Please try again.", code: "request_timeout" });
+  }, 25_000);
+  const clear = () => clearTimeout(timer);
+  res.on("finish", clear);
+  res.on("close", clear);
+  next();
+});
+
 app.use("/api/auth", authRoutes);
 app.use("/api/me", accountDeletionRoutes);
 app.use("/api", contentReportRoutes);
@@ -439,6 +454,7 @@ app.use("/api/reproduction/shared-foaling-tracker", reproFoalingTrackerClient);
 app.use("/api/reproduction", requireAuth, requireStable, reproductionStaff);
 app.use("/api/reproduction", requireAuth, requireStable, reproClientShareStaff);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
+app.use("/api/sms", smsAlertRoutes);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
 app.get("/api/pay/processor", ...payProcessor);

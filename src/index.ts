@@ -2,6 +2,9 @@
 import './lib/loadEnv';
 import { app } from './app';
 import { startEventLoopLagMonitor } from './lib/eventLoopLag';
+import { installProcessGuards } from './lib/processGuards';
+
+installProcessGuards();
 
 const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
