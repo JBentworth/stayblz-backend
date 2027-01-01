@@ -1,13 +1,16 @@
 -- Barn Watch settings that must survive a process restart:
 -- extra monitoring columns, settings audit, pending escalations, and daily test schedules.
 -- Additive. Independent of 008/010/011. Extends the already-applied 003 monitoring table.
+-- Does not insert, update, or backfill camera modes or severity caps.
+-- Existing rows keep their current mode. severity_overrides stays empty until a
+-- later save writes the live camera settings. Foaling Stall 1 down_long is not capped.
 -- Deploy does not apply this file. Until it is applied, the API still writes the
 -- original 003 columns so a camera mode can survive a restart.
 
 begin;
 
 alter table public.barn_watch_monitoring
-  add column if not exists watchdog_enabled boolean not null default false;
+  add column if not exists watchdog_enabled boolean;
 
 alter table public.barn_watch_monitoring
   add column if not exists severity_overrides jsonb not null default '{}'::jsonb;

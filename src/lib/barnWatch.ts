@@ -47,6 +47,7 @@ export type BarnWatchCameraConfig = {
   isTest: boolean;
   hasMain: boolean;
   hasSnapshot: boolean;
+  mode?: "watch" | "foaling" | "security" | "vet_alert";
 };
 
 export type BarnWatchCameraStatus = "live" | "offline" | "test";
@@ -327,6 +328,9 @@ function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
         isTest,
         hasMain: Boolean(!isTest && parsedMain),
         hasSnapshot: Boolean(!isTest && parsedSnap),
+        ...(item.mode === "watch" || item.mode === "foaling" || item.mode === "security" || item.mode === "vet_alert"
+          ? { mode: item.mode }
+          : {}),
       });
     }
     map.set(barnId, cameras);
