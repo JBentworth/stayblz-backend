@@ -48,11 +48,17 @@ export function forceBarnWatchSettingsProbeError(error: { table: string; code?: 
   forcedProbeError = error;
 }
 
-function readFailed(table: string, error: { message?: string } | null) {
+function readFailed(table: string, error: { message?: string; code?: string } | null) {
   const forced = forcedReadError === table;
   if (!forced && !error) return false;
-  console.error("[barn-watch] persisted read failed", table, forced ? "forced test read error" : error?.message ?? "unknown error");
+  const code = forced ? "forced_test_read_error" : error?.code || "read_failed";
+  console.error("[barn-watch] persisted read failed", table, code, forced ? "forced test read error" : error?.message ?? "unknown error");
   return true;
+}
+
+function monitoringReadError(error: { message?: string; code?: string } | null) {
+  const code = error?.code || (forcedReadError === "barn_watch_monitoring" ? "forced_test_read_error" : "read_failed");
+  return Object.assign(new Error("barn_watch_monitoring read failed"), { code });
 }
 
 function missingTable(error: { message?: string; code?: string } | null) {
@@ -72,7 +78,7 @@ function missingColumn(error: { message?: string; code?: string } | null) {
 async function probeMonitoring() {
   if (forcedReadError === "barn_watch_monitoring") {
     readFailed("barn_watch_monitoring", null);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(null);
   }
   if (!forcedProbeError && monitoringReady === true) return true;
   if (monitoringReady === false && Date.now() < monitoringMissingUntil) return false;
@@ -87,16 +93,16 @@ async function probeMonitoring() {
   }
   if (error) {
     readFailed("barn_watch_monitoring", error);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(error);
   }
   monitoringReady = true;
-  if (extraColumnsReady === null) {
+  if (extraColumnsReady !== true) {
     const extra = await supabase.from("barn_watch_monitoring").select("watchdog_enabled,severity_overrides,updated_by").limit(1);
     if (extra.error && missingColumn(extra.error)) extraColumnsReady = false;
     else if (extra.error && missingTable(extra.error)) extraColumnsReady = false;
     else if (extra.error) {
       readFailed("barn_watch_monitoring", extra.error);
-      throw new Error("barn_watch_monitoring read failed");
+      throw monitoringReadError(extra.error);
     } else extraColumnsReady = true;
   }
   return monitoringReady;
@@ -198,7 +204,7 @@ function monitoringPayload(barnId: string, cameraId: string, next: CameraMonitor
     recipients: next.recipients,
     updated_at: new Date().toISOString(),
   };
-  if (extraColumnsReady) {
+  if (extraColumnsReady !== false) {
     row.watchdog_enabled = next.watchdogEnabled;
     row.severity_overrides = next.severityOverrides ?? {};
     row.updated_by = actorUserId;
@@ -216,7 +222,7 @@ export async function persistMonitoringRow(
   if (!(await probeMonitoring())) return false;
   const payload = monitoringPayload(barnId, cameraId, next, actorUserId);
   const written = await supabase.from("barn_watch_monitoring").upsert(payload, { onConflict: "stable_id,camera_id" });
-  if (written.error && extraColumnsReady && missingColumn(written.error)) {
+  if (written.error && extraColumnsReady !== false && missingColumn(written.error)) {
     extraColumnsReady = false;
     const retry = await supabase.from("barn_watch_monitoring").upsert(monitoringPayload(barnId, cameraId, next, actorUserId), {
       onConflict: "stable_id,camera_id",
@@ -238,7 +244,7 @@ export async function insertMonitoringDefault(
     .from("barn_watch_monitoring")
     .upsert(payload, { onConflict: "stable_id,camera_id", ignoreDuplicates: true })
     .select("*");
-  if (written.error && extraColumnsReady && missingColumn(written.error)) {
+  if (written.error && extraColumnsReady !== false && missingColumn(written.error)) {
     extraColumnsReady = false;
     const retry = await supabase
       .from("barn_watch_monitoring")
@@ -257,12 +263,12 @@ export async function insertMonitoringDefault(
   }
   const inserted = Array.isArray(written.data) ? written.data[0] : written.data;
   if (inserted) return { inserted: true, row: inserted as Record<string, unknown> };
-  const existing = extraColumnsReady
+  const existing = extraColumnsReady !== false
     ? await supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,watchdog_enabled,severity_overrides,updated_by,updated_at").eq("stable_id", barnId).eq("camera_id", cameraId).maybeSingle()
     : await supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,updated_at").eq("stable_id", barnId).eq("camera_id", cameraId).maybeSingle();
   if (existing.error) {
     readFailed("barn_watch_monitoring", existing.error);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(existing.error);
   }
   return { inserted: false, row: (existing.data ?? null) as Record<string, unknown> | null };
 }
@@ -272,17 +278,24 @@ export async function loadMonitoringRows() {
   if (!(await probeMonitoring())) return [] as Record<string, unknown>[];
   if (forcedReadError === "barn_watch_monitoring") {
     readFailed("barn_watch_monitoring", null);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(null);
   }
-  const query = extraColumnsReady
-    ? supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,watchdog_enabled,severity_overrides,updated_by,updated_at")
-    : supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,updated_at");
-  const { data, error } = await query;
-  if (error) {
-    readFailed("barn_watch_monitoring", error);
-    throw new Error("barn_watch_monitoring read failed");
+  const full = await supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,watchdog_enabled,severity_overrides,updated_by,updated_at");
+  if (!full.error) {
+    extraColumnsReady = true;
+    return (full.data ?? []) as unknown as Record<string, unknown>[];
   }
-  return (data ?? []) as unknown as Record<string, unknown>[];
+  if (missingColumn(full.error)) {
+    extraColumnsReady = false;
+    const basic = await supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,updated_at");
+    if (basic.error) {
+      readFailed("barn_watch_monitoring", basic.error);
+      throw monitoringReadError(basic.error);
+    }
+    return (basic.data ?? []) as unknown as Record<string, unknown>[];
+  }
+  readFailed("barn_watch_monitoring", full.error);
+  throw monitoringReadError(full.error);
 }
 
 export async function writeSettingsAudit(input: {

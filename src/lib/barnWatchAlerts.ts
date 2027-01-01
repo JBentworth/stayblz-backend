@@ -17,7 +17,7 @@ import {
   type BarnWatchEvent,
 } from "./barnWatch";
 import { highSeverity, rememberTextedPhone, startEscalation } from "./barnWatchCalls";
-import { recipientsFor } from "./barnWatchMonitor";
+import { cameraAutomaticAlertsAllowed, hydrateBarnWatchMonitor, isBarnWideWatchEvent, recipientsFor } from "./barnWatchMonitor";
 
 export type BarnWatchFanout = {
   skipped: boolean;
@@ -47,6 +47,11 @@ async function barnName(barnId: string) {
 
 export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: string): Promise<BarnWatchFanout> {
   const result: BarnWatchFanout = { skipped: false, inApp: 0, sms: 0, email: 0, smsSkipped: 0, emailSkipped: 0 };
+  await hydrateBarnWatchMonitor();
+  if (!event.test && !isBarnWideWatchEvent(event) && !cameraAutomaticAlertsAllowed(event.barnId, event.cameraId)) {
+    event.suppressedReason = "watch_mode";
+    return { ...result, skipped: true, reason: "watch_mode" };
+  }
   if (!shouldSendBarnWatchAlert(event.barnId, event.cameraId, event.type)) {
     return { ...result, skipped: true, reason: "rate_limited" };
   }

@@ -3,7 +3,7 @@
  * Memory is the live cache. Saved rows load from Postgres on startup and on read.
  */
 import { randomUUID } from "node:crypto";
-import { barnWatchAudience, cameraForBarn, camerasForBarn } from "./barnWatch";
+import { barnWatchAudience, camerasForBarn } from "./barnWatch";
 import {
   forgetBarnWatchSettingsMemory,
   loadMonitoringRows,
@@ -62,9 +62,24 @@ export type TrainingClip = {
 };
 
 const monitoring = new Map<string, CameraMonitoring>();
+const lastKnown = new Map<string, CameraMonitoring>();
 const clips = new Map<string, TrainingClip>();
 let hydrated = false;
 let hydrateWait: Promise<void> | null = null;
+let hydrateRetryAt = 0;
+let hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
+let hydrateRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const HYDRATE_BACKOFF_MAX_MS = process.env.NODE_ENV === "test" ? 200 : 30_000;
+
+export const WATCH_MODE_SUPPRESSED_TYPES = new Set([
+  "restless",
+  "up_down",
+  "down_long",
+  "no_video",
+  "foal_watch_offline",
+  "offline",
+  "camera_offline",
+]);
 
 function key(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
@@ -72,32 +87,45 @@ function key(barnId: string, cameraId: string) {
 
 export function resetBarnWatchMonitor() {
   monitoring.clear();
+  lastKnown.clear();
   clips.clear();
   hydrated = false;
   hydrateWait = null;
+  hydrateRetryAt = 0;
+  hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
+  if (hydrateRetryTimer) {
+    clearTimeout(hydrateRetryTimer);
+    hydrateRetryTimer = null;
+  }
   resetBarnWatchSettingsStore();
 }
 
 export function forgetBarnWatchMonitorMemory() {
   monitoring.clear();
+  lastKnown.clear();
   clips.clear();
   hydrated = false;
   hydrateWait = null;
+  hydrateRetryAt = 0;
+  hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
+  if (hydrateRetryTimer) {
+    clearTimeout(hydrateRetryTimer);
+    hydrateRetryTimer = null;
+  }
   forgetBarnWatchSettingsMemory();
 }
 
-export function isFoalingStallCamera(cameraId?: string, cameraName?: string) {
-  const id = (cameraId ?? "").trim().toLowerCase();
-  const name = (cameraName ?? "").trim().toLowerCase();
-  return /foaling[\s_-]*stall/.test(id) || /foaling[\s_-]*stall/.test(name);
+function rememberKnown(barnId: string, cameraId: string, next: CameraMonitoring) {
+  lastKnown.set(key(barnId, cameraId), next);
 }
 
-function configuredMode(value: unknown): MonitorMode | null {
-  return MONITOR_MODES.includes(value as MonitorMode) ? (value as MonitorMode) : null;
+function knownMonitoring(barnId: string, cameraId: string) {
+  return monitoring.get(key(barnId, cameraId)) ?? lastKnown.get(key(barnId, cameraId)) ?? null;
 }
 
-export function defaultMonitoring(cameraId?: string, cameraName?: string, mode?: MonitorMode): CameraMonitoring {
-  const resolved = mode ?? (isFoalingStallCamera(cameraId, cameraName) ? "foaling" : "watch");
+export function defaultMonitoring(cameraId?: string, _cameraName?: string, mode?: MonitorMode): CameraMonitoring {
+  const resolved = mode ?? "watch";
+  // Missing rows always seed watch. Camera id, name, and env mode are not used.
   return {
     mode: resolved,
     sensitivity: "med",
@@ -111,15 +139,43 @@ export function defaultMonitoring(cameraId?: string, cameraName?: string, mode?:
   };
 }
 
-function defaultMonitoringForCamera(barnId: string, cameraId: string): CameraMonitoring {
-  const camera = cameraForBarn(barnId, cameraId);
-  return defaultMonitoring(cameraId, camera?.name, configuredMode(camera?.mode) ?? undefined);
+function defaultMonitoringForCamera(_barnId: string, cameraId: string): CameraMonitoring {
+  return defaultMonitoring(cameraId);
 }
 
 export function watchdogOn(barnId: string, cameraId: string) {
-  const config = getMonitoring(barnId, cameraId);
-  if (config.watchdogEnabled) return true;
-  return config.mode === "foaling" && config.watchdogEnabled !== false;
+  const stored = knownMonitoring(barnId, cameraId);
+  if (!hydrated) {
+    if (stored) return stored.mode === "foaling";
+    console.error("[barn-watch] camera mode unknown after monitoring read failure; foal-watch stays off unless last known mode was foaling", barnId, cameraId);
+    return false;
+  }
+  return getMonitoring(barnId, cameraId).mode === "foaling";
+}
+
+export function cameraAutomaticAlertsAllowed(barnId: string, cameraId: string) {
+  const stored = knownMonitoring(barnId, cameraId);
+  if (!hydrated) {
+    if (stored) return stored.mode === "foaling";
+    console.error("[barn-watch] camera mode unknown after monitoring read failure; automatic alerts stay off unless last known mode was foaling", barnId, cameraId);
+    return false;
+  }
+  return getMonitoring(barnId, cameraId).mode !== "watch";
+}
+
+export function watchModeSuppressesCameraEvent(barnId: string, cameraId: string, type: string) {
+  if (!WATCH_MODE_SUPPRESSED_TYPES.has(type)) return false;
+  return !cameraAutomaticAlertsAllowed(barnId, cameraId);
+}
+
+export function isBarnWideWatchEvent(event: { cameraId?: string; title?: string; details?: unknown; test?: boolean }) {
+  if (event.test) return true;
+  if (event.cameraId === "barn") return true;
+  if (typeof event.title === "string" && /watching the barn/i.test(event.title)) return true;
+  if (event.details && typeof event.details === "object" && !Array.isArray(event.details)) {
+    return (event.details as { scope?: unknown }).scope === "barn";
+  }
+  return false;
 }
 
 function withoutStall1DownLongCap(
@@ -132,7 +188,7 @@ function withoutStall1DownLongCap(
 }
 
 export function getMonitoring(barnId: string, cameraId: string): CameraMonitoring {
-  const stored = monitoring.get(key(barnId, cameraId));
+  const stored = knownMonitoring(barnId, cameraId);
   if (stored) {
     const severityOverrides = withoutStall1DownLongCap(cameraId, stored.severityOverrides);
     if (cameraId === "foalingstall1" && !Object.keys(severityOverrides).length) {
@@ -210,12 +266,12 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     if (!Number.isFinite(nextThreshold) || nextThreshold < THRESHOLD_MIN || nextThreshold > THRESHOLD_MAX) return null;
     threshold = nextThreshold;
   }
-  let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
+  let watchdogEnabled = current.watchdogEnabled;
   if (row.watchdogEnabled !== undefined) {
     if (typeof row.watchdogEnabled !== "boolean") return null;
     watchdogEnabled = row.watchdogEnabled;
   } else if (row.mode !== undefined) {
-    watchdogEnabled = mode === "foaling" ? true : current.watchdogEnabled;
+    watchdogEnabled = mode === "foaling";
   }
   let severityOverrides = { ...(current.severityOverrides ?? {}) };
   if (row.severityOverrides !== undefined) {
@@ -236,6 +292,7 @@ function monitoringForSave(cameraId: string, next: CameraMonitoring): CameraMoni
 
 export function setMonitoring(barnId: string, cameraId: string, next: CameraMonitoring) {
   monitoring.set(key(barnId, cameraId), next);
+  rememberKnown(barnId, cameraId, next);
   return next;
 }
 
@@ -276,14 +333,23 @@ async function persistMissingCameraDefaults() {
   for (const barnId of configuredBarnIds()) {
     for (const camera of camerasForBarn(barnId)) {
       if (monitoring.has(key(barnId, camera.id))) continue;
-      const next = monitoringForSave(camera.id, defaultMonitoringForCamera(barnId, camera.id));
+      const next = monitoringForSave(camera.id, {
+        ...defaultMonitoring(camera.id),
+        mode: "watch",
+        watchdogEnabled: false,
+      });
       const saved = await insertMonitoringDefault(barnId, camera.id, next);
       if (saved.row && !saved.inserted) {
         const parsed = monitoringFromRow(saved.row, camera.id);
-        if (parsed) monitoring.set(key(barnId, camera.id), monitoringForSave(camera.id, parsed));
+        if (parsed) {
+          const saved = monitoringForSave(camera.id, parsed);
+          monitoring.set(key(barnId, camera.id), saved);
+          rememberKnown(barnId, camera.id, saved);
+        }
         continue;
       }
       monitoring.set(key(barnId, camera.id), next);
+      rememberKnown(barnId, camera.id, next);
       if (!saved.inserted) continue;
       await writeSettingsAudit({
         barnId,
@@ -301,10 +367,38 @@ export function barnWatchMonitorLoaded() {
   return hydrated;
 }
 
+export function markBarnWatchMonitorUnhydratedForTest() {
+  if (process.env.NODE_ENV !== "test") return;
+  monitoring.clear();
+  hydrated = false;
+  hydrateWait = null;
+}
+
+function restoreLastKnownModes() {
+  for (const [storedKey, value] of lastKnown) {
+    if (!monitoring.has(storedKey)) monitoring.set(storedKey, value);
+  }
+}
+
+function scheduleHydrateRetry() {
+  if (hydrateRetryTimer || hydrated) return;
+  const wait = Math.max(0, hydrateRetryAt - Date.now());
+  hydrateRetryTimer = setTimeout(() => {
+    hydrateRetryTimer = null;
+    void hydrateBarnWatchMonitor();
+  }, wait);
+  if (typeof hydrateRetryTimer.unref === "function") hydrateRetryTimer.unref();
+}
+
 export async function hydrateBarnWatchMonitor() {
   if (hydrated) return;
   if (hydrateWait) {
     await hydrateWait;
+    return;
+  }
+  if (Date.now() < hydrateRetryAt) {
+    restoreLastKnownModes();
+    scheduleHydrateRetry();
     return;
   }
   hydrateWait = (async () => {
@@ -315,12 +409,27 @@ export async function hydrateBarnWatchMonitor() {
         const cameraId = String(row.camera_id ?? "");
         if (!barnId || !cameraId) continue;
         const parsed = monitoringFromRow(row, cameraId);
-        if (parsed) monitoring.set(key(barnId, cameraId), monitoringForSave(cameraId, parsed));
+        if (parsed) {
+          const saved = monitoringForSave(cameraId, parsed);
+          monitoring.set(key(barnId, cameraId), saved);
+          rememberKnown(barnId, cameraId, saved);
+        }
       }
       await persistMissingCameraDefaults();
       hydrated = true;
+      hydrateRetryAt = 0;
+      hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
     } catch (error) {
-      console.error("[barn-watch] monitoring load failed; saved modes were left unchanged and seeding was skipped", error instanceof Error ? error.message : error);
+      restoreLastKnownModes();
+      const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "read_failed") : "read_failed";
+      console.error(
+        "[barn-watch] monitoring load failed; last known modes were kept and seeding was skipped",
+        code,
+        error instanceof Error ? error.message : error,
+      );
+      hydrateRetryAt = Date.now() + hydrateBackoffMs;
+      hydrateBackoffMs = Math.min(HYDRATE_BACKOFF_MAX_MS, hydrateBackoffMs * 2);
+      scheduleHydrateRetry();
     }
   })();
   try {
@@ -413,6 +522,9 @@ export function gateDeviceEvent(input: {
   at: string;
   point?: { x: number; y: number } | null;
 }) {
+  if (!hydrated && !knownMonitoring(input.barnId, input.cameraId)) {
+    return { ok: false as const, reason: "mode_unknown" };
+  }
   const config = getMonitoring(input.barnId, input.cameraId);
   if (config.mode === "watch") return { ok: false as const, reason: "watch_mode" };
   if (!MODE_EVENT_TYPES[config.mode].includes(input.type)) return { ok: false as const, reason: "wrong_mode" };
@@ -524,7 +636,7 @@ export function deviceConfigFor(barnId: string, cameras: { id: string; name: str
         timezone: config.timezone,
         zones: config.zones,
         eventTypes: MODE_EVENT_TYPES[config.mode],
-        watchdogEnabled: watchdogOn(barnId, camera.id),
+        watchdogEnabled: config.watchdogEnabled,
         severityOverrides: config.severityOverrides,
       };
     }),

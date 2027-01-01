@@ -4,8 +4,9 @@
  */
 import { supabase } from "./supabase";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
-import { barnWatchCallsOn, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
+import { barnWatchCallsOn, barnWatchEventById, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
 import { claimBarnWatchAlertPairResult, finishBarnWatchAlertPair, readBarnWatchAlertClaimStatus } from "./barnWatchAlertClaim";
+import { cameraAutomaticAlertsAllowed, hydrateBarnWatchMonitor, isBarnWideWatchEvent } from "./barnWatchMonitor";
 import { siteOrigin } from "./site";
 
 export type EscalationState = {
@@ -355,8 +356,19 @@ async function nextCallee(state: EscalationState) {
   return null;
 }
 
+async function cancelCallIfWatchMode(state: EscalationState) {
+  if (state.acknowledged || state.test) return false;
+  await hydrateBarnWatchMonitor();
+  const event = barnWatchEventById(state.eventId);
+  if (event && isBarnWideWatchEvent(event)) return false;
+  if (cameraAutomaticAlertsAllowed(state.barnId, state.cameraId)) return false;
+  await acknowledgeBarnWatchEvent(state.eventId, "app", null);
+  return true;
+}
+
 async function placeCall(state: EscalationState, userId: string, phone: string) {
   if (!callsConfigured() || state.acknowledged) return false;
+  if (await cancelCallIfWatchMode(state)) return false;
   const fromNumber = voiceFromNumber();
   const outboundProfile = voiceOutboundProfile();
   const placed = await telnyx("/calls", {
@@ -377,6 +389,7 @@ async function placeCall(state: EscalationState, userId: string, phone: string) 
 export async function escalate(eventId: string) {
   const state = escalations.get(eventId);
   if (!state || state.acknowledged) return state ?? null;
+  if (await cancelCallIfWatchMode(state)) return state;
   if (!callsConfigured()) return state;
   if (state.callControlId) return state;
   const next = await nextCallee(state);

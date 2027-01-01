@@ -265,10 +265,15 @@ test("event retries dedupe and dead-man cooldown keeps one outage alert", async 
   assert.equal(barnWatch.barnWatchEventsForBarn(barnId).filter((event) => event.type === "foal_watch_offline").length, 1);
 });
 
-test("dead-man fires for a configured foaling camera even when monitoring memory is still the default watch mode", async () => {
+test("dead-man fires for a camera whose saved mode is foaling", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   await camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling" },
+  });
   assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "foaling");
   const armedAt = Date.now();
   await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt);
@@ -280,7 +285,7 @@ test("dead-man fires for a configured foaling camera even when monitoring memory
   assert.match(opened.title, /Barn Watch has stopped watching/);
 });
 
-test("a watch-mode camera that is sending heartbeats is covered by the dead-man switch", async () => {
+test("a watch-mode camera that is sending heartbeats is not covered by the dead-man switch", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   await camerasJson({ [barnId]: [{ id: "paddock-1", name: "Paddock" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -291,7 +296,7 @@ test("a watch-mode camera that is sending heartbeats is covered by the dead-man 
     body: { type: "heartbeat", camera: "paddock-1", ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(), video_ok: true },
   });
   const stale = await barnWatchWatchdog.tickBarnWatchWatchdog();
-  assert.equal(stale.offline >= 1, true);
+  assert.equal(stale.offline, 0);
 });
 
 test("dead-man fires on a stale heartbeat and on no_video, then sends watching restored", async () => {

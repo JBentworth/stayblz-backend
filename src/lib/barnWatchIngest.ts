@@ -29,7 +29,7 @@ export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
 export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
 export const OUTAGE_REMINDER_MS = 30 * 60 * 1000;
 export const SNAPSHOT_MAX_BYTES = 512 * 1024;
-export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored"] as const;
+export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored", "foal_watch_offline"] as const;
 export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
 
 export type DeviceEventType = (typeof DEVICE_EVENT_TYPES)[number];
@@ -517,6 +517,7 @@ export function storeDeviceEvent(input: {
   clientEventId?: string | null;
   test?: boolean;
   title?: string;
+  watchModeSuppressed?: boolean;
 }) {
   if (input.clientEventId) {
     const existing = dedupe.get(clientKey(input.barnId, input.clientEventId));
@@ -542,9 +543,13 @@ export function storeDeviceEvent(input: {
     snapshot: input.snapshotJpeg ? `memory:${input.snapshotJpeg.length}` : input.snapshotUrl,
     clientEventId: input.clientEventId ?? null,
     test: Boolean(input.test),
-    resolvedAt: null,
+    resolvedAt: input.watchModeSuppressed ? new Date().toISOString() : null,
     title: input.title,
+    suppressedReason: input.watchModeSuppressed ? "watch_mode" : null,
   };
+  if (input.watchModeSuppressed) {
+    event.acknowledgedAt = event.resolvedAt ?? new Date().toISOString();
+  }
   storeBarnWatchEvent(event);
   if (input.snapshotJpeg) rememberEventSnapshot(event.id, input.snapshotJpeg);
   else pruneBarnWatchSnapshots();

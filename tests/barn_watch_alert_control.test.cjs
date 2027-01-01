@@ -130,6 +130,12 @@ async function arm() {
   eventSeq = 0;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const saved = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
 }
 
 async function postEvent({ type, severity, camera = "stall-1", ts } = {}) {
