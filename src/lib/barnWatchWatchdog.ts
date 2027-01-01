@@ -205,17 +205,8 @@ function cameraIsHealthy(barnId: string, cameraId: string, now: number) {
   return true;
 }
 
-function foalingCamera(camera: { id: string; name: string }) {
-  return /foaling/i.test(camera.id) || /foaling/i.test(camera.name);
-}
-
 function cameraWatched(barnId: string, camera: { id: string; name: string }) {
-  if (watchdogOn(barnId, camera.id)) return true;
-  // Monitoring defaults to watch and lives in memory, so a restart turns the
-  // #588 dead-man off. Configured foaling cameras stay watched while Barn Watch is on.
-  if (foalingCamera(camera)) return true;
-  // The droplet can keep watching a camera the app still shows as watch mode.
-  return Boolean(cameraHeartbeat(barnId, camera.id));
+  return watchdogOn(barnId, camera.id);
 }
 
 function inStartupGrace(now: number) {
@@ -236,6 +227,7 @@ function outageTitle(barnId: string, cameraId: string) {
 }
 
 async function openOfflineAlert(barnId: string, cameraId: string, reason: string, now: number) {
+  if (cameraId !== "barn" && !watchdogOn(barnId, cameraId)) return null;
   const key = offlineKey(barnId, cameraId);
   const existing = outageFor(barnId, cameraId);
   const existingId = existing?.eventId ?? openOffline.get(key);
@@ -251,7 +243,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
         ts: new Date(now).toISOString(),
         type: "foal_watch_offline",
         severity: "critical",
-        details: { reason, reminder: true },
+        details: { reason, reminder: true, ...(cameraId === "barn" ? { scope: "barn" } : {}) },
         snapshotJpeg: null,
         snapshotUrl: null,
         title: outageTitle(barnId, cameraId),
@@ -278,7 +270,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
     ts: new Date(now).toISOString(),
     type: "foal_watch_offline",
     severity: "critical",
-    details: { reason: "dead_man", cause: reason },
+    details: { reason: "dead_man", cause: reason, ...(cameraId === "barn" ? { scope: "barn" } : {}) },
     snapshotJpeg: null,
     snapshotUrl: null,
     title: outageTitle(barnId, cameraId),
@@ -461,6 +453,13 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
     } else if (!barnStale && openOfflineEventId(barnId, "barn") && deviceSeen && now - deviceSeen <= HEARTBEAT_STALE_MS) {
       await resolveOfflineAlert(barnId, "barn");
       resolved += 1;
+    }
+    for (const camera of camerasForBarn(barnId)) {
+      if (cameraWatched(barnId, camera)) continue;
+      if (openOfflineEventId(barnId, camera.id)) {
+        await resolveOfflineAlert(barnId, camera.id);
+        resolved += 1;
+      }
     }
     for (const camera of watched) {
       if (barnStale) continue;

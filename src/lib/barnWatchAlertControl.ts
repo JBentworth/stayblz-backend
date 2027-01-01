@@ -16,6 +16,7 @@ import { persistBarnWatchEvent } from "./barnWatchEventStore";
 import { cameraTimezone } from "./barnWatchFeedback";
 import { recordFeedback } from "./barnWatchFeedback";
 import { busyBackoffMs, isDatabaseBusy, sleep } from "./dbBusy";
+import { cameraAutomaticAlertsAllowed, hydrateBarnWatchMonitor, isBarnWideWatchEvent } from "./barnWatchMonitor";
 
 export const PAUSE_MINUTES = [15, 30, 60] as const;
 export const DEFAULT_PAUSE_MINUTES = 30;
@@ -638,6 +639,12 @@ function attachRollup(event: BarnWatchEvent, parent: BarnWatchEvent | null, wind
 }
 
 export async function decideBarnWatchDelivery(event: BarnWatchEvent): Promise<DeliveryDecision> {
+  await hydrateBarnWatchMonitor();
+  if (!event.test && !isBarnWideWatchEvent(event) && !cameraAutomaticAlertsAllowed(event.barnId, event.cameraId)) {
+    event.suppressedReason = "watch_mode";
+    stampEventLater(event);
+    return { notify: false, mode: "suppress", suppressedReason: "watch_mode", rollupParentId: null };
+  }
   pruneControlMemory();
   const loaded = await hydrateBarnWatchAlertControl();
   if (!loaded && tablesReady !== false) {

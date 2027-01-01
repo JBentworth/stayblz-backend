@@ -32,6 +32,12 @@ import {
 } from "./barnWatchCalls";
 import { barnWatchVapid, sendBarnWatchPush } from "./barnWatchPush";
 import { startsEscalation, isWarnOnly } from "./barnWatchIngest";
+import {
+  cameraAutomaticAlertsAllowed,
+  hydrateBarnWatchMonitor,
+  isBarnWideWatchEvent,
+} from "./barnWatchMonitor";
+import { writeSettingsAudit } from "./barnWatchSettingsStore";
 import { barnWatchEventById as eventById, storeBarnWatchEvent } from "./barnWatch";
 import {
   forgetBarnWatchEscalationMemory,
@@ -487,8 +493,19 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
   return { vapid: Boolean(vapid), barn };
 }
 
+async function cancelIfWatchMode(state: StagedState) {
+  if (state.acknowledged || state.test) return false;
+  await hydrateBarnWatchMonitor();
+  const event = eventById(state.eventId);
+  if (event && isBarnWideWatchEvent(event)) return false;
+  if (cameraAutomaticAlertsAllowed(state.barnId, state.cameraId)) return false;
+  await cancelStagedEscalation(state, "cancelled: mode=watch");
+  return true;
+}
+
 async function sendSmsStep(state: StagedState, repeat = false) {
   if (state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   const people = await onCallAudience(state.barnId);
   for (const userId of people) {
     const smsRound = repeat ? state.smsRound : 0;
@@ -551,6 +568,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
 
 async function startCalls(state: StagedState) {
   if (state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   if (!callsConfigured()) {
     const people = await onCallAudience(state.barnId);
     for (const userId of people) {
@@ -632,6 +650,7 @@ async function startCalls(state: StagedState) {
 async function afterCallWindow(eventId: string) {
   const state = staged.get(eventId);
   if (!state || state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   const callState = barnWatchEscalation(eventId);
   if (callState && !callState.acknowledged && callState.round <= callRounds() && callState.callControlId) {
     schedule(state, Math.max(5, escalationSeconds()) * 1000, () => {
@@ -656,6 +675,7 @@ async function afterCallWindow(eventId: string) {
 async function repeatSms(eventId: string) {
   const state = staged.get(eventId);
   if (!state || state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   state.smsRound += 1;
   await sendSmsStep(state, true);
   schedule(state, smsRepeatSeconds() * 1000, () => {
@@ -666,6 +686,7 @@ async function repeatSms(eventId: string) {
 async function advanceFromStep1(eventId: string) {
   const state = staged.get(eventId);
   if (!state || state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   state.step = 2;
   await sendSmsStep(state);
   schedule(state, escalationSeconds() * 1000, () => {
@@ -676,6 +697,7 @@ async function advanceFromStep1(eventId: string) {
 async function advanceFromStep2(eventId: string) {
   const state = staged.get(eventId);
   if (!state || state.acknowledged) return;
+  if (await cancelIfWatchMode(state)) return;
   state.step = 3;
   await startCalls(state);
 }
@@ -821,7 +843,71 @@ export async function notifyPausePushOnly(event: BarnWatchEvent, cameraName: str
   return { handled: true, escalated: false, pausePush: true, message };
 }
 
+async function cancelStagedEscalation(state: StagedState, status: string) {
+  if (state.acknowledged) return;
+  state.acknowledged = true;
+  state.nextFireAt = null;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  logAttempt({
+    eventId: state.eventId,
+    barnId: state.barnId,
+    channel: "in_app",
+    recipientUserId: null,
+    providerId: null,
+    status,
+  });
+  await persistState(state);
+  await acknowledgeBarnWatchEvent(state.eventId, "app", null);
+}
+
+export async function cancelCameraEscalationsForWatchMode(barnId: string, cameraId: string, actorUserId: string | null = null) {
+  await hydrateBarnWatchMonitor();
+  await hydrateBarnWatchEscalations();
+  const cancelled: string[] = [];
+  for (const state of [...staged.values()]) {
+    if (state.barnId !== barnId || state.cameraId !== cameraId || state.acknowledged || state.test) continue;
+    const event = eventById(state.eventId);
+    if (event && isBarnWideWatchEvent(event)) continue;
+    await cancelStagedEscalation(state, "cancelled: mode=watch");
+    cancelled.push(state.eventId);
+  }
+  const { barnWatchEscalation, acknowledgeBarnWatchEvent: ackCall } = await import("./barnWatchCalls.js");
+  const { barnWatchEventsForBarn, resolveBarnWatchEvent } = await import("./barnWatch.js");
+  for (const event of barnWatchEventsForBarn(barnId)) {
+    if (event.cameraId !== cameraId || event.test || isBarnWideWatchEvent(event)) continue;
+    if (event.acknowledgedAt || event.resolvedAt) continue;
+    resolveBarnWatchEvent(event.id);
+    markBarnWatchEventAcked(event.id, null);
+    const callState = barnWatchEscalation(event.id);
+    if (callState && !callState.acknowledged) await ackCall(event.id, "app", null);
+    if (!cancelled.includes(event.id)) cancelled.push(event.id);
+  }
+  if (cancelled.length) {
+    await writeSettingsAudit({
+      barnId,
+      cameraId,
+      actorUserId,
+      source: "mode_watch_cancel",
+      oldValue: { eventIds: cancelled },
+      newValue: { cancelled: "mode=watch" },
+    });
+  }
+  return cancelled;
+}
+
 export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  await hydrateBarnWatchMonitor();
+  if (!event.test && !isBarnWideWatchEvent(event) && !cameraAutomaticAlertsAllowed(event.barnId, event.cameraId)) {
+    event.suppressedReason = "watch_mode";
+    const { persistBarnWatchEvent } = await import("./barnWatchEventStore.js");
+    void persistBarnWatchEvent(event).catch((error) => {
+      console.error("[barn-watch] watch-mode suppress write failed", error instanceof Error ? error.message : error);
+    });
+    return { handled: true, escalated: false, suppressed: true, suppressedReason: "watch_mode", reason: "watch_mode", message: "suppressed: watch mode" };
+  }
   const { decideBarnWatchDelivery } = require("./barnWatchAlertControl") as typeof import("./barnWatchAlertControl");
   const decision = await decideBarnWatchDelivery(event);
   if (!decision.notify) {
@@ -908,6 +994,14 @@ export async function acknowledgeStagedEvent(eventId: string, via: "app" | "sms"
 
 function resumeWork(state: StagedState) {
   if (state.acknowledged) return;
+  void cancelIfWatchMode(state).then((cancelled) => {
+    if (cancelled || state.acknowledged) return;
+    resumeWorkAfterModeCheck(state);
+  });
+}
+
+function resumeWorkAfterModeCheck(state: StagedState) {
+  if (state.acknowledged) return;
   if (state.step <= 1) {
     void advanceFromStep1(state.eventId);
     return;
@@ -935,6 +1029,7 @@ export async function hydrateBarnWatchEscalations() {
     console.error("[barn-watch] escalation load failed; pending timers were left unchanged", error instanceof Error ? error.message : error);
     return;
   }
+  await hydrateBarnWatchMonitor();
   escalationsHydrated = true;
   if (!attempts.length) {
     for (const row of savedAttempts) attempts.push(row);
@@ -992,6 +1087,11 @@ export async function hydrateBarnWatchEscalations() {
       startedAt: row.startedAt,
     };
     staged.set(row.eventId, state);
+    const restoredEvent = eventById(row.eventId);
+    if (!row.test && !(restoredEvent && isBarnWideWatchEvent(restoredEvent)) && !cameraAutomaticAlertsAllowed(row.barnId, row.cameraId)) {
+      await cancelStagedEscalation(state, "cancelled: mode=watch");
+      continue;
+    }
     const wait = row.nextFireAt ? Math.max(0, Date.parse(row.nextFireAt) - Date.now()) : 0;
     schedule(state, wait, () => resumeWork(state));
   }
@@ -1150,6 +1250,8 @@ export function isBarnWatchAckText(text: string) {
 }
 
 export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string) {
+  await hydrateBarnWatchMonitor();
+  if (cameraName !== "the barn" && !cameraAutomaticAlertsAllowed(barnId, cameraId)) return;
   const barn = await barnName(barnId);
   const audience = await alertAudience(barnId);
   const message = `Barn Watch watching restored for ${cameraName} at ${barn}.`;

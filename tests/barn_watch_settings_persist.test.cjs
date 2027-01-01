@@ -517,7 +517,7 @@ test("foalingstall1 down_long stays uncapped and is not persisted as a warning c
   assert.equal(posted.data.severity, "critical");
 });
 
-test("empty monitoring table plus restart brings foaling-stall cameras up as foaling", async () => {
+test("empty monitoring table plus restart seeds missing cameras as watch", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   await camerasJson({
     [barnId]: [
@@ -544,8 +544,8 @@ test("empty monitoring table plus restart brings foaling-stall cameras up as foa
   const stall1 = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
   const stall2 = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, { token: ownerToken });
   const paddock = await call(`/api/barns/${barnId}/cameras/paddock-1/monitoring`, { token: ownerToken });
-  assert.equal(stall1.data.mode, "foaling", JSON.stringify(stall1.data));
-  assert.equal(stall2.data.mode, "foaling", JSON.stringify(stall2.data));
+  assert.equal(stall1.data.mode, "watch", JSON.stringify(stall1.data));
+  assert.equal(stall2.data.mode, "watch", JSON.stringify(stall2.data));
   assert.equal(paddock.data.mode, "watch", JSON.stringify(paddock.data));
 
   const stored = await db.query(
@@ -554,8 +554,15 @@ test("empty monitoring table plus restart brings foaling-stall cameras up as foa
   );
   assert.deepEqual(
     stored.rows.map((row) => [row.camera_id, row.mode]),
-    [["foalingstall1", "foaling"], ["foalingstall2", "foaling"], ["paddock-1", "watch"]],
+    [["foalingstall1", "watch"], ["foalingstall2", "watch"], ["paddock-1", "watch"]],
   );
+
+  const stall1Foaling = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling" },
+  });
+  assert.equal(stall1Foaling.status, 200, JSON.stringify(stall1Foaling.data));
 
   const watched = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, {
     method: "PUT",

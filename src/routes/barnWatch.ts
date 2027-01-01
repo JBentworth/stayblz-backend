@@ -91,6 +91,7 @@ import {
   gateDeviceEvent,
   getMonitoring,
   hydrateBarnWatchMonitor,
+  watchModeSuppressesCameraEvent,
   labelClipForEvent,
   parseMonitoring,
   saveMonitoring,
@@ -137,6 +138,7 @@ import {
   attemptsForEvent,
   barnWatchAlertDeliveryFailed,
   barnWatchAlertNeedsRetry,
+  cancelCameraEscalationsForWatchMode,
   deliverBarnWatchAlert,
   deliverOwnerChannelTest,
   parseOwnerTestChannels,
@@ -1032,6 +1034,12 @@ router.put(
       fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
       return;
     }
+    if (saved.mode === "watch") {
+      await hydrateBarnWatchEscalations();
+      await cancelCameraEscalationsForWatchMode(barnId, cameraId, (req as AuthenticatedRequest).user.id);
+      const { resolveOfflineForCamera } = await import("../lib/barnWatchWatchdog.js");
+      await resolveOfflineForCamera(barnId, cameraId);
+    }
     const { hydrateBarnWatchAlertControl, monitoringPauseFields } = await import("../lib/barnWatchAlertControl.js");
     await hydrateBarnWatchAlertControl();
     res.json({ ...saved, ...monitoringPauseFields(barnId, cameraId) });
@@ -1883,6 +1891,7 @@ barnWatchDevice.post(
         hidden(res);
         return;
       }
+      const watchModeSuppressed = watchModeSuppressesCameraEvent(auth.barnId, parsed.event.camera, parsed.event.type);
       const stored = storeDeviceEvent({
         barnId: auth.barnId,
         cameraId: parsed.event.camera,
@@ -1893,12 +1902,14 @@ barnWatchDevice.post(
         snapshotJpeg: parsed.event.snapshotJpeg,
         snapshotUrl: parsed.event.snapshotRef,
         clientEventId: parsed.event.clientEventId,
+        watchModeSuppressed,
       });
       if (!stored.duplicate) {
         await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
       }
       if (stored.duplicate) {
-        if (barnWatchAlertDeliveryFailed(stored.event.id) || await barnWatchAlertNeedsRetry(auth.barnId, stored.event.id)) {
+        const suppressed = stored.event.suppressedReason === "watch_mode";
+        if (!suppressed && (barnWatchAlertDeliveryFailed(stored.event.id) || await barnWatchAlertNeedsRetry(auth.barnId, stored.event.id))) {
           const camera = cameraForBarn(auth.barnId, parsed.event.camera);
           const delivery = await deliverBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera);
           results.push({
@@ -1913,6 +1924,17 @@ barnWatchDevice.post(
           continue;
         }
         results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
+        continue;
+      }
+      if (watchModeSuppressed) {
+        results.push({
+          eventId: stored.event.id,
+          duplicate: false,
+          camera: parsed.event.camera,
+          type: parsed.event.type,
+          severity: stored.event.severity,
+          suppressedReason: "watch_mode",
+        });
         continue;
       }
       if (parsed.event.type === "video_restored") {

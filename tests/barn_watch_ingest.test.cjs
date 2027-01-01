@@ -347,6 +347,7 @@ test("warn events notify in-app and info events stay logged", async () => {
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
   const before = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows.length;
   const info = await call("/api/barn-watch/device/events", {
     method: "POST",
@@ -456,6 +457,7 @@ test("event ids dedupe, warning is accepted, and foalingstall1 still caps up_dow
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling(barnId, "foalingstall1");
   const monitoring = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
   assert.equal(monitoring.data.severityOverrides.up_down, "warning");
   assert.equal(monitoring.data.severityOverrides.down_long, undefined);
@@ -562,6 +564,7 @@ test("oversized JPEG snapshots return 413 and no_video critical escalates until 
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
   const huge = Buffer.alloc(512 * 1024 + 8, 1);
   huge[0] = 0xff;
   huge[1] = 0xd8;
