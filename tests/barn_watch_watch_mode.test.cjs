@@ -24,6 +24,7 @@ const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 const barnWatchSettingsStore = require("../dist/lib/barnWatchSettingsStore");
+const barnWatchAlertControl = require("../dist/lib/barnWatchAlertControl");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -43,6 +44,7 @@ async function resetAll() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
   barnWatchFeedback.resetBarnWatchFeedback();
+  barnWatchAlertControl.resetBarnWatchAlertControl();
 }
 
 async function camerasJson(map) {
@@ -527,6 +529,55 @@ test("a boot read failure seeds nothing and does not treat unknown cameras as fo
   barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
 });
 
+test("watch mode suppresses before pause, quiet, and rollup", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall2", name: "Foaling Stall 2" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling("foalingstall2");
+  const first = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: {
+      id: "evt-pause-setup",
+      ts: "2027-01-01T18:20:00.000Z",
+      camera: "foalingstall2",
+      type: "restless",
+      severity: "warning",
+    },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const paused = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "cleaning", pauseMinutes: 30 },
+  });
+  assert.equal(paused.status, 200, JSON.stringify(paused.data));
+  const watched = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "watch" },
+  });
+  assert.equal(watched.status, 200, JSON.stringify(watched.data));
+  const later = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: {
+      id: "evt-watch-before-pause",
+      ts: "2027-01-01T18:21:00.000Z",
+      camera: "foalingstall2",
+      type: "restless",
+      severity: "warning",
+    },
+  });
+  assert.equal(later.status, 200, JSON.stringify(later.data));
+  assert.equal(later.data.suppressedReason, "watch_mode");
+  const history = await call(`/api/barns/${barnId}/watch-events`, { token: ownerToken });
+  const stored = history.data.find((row) => row.id === later.data.eventId);
+  assert.equal(stored.suppressedReason, "watch_mode");
+});
+
 test("opening a watch-mode live view does not raise an offline alert", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   const upstream = http.createServer((req, res) => {
@@ -587,7 +638,7 @@ test("opening a watch-mode live view does not raise an offline alert", async () 
       },
     });
     assert.equal(posted.status, 200, JSON.stringify(posted.data));
-    assert.equal(posted.data.suppressed, true);
+    assert.equal(posted.data.suppressedReason, "watch_mode");
 
     const tick = await barnWatchWatchdog.tickBarnWatchWatchdog();
     assert.equal(tick.offline, 0);

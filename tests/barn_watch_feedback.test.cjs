@@ -140,6 +140,12 @@ test("alert history includes local time fields, severity, and an authorized snap
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
   const created = await postEvent({ id: "evt-restless-1", ts: "2027-01-01T13:12:00.000Z", type: "restless", severity: "warning" });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   const listed = await call(`/api/barns/${barnId}/watch-events`, { token: memberToken });
@@ -169,6 +175,12 @@ test("false alarm reasons persist and only chores restless marks desensitize a w
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
 
   const ids = [];
   for (const [index, ts] of ["2027-01-01T13:05:00.000Z", "2027-01-01T13:12:00.000Z", "2027-01-01T13:20:00.000Z"].entries()) {
@@ -253,6 +265,12 @@ test("critical and safety types are never suppressed by false-alarm feedback", a
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
   for (const type of ["down_long", "up_down", "no_video"]) {
     for (let i = 0; i < 5; i += 1) {
       const created = await postEvent({
@@ -291,6 +309,12 @@ test("missed marks raise restless sensitivity within bounds and never change saf
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
   for (let i = 0; i < 8; i += 1) {
     const created = await postEvent({
       id: `evt-missed-${i}`,
@@ -323,6 +347,12 @@ test("owner can read learned lines and reset training; manager cannot", async ()
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
   for (const [index, ts] of ["2027-01-01T13:05:00.000Z", "2027-01-01T13:12:00.000Z", "2027-01-01T13:20:00.000Z"].entries()) {
     const created = await postEvent({ id: `evt-reset-${index}`, ts, type: "restless" });
     await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/feedback`, {
