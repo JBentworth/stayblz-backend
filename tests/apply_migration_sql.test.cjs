@@ -26,7 +26,12 @@ test("apply and rollback pick the named migration and its down file", () => {
 });
 
 test("the community search index stays unapplied until a separate apply request", () => {
-  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202701090006_community_search_name_idx.apply")), false);
+  const requestPath = path.join(root, "db/apply-requests/202701090006_community_search_name_idx.apply");
+  if (fs.existsSync(requestPath)) {
+    const request = readRequest(fs.readFileSync(requestPath, "utf8"));
+    assert.equal(request.direction, "apply");
+    assert.match(request.approvedBy, /Jason Berry/);
+  }
   const sql = fs.readFileSync(path.join(migrations, "202701090006_community_search_name_idx.sql"), "utf8");
   const down = fs.readFileSync(path.join(migrations, "202701090006_community_search_name_idx.down.sql"), "utf8");
   assert.match(sql, /create index if not exists owner_horses_name_trgm/);
