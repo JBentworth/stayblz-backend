@@ -1,0 +1,183 @@
+/**
+ * Restart-safe Barn Watch alert events. Banner and history both read this store.
+ * Uses the already-applied barn_watch_device_events table from 202701090005.
+ */
+import { supabase } from "./supabase";
+import type { BarnWatchEvent } from "./barnWatch";
+
+
+const ALLOWED_SEVERITY = new Set(["info", "warn", "warning", "critical", "high", "normal"]);
+
+let eventsReady: boolean | null = null;
+let eventsMissingUntil = 0;
+let resetWait: Promise<void> = Promise.resolve();
+let hydrated = false;
+let hydrateWait: Promise<void> | null = null;
+let forcedReadError = false;
+let forcedProbeError: { code?: string; message: string } | null = null;
+const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
+
+export function forceBarnWatchEventReadError(on: boolean) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedReadError = on;
+}
+
+export function forceBarnWatchEventProbeError(error: { code?: string; message: string } | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedProbeError = error;
+}
+
+function missingTable(error: { message?: string; code?: string } | null) {
+  return error?.code === "42P01" || error?.code === "PGRST205";
+}
+
+async function probeEvents() {
+  if (forcedReadError) {
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
+    throw new Error("barn_watch_device_events read failed");
+  }
+  if (eventsReady === true) return true;
+  if (eventsReady === false && Date.now() < eventsMissingUntil) return false;
+  const probed = forcedProbeError ? { error: forcedProbeError } : await supabase.from("barn_watch_device_events").select("id").limit(1);
+  const error = probed.error;
+  if (error && missingTable(error)) {
+    eventsReady = false;
+    eventsMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
+    return false;
+  }
+  if (error) {
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", error.message);
+    throw new Error("barn_watch_device_events read failed");
+  }
+  eventsReady = true;
+  return true;
+}
+
+async function truncateEvents() {
+  if (!(await probeEvents())) return;
+  await supabase.from("barn_watch_device_events").delete().neq("camera_id", "");
+}
+
+export function resetBarnWatchEventStore() {
+  eventsReady = null;
+  eventsMissingUntil = 0;
+  hydrated = false;
+  hydrateWait = null;
+  forcedReadError = false;
+  forcedProbeError = null;
+  if (process.env.NODE_ENV === "test") {
+    resetWait = truncateEvents().catch(() => undefined);
+  }
+}
+
+export function forgetBarnWatchEventMemory() {
+  eventsReady = null;
+  eventsMissingUntil = 0;
+  hydrated = false;
+  hydrateWait = null;
+  forcedReadError = false;
+  forcedProbeError = null;
+}
+
+function severityForStore(value: string | undefined) {
+  const raw = (value ?? "warning").trim().toLowerCase();
+  if (raw === "warn") return "warning";
+  return ALLOWED_SEVERITY.has(raw) ? raw : "warning";
+}
+
+export async function persistBarnWatchEvent(event: BarnWatchEvent & { clientEventId?: string | null; details?: unknown }) {
+  await resetWait;
+  if (!(await probeEvents())) return false;
+  const written = await supabase.from("barn_watch_device_events").upsert({
+    id: event.id,
+    client_event_id: event.clientEventId ?? null,
+    stable_id: event.barnId,
+    camera_id: event.cameraId,
+    event_ts: event.at,
+    type: event.type,
+    severity: severityForStore(event.severity),
+    details: event.details ?? null,
+    snapshot_url: event.snapshotUrl,
+    snapshot_ref: event.snapshotUrl,
+    test: Boolean(event.test),
+    title: event.title ?? null,
+    acknowledged_by: event.acknowledgedBy,
+    acknowledged_at: event.acknowledgedAt,
+    resolved_at: event.resolvedAt ?? null,
+    created_at: event.receivedAt,
+  }, { onConflict: "id" });
+  return !written.error;
+}
+
+export async function persistBarnWatchEventAck(event: BarnWatchEvent) {
+  await resetWait;
+  if (!(await probeEvents())) return false;
+  const written = await supabase.from("barn_watch_device_events").update({
+    acknowledged_by: event.acknowledgedBy,
+    acknowledged_at: event.acknowledgedAt,
+    resolved_at: event.resolvedAt ?? null,
+  }).eq("id", event.id);
+  return !written.error;
+}
+
+function eventFromRow(row: Record<string, unknown>): BarnWatchEvent & { clientEventId?: string | null; details?: unknown } {
+  return {
+    id: String(row.id),
+    barnId: String(row.stable_id),
+    cameraId: String(row.camera_id),
+    type: String(row.type),
+    confidence: 1,
+    snapshotUrl: typeof row.snapshot_url === "string" ? row.snapshot_url : typeof row.snapshot_ref === "string" ? row.snapshot_ref : null,
+    at: String(row.event_ts),
+    receivedAt: String(row.created_at ?? row.event_ts),
+    acknowledgedBy: row.acknowledged_by ? String(row.acknowledged_by) : null,
+    acknowledgedAt: row.acknowledged_at ? String(row.acknowledged_at) : null,
+    severity: typeof row.severity === "string" ? row.severity : undefined,
+    details: row.details ?? null,
+    test: row.test === true,
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+    title: typeof row.title === "string" ? row.title : undefined,
+    clientEventId: typeof row.client_event_id === "string" ? row.client_event_id : null,
+  };
+}
+
+export async function loadBarnWatchEvents() {
+  await resetWait;
+  if (!(await probeEvents())) return [] as ReturnType<typeof eventFromRow>[];
+  if (forcedReadError) {
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
+    throw new Error("barn_watch_device_events read failed");
+  }
+  const { data, error } = await supabase
+    .from("barn_watch_device_events")
+    .select("id,client_event_id,stable_id,camera_id,event_ts,type,severity,details,snapshot_url,snapshot_ref,test,title,acknowledged_by,acknowledged_at,resolved_at,created_at")
+    .order("created_at", { ascending: true })
+    .limit(500);
+  if (error) {
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", error.message);
+    throw new Error("barn_watch_device_events read failed");
+  }
+  return (data ?? []).map((row) => eventFromRow(row as Record<string, unknown>));
+}
+
+export async function hydrateBarnWatchEvents(restore: (event: BarnWatchEvent & { clientEventId?: string | null; details?: unknown }) => void) {
+  if (hydrated) return;
+  if (hydrateWait) {
+    await hydrateWait;
+    return;
+  }
+  hydrateWait = (async () => {
+    try {
+      const rows = await loadBarnWatchEvents();
+      for (const row of rows) restore(row);
+      hydrated = true;
+    } catch (error) {
+      console.error("[barn-watch] alert history load failed; in-memory events were left unchanged", error instanceof Error ? error.message : error);
+    }
+  })();
+  try {
+    await hydrateWait;
+  } finally {
+    hydrateWait = null;
+  }
+}
