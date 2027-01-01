@@ -608,7 +608,7 @@ test("a failed monitoring read at boot writes nothing and leaves saved modes unc
   process.env.FEATURE_BARN_WATCH = "on";
   barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
   const failed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
-  assert.equal(failed.status, 200, JSON.stringify(failed.data));
+  assert.equal(failed.status, 503, JSON.stringify(failed.data));
   const during = await db.query(
     "select mode, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
     [barnId, "foalingstall1"],
@@ -618,9 +618,56 @@ test("a failed monitoring read at boot writes nothing and leaves saved modes unc
   assert.equal(String(during.rows[0].updated_at), String(before.rows[0].updated_at));
 
   barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  await sleep(50);
   const recovered = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
   assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
   assert.equal(recovered.data.mode, "watch");
+});
+
+test("foalingstall2 with a missing row is seeded as watch and Stall 1 foaling is never overwritten", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1", mode: "foaling" },
+      { id: "foalingstall2", name: "Foaling Stall 2", mode: "foaling" },
+    ],
+  });
+  await waitForEmptyMonitoring(barnId);
+  await db.query(
+    `insert into barn_watch_monitoring (stable_id, camera_id, mode, sensitivity, threshold, timezone, schedule, zones)
+     values ($1, 'foalingstall1', 'foaling', 'high', 0.5, 'America/Denver', '"always"'::jsonb, '[]'::jsonb)`,
+    [barnId],
+  );
+  const before = await db.query(
+    "select mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+
+  resetRuntime();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1", mode: "foaling" },
+      { id: "foalingstall2", name: "Foaling Stall 2", mode: "foaling" },
+    ],
+  });
+  process.env.FEATURE_BARN_WATCH = "on";
+
+  const stall1 = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  const stall2 = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, { token: ownerToken });
+  assert.equal(stall1.status, 200, JSON.stringify(stall1.data));
+  assert.equal(stall2.status, 200, JSON.stringify(stall2.data));
+  assert.equal(stall1.data.mode, "foaling");
+  assert.equal(stall2.data.mode, "watch");
+  assert.equal(stall2.data.watchdogEnabled, false);
+
+  const stored = await db.query(
+    "select camera_id, mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 order by camera_id",
+    [barnId],
+  );
+  assert.deepEqual(stored.rows.map((row) => [row.camera_id, row.mode]), [["foalingstall1", "foaling"], ["foalingstall2", "watch"]]);
+  assert.equal(stored.rows[0].sensitivity, "high");
+  assert.equal(Number(stored.rows[0].threshold), 0.5);
+  assert.equal(String(stored.rows[0].updated_at), String(before.rows[0].updated_at));
 });
 
 test("startup seed leaves an existing monitoring row untouched", async () => {
@@ -719,7 +766,9 @@ test("feedback and settings writes after a failed read do not persist defaults",
   assert.equal(String(during.rows[0].updated_at), String(before.rows[0].updated_at));
 
   barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  await sleep(50);
   const recovered = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
   assert.equal(recovered.data.mode, "foaling");
 });
 

@@ -48,11 +48,17 @@ export function forceBarnWatchSettingsProbeError(error: { table: string; code?: 
   forcedProbeError = error;
 }
 
-function readFailed(table: string, error: { message?: string } | null) {
+function readFailed(table: string, error: { message?: string; code?: string } | null) {
   const forced = forcedReadError === table;
   if (!forced && !error) return false;
-  console.error("[barn-watch] persisted read failed", table, forced ? "forced test read error" : error?.message ?? "unknown error");
+  const code = forced ? "forced_test_read_error" : error?.code || "read_failed";
+  console.error("[barn-watch] persisted read failed", table, code, forced ? "forced test read error" : error?.message ?? "unknown error");
   return true;
+}
+
+function monitoringReadError(error: { message?: string; code?: string } | null) {
+  const code = error?.code || (forcedReadError === "barn_watch_monitoring" ? "forced_test_read_error" : "read_failed");
+  return Object.assign(new Error("barn_watch_monitoring read failed"), { code });
 }
 
 function missingTable(error: { message?: string; code?: string } | null) {
@@ -72,7 +78,7 @@ function missingColumn(error: { message?: string; code?: string } | null) {
 async function probeMonitoring() {
   if (forcedReadError === "barn_watch_monitoring") {
     readFailed("barn_watch_monitoring", null);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(null);
   }
   if (!forcedProbeError && monitoringReady === true) return true;
   if (monitoringReady === false && Date.now() < monitoringMissingUntil) return false;
@@ -87,7 +93,7 @@ async function probeMonitoring() {
   }
   if (error) {
     readFailed("barn_watch_monitoring", error);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(error);
   }
   monitoringReady = true;
   if (extraColumnsReady === null) {
@@ -96,7 +102,7 @@ async function probeMonitoring() {
     else if (extra.error && missingTable(extra.error)) extraColumnsReady = false;
     else if (extra.error) {
       readFailed("barn_watch_monitoring", extra.error);
-      throw new Error("barn_watch_monitoring read failed");
+      throw monitoringReadError(extra.error);
     } else extraColumnsReady = true;
   }
   return monitoringReady;
@@ -262,7 +268,7 @@ export async function insertMonitoringDefault(
     : await supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,updated_at").eq("stable_id", barnId).eq("camera_id", cameraId).maybeSingle();
   if (existing.error) {
     readFailed("barn_watch_monitoring", existing.error);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(existing.error);
   }
   return { inserted: false, row: (existing.data ?? null) as Record<string, unknown> | null };
 }
@@ -272,7 +278,7 @@ export async function loadMonitoringRows() {
   if (!(await probeMonitoring())) return [] as Record<string, unknown>[];
   if (forcedReadError === "barn_watch_monitoring") {
     readFailed("barn_watch_monitoring", null);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(null);
   }
   const query = extraColumnsReady
     ? supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,watchdog_enabled,severity_overrides,updated_by,updated_at")
@@ -280,7 +286,7 @@ export async function loadMonitoringRows() {
   const { data, error } = await query;
   if (error) {
     readFailed("barn_watch_monitoring", error);
-    throw new Error("barn_watch_monitoring read failed");
+    throw monitoringReadError(error);
   }
   return (data ?? []) as unknown as Record<string, unknown>[];
 }

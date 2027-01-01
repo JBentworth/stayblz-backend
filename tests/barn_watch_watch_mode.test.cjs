@@ -448,6 +448,85 @@ test("a failed monitoring read alerts only when the last known mode was foaling"
   barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
 });
 
+test("a failed monitoring read keeps last known modes, skips seeding, and retries", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1" },
+      { id: "foalingstall2", name: "Foaling Stall 2" },
+    ],
+  });
+  await armFoaling("foalingstall1");
+  await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "watch" },
+  });
+  const before = await db.query(
+    "select camera_id, mode, updated_at from barn_watch_monitoring where stable_id=$1 order by camera_id",
+    [barnId],
+  );
+
+  barnWatchMonitor.markBarnWatchMonitorUnhydratedForTest();
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
+  await barnWatchMonitor.hydrateBarnWatchMonitor();
+  assert.equal(barnWatchMonitor.barnWatchMonitorLoaded(), false);
+  assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "foaling");
+  assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall2").mode, "watch");
+  assert.equal(barnWatchMonitor.cameraAutomaticAlertsAllowed(barnId, "foalingstall1"), true);
+  assert.equal(barnWatchMonitor.cameraAutomaticAlertsAllowed(barnId, "foalingstall2"), false);
+
+  const failed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(failed.status, 503, JSON.stringify(failed.data));
+  const during = await db.query(
+    "select camera_id, mode, updated_at from barn_watch_monitoring where stable_id=$1 order by camera_id",
+    [barnId],
+  );
+  assert.deepEqual(
+    during.rows.map((row) => [row.camera_id, row.mode, String(row.updated_at)]),
+    before.rows.map((row) => [row.camera_id, row.mode, String(row.updated_at)]),
+  );
+
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  await sleep(80);
+  await barnWatchMonitor.hydrateBarnWatchMonitor();
+  assert.equal(barnWatchMonitor.barnWatchMonitorLoaded(), true);
+  assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "foaling");
+});
+
+test("a boot read failure seeds nothing and does not treat unknown cameras as foaling", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1" },
+      { id: "foalingstall2", name: "Foaling Stall 2" },
+    ],
+  });
+  await armFoaling("foalingstall1");
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchCalls.resetBarnWatchCalls();
+  barnWatchMonitor.forgetBarnWatchMonitorMemory();
+  barnWatchDevices.resetBarnWatchDevices();
+  barnWatchIngest.resetBarnWatchIngest();
+  barnWatchEscalation.forgetBarnWatchEscalationRuntime();
+  barnWatchWatchdog.resetBarnWatchWatchdog();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [
+      { id: "foalingstall1", name: "Foaling Stall 1" },
+      { id: "foalingstall2", name: "Foaling Stall 2" },
+    ],
+  });
+  process.env.FEATURE_BARN_WATCH = "on";
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
+  await barnWatchMonitor.hydrateBarnWatchMonitor();
+  assert.equal(barnWatchMonitor.barnWatchMonitorLoaded(), false);
+  assert.equal(barnWatchMonitor.cameraAutomaticAlertsAllowed(barnId, "foalingstall1"), false);
+  assert.equal(barnWatchMonitor.watchdogOn(barnId, "foalingstall2"), false);
+  const seeded = await db.query("select camera_id, mode from barn_watch_monitoring where stable_id=$1 order by camera_id", [barnId]);
+  assert.equal(seeded.rows.find((row) => row.camera_id === "foalingstall1").mode, "foaling");
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+});
+
 test("opening a watch-mode live view does not raise an offline alert", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   const upstream = http.createServer((req, res) => {

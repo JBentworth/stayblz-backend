@@ -91,6 +91,7 @@ import {
   gateDeviceEvent,
   getMonitoring,
   hydrateBarnWatchMonitor,
+  barnWatchMonitorLoaded,
   watchModeSuppressesCameraEvent,
   labelClipForEvent,
   parseMonitoring,
@@ -968,6 +969,10 @@ router.get(
       return;
     }
     await hydrateBarnWatchMonitor();
+    if (!barnWatchMonitorLoaded()) {
+      fail(res, 503, "Camera settings could not be loaded.", "barn_watch_settings_unavailable");
+      return;
+    }
     const { hydrateBarnWatchAlertControl, monitoringPauseFields } = await import("../lib/barnWatchAlertControl.js");
     await hydrateBarnWatchAlertControl();
     res.json({ ...getMonitoring(barnId, cameraId), ...monitoringPauseFields(barnId, cameraId) });
