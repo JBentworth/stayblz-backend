@@ -705,7 +705,22 @@ function cameraKey(barnId: string, cameraId: string) {
 
 function normalizeUrl(url: URL) {
   url.hash = "";
+  const pairs = [...url.searchParams.entries()].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  url.search = "";
+  for (const [key, value] of pairs) url.searchParams.append(key, value);
   return url.toString();
+}
+
+/** Drop the playback token and quality flag, and keep bare query flags such as `mp4`. */
+export function proxySearch(rawSearch: string) {
+  const kept: string[] = [];
+  for (const part of String(rawSearch || "").replace(/^\?/, "").split("&")) {
+    if (!part) continue;
+    const key = decodeURIComponent(part.split("=")[0] ?? "");
+    if (key === "t" || key === "q") continue;
+    kept.push(part);
+  }
+  return kept.join("&");
 }
 
 function safeRelativePath(splat: string) {
@@ -727,7 +742,7 @@ export function qualityFromSplat(splat: string): { quality: BarnWatchQuality; pa
   return { quality: "sub", path: splat || "index.m3u8" };
 }
 
-export function resolveProxyTarget(camera: BarnWatchCameraConfig, splat: string, search: URLSearchParams) {
+export function resolveProxyTarget(camera: BarnWatchCameraConfig, splat: string, search: URLSearchParams, rawSearch = "") {
   const { quality, path: qualityPath } = qualityFromSplat(splat);
   const source = cameraQualityUrl(camera, quality);
   const upstream = source ? allowedUpstreamUrl(source) : null;
@@ -738,9 +753,13 @@ export function resolveProxyTarget(camera: BarnWatchCameraConfig, splat: string,
   const base = new URL(".", upstream);
   const target = new URL(path, base);
   if (target.origin !== upstream.origin || !target.pathname.startsWith(base.pathname)) return null;
-  for (const [key, value] of search.entries()) {
-    if (key === "t" || key === "q") continue;
-    target.searchParams.append(key, value);
+  const kept = proxySearch(rawSearch);
+  if (kept) target.search = kept;
+  else {
+    for (const [key, value] of search.entries()) {
+      if (key === "t" || key === "q") continue;
+      target.searchParams.append(key, value);
+    }
   }
   return target;
 }
@@ -759,9 +778,8 @@ function proxyUri(
   const path = target.pathname.startsWith(basePath)
     ? target.pathname.slice(basePath.length)
     : target.pathname.replace(/^\/+/, "");
-  const params = new URLSearchParams(target.search);
-  if (token) params.set("t", token);
-  const query = params.toString();
+  const kept = proxySearch(target.search);
+  const query = token ? `${kept}${kept ? "&" : ""}t=${encodeURIComponent(token)}` : kept;
   const prefix = quality === "main" ? "main/" : "";
   return `/api/barns/${barnId}/cameras/${cameraId}/hls/${prefix}${path}${query ? `?${query}` : ""}`;
 }

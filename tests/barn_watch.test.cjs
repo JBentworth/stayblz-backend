@@ -1060,6 +1060,65 @@ test("go2rtc master playlists resolve relative variants and keep the session id"
   }
 });
 
+test("go2rtc fMP4 keeps the mp4 query and serves init.mp4 and segment.m4s as video/mp4", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const prefix = "/secret-prefix/api";
+  const hits = [];
+  const go2rtc = http.createServer((req, res) => {
+    hits.push(req.url);
+    if (req.url === prefix + "/stream.m3u8?src=foalingstall1&mp4") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nhls/playlist.m3u8?id=sess1&mp4\n");
+      return;
+    }
+    if (req.url === prefix + "/hls/playlist.m3u8?id=sess1&mp4") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4?id=sess1\"\n#EXTINF:2.0,\nsegment.m4s?id=sess1\n");
+      return;
+    }
+    if (req.url === prefix + "/hls/init.mp4?id=sess1" || req.url === prefix + "/hls/segment.m4s?id=sess1") {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(Buffer.from(req.url.includes("init.mp4") ? "init-bytes" : "segment-bytes"));
+      return;
+    }
+    res.writeHead(404);
+    res.end("missing");
+  });
+  await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
+  const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
+  try {
+    camerasJson({
+      [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1&mp4" }],
+    });
+    const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
+    assert.equal(master.status, 200, master.text);
+    assert.equal(hits.includes(prefix + "/stream.m3u8?src=foalingstall1&mp4"), true, hits.join("\n"));
+    assert.match(master.text, /hls\/playlist\.m3u8\?id=sess1&mp4/);
+    assert.equal(master.text.includes(goOrigin), false);
+    const variantPath = master.text.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+    const variant = await call(variantPath, { token: ownerToken });
+    assert.equal(variant.status, 200, variant.text);
+    assert.match(variant.text, /URI="[^"]*hls\/init\.mp4\?id=sess1/);
+    assert.match(variant.text, /hls\/segment\.m4s\?id=sess1/);
+    const init = await fetch(origin + `/api/barns/${barnId}/cameras/foalingstall1/hls/hls/init.mp4?id=sess1`, {
+      headers: { Authorization: "Bearer " + ownerToken },
+    });
+    const segment = await fetch(origin + `/api/barns/${barnId}/cameras/foalingstall1/hls/hls/segment.m4s?id=sess1`, {
+      headers: { Authorization: "Bearer " + ownerToken },
+    });
+    assert.equal(init.status, 200);
+    assert.equal(segment.status, 200);
+    assert.equal(init.headers.get("content-type"), "video/mp4");
+    assert.equal(segment.headers.get("content-type"), "video/mp4");
+    assert.equal(await init.text(), "init-bytes");
+    assert.equal(await segment.text(), "segment-bytes");
+    assert.equal(barnWatch.contentTypeFor(new URL("http://127.0.0.1/init.mp4"), null), "video/mp4");
+    assert.equal(barnWatch.contentTypeFor(new URL("http://127.0.0.1/segment.m4s"), "application/octet-stream"), "video/mp4");
+  } finally {
+    await new Promise((resolve) => go2rtc.close(resolve));
+  }
+});
+
 test("camera config ignores a camera whose barnId does not match its barn", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   camerasJson({
