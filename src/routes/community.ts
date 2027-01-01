@@ -2170,24 +2170,74 @@ router.get(
  * Suggestions while typing in the site search: members and horses whose name matches.
  * Horses only appear when the viewer may see them; suspended accounts never appear.
  */
+const SEARCH_TIMEOUT_MS = 2_500;
+const SEARCH_CACHE_MS = 8_000;
+const searchCache = new Map<string, { at: number; body: unknown }>();
+
+function searchCacheOn() {
+  const flag = (process.env.COMMUNITY_SEARCH_CACHE ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (flag === "on") return true;
+  return process.env.NODE_ENV !== "test";
+}
+
+function withSearchTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error("search_timeout"), { code: "search_timeout" })), ms);
+    if (typeof timer.unref === "function") timer.unref();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 router.get(
   "/search",
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
     const q = searchText(req.query.q);
     if (q.replace(/\\/g, "").length < 2) return res.json({ people: [], horses: [] });
-    const [people, horses] = await Promise.all([
-      supabase.rpc("community_people", { p_viewer: viewer, p_query: q, p_sort: "horses", p_limit: 6, p_offset: 0, p_only: null }),
-      supabase
-        .from("owner_horses")
-        .select("id,owner_id,name,breed,status,visibility,cover_image_id,sire,dam,dam_sire")
-        .ilike("name", `%${q}%`)
-        // Other people's private horses never show, so they mustn't take up the 40 rows ahead of public ones.
-        .or(`visibility.neq.private,owner_id.eq.${viewer}`)
-        .order("name")
-        .limit(40),
-    ]);
-    if (people.error || horses.error) return unavailable(res, people.error, horses.error);
+    const cacheKey = `${viewer}|${q.toLowerCase()}`;
+    if (searchCacheOn()) {
+      const hit = searchCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) return res.json(hit.body);
+    }
+    let people: { data: unknown; error: DbError };
+    let horses: { data: Array<{ id: string; owner_id: string; name: string; breed: string; status: string; visibility: string; cover_image_id: string | null; sire: string | null; dam: string | null; dam_sire: string | null }> | null; error: DbError };
+    try {
+      [people, horses] = await withSearchTimeout(
+        Promise.all([
+          supabase.rpc("community_people", { p_viewer: viewer, p_query: q, p_sort: "horses", p_limit: 6, p_offset: 0, p_only: null }),
+          supabase
+            .from("owner_horses")
+            .select("id,owner_id,name,breed,status,visibility,cover_image_id,sire,dam,dam_sire")
+            .ilike("name", `%${q}%`)
+            // Other people's private horses never show, so they mustn't take up the 40 rows ahead of public ones.
+            .or(`visibility.neq.private,owner_id.eq.${viewer}`)
+            .order("name")
+            .limit(12),
+        ]),
+        SEARCH_TIMEOUT_MS,
+      );
+    } catch (error) {
+      const timedOut = error instanceof Error && error.message === "search_timeout";
+      console.error(`[community] GET /api/community/search failed: ${timedOut ? "timeout" : error instanceof Error ? error.message : "unknown"}`);
+      return res.status(timedOut ? 504 : 503).json({
+        error: timedOut ? "Search took too long. Try again." : "Search is unavailable right now.",
+        code: timedOut ? "search_timeout" : "search_unavailable",
+      });
+    }
+    if (people.error || horses.error) {
+      console.error(`[community] GET /api/community/search failed:`, people.error?.message ?? horses.error?.message ?? "database");
+      return res.status(503).json({ error: "Search is unavailable right now.", code: "search_unavailable" });
+    }
 
     // Keep only horses this viewer may see: active owner, then the owner's and the horse's privacy.
     const rows = horses.data ?? [];
@@ -2195,12 +2245,28 @@ router.get(
     let visible: typeof rows = [];
     const names = new Map<string, string>();
     if (owners.length) {
-      const [accounts, profiles, follows] = await Promise.all([
-        supabase.from("accounts").select("id,first_name,last_name,status").in("id", owners),
-        supabase.from("community_profiles").select("user_id,inventory_visibility").in("user_id", owners),
-        supabase.from("community_follows").select("followee_id").eq("follower_id", viewer).in("followee_id", owners),
-      ]);
-      if (accounts.error || profiles.error || follows.error) return unavailable(res, accounts.error, profiles.error, follows.error);
+      let accounts: { data: Array<{ id: string; first_name: string | null; last_name: string | null; status: string }> | null; error: DbError };
+      let profiles: { data: Array<{ user_id: string; inventory_visibility: string | null }> | null; error: DbError };
+      let follows: { data: Array<{ followee_id: string }> | null; error: DbError };
+      try {
+        [accounts, profiles, follows] = await withSearchTimeout(
+          Promise.all([
+            supabase.from("accounts").select("id,first_name,last_name,status").in("id", owners),
+            supabase.from("community_profiles").select("user_id,inventory_visibility").in("user_id", owners),
+            supabase.from("community_follows").select("followee_id").eq("follower_id", viewer).in("followee_id", owners),
+          ]),
+          SEARCH_TIMEOUT_MS,
+        );
+      } catch (error) {
+        const timedOut = error instanceof Error && error.message === "search_timeout";
+        return res.status(timedOut ? 504 : 503).json({
+          error: timedOut ? "Search took too long. Try again." : "Search is unavailable right now.",
+          code: timedOut ? "search_timeout" : "search_unavailable",
+        });
+      }
+      if (accounts.error || profiles.error || follows.error) {
+        return res.status(503).json({ error: "Search is unavailable right now.", code: "search_unavailable" });
+      }
       for (const a of accounts.data ?? [])
         if (a.status === "active") names.set(a.id, `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member");
       const levels = new Map((profiles.data ?? []).map((p) => [p.user_id, (p.inventory_visibility as OwnerContext["level"]) ?? "members"]));
@@ -2216,10 +2282,26 @@ router.get(
     visible.sort((a, b) => Number(!a.name.toLowerCase().startsWith(lower)) - Number(!b.name.toLowerCase().startsWith(lower)));
 
     const horseHits = visible.slice(0, 6);
-    const catalog = featureOn("auctionArchive") && horseHits.length < 2 ? await searchCatalog(lower) : { q: lower, results: [], suggestions: [] as string[] };
-    res.json({
+    let catalog = { q: lower, results: [] as unknown[], suggestions: [] as string[] };
+    if (featureOn("auctionArchive") && horseHits.length < 2) {
+      try {
+        catalog = await withSearchTimeout(searchCatalog(lower), 1_200);
+      } catch {
+        catalog = { q: lower, results: [], suggestions: [] };
+      }
+    }
+    let counted: Array<{ id?: string; name?: string; headline?: string; horses?: number; me?: boolean }> = [];
+    try {
+      counted = await withSearchTimeout(
+        withProfileHorseCounts(viewer, (Array.isArray(people.data) ? people.data : []).filter(listedMember)),
+        1_200,
+      );
+    } catch {
+      counted = (Array.isArray(people.data) ? people.data : []).filter(listedMember) as typeof counted;
+    }
+    const body = {
       // Placeholder/test accounts stay out of the site search too, like the Members list (boss: hide test profiles).
-      people: (await withProfileHorseCounts(viewer, (Array.isArray(people.data) ? people.data : []).filter(listedMember))).map((r: any) => ({
+      people: counted.map((r: any) => ({
         id: r.id,
         name: r.name || "Stayblz member",
         headline: r.headline ?? "",
@@ -2238,7 +2320,12 @@ router.get(
       })),
       catalog: catalog.results,
       suggestions: horseHits.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [],
-    });
+    };
+    if (searchCacheOn()) {
+      searchCache.set(cacheKey, { at: Date.now(), body });
+      if (searchCache.size > 400) searchCache.delete(searchCache.keys().next().value as string);
+    }
+    res.json(body);
   }),
 );
 

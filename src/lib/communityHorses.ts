@@ -533,7 +533,7 @@ export async function loadCommunityHorse(viewer: string, id: string): Promise<an
     })),
   ];
   const accepted = everyOwner.filter((o) => o.status === "accepted");
-  const rows = mergeLinkedRecords(horse, records.data ?? []);
+  const rows = dedupeRaceLines(mergeLinkedRecords(horse, records.data ?? []));
   // Race purses only, including rows past the 500 shown on the page. An earnings note is not a start.
   // Stored rows are the earnings source. Extra racing-data rows count only when they are a different start.
   const pageStats = statsFromRaces(communityStatRows(raceRows.data ?? [], rows));
@@ -625,6 +625,7 @@ function mergeLinkedRecords(horse: { formfav_name?: string | null; formfav_code?
       race_date: start.date,
       track: start.track ?? start.slug ?? "",
       race_name: start.raceName ?? "",
+      race_number: start.raceNumber ?? null,
       distance: start.distance ?? "",
       surface: "",
       finish: start.position,
@@ -634,7 +635,32 @@ function mergeLinkedRecords(horse: { formfav_name?: string | null; formfav_code?
       formfav_ref: "index",
     });
   }
-  return [...extra, ...rows].sort((a, b) => String(b.race_date ?? "").localeCompare(String(a.race_date ?? "")));
+  return dedupeRaceLines([...extra, ...rows]).sort((a, b) => String(b.race_date ?? "").localeCompare(String(a.race_date ?? "")));
+}
+
+function raceNumberOf(row: { race_number?: unknown; raceNumber?: unknown; race_name?: unknown; title?: unknown }) {
+  const direct = Number(row.race_number ?? row.raceNumber);
+  if (Number.isInteger(direct) && direct > 0) return direct;
+  const named = String(row.race_name ?? row.title ?? "").match(/\brace\s*(\d+)\b/i);
+  return named ? Number(named[1]) : null;
+}
+
+/** One line per date + track + race number. A missing race number stays, so two unnamed races are not collapsed. */
+export function dedupeRaceLines<T extends { race_date?: unknown; track?: unknown; race_number?: unknown; raceNumber?: unknown; race_name?: unknown; title?: unknown }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of rows) {
+    const number = raceNumberOf(row);
+    if (number == null) {
+      out.push(row);
+      continue;
+    }
+    const key = `${String(row.race_date ?? "").slice(0, 10)}|${String(row.track ?? "").trim().toLowerCase()}|${number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out;
 }
 
 function nominationSummaryFrom(rows: Array<{ status?: unknown; race_id?: unknown; id?: unknown }>) {
@@ -694,6 +720,7 @@ async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
     race_date: entry.entry_date,
     track: entry.track,
     race_name: entry.title,
+    race_number: raceNumberOf({ race_name: entry.title }),
     distance: entry.distance,
     surface: entry.surface,
     finish: entry.finish,
@@ -709,6 +736,7 @@ async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
         id: `ff-${start.date}-${start.raceNumber ?? 0}`,
         race_date: start.date,
         track: start.track,
+        race_number: start.raceNumber ?? null,
         race_name: start.raceNumber ? `Race ${start.raceNumber}` : "Race",
         distance: null,
         surface: null,
@@ -774,7 +802,7 @@ async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
   return {
     ...horseView(horse, stats, { mine: false, showEarnings: true, imageCount: 0, role: null }),
     images: [],
-    records: records.map((item) => recordView(item, true)),
+    records: dedupeRaceLines(records).map((item) => recordView(item, true)),
     owner: {
       id: viewer,
       name: `${account.data.first_name ?? ""} ${account.data.last_name ?? ""}`.trim() || "Stayblz member",

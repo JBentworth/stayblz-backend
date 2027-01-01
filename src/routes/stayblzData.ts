@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { requireAuth } from '../middleware/auth';
 import { asyncRoute } from '../middleware/asyncRoute';
-import { getHorse, getRace, listHorses, listRaces, meta, type ListQuery } from '../lib/stayblzData';
+import { ensureStayblzData, getHorse, getRace, listHorses, listRaces, meta, type ListQuery } from '../lib/stayblzData';
 
 /** Stayblz Data (Explore → Stayblz Data): the Equibase race day kept in data/horse-racing. Signed in only. */
 const router = Router();
@@ -24,8 +24,16 @@ function listQuery(req: Request): ListQuery | null {
   return { offset, limit, track, q: q || undefined };
 }
 
+const LOADING = { loading: true, retryAfterMs: 400, records: [], total: 0, races: 0, horses: 0, tracks: [] };
+
 /** Runs a read against the data file; a missing or unreadable file is a 503, not a crash. */
-function serve(res: Response, read: () => unknown) {
+async function serve(res: Response, read: () => unknown) {
+  const ready = await ensureStayblzData(process.env.NODE_ENV === 'test' ? 2_000 : 300);
+  if (!ready) {
+    res.set('Retry-After', '1');
+    res.json(LOADING);
+    return;
+  }
   let body: unknown;
   try {
     body = read();
@@ -47,7 +55,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const query = listQuery(req);
     if (!query) return void res.status(400).json({ error: 'Invalid races request.' });
-    serve(res, () => listRaces(query));
+    await serve(res, () => listRaces(query));
   }),
 );
 
@@ -56,7 +64,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const query = listQuery(req);
     if (!query) return void res.status(400).json({ error: 'Invalid horses request.' });
-    serve(res, () => listHorses(query));
+    await serve(res, () => listHorses(query));
   }),
 );
 

@@ -95,7 +95,7 @@ test('formfav requires sign-in', async () => {
 
 test('without a key the section is off and reads are a friendly 503', async () => {
   formFav.setFormFavFetch(null); // in tests, no fake = no key
-  assert.deepEqual(await json('/status'), { enabled: false });
+  assert.equal((await json('/status')).enabled, false);
   const body = await json('/meetings?from=' + TODAY, 503);
   assert.equal(body.error, "Stayblz Racing Data isn't available right now.");
   assert.equal(calls.length, 0);
@@ -120,15 +120,15 @@ test('a key FormFav refuses: the section is off, the public status says failing,
   assert.equal(await state(), 'failing');
   assert.equal((await status()).raceDataDetail.reason, 'refused');
   assert.equal(JSON.stringify(await status()).includes(KEY), false);
-  assert.deepEqual(await json('/status'), { enabled: false });
+  assert.equal((await json('/status')).enabled, false);
   answers['/v1/form/meetings'] = good;
   await json('/meetings?from=' + TODAY);
   assert.equal(await state(), 'on');
-  assert.deepEqual(await json('/status'), { enabled: true });
+  assert.equal((await json('/status')).enabled, true);
 });
 
 test('meetings: one day, every code and both zones by default, US and Canada only, merged once', async () => {
-  assert.deepEqual(await json('/status'), { enabled: true });
+  assert.equal((await json('/status')).enabled, true);
   const body = await json('/meetings?from=' + TODAY);
   // 1 day × 3 codes × 2 zones
   assert.equal(calls.length, 6);

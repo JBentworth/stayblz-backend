@@ -64,6 +64,51 @@ export function formFavFailure(): FormFavFailure | null {
   return lastFailure;
 }
 
+type LiveRefreshHealth = {
+  state: "ok" | "stale" | "failing" | "off";
+  today: string;
+  tomorrow: string;
+  lastOkAt: string | null;
+  lastErrorAt: string | null;
+  lastError: string | null;
+};
+
+let lastLiveOkAt: string | null = null;
+let lastLiveErrorAt: string | null = null;
+let lastLiveError: string | null = null;
+
+function noteLiveRefresh(url: string, ok: boolean, reason?: string) {
+  const day = requestDay(url);
+  if (!day) return;
+  const today = nyDay(Date.now());
+  const tomorrow = shiftDay(today, 1);
+  if (day !== today && day !== tomorrow) return;
+  if (ok) {
+    lastLiveOkAt = new Date().toISOString();
+    lastLiveError = null;
+    return;
+  }
+  lastLiveErrorAt = new Date().toISOString();
+  lastLiveError = reason ?? "upstream";
+  console.error(`[formfav] live refresh failed for ${day}: ${lastLiveError}`);
+}
+
+/** GET /api/status: whether today's and tomorrow's live cards refreshed. */
+export function raceRefreshHealth(): LiveRefreshHealth {
+  const today = nyDay(Date.now());
+  const tomorrow = shiftDay(today, 1);
+  if (!formFavKey()) {
+    return { state: "off", today, tomorrow, lastOkAt: lastLiveOkAt, lastErrorAt: lastLiveErrorAt, lastError: "missing_key" };
+  }
+  if (lastLiveError && (!lastLiveOkAt || (lastLiveErrorAt && lastLiveErrorAt > lastLiveOkAt))) {
+    return { state: "failing", today, tomorrow, lastOkAt: lastLiveOkAt, lastErrorAt: lastLiveErrorAt, lastError: lastLiveError };
+  }
+  if (lastLiveOkAt && Date.now() - Date.parse(lastLiveOkAt) > 45 * 60_000) {
+    return { state: "stale", today, tomorrow, lastOkAt: lastLiveOkAt, lastErrorAt: lastLiveErrorAt, lastError: lastLiveError };
+  }
+  return { state: lastLiveOkAt ? "ok" : "stale", today, tomorrow, lastOkAt: lastLiveOkAt, lastErrorAt: lastLiveErrorAt, lastError: lastLiveError };
+}
+
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 let fetcher: Fetcher | null = null;
 /** For tests: stand in for FormFav. */
@@ -73,6 +118,9 @@ export function setFormFavFetch(fn: Fetcher | null) {
   probeSettled = false;
   raceProbe = null;
   lastFailure = null;
+  lastLiveOkAt = null;
+  lastLiveErrorAt = null;
+  lastLiveError = null;
   failureLogged.clear();
   cache.clear();
   inflight.clear();
@@ -297,6 +345,7 @@ export interface StoredDecision {
 }
 
 const MEETINGS_REFRESH_MS = 15 * 60_000;
+const FORM_REFRESH_MS = 15 * 60_000;
 const RESULTS_REFRESH_MS = 3 * 60_000;
 const RACE_TZ = "America/New_York";
 
@@ -372,8 +421,23 @@ function resultsStillOpen(url: string, body: unknown, now: number): boolean {
 
 export function refreshWindowMs(url: string, body: unknown = {}, now = Date.now()): number {
   if (url.includes("/form/meetings")) return MEETINGS_REFRESH_MS;
+  if (isFormCardUrl(url)) return FORM_REFRESH_MS;
   if (resultsStillOpen(url, body, now)) return RESULTS_REFRESH_MS;
   return 0;
+}
+
+function isFormCardUrl(url: string) {
+  try {
+    const path = new URL(url).pathname.replace(/^\/v1(?=\/)/, "");
+    return path === "/form" || path === "/predictions";
+  } catch {
+    return /\/form(\?|$)/.test(url) || url.includes("/predictions");
+  }
+}
+
+/** New York racing day, used so a New Year UTC rollover does not freeze today's cards. */
+export function racingDayNy(now = Date.now()) {
+  return nyDay(now);
 }
 
 /** True when FormFav cannot be asked: no key, a 429 pause, or the last live read failed. */
@@ -395,13 +459,21 @@ export function storedDecision(url: string, saved: { savedAt: string; body: unkn
   const savedMs = Date.parse(saved.savedAt);
   if (Number.isNaN(savedMs)) return { use: false, stale: true };
   const day = requestDay(url);
-  const today = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  const today = nyDay(now);
+  const yesterday = shiftDay(today, -1);
+  const tomorrow = shiftDay(today, 1);
   const refreshMs = refreshWindowMs(url, saved.body, now);
   if (isResultsUrl(url)) {
     if (refreshMs && now - savedMs > refreshMs) return { use: false, stale: formFavOutage() };
     return { use: true, stale: formFavOutage() };
   }
-  if (refreshMs && day && day >= today && now - savedMs > refreshMs) return { use: false, stale: formFavOutage() };
+  // Yesterday through tomorrow stay live: scratches, entries, and New Year date changes.
+  if (refreshMs && day && day >= yesterday && day <= tomorrow && now - savedMs > refreshMs) {
+    return { use: false, stale: formFavOutage() };
+  }
+  if (refreshMs && day && day > tomorrow && now - savedMs > refreshMs) {
+    return { use: false, stale: formFavOutage() };
+  }
   return { use: true, stale: formFavOutage() };
 }
 
@@ -459,6 +531,7 @@ async function fetchUrlOnce(url: string): Promise<any> {
     res = await (fetcher ?? fetch)(url, { headers: { "X-API-Key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
     const reason = timeoutError(error) ? "timeout" : "upstream";
+    noteLiveRefresh(url, false, reason);
     if (saved) return useSaved(url, saved, true);
     noteFailure(reason, null);
     throw new FormFavError(503, reason);
@@ -475,6 +548,7 @@ async function fetchUrlOnce(url: string): Promise<any> {
         console.error("[formfav-archive] save failed:", detail.slice(0, 180));
       }
       lastFailure = null;
+      noteLiveRefresh(url, true);
       fetchMarks.set(url, { savedAt: null, source: "live", stale: false });
       return body;
     } catch (error) {
@@ -484,11 +558,14 @@ async function fetchUrlOnce(url: string): Promise<any> {
       throw new FormFavError(503, "upstream");
     }
   }
-  if (res.status === 404) throw new FormFavError(404);
-  if (res.status === 400) throw new FormFavError(400);
-  if (res.status === 422) throw new FormFavError(422);
+  if (res.status === 404 || res.status === 400 || res.status === 422) {
+    // A refresh miss still serves the stored card. A missing race with nothing saved stays 404.
+    if (saved) return useSaved(url, saved, true);
+    throw new FormFavError(res.status);
+  }
   const reason = outageReason(res.status);
   if (res.status === 429) quotaUntil = Date.now() + retryAfterMs(res);
+  noteLiveRefresh(url, false, reason);
   if (saved) return useSaved(url, saved, true);
   noteFailure(reason, res.status);
   throw new FormFavError(503, reason);
@@ -636,7 +713,12 @@ function raceHead(b: any) {
 
 export async function status() {
   // A key FormFav refuses is as good as none. The index keeps trying, so this turns back on by itself.
-  return { enabled: !!formFavKey() && keyAnswer !== "refused" };
+  const refresh = raceRefreshHealth();
+  return {
+    enabled: !!formFavKey() && keyAnswer !== "refused",
+    refresh,
+    loading: false,
+  };
 }
 
 function raceConditionsOf(r: any): string | null {
@@ -680,7 +762,7 @@ function shapeMeetingsBody(b: any) {
 /** Meetings on a day for one race code; `timezone` decides which racing falls on `date`. */
 function meetingsOn(w: Where) {
   // A day that's over doesn't change much any more; today and later can (scratchings, abandonments).
-  const past = w.date < new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const past = w.date < shiftDay(nyDay(Date.now()), -1);
   return call("/form/meetings", { date: w.date, race_code: w.raceCode, timezone: w.timezone }, past ? 60 * MIN : 5 * MIN, shapeMeetingsBody);
 }
 
@@ -879,7 +961,7 @@ function heldCatalogJob(
 }
 
 const MEETINGS_LIVE_WAIT_MS = 6_000;
-const MEETINGS_LIVE_WAIT_NO_FALLBACK_MS = 9_000;
+const MEETINGS_LIVE_WAIT_NO_FALLBACK_MS = 2_500;
 const MEETINGS_STORED_LIVE_WAIT_MS = 250;
 const MEETINGS_CATALOG_WAIT_MS = 3_000;
 const MEETINGS_ENRICH_WAIT_MS = 2_000;
@@ -979,7 +1061,7 @@ export async function meetings(q: MeetingsQuery) {
 export function startMeetingsWarm() {
   if (process.env.NODE_ENV === "test") return false;
   const run = async () => {
-    const from = new Date().toISOString().slice(0, 10);
+    const from = nyDay(Date.now());
     const span = Math.max(0, meetingsRangeDays() - 1);
     const to = new Date(Date.parse(`${from}T12:00:00Z`) + span * 86_400_000).toISOString().slice(0, 10);
     await meetings({
@@ -1446,6 +1528,17 @@ export function prewarmMeetingRaces(input: RaceWhere) {
   });
 }
 
+/** A today or tomorrow sheet whose saved copy is older than the form refresh window must not be served from the per-race cache. */
+function cachedRaceNeedsRefresh(w: RaceWhere, value: unknown, now = Date.now()) {
+  if (!value || typeof value !== "object") return false;
+  const savedAt = (value as { savedAt?: unknown }).savedAt;
+  if (typeof savedAt !== "string") return false;
+  const savedMs = Date.parse(savedAt);
+  if (!Number.isFinite(savedMs) || now - savedMs <= FORM_REFRESH_MS) return false;
+  const today = nyDay(now);
+  return w.date === today || w.date === shiftDay(today, 1);
+}
+
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
 export async function race(input: RaceWhere) {
   const w = { ...input, timezone: formFavTimezone(input.timezone) };
@@ -1453,6 +1546,8 @@ export async function race(input: RaceWhere) {
   const key = raceAnswerKey(w);
   const hit = raceAnswer.get(key);
   const age = hit ? Date.now() - hit.at : Infinity;
+  // The short cache can otherwise keep serving a Dec 30 sheet after the stored card is due to refresh.
+  if (hit && cachedRaceNeedsRefresh(w, hit.value)) return startRaceLoad(w, key);
   if (hit && age < RACE_ANSWER_MS) return hit.value;
   if (hit && age < RACE_STALE_MS) {
     void startRaceLoad(w, key).catch(() => undefined);
@@ -1501,11 +1596,17 @@ async function raceUncached(w: RaceWhere) {
   const storedP = storedCatalogCard(w).catch(() => null);
   const own = await racingP;
   if (own?.form) {
-    return enrichRaceCard(
-      { form: own.form, predictions: own.predictions, results: own.results },
-      w,
-      { saved: true as const, stale: false, savedAt: own.savedAt, source: own.source },
-    );
+    const today = nyDay(Date.now());
+    const tomorrow = shiftDay(today, 1);
+    const savedMs = own.savedAt ? Date.parse(own.savedAt) : NaN;
+    const due = (w.date === today || w.date === tomorrow) && (!Number.isFinite(savedMs) || Date.now() - savedMs > FORM_REFRESH_MS);
+    if (!due) {
+      return enrichRaceCard(
+        { form: own.form, predictions: own.predictions, results: own.results },
+        w,
+        { saved: true as const, stale: false, savedAt: own.savedAt, source: own.source },
+      );
+    }
   }
   const stored = await storedP;
   if (stored) {
@@ -1525,7 +1626,6 @@ async function raceUncached(w: RaceWhere) {
     if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400 || reason.status === 422)) {
       const ahead = await aheadRace(w);
       if (ahead) return attachAheadDetails(ahead, w);
-      throw reason;
     }
     const saved = await savedCard(w);
     if (!saved) throw reason;

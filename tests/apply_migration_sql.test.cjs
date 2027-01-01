@@ -22,6 +22,17 @@ test("apply and rollback pick the named migration and its down file", () => {
   assert.throws(() => migrationName("202701090003_barn_watch_monitoring.down.sql"), /migrations folder/);
   assertPair(migrations, "202701090003_barn_watch_monitoring.sql");
   assertPair(migrations, "202701090004_barn_watch_devices.sql");
+  assertPair(migrations, "202701090006_community_search_name_idx.sql");
+});
+
+test("the community search index stays unapplied until a separate apply request", () => {
+  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202701090006_community_search_name_idx.apply")), false);
+  const sql = fs.readFileSync(path.join(migrations, "202701090006_community_search_name_idx.sql"), "utf8");
+  const down = fs.readFileSync(path.join(migrations, "202701090006_community_search_name_idx.down.sql"), "utf8");
+  assert.match(sql, /create index if not exists owner_horses_name_trgm/);
+  assert.equal(/create\s+index\s+concurrently/i.test(sql), false);
+  assert.equal(/drop\s+index\s+concurrently/i.test(down), false);
+  assert.match(down, /drop index if exists public\.owner_horses_name_trgm/);
 });
 
 test("request files need apply or rollback and an approver", () => {
