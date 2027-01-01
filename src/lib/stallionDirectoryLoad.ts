@@ -16,6 +16,7 @@ type DirectoryTables = {
   views: Row[];
   files: Row[];
   claims: Row[];
+  farms: Row[];
 };
 let directoryTables: DirectoryTables | null = null;
 let directoryTablesLoad: Promise<DirectoryTables> | null = null;
@@ -54,15 +55,16 @@ function startDirectoryTablesLoad(): Promise<DirectoryTables> {
   const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
   const generation = directoryGeneration;
   const work = (async () => {
-    const [stallions, saves, views, files, claims] = await Promise.all([
+    const [stallions, saves, views, files, claims, farms] = await Promise.all([
       fetchAll<Row>(() => supabase.from("stallions").select(STALLION_CARD_COLUMNS).eq("status", "published")),
       fetchAll<Row>(() => supabase.from("stallion_saves").select("stallion_id,account_id")),
       fetchAll<Row>(() => supabase.from("stallion_views").select("stallion_id,views,day").gte("day", new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))),
       fetchAll<Row>(() => supabase.from("stallion_files").select("id,stallion_id,kind,poster_key,position,created_at,owner_id")),
       fetchAll<Row>(() => supabase.from("stallion_claims").select("stallion_id,farm_id,status,scope").eq("status", "pending")),
+      fetchAll<Row>(() => supabase.from("stallion_farms").select("id,name,phone,email,website,facebook,instagram,x_url,youtube,location,region,owner_id")),
     ]);
     await yieldLoop();
-    const next = { at: Date.now(), stallions, saves, views, files, claims };
+    const next = { at: Date.now(), stallions, saves, views, files, claims, farms };
     if (cacheOn && generation === directoryGeneration) directoryTables = next;
     return next;
   })();
@@ -145,13 +147,16 @@ function externalPhoto(stallion: Row, files: Row[]) {
 async function publicRunnerCounts() {
   const cacheOn = process.env.NODE_ENV !== "test";
   if (cacheOn && runnerCache && Date.now() - runnerCache.at < RUNNER_TTL_MS) return runnerCache.counts;
-  // The count walks every published race day, race and runner (tens of seconds): keep answering with the last
-  // counts while it refreshes, so only the very first search after a restart waits for it.
+  // The count walks every published race day, race and runner (tens of seconds). Directory reads never wait
+  // on that scan: serve the last counts, or zeros until the first scan finishes.
   if (cacheOn && runnerCache) {
     if (!runnerLoad) void startRunnerCountLoad().catch((error) => console.error("[stallions] runner count refresh failed", error?.message ?? error));
     return runnerCache.counts;
   }
-  if (cacheOn && runnerLoad) return runnerLoad;
+  if (cacheOn) {
+    if (!runnerLoad) void startRunnerCountLoad().catch((error) => console.error("[stallions] runner count load failed", error?.message ?? error));
+    return runnerCache?.counts ?? new Map<string, number>();
+  }
   return startRunnerCountLoad();
 }
 
@@ -279,7 +284,7 @@ function sortRows(rows: Array<Row & { saves_n: number; views_n: number; runners_
 
 export async function loadStallionDirectoryFast(who: string, q: Query) {
   const page = Math.max(0, Math.min(Number(q.page) || 0, 200));
-  const { stallions, saves, views, files, claims } = await loadDirectoryTables();
+  const { stallions, saves, views, files, claims, farms: farmRows } = await loadDirectoryTables();
   const runnerCounts = await publicRunnerCounts();
   const savesBy = new Map<string, number>();
   const savedIds = new Set<string>();
@@ -321,13 +326,7 @@ export async function loadStallionDirectoryFast(who: string, q: Query) {
   const kept = decorated.filter((stallion) => matches(stallion, q, savedIds, videoIds, stallion.runners_n));
   const ordered = sortRows(kept, q.sort || "popular");
   const slice = ordered.slice(page * PAGE, (page + 1) * PAGE);
-  const farmIds = [...new Set(slice.map((row) => text(row.farm_id)).filter(Boolean))];
-  const farms = farmIds.length
-    ? await fetchInChunksAll<Row>(farmIds, (chunk) =>
-        supabase.from("stallion_farms").select("id,name,phone,email,website,facebook,instagram,x_url,youtube,location,region,owner_id").in("id", chunk),
-      )
-    : [];
-  const farmById = new Map(farms.map((farm) => [text(farm.id), farm]));
+  const farmById = new Map(farmRows.map((farm) => [text(farm.id), farm]));
 
   const cards = slice.map((stallion) => {
     const media = (filesBy.get(text(stallion.id)) ?? [])
@@ -430,4 +429,15 @@ export function clearStallionRunnerCache() {
   runnerCache = null;
   runnerLoad = null;
   clearStallionDirectoryTables();
+}
+
+/** Cheap status peek: published rows in memory, and whether a runner-count scan is still running. */
+export function stallionDirectoryHealth() {
+  return {
+    tablesReady: !!directoryTables,
+    stallions: directoryTables?.stallions.length ?? 0,
+    tablesAgeMs: directoryTables ? Date.now() - directoryTables.at : null,
+    runnerCountsReady: !!runnerCache,
+    runnerLoadRunning: !!runnerLoad,
+  };
 }

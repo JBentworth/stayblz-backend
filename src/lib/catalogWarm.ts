@@ -23,6 +23,8 @@ async function warmOnce() {
     const jobs = [
       () => loadCatalog(false),
       () => stallionDirectory("", searchInput({})),
+      () => stallionDirectory("", searchInput({ breed: "quarter_horse" })),
+      () => stallionDirectory("", searchInput({ breed: "thoroughbred" })),
       () => auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
       () => racingDaysBody(today),
     ];

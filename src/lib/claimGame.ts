@@ -3437,6 +3437,14 @@ export async function prewarmClaimBoard() {
   const through = addDays(today, DEFAULT_DAYS);
   await restoreClaimBoardSnapshot();
   await Promise.all([warmPostedResults(today, through), warmSharedBoard(), warmDamBlackTypeCache()]);
+  const { warmClaimPicksPool } = await import("./claimPicks.js");
+  await warmClaimPicksPool();
+}
+
+export function claimBoardHealth() {
+  let entries = 0;
+  for (const slot of boardCache.values()) entries = Math.max(entries, slot.entries.length);
+  return { boardReady: entries > 0, entries };
 }
 
 export function startClaimBoardWarm() {

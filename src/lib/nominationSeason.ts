@@ -5,6 +5,8 @@
  * a 2027 date, fee, or payee.
  */
 
+import { correctAnnouncedWeekday, lastAnnouncedDay } from "./nominationStakeStatus";
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export type SeasonDeadline = { due_on?: unknown; id?: unknown; label?: unknown; amount_cents?: unknown };
@@ -57,7 +59,8 @@ export function stakesNameKey(name: string) {
 export function raceTiming(race: SeasonRace, deadlines: SeasonDeadline[], today: string, seasonIsPast = false): RaceTiming {
   const start = calendarDay(race.race_date_start);
   const end = calendarDay(race.race_date_end);
-  const ranOn = end && end < today ? end : start && start < today ? start : null;
+  const announced = lastAnnouncedDay(race.finals_text) ?? lastAnnouncedDay(race.trials_text);
+  const ranOn = end && end < today ? end : start && start < today ? start : announced && announced < today ? announced : null;
   const dues = deadlines.map((row) => calendarDay(row.due_on)).filter((day): day is string => !!day).sort();
   const finalDueOn = dues.length ? dues[dues.length - 1] : null;
   const yearNumber = Number(race.year);
@@ -172,8 +175,8 @@ export function trackSeasons(races: SeasonRace[], today: string): { defaultYear:
       closedLabel: row.timing.closedLabel,
       notice: "",
       estimate: null,
-      trialsText: announcedText(row.race.trials_text),
-      finalsText: announcedText(row.race.finals_text),
+      trialsText: announcedText(correctAnnouncedWeekday(row.race.trials_text)),
+      finalsText: announcedText(correctAnnouncedWeekday(row.race.finals_text)),
       deadlines: row.deadlines.map(presentedDeadline),
     });
     byYear.set(year, list);

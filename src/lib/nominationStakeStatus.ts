@@ -30,7 +30,69 @@ export type StakeRace = {
   race_date_end?: unknown;
   raceDateStart?: unknown;
   raceDateEnd?: unknown;
+  trials_text?: unknown;
+  finals_text?: unknown;
+  trialsText?: unknown;
+  finalsText?: unknown;
 };
+
+const MONTH_INDEX: Record<string, number> = {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4,
+  may: 5, june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8, september: 9, sep: 9, sept: 9,
+  october: 10, oct: 10, november: 11, nov: 11, december: 12, dec: 12,
+};
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function isoDay(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) return null;
+  return utc.toISOString().slice(0, 10);
+}
+
+/** Dates written in published trials/finals text, including "Sunday July 18, 2026" and "2026-08-22". */
+export function announcedDays(value: unknown): string[] {
+  const text = typeof value === "string" ? value : "";
+  if (!text.trim()) return [];
+  const found: string[] = [];
+  for (const match of text.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g)) {
+    if (calendarDay(match[1])) found.push(match[1]);
+  }
+  const named = /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*(?:and\/or|and|&|-)\s*(\d{1,2})(?:st|nd|rd|th)?)?,?\s+(20\d{2})\b/gi;
+  for (const match of text.matchAll(named)) {
+    const month = MONTH_INDEX[match[1].toLowerCase()];
+    const year = Number(match[4]);
+    const first = isoDay(year, month, Number(match[2]));
+    if (first) found.push(first);
+    if (match[3]) {
+      const second = isoDay(year, month, Number(match[3]));
+      if (second) found.push(second);
+    }
+  }
+  return [...new Set(found)].sort();
+}
+
+export function lastAnnouncedDay(value: unknown): string | null {
+  const days = announcedDays(value);
+  return days.length ? days[days.length - 1] : null;
+}
+
+/** Stored weekday text can be wrong. Keep the published date and write the real weekday. */
+export function correctAnnouncedWeekday(value: unknown): string | null {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return null;
+  return text.replace(
+    /\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),?\s+((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}|\d{1,2}\/\d{1,2}\/20\d{2}|20\d{2}-\d{2}-\d{2})/gi,
+    (_all, _weekday, dateText: string) => {
+      const day = lastAnnouncedDay(dateText) ?? calendarDay(dateText);
+      if (!day) return _all;
+      const weekday = WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()];
+      const comma = /,\s*$/.test(_weekday) || _all.includes(",") ? ", " : " ";
+      return `${weekday}${comma}${dateText}`;
+    },
+  );
+}
 
 export type StakeStatus = {
   statusBucket: StakeBucket;
@@ -69,6 +131,8 @@ export function stakeRaceOn(race: StakeRace, events: StakeEvent[] = []): string 
   if (end) return end;
   const start = calendarDay(race.race_date_start ?? race.raceDateStart);
   if (start) return start;
+  const finalsText = lastAnnouncedDay(race.finals_text ?? race.finalsText);
+  if (finalsText) return finalsText;
   const trials = events
     .filter((row) => {
       const kind = String(row.kind ?? "");
@@ -77,7 +141,8 @@ export function stakeRaceOn(race: StakeRace, events: StakeEvent[] = []): string 
     .map(eventDay)
     .filter((day): day is string => !!day)
     .sort();
-  return trials.length ? trials[trials.length - 1] : null;
+  if (trials.length) return trials[trials.length - 1];
+  return lastAnnouncedDay(race.trials_text ?? race.trialsText);
 }
 
 function soonestOnOrAfter(days: (string | null)[], today: string): string | null {

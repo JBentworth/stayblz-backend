@@ -300,7 +300,20 @@ app.get("/api/status", async (_req: Request, res: Response) => {
   const notice = (process.env.STATUS_NOTICE ?? "").trim().slice(0, 400);
   const speed = serverSpeed();
   if (raceDataState() === "checking" && process.env.NODE_ENV !== "test") void settleRaceData();
-  const reported = statusResponse(statusCache.database, speed);
+  const { stallionsListHealth } = await import("./routes/stallionsPublic.js");
+  const { claimPicksHealth } = await import("./lib/claimPicks.js");
+  const { claimBoardHealth } = await import("./lib/claimGame.js");
+  const stallions = stallionsListHealth();
+  const picks = claimPicksHealth();
+  const board = claimBoardHealth();
+  const claimGame = {
+    state: picks.state === "failing" ? "failing" : board.boardReady || picks.state === "working" ? "working" : picks.state,
+    boardReady: board.boardReady,
+    scoredPoolReady: picks.scoredPoolReady,
+    lastOkAt: picks.lastOkAt,
+    lastErrorAt: picks.lastErrorAt,
+  };
+  const reported = statusResponse(statusCache.database, speed, { stallions, claimGame });
   res.status(reported.httpStatus).json({
     ok: reported.ok,
     status: reported.status,
@@ -309,6 +322,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     databaseMs: statusCache.databaseMs,
     uptimeSeconds: Math.round(process.uptime()),
     notice: notice || null,
+    stallions,
+    claimGame,
     // Phone/computer alerts while Stayblz is closed (Web Push): "off" means the server has no PUSH_VAPID_* keys.
     // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
     pushAlerts: pushConfig() ? "on" : "off",

@@ -36,7 +36,7 @@ import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
 import { horseDisplayName } from "./horseDisplayName";
 import { stakesUpcomingPastOn } from "./features";
-import { parseStakeStatusFilter, stakeStatus, type StakeStatus } from "./nominationStakeStatus";
+import { correctAnnouncedWeekday, parseStakeStatusFilter, stakeRaceOn, stakeStatus, type StakeStatus } from "./nominationStakeStatus";
 import { matchStakeResults, type StakeMatchNeed, type StakeResult } from "./nominationStakeResults";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
@@ -378,8 +378,8 @@ export function presentRace(race: Record<string, unknown>, track: Record<string,
     distance: race.distance ?? "",
     purseAddedCents: race.purse_added_cents ?? null,
     purseEstimatedCents: race.purse_estimated_cents ?? null,
-    trialsText: race.trials_text ?? "",
-    finalsText: race.finals_text ?? "",
+    trialsText: correctAnnouncedWeekday(race.trials_text) ?? "",
+    finalsText: correctAnnouncedWeekday(race.finals_text) ?? "",
     raceDateStart: day(race.race_date_start),
     raceDateEnd: day(race.race_date_end),
     eligibilityNote: race.eligibility_note ?? "",
@@ -711,8 +711,8 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     regions: regionsOf(catalog, race.id as string),
     raceDateStart: day(race.race_date_start),
     raceDateEnd: day(race.race_date_end),
-    trialsText: orNull(text(race.trials_text)),
-    finalsText: orNull(text(race.finals_text)),
+    trialsText: orNull(correctAnnouncedWeekday(race.trials_text) ?? ""),
+    finalsText: orNull(correctAnnouncedWeekday(race.finals_text) ?? ""),
     eligibilityNote: orNull(text(race.eligibility_note)),
     purseAddedCents: race.purse_added_cents == null ? null : Number(race.purse_added_cents),
     purseEstimatedCents: race.purse_estimated_cents == null ? null : Number(race.purse_estimated_cents),
@@ -931,8 +931,17 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const states = many(query.state).map((value) => (/^[A-Za-z]{2}$/.test(value) ? stateCode(value) ?? "" : ""));
   if (states.some((value) => !value)) throw new NominationError(400, "State is a two-letter code.", "invalid");
   const stateSet = new Set(states);
-  const breed = text(query.breed);
+  let breed = text(query.breed);
   if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") throw new NominationError(400, "Breed is quarter_horse or thoroughbred.", "invalid");
+  const horseId = text(query.horseId);
+  let horseBreed: Breed | "other" | null = null;
+  if (horseId) {
+    if (!viewer) throw new NominationError(401, "Sign in to continue.", "signed_out");
+    const opened = await openHorse(horseId, viewer);
+    const facts = await loadFacts(opened.horse);
+    horseBreed = facts.breed;
+    if (horseBreed === "quarter_horse" || horseBreed === "thoroughbred") breed = horseBreed;
+  }
   const q = text(query.q).toLowerCase();
   if (q.length > 80) throw new NominationError(400, "Search is too long.", "invalid");
   const limitRaw = text(query.limit);
@@ -1038,7 +1047,7 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   )
     .filter((item) => !picked.types || picked.types.has(item.type))
     .slice(0, CALENDAR_ITEM_CAP);
-  if (!splitOn) return { races: withCounts, items, total: matched.length, limit, offset };
+  if (!splitOn) return { races: withCounts, items, total: matched.length, limit, offset, horseId: horseId || undefined, horseBreed: horseBreed || undefined, breed: breed || undefined };
   const upcomingCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "upcoming").length;
   const pastCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "past").length;
   return {
@@ -1050,6 +1059,9 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     status: wantedStatus,
     upcomingCount,
     pastCount,
+    horseId: horseId || undefined,
+    horseBreed: horseBreed || undefined,
+    breed: breed || undefined,
   };
 }
 
@@ -1703,6 +1715,12 @@ function suggestionRow(
   ) {
     return null;
   }
+  const described = describeRace(rules);
+  if ((facts.breed === "quarter_horse" || facts.breed === "thoroughbred") && described.breed && described.breed !== facts.breed) {
+    return null;
+  }
+  const raceOn = stakeRaceOn(race, []);
+  if (raceOn && raceOn < today) return null;
   const sireNominated = (sireNames.get(race.id as string) ?? []).some((name) => namesMatch(name, facts.sire));
   const judged = judge(facts, rules, href, sireNominated, unborn);
   if (judged.bucket === "ineligible") return null;
@@ -1796,10 +1814,12 @@ export async function suggestions(viewer: string, horseId: string) {
   const unclear = sort("unknown");
   const profileFixes = foalGaps(facts, href).map((gap) => ({ horseId, field: gap.field ?? "", label: gap.text }));
   return {
-    horse: { id: opened.horse.id, name: opened.horse.name, foaledYear: opened.horse.foaled_year, sire: opened.horse.sire, dam: opened.horse.dam, damSire: opened.horse.dam_sire ?? "" },
+    horse: { id: opened.horse.id, name: opened.horse.name, breed: facts.breed, foaledYear: opened.horse.foaled_year, sire: opened.horse.sire, dam: opened.horse.dam, damSire: opened.horse.dam_sire ?? "" },
     eligible,
+    eligibleCount: eligible.length,
     unclear,
     unknown: unclear,
+    breed: facts.breed === "quarter_horse" || facts.breed === "thoroughbred" ? facts.breed : null,
     fixes: [...profileFixes, ...[...eligible, ...unclear].flatMap((row) => row.fixes)],
     expectedFoal: expected,
     gaps: profileFixes,
