@@ -5,10 +5,21 @@
  */
 import { claimingFromCondition } from "./raceMoney";
 import { horseWatchGroupsOn } from "./features";
-import { foldHorseName, memberIds } from "./horseWatchGroups";
+import { foldHorseName, memberIds, WatchGroupError } from "./horseWatchGroups";
 import { notify, notifySettled } from "./notify";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { isProduction } from "./site";
 import { supabase } from "./supabase";
+
+export function watchEntrySimulationAllowed(role?: string) {
+  if (!isProduction()) return true;
+  return role === "admin" || role === "superadmin";
+}
+
+function refuseSimulatedProductionWrite() {
+  if (!isProduction()) return;
+  throw new WatchGroupError(403, "simulate_disabled", "Simulated entries cannot be stored on production.");
+}
 
 const SCAN_MS = 10 * 60_000;
 const FIRST_MS = 25_000;
@@ -242,6 +253,7 @@ async function markSent(groupId: string, horseRowId: string, kind: "entry" | "sa
 }
 
 export async function evaluateHorse(horse: any, group: { id: string; name: string }, simulated?: Partial<WatchEntry> | null) {
+  if (simulated) refuseSimulatedProductionWrite();
   const last = simulated ? { lastClaimingUsd: horse.last_claiming_usd ?? null, lastRaceKind: horse.last_race_kind ?? null } : await lastStart(horse.horse_name);
   const found = simulated
     ? {
@@ -333,6 +345,7 @@ export async function scanWatchGroups() {
 }
 
 export async function simulateEntry(horse: any, group: { id: string; name: string }, body: Record<string, unknown>) {
+  refuseSimulatedProductionWrite();
   return evaluateHorse(horse, group, {
     raceDate: typeof body.raceDate === "string" ? body.raceDate : todayUtc(),
     track: typeof body.track === "string" ? body.track : "Test Park",

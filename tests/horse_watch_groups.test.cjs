@@ -10,6 +10,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { notifySettled } = require("../dist/lib/notify");
 const { raceKindOf } = require("../dist/lib/horseWatchAlerts");
+const site = require("../dist/lib/site");
 
 const owner = "91111111-1111-4111-8111-111111111111";
 const partner = "92222222-2222-4222-8222-222222222222";
@@ -159,4 +160,151 @@ test("only the owner can rename, remove members, or delete", async () => {
 
   const deleted = await call(`/api/watch-groups/${groupId}`, { as: owner, method: "DELETE" });
   assert.equal(deleted.status, 200);
+});
+
+test("owner can invite a member by id, list the pending invite, revoke it, and open group chat", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Pinhooking partners" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+
+  const invited = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { userId: partner } });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal(invited.data.invite.userId, partner);
+  assert.match(invited.data.invite.inviteUrl, /\/watch-groups\/join\/[0-9a-f]{48}$/);
+
+  const page = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(page.status, 200);
+  assert.equal(page.data.group.pendingInvites.length, 1);
+  assert.equal(page.data.group.pendingInvites[0].userId, partner);
+  assert.match(page.data.group.pendingInvites[0].inviteUrl, /\/watch-groups\/join\//);
+
+  const revoked = await call(`/api/watch-groups/${groupId}/invites/${page.data.group.pendingInvites[0].id}`, { as: owner, method: "DELETE" });
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.data));
+  const after = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(after.data.group.pendingInvites.length, 0);
+
+  const preview = await call(`/api/public/watch-groups/${invited.data.invite.inviteUrl.split("/").pop()}`);
+  assert.equal(preview.data.valid, false);
+
+  const chat = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(chat.status, 200, JSON.stringify(chat.data));
+  assert.match(chat.data.chat.conversationId, /^[0-9a-f-]{36}$/);
+  const again = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(again.data.chat.conversationId, chat.data.chat.conversationId);
+
+  const outsiderChat = await call(`/api/watch-groups/${groupId}/chat`, { as: outsider });
+  assert.equal(outsiderChat.status, 404);
+});
+
+test("only the owner can invite, invite replies hide contact details, and invites are rate limited", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Invite guards" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+
+  const ownerInvite = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { query: "george@example.test" } });
+  assert.equal(ownerInvite.status, 201, JSON.stringify(ownerInvite.data));
+  const token = ownerInvite.data.invite.inviteUrl.split("/").pop();
+  const joined = await call(`/api/watch-groups/join/${token}`, { as: partner, json: {} });
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+
+  const memberInvite = await call(`/api/watch-groups/${groupId}/invite`, { as: partner, json: { userId: outsider } });
+  assert.equal(memberInvite.status, 403, JSON.stringify(memberInvite.data));
+  assert.equal(memberInvite.data.code, "owner_only");
+
+  const byId = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { userId: outsider } });
+  assert.equal(byId.status, 201, JSON.stringify(byId.data));
+  assert.equal(byId.data.invite.userId, outsider);
+  assert.equal(byId.data.invite.email, undefined);
+  assert.equal(byId.data.invite.phone, undefined);
+  assert.equal(JSON.stringify(byId.data).includes("otto@example.test"), false);
+  assert.equal(JSON.stringify(byId.data).includes("@example.test"), false);
+
+  const page = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(page.status, 200);
+  const pending = page.data.group.pendingInvites.find((row) => row.userId === outsider);
+  assert.ok(pending);
+  assert.equal(pending.email, undefined);
+  assert.equal(pending.phone, undefined);
+  assert.equal(JSON.stringify(page.data.group.pendingInvites).includes("@example.test"), false);
+
+  const limitedGroup = await call("/api/watch-groups", { as: owner, json: { name: "Invite limit" } });
+  const limitedId = limitedGroup.data.group.id;
+  let last;
+  for (let i = 0; i < 21; i++) {
+    last = await call(`/api/watch-groups/${limitedId}/invite`, { as: owner, json: { email: `limit${i}@example.test` } });
+  }
+  assert.equal(last.status, 429, JSON.stringify(last.data));
+  assert.equal(last.data.code, "auth_rate_limited");
+});
+
+test("group chat does not reuse an unrelated private chat and member removal leaves that chat", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Chat isolation" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+
+  const unrelated = await db.query(
+    `insert into personal_conversations(title, created_by, member_ids, member_names, kind)
+     values ($1, $2, $3::uuid[], $4::jsonb, 'group') returning id`,
+    ["Chat isolation", owner, [owner], JSON.stringify({ [owner]: "Olive Test" })],
+  );
+  const unrelatedId = unrelated.rows[0].id;
+  await db.query(
+    "insert into personal_messages(conversation_id, sender_id, sender, body, client_id) values ($1,$2,'Olive Test','Private history',$3)",
+    [unrelatedId, owner, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+  );
+
+  const chat = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(chat.status, 200, JSON.stringify(chat.data));
+  assert.notEqual(chat.data.chat.conversationId, unrelatedId);
+
+  const leftover = await db.query("select member_ids from personal_conversations where id=$1", [unrelatedId]);
+  assert.deepEqual(leftover.rows[0].member_ids, [owner]);
+  const history = await db.query("select body from personal_messages where conversation_id=$1", [unrelatedId]);
+  assert.equal(history.rows[0].body, "Private history");
+
+  const invited = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { userId: partner } });
+  const token = invited.data.invite.inviteUrl.split("/").pop();
+  await call(`/api/watch-groups/join/${token}`, { as: partner, json: {} });
+  const opened = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(opened.data.chat.conversationId, chat.data.chat.conversationId);
+  const withPartner = await db.query("select member_ids from personal_conversations where id=$1", [chat.data.chat.conversationId]);
+  assert.equal(withPartner.rows[0].member_ids.includes(partner), true);
+
+  const removed = await call(`/api/watch-groups/${groupId}/members/${partner}`, { as: owner, method: "DELETE" });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  const after = await db.query("select member_ids from personal_conversations where id=$1", [chat.data.chat.conversationId]);
+  assert.equal(after.rows[0].member_ids.includes(partner), false);
+});
+
+test("a regular member cannot simulate an entry in production", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "No fake entries" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+  const invite = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { userId: partner } });
+  const token = invite.data.invite.inviteUrl.split("/").pop();
+  await call(`/api/watch-groups/join/${token}`, { as: partner, json: {} });
+  const added = await call(`/api/watch-groups/${groupId}/horses`, {
+    as: owner,
+    json: { horseName: "Stored Mare", horseKey: "gallops|stored mare", code: "gallops" },
+  });
+  assert.equal(added.status, 201, JSON.stringify(added.data));
+  const horseId = added.data.horse.id;
+
+  const original = site.isProduction;
+  site.isProduction = () => true;
+  try {
+    const simulated = await call(`/api/watch-groups/${groupId}/horses/${horseId}/simulate-entry`, {
+      as: partner,
+      json: { track: "Test Park", raceNumber: 4, claimingPrice: 20000, raceDate: "2026-12-31", postTime: "2:15 PM", raceKind: "claiming" },
+    });
+    assert.equal(simulated.status, 403, JSON.stringify(simulated.data));
+    assert.equal(simulated.data.code, "simulate_disabled");
+  } finally {
+    site.isProduction = original;
+  }
+
+  const stored = await db.query("select next_entry, sale_hit from horse_watch_group_horses where id=$1", [horseId]);
+  assert.equal(stored.rows[0].next_entry, null);
+  const alerts = await db.query("select id from chat_alerts where kind = 'watch_group_entry' and link like $1", [`%/watch-groups/${groupId}%`]);
+  assert.equal(alerts.rows.length, 0);
 });
