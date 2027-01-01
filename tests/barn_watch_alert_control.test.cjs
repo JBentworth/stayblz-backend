@@ -1,0 +1,459 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { installDatabase } = require("./support/pgrest.cjs");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+process.env.ENABLE_PUBLIC_DEMO = "true";
+process.env.BARN_WATCH_TOKEN_SECRET = "barn-watch-test-secret";
+process.env.ESCALATION_SECONDS = "30";
+delete process.env.FEATURE_BARN_WATCH;
+delete process.env.VAPID_PUBLIC_KEY;
+delete process.env.VAPID_PRIVATE_KEY;
+
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const barnWatch = require("../dist/lib/barnWatch");
+const barnWatchCalls = require("../dist/lib/barnWatchCalls");
+const barnWatchMonitor = require("../dist/lib/barnWatchMonitor");
+const barnWatchDevices = require("../dist/lib/barnWatchDevices");
+const barnWatchIngest = require("../dist/lib/barnWatchIngest");
+const barnWatchEscalation = require("../dist/lib/barnWatchEscalation");
+const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
+const barnWatchPush = require("../dist/lib/barnWatchPush");
+const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
+const barnWatchAlertControl = require("../dist/lib/barnWatchAlertControl");
+
+const owner = "a1111111-1111-4111-8111-111111111111";
+const manager = "b2222222-2222-4222-8222-222222222222";
+const member = "c3333333-3333-4333-8333-333333333333";
+const stranger = "d4444444-4444-4444-8444-444444444444";
+
+let database, db, server, origin, barnId;
+let ownerToken, managerToken, memberToken, strangerToken;
+const tokens = [];
+let clock = Date.parse("2027-01-01T15:00:00.000Z");
+let eventSeq = 0;
+
+async function resetAll() {
+  await barnWatch.resetBarnWatchState();
+  barnWatchCalls.resetBarnWatchCalls();
+  barnWatchMonitor.resetBarnWatchMonitor();
+  barnWatchDevices.resetBarnWatchDevices();
+  barnWatchIngest.resetBarnWatchIngest();
+  barnWatchEscalation.resetBarnWatchEscalation();
+  barnWatchWatchdog.resetBarnWatchWatchdog();
+  barnWatchPush.resetBarnWatchPush();
+  barnWatchFeedback.resetBarnWatchFeedback();
+  barnWatchAlertControl.resetBarnWatchAlertControl();
+  barnWatchAlertControl.setBarnWatchAlertNow(() => clock);
+}
+
+async function camerasJson(map) {
+  process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
+  await resetAll();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+before(async () => {
+  database = await installDatabase(supabase);
+  db = database.db;
+  for (const [id, email] of [
+    [owner, "owner-control@example.test"],
+    [manager, "manager-control@example.test"],
+    [member, "member-control@example.test"],
+    [stranger, "stranger-control@example.test"],
+  ]) {
+    await db.query("insert into auth.users(id, email) values ($1, $2)", [id, email]);
+    await db.query("update accounts set email=$2, first_name=$3, last_name='Watch' where id=$1", [id, email, email.split("@")[0]]);
+  }
+  barnId = (await db.query("insert into member_stables(name, owner_id) values ('Watch Barn', $1) returning id", [owner])).rows[0].id;
+  await db.query(
+    "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Owner','owner'), ($1,$3,'Manager','manager'), ($1,$4,'Member','member')",
+    [barnId, owner, manager, member],
+  );
+  ownerToken = auth.createSession({ id: owner, username: "owner-control@example.test", displayName: "Owner", role: "member", email: "owner-control@example.test" });
+  managerToken = auth.createSession({ id: manager, username: "manager-control@example.test", displayName: "Manager", role: "member", email: "manager-control@example.test" });
+  memberToken = auth.createSession({ id: member, username: "member-control@example.test", displayName: "Member", role: "member", email: "member-control@example.test" });
+  strangerToken = auth.createSession({ id: stranger, username: "stranger-control@example.test", displayName: "Stranger", role: "member", email: "stranger-control@example.test" });
+  tokens.push(ownerToken, managerToken, memberToken, strangerToken);
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+});
+
+after(async () => {
+  for (const token of tokens) auth.destroySession(token);
+  delete process.env.FEATURE_BARN_WATCH;
+  delete process.env.FEATURE_BARN_WATCH_CALLS;
+  delete process.env.BARN_CAMERAS_JSON;
+  delete process.env.BARN_WATCH_DEVICE_KEYS_JSON;
+  delete process.env.ESCALATION_SECONDS;
+  barnWatchEscalation.useBarnWatchEscalationFetch(null);
+  barnWatchCalls.useBarnWatchCallFetch(null);
+  await resetAll();
+  await new Promise((resolve) => server.close(resolve));
+  await database.close();
+});
+
+async function call(path, { method = "GET", token, body, headers } = {}) {
+  const response = await fetch(origin + path, {
+    method,
+    headers: {
+      ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await response.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = text;
+  }
+  return { status: response.status, data, text };
+}
+
+async function arm() {
+  process.env.FEATURE_BARN_WATCH = "on";
+  clock = Date.parse("2027-01-01T15:00:00.000Z");
+  eventSeq = 0;
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+}
+
+async function postEvent({ type, severity, camera = "stall-1", ts } = {}) {
+  eventSeq += 1;
+  const at = ts ?? new Date(Date.parse("2027-01-01T16:00:00.000Z") + eventSeq * 1000).toISOString();
+  return call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: `evt-control-${eventSeq}-${type}-${severity}`, ts: at, camera, type, severity, details: {} },
+  });
+}
+
+async function noticeCount() {
+  return (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows.length;
+}
+
+test("migration 017 files exist and grant service_role", () => {
+  assert.equal(fs.existsSync("migrations/202701090017_barn_watch_alert_control.sql"), true);
+  assert.equal(fs.existsSync("migrations/202701090017_barn_watch_alert_control.down.sql"), true);
+  assert.equal(fs.existsSync("db/apply-requests/202701090017_barn_watch_alert_control.apply"), true);
+  const sql = fs.readFileSync("migrations/202701090017_barn_watch_alert_control.sql", "utf8");
+  assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_camera_pauses to service_role/);
+  assert.match(sql, /notify pgrst, 'reload schema'/);
+});
+
+test("first normal tap quiets later non-critical events of that camera and type", async () => {
+  await arm();
+  const first = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const before = await noticeCount();
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "normal" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.action, "normal");
+  assert.equal(tapped.data.acknowledged, true);
+  assert.equal(Boolean(tapped.data.quietUntil), true);
+  const later = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(later.status, 200, JSON.stringify(later.data));
+  assert.equal(later.data.suppressedReason, "quieted");
+  assert.equal(await noticeCount(), before);
+  const history = await call(`/api/barns/${barnId}/watch-events`, { token: ownerToken });
+  const row = history.data.find((event) => event.id === later.data.eventId);
+  assert.equal(row.suppressedReason, "quieted");
+  const active = await call(`/api/barns/${barnId}/watch-events?active=1`, { token: ownerToken });
+  assert.equal(active.data.some((event) => event.id === later.data.eventId), false);
+  const acted = history.data.find((event) => event.id === first.data.eventId);
+  assert.equal(acted.action, "normal");
+  assert.equal(acted.actionBy, member);
+  assert.equal(Boolean(acted.actionAt), true);
+  const feedback = await db.query("select label, reason from barn_watch_event_feedback where event_id=$1", [first.data.eventId]);
+  assert.equal(feedback.rows[0].label, "false_alarm");
+  assert.equal(feedback.rows[0].reason, "chores");
+  const audit = await db.query("select action from barn_watch_alert_actions where event_id=$1", [first.data.eventId]);
+  assert.equal(audit.rows.some((row) => row.action === "normal"), true);
+});
+
+test("normal taps extend the quiet window 60m to 2h to 4h and cap at 8h", async () => {
+  await arm();
+  const first = await postEvent({ type: "up_down", severity: "warning" });
+  const tap1 = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(Date.parse(tap1.data.quietUntil) - clock, 60 * 60 * 1000);
+  clock += 5 * 60 * 1000;
+  const second = await postEvent({ type: "up_down", severity: "warning" });
+  const tap2 = await call(`/api/barn-watch/${barnId}/alerts/${second.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(Date.parse(tap2.data.quietUntil) - clock, 2 * 60 * 60 * 1000);
+  clock += 5 * 60 * 1000;
+  const third = await postEvent({ type: "up_down", severity: "warning" });
+  const tap3 = await call(`/api/barn-watch/${barnId}/alerts/${third.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(Date.parse(tap3.data.quietUntil) - clock, 4 * 60 * 60 * 1000);
+  clock += 5 * 60 * 1000;
+  const fourth = await postEvent({ type: "up_down", severity: "warning" });
+  const tap4 = await call(`/api/barn-watch/${barnId}/alerts/${fourth.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(Date.parse(tap4.data.quietUntil) - clock, 8 * 60 * 60 * 1000);
+  clock += 5 * 60 * 1000;
+  const fifth = await postEvent({ type: "up_down", severity: "warning" });
+  const tap5 = await call(`/api/barn-watch/${barnId}/alerts/${fifth.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  assert.equal(Date.parse(tap5.data.quietUntil) - clock, 8 * 60 * 60 * 1000);
+  const stored = await db.query(
+    "select tap_count from barn_watch_quiet_windows where stable_id=$1 and camera_id=$2 and event_type=$3",
+    [barnId, "stall-1", "up_down"],
+  );
+  assert.equal(stored.rows[0].tap_count, 5);
+});
+
+test("critical events are never quieted", async () => {
+  await arm();
+  const first = await postEvent({ type: "restless", severity: "warning" });
+  await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  const before = await noticeCount();
+  const critical = await postEvent({ type: "restless", severity: "critical" });
+  assert.equal(critical.status, 200, JSON.stringify(critical.data));
+  assert.equal(critical.data.suppressedReason, null);
+  assert.equal(await noticeCount() > before, true);
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(critical.data.eventId)), true);
+});
+
+test("stall pause expires, hides restless and up_down, and never pauses offline", async () => {
+  await arm();
+  const paused = await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "POST",
+    token: managerToken,
+    body: { minutes: 15 },
+  });
+  assert.equal(paused.status, 200, JSON.stringify(paused.data));
+  assert.equal(paused.data.pausedBy, manager);
+  const monitoring = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: ownerToken });
+  assert.equal(monitoring.data.pausedUntil, paused.data.pausedUntil);
+  assert.equal(monitoring.data.pausedBy, manager);
+  const cameras = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
+  assert.equal(cameras.data[0].pausedUntil, paused.data.pausedUntil);
+  const before = await noticeCount();
+  const restless = await postEvent({ type: "restless", severity: "warning" });
+  const upDown = await postEvent({ type: "up_down", severity: "warning" });
+  assert.equal(restless.data.suppressedReason, "paused");
+  assert.equal(upDown.data.suppressedReason, "paused");
+  assert.equal(await noticeCount(), before);
+  const offline = await postEvent({ type: "no_video", severity: "critical" });
+  assert.equal(offline.data.suppressedReason, null);
+  assert.equal(await noticeCount() > before, true);
+  clock += 16 * 60 * 1000;
+  const after = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: ownerToken });
+  assert.equal(after.data.pausedUntil, null);
+  const resumed = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(resumed.data.suppressedReason, null);
+});
+
+test("critical down_long during a cleaning pause sends one push and no SMS or call", async () => {
+  await arm();
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    return new Response(JSON.stringify({ data: { id: "msg-" + placed.length, call_control_id: "cc-" + placed.length } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  const cleaning = await postEvent({ type: "restless", severity: "warning" });
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${cleaning.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "cleaning", pauseMinutes: 30 },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(Boolean(tapped.data.pausedUntil), true);
+  const down = await postEvent({ type: "down_long", severity: "critical" });
+  assert.equal(down.status, 200, JSON.stringify(down.data));
+  const event = barnWatch.barnWatchEventById(down.data.eventId);
+  assert.match(String(event.title || ""), /during cleaning pause/);
+  assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId), null);
+  await sleep(50);
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/messages")), false);
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
+  const attempts = barnWatchEscalation.attemptsForEvent(barnId, down.data.eventId);
+  assert.equal(attempts.some((row) => row.channel === "sms" || row.channel === "call" || row.channel === "in_app"), false);
+  assert.equal(attempts.some((row) => row.channel === "push"), true);
+});
+
+test("non-critical restless and up_down roll up for 20 minutes", async () => {
+  await arm();
+  const first = await postEvent({ type: "restless", severity: "warning" });
+  const before = await noticeCount();
+  const second = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(second.data.suppressedReason, "rolled_up");
+  assert.equal(await noticeCount(), before);
+  const history = await call(`/api/barns/${barnId}/watch-events`, { token: ownerToken });
+  const parent = history.data.find((event) => event.id === first.data.eventId);
+  assert.equal(parent.rollupCount, 2);
+  assert.match(parent.rollupLabel, /^x 2 since /);
+  const active = await call(`/api/barns/${barnId}/watch-events?active=1`, { token: ownerToken });
+  assert.equal(active.data.some((event) => event.id === second.data.eventId), false);
+  assert.equal(active.data.some((event) => event.id === first.data.eventId), true);
+  clock += 21 * 60 * 1000;
+  const third = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(third.data.suppressedReason, null);
+  assert.equal(await noticeCount() > before, true);
+  const down = await postEvent({ type: "down_long", severity: "warning" });
+  const downAgain = await postEvent({ type: "down_long", severity: "warning" });
+  assert.equal(down.data.suppressedReason, null);
+  assert.equal(downAgain.data.suppressedReason, null);
+});
+
+test("clear-all acknowledges open non-critical alerts and leaves critical ones", async () => {
+  await arm();
+  const warn = await postEvent({ type: "up_down", severity: "warning" });
+  clock += 21 * 60 * 1000;
+  const critical = await postEvent({ type: "down_long", severity: "critical" });
+  const cleared = await call(`/api/barn-watch/${barnId}/alerts/clear-all`, {
+    method: "POST",
+    token: memberToken,
+    body: {},
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+  assert.equal(cleared.data.cleared.includes(warn.data.eventId), true);
+  assert.equal(cleared.data.skippedCritical.includes(critical.data.eventId), true);
+  assert.equal(Boolean(barnWatch.barnWatchEventById(warn.data.eventId).acknowledgedAt), true);
+  assert.equal(barnWatch.barnWatchEventById(critical.data.eventId).acknowledgedAt, null);
+});
+
+test("alert actions and pause are barn-member only", async () => {
+  await arm();
+  const event = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, { method: "POST", body: { action: "real" } })).status, 401);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: strangerToken,
+    body: { action: "real" },
+  })).status, 403);
+  assert.equal((await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "POST",
+    token: strangerToken,
+    body: { minutes: 30 },
+  })).status, 403);
+  const real = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "real" },
+  });
+  assert.equal(real.status, 200, JSON.stringify(real.data));
+  assert.equal(real.data.action, "real");
+  const feedback = await db.query("select label from barn_watch_event_feedback where event_id=$1", [event.data.eventId]);
+  assert.equal(feedback.rows[0].label, "real");
+});
+
+test("pause and quiet survive a process restart", async () => {
+  await arm();
+  const first = await postEvent({ type: "restless", severity: "warning" });
+  await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal" },
+  });
+  await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "POST",
+    token: ownerToken,
+    body: { minutes: 60 },
+  });
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchAlertControl.forgetBarnWatchAlertControlMemory();
+  barnWatchEscalation.forgetBarnWatchEscalationRuntime();
+  const monitoring = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: ownerToken });
+  assert.equal(Boolean(monitoring.data.pausedUntil), true);
+  const later = await postEvent({ type: "up_down", severity: "warning" });
+  assert.equal(later.data.suppressedReason, "paused");
+  await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, { method: "DELETE", token: ownerToken });
+  const quieted = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(quieted.data.suppressedReason, "quieted");
+});
+
+test("database_busy during a pause or rollup check retries, then alerts if still unreadable", async () => {
+  await arm();
+  await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "POST",
+    token: ownerToken,
+    body: { minutes: 30 },
+  });
+  barnWatchAlertControl.forgetBarnWatchAlertControlMemory();
+  barnWatchAlertControl.forceBarnWatchAlertControlBusyReads(20);
+  const beforePause = await noticeCount();
+  const started = Date.now();
+  const pausedBusy = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(pausedBusy.status, 200, JSON.stringify(pausedBusy.data));
+  assert.equal(pausedBusy.data.suppressedReason, null);
+  assert.equal(await noticeCount() > beforePause, true);
+  assert.equal(Date.now() - started >= 20, true);
+  barnWatchAlertControl.forceBarnWatchAlertControlBusyReads(0);
+
+  await arm();
+  const first = await postEvent({ type: "up_down", severity: "warning" });
+  assert.equal(first.data.suppressedReason, null);
+  barnWatchAlertControl.forgetBarnWatchAlertControlMemory();
+  barnWatchAlertControl.forceBarnWatchAlertControlBusyReads(20);
+  const beforeRollup = await noticeCount();
+  const rolledBusy = await postEvent({ type: "up_down", severity: "warning" });
+  assert.equal(rolledBusy.data.suppressedReason, null);
+  assert.equal(await noticeCount() > beforeRollup, true);
+  barnWatchAlertControl.forceBarnWatchAlertControlBusyReads(0);
+});
+
+test("a failed pause read fails toward alerting", async () => {
+  await arm();
+  await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "POST",
+    token: ownerToken,
+    body: { minutes: 30 },
+  });
+  barnWatchAlertControl.forgetBarnWatchAlertControlMemory();
+  barnWatchAlertControl.forceBarnWatchAlertControlReadError({
+    table: "barn_watch_camera_pauses",
+    code: "57014",
+    message: "forced test read error",
+  });
+  const before = await noticeCount();
+  const restless = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal(restless.data.suppressedReason, null);
+  assert.equal(await noticeCount() > before, true);
+  barnWatchAlertControl.forceBarnWatchAlertControlReadError(null);
+});

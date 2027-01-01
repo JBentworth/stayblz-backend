@@ -105,6 +105,7 @@ import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
 import barnWatchRoutes, { barnWatchDevice, barnWatchPublic } from "./routes/barnWatch";
+import barnWatchAlertControlRoutes from "./routes/barnWatchAlertControl";
 import barnWatchMeRoutes from "./routes/barnWatchMe";
 
 export const app = express();
@@ -476,6 +477,7 @@ app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
 app.use("/api/workspaces", workspaceRoutes);
 app.use("/api/barns", barnWatchRoutes);
+app.use("/api/barn-watch", barnWatchAlertControlRoutes);
 app.use("/api/barn-watch", barnWatchDevice);
 app.use("/api/feed", memberFeed);
 app.use("/api/messages", personalMessages);

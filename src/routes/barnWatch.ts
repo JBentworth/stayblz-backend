@@ -966,7 +966,9 @@ router.get(
       return;
     }
     await hydrateBarnWatchMonitor();
-    res.json(getMonitoring(barnId, cameraId));
+    const { hydrateBarnWatchAlertControl, monitoringPauseFields } = await import("../lib/barnWatchAlertControl.js");
+    await hydrateBarnWatchAlertControl();
+    res.json({ ...getMonitoring(barnId, cameraId), ...monitoringPauseFields(barnId, cameraId) });
   }),
 );
 
@@ -1030,7 +1032,9 @@ router.put(
       fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
       return;
     }
-    res.json(saved);
+    const { hydrateBarnWatchAlertControl, monitoringPauseFields } = await import("../lib/barnWatchAlertControl.js");
+    await hydrateBarnWatchAlertControl();
+    res.json({ ...saved, ...monitoringPauseFields(barnId, cameraId) });
   }),
 );
 
@@ -1374,6 +1378,8 @@ router.get(
     }
     if (!(await requireBarnAccess(req, res, barnId))) return;
     const cameras = camerasForBarn(barnId);
+    const { hydrateBarnWatchAlertControl, monitoringPauseFields } = await import("../lib/barnWatchAlertControl.js");
+    await hydrateBarnWatchAlertControl();
     const listed = await Promise.all(
       cameras.map(async (camera) => {
         const ok = await probeCamera(barnId, camera);
@@ -1387,6 +1393,7 @@ router.get(
           playbackPath: playbackPath(barnId, camera.id),
           mainPlaybackPath: camera.hasMain ? playbackPath(barnId, camera.id, "main") : null,
           snapshotPath: camera.hasSnapshot ? snapshotPath(barnId, camera.id) : null,
+          ...monitoringPauseFields(barnId, camera.id),
         };
       }),
     );
@@ -1847,6 +1854,8 @@ barnWatchDevice.post(
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
     await hydrateBarnWatchDeviceDedupe();
+    const { hydrateBarnWatchAlertControl } = await import("../lib/barnWatchAlertControl.js");
+    await hydrateBarnWatchAlertControl();
     const batch = parseDeviceEventBatch(req.body);
     if (!batch.length || batch.length > 50) {
       fail(res, 400, "Send one event or a batch of up to 50.", "barn_watch_event_invalid");
@@ -1929,6 +1938,7 @@ barnWatchDevice.post(
         severity: stored.event.severity,
         deliveryOk: delivery.ok,
         ...(delivery.ok ? {} : { deliveryError: delivery.error }),
+        suppressedReason: stored.event.suppressedReason ?? null,
       });
     }
     const duplicate = results.length === 1 && results[0].duplicate;

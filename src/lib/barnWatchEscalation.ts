@@ -680,7 +680,69 @@ async function advanceFromStep2(eventId: string) {
   await startCalls(state);
 }
 
+export async function notifyPausePushOnly(event: BarnWatchEvent, cameraName: string) {
+  const barn = await barnName(event.barnId);
+  const camera = cameraName || cameraForBarn(event.barnId, event.cameraId)?.name || event.cameraId;
+  const message = `${barn} camera ${camera} reported ${event.type} during cleaning pause.`;
+  event.title = event.title || `${camera}: ${event.type} during cleaning pause`;
+  const audience = await alertAudience(event.barnId);
+  const link = `${liveViewPath(event.barnId, event.cameraId)}&event=${encodeURIComponent(event.id)}`;
+  const vapid = barnWatchVapid();
+  for (const userId of audience) {
+    const prefs = await getAlertPrefs(event.barnId, userId);
+    if (!prefs.push) {
+      logAttempt({
+        eventId: event.id,
+        barnId: event.barnId,
+        channel: "push",
+        recipientUserId: userId,
+        providerId: null,
+        status: "alerts_off",
+      });
+      continue;
+    }
+    if (!vapid) {
+      logAttempt({
+        eventId: event.id,
+        barnId: event.barnId,
+        channel: "push",
+        recipientUserId: userId,
+        providerId: null,
+        status: "provider not configured",
+      });
+      continue;
+    }
+    const pushed = await sendBarnWatchPush(userId, {
+      title: event.title,
+      body: message,
+      tag: `barn-watch-${event.id}`,
+      url: link,
+      eventId: event.id,
+      barnId: event.barnId,
+      ackPath: `/api/barns/${event.barnId}/watch-events/${event.id}/ack`,
+      kind: "alert",
+    });
+    logAttempt({
+      eventId: event.id,
+      barnId: event.barnId,
+      channel: "push",
+      recipientUserId: userId,
+      providerId: null,
+      status: pushed.sent ? "sent" : pushed.devices ? "failed" : "no_subscription",
+    });
+  }
+  return { handled: true, escalated: false, pausePush: true, message };
+}
+
 export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  const { decideBarnWatchDelivery } = require("./barnWatchAlertControl") as typeof import("./barnWatchAlertControl");
+  const decision = await decideBarnWatchDelivery(event);
+  if (!decision.notify) {
+    return { handled: true, escalated: false, suppressed: true, suppressedReason: decision.suppressedReason, message: "" };
+  }
+  if (decision.mode === "pause_push") {
+    return notifyPausePushOnly(event, cameraName);
+  }
   const barn = await barnName(event.barnId);
   const camera = cameraName || cameraForBarn(event.barnId, event.cameraId)?.name || event.cameraId;
   const testPrefix = event.test ? `TEST: Barn Watch daily check for ${barn}. Reply SEEN` : "";
