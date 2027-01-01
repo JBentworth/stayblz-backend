@@ -555,6 +555,7 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
     snapshotUrl: jpeg ? snapshotPathForEvent(barnId, event.id) : null,
     feedback: feedback?.label ?? null,
     feedbackReason: feedback?.reason ?? null,
+    acknowledged: Boolean(event.acknowledgedAt || event.resolvedAt),
     ...(event.title ? { title: event.title } : {}),
     ...(event.acknowledgedBy ? { acknowledgedBy: event.acknowledgedBy } : {}),
     ...(event.resolvedAt ? { resolvedAt: event.resolvedAt } : {}),

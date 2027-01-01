@@ -1,0 +1,256 @@
+/**
+ * Restart-safe Barn Watch camera monitoring, settings audit, and daily test schedules.
+ * Memory stays the live cache. Postgres is written when the monitoring table exists.
+ */
+import { randomUUID } from "node:crypto";
+import { supabase } from "./supabase";
+import type { CameraMonitoring } from "./barnWatchMonitor";
+
+export type SettingsAuditRow = {
+  id: string;
+  barnId: string;
+  cameraId: string | null;
+  actorUserId: string | null;
+  source: string;
+  oldValue: unknown;
+  newValue: unknown;
+  createdAt: string;
+};
+
+type TestScheduleRow = {
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  lastRunDay: string | null;
+};
+
+const audits: SettingsAuditRow[] = [];
+const AUDIT_CAP = 2000;
+let monitoringReady: boolean | null = null;
+let extraColumnsReady: boolean | null = null;
+let auditReady: boolean | null = null;
+let scheduleReady: boolean | null = null;
+let resetWait: Promise<void> = Promise.resolve();
+
+function missingTable(error: { message?: string; code?: string } | null) {
+  const text = `${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
+  return text.includes("barn_watch_") || text.includes("does not exist") || text.includes("schema cache") || error?.code === "42P01" || error?.code === "PGRST205";
+}
+
+function missingColumn(error: { message?: string; code?: string } | null) {
+  const text = `${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
+  return text.includes("watchdog_enabled") || text.includes("severity_overrides") || text.includes("updated_by") || error?.code === "42703" || error?.code === "PGRST204";
+}
+
+async function probeMonitoring() {
+  if (monitoringReady !== null) return monitoringReady;
+  const { error } = await supabase.from("barn_watch_monitoring").select("stable_id").limit(1);
+  if (error && missingTable(error)) {
+    monitoringReady = false;
+    extraColumnsReady = false;
+    return false;
+  }
+  monitoringReady = !error;
+  if (monitoringReady && extraColumnsReady === null) {
+    const extra = await supabase.from("barn_watch_monitoring").select("watchdog_enabled,severity_overrides,updated_by").limit(1);
+    extraColumnsReady = !extra.error || !missingColumn(extra.error);
+    if (extra.error && missingTable(extra.error)) extraColumnsReady = false;
+  }
+  return monitoringReady;
+}
+
+async function probeAudit() {
+  if (auditReady !== null) return auditReady;
+  const { error } = await supabase.from("barn_watch_settings_audit").select("id").limit(1);
+  auditReady = !error;
+  if (error && !missingTable(error)) auditReady = false;
+  return auditReady;
+}
+
+async function probeSchedules() {
+  if (scheduleReady !== null) return scheduleReady;
+  const { error } = await supabase.from("barn_watch_test_schedules").select("stable_id").limit(1);
+  scheduleReady = !error;
+  if (error && !missingTable(error)) scheduleReady = false;
+  return scheduleReady;
+}
+
+async function truncateTables() {
+  if (await probeMonitoring()) {
+    await supabase.from("barn_watch_monitoring").delete().neq("camera_id", "");
+  }
+  if (await probeAudit()) {
+    await supabase.from("barn_watch_settings_audit").delete().neq("source", "");
+  }
+  if (await probeSchedules()) {
+    await supabase.from("barn_watch_test_schedules").delete().neq("stable_id", "00000000-0000-4000-8000-000000000000");
+  }
+}
+
+export function resetBarnWatchSettingsStore() {
+  audits.length = 0;
+  monitoringReady = null;
+  extraColumnsReady = null;
+  auditReady = null;
+  scheduleReady = null;
+  if (process.env.NODE_ENV === "test") {
+    resetWait = truncateTables().catch(() => undefined);
+  }
+}
+
+export function forgetBarnWatchSettingsMemory() {
+  audits.length = 0;
+  monitoringReady = null;
+  extraColumnsReady = null;
+  auditReady = null;
+  scheduleReady = null;
+}
+
+function monitoringPayload(barnId: string, cameraId: string, next: CameraMonitoring, actorUserId: string | null) {
+  const row: Record<string, unknown> = {
+    stable_id: barnId,
+    camera_id: cameraId,
+    mode: next.mode,
+    sensitivity: next.sensitivity,
+    threshold: next.threshold,
+    timezone: next.timezone,
+    schedule: next.schedule,
+    zones: next.zones,
+    recipients: next.recipients,
+    updated_at: new Date().toISOString(),
+  };
+  if (extraColumnsReady) {
+    row.watchdog_enabled = next.watchdogEnabled;
+    row.severity_overrides = next.severityOverrides ?? {};
+    row.updated_by = actorUserId;
+  }
+  return row;
+}
+
+export async function persistMonitoringRow(
+  barnId: string,
+  cameraId: string,
+  next: CameraMonitoring,
+  actorUserId: string | null = null,
+) {
+  await resetWait;
+  if (!(await probeMonitoring())) return false;
+  const payload = monitoringPayload(barnId, cameraId, next, actorUserId);
+  const written = await supabase.from("barn_watch_monitoring").upsert(payload, { onConflict: "stable_id,camera_id" });
+  if (written.error && extraColumnsReady && missingColumn(written.error)) {
+    extraColumnsReady = false;
+    const retry = await supabase.from("barn_watch_monitoring").upsert(monitoringPayload(barnId, cameraId, next, actorUserId), {
+      onConflict: "stable_id,camera_id",
+    });
+    return !retry.error;
+  }
+  return !written.error;
+}
+
+export async function loadMonitoringRows() {
+  await resetWait;
+  if (!(await probeMonitoring())) return [] as Record<string, unknown>[];
+  const query = extraColumnsReady
+    ? supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,watchdog_enabled,severity_overrides,updated_by,updated_at")
+    : supabase.from("barn_watch_monitoring").select("stable_id,camera_id,mode,sensitivity,threshold,timezone,schedule,zones,recipients,updated_at");
+  const { data, error } = await query;
+  if (error) return [];
+  return (data ?? []) as unknown as Record<string, unknown>[];
+}
+
+export async function writeSettingsAudit(input: {
+  barnId: string;
+  cameraId: string | null;
+  actorUserId: string | null;
+  source: string;
+  oldValue: unknown;
+  newValue: unknown;
+}) {
+  const row: SettingsAuditRow = {
+    id: randomUUID(),
+    barnId: input.barnId,
+    cameraId: input.cameraId,
+    actorUserId: input.actorUserId,
+    source: input.source,
+    oldValue: input.oldValue,
+    newValue: input.newValue,
+    createdAt: new Date().toISOString(),
+  };
+  audits.push(row);
+  if (audits.length > AUDIT_CAP) audits.splice(0, audits.length - AUDIT_CAP);
+  await resetWait;
+  if (!(await probeAudit())) return row;
+  await supabase.from("barn_watch_settings_audit").insert({
+    id: row.id,
+    stable_id: row.barnId,
+    camera_id: row.cameraId,
+    actor_user_id: row.actorUserId,
+    source: row.source,
+    old_value: row.oldValue,
+    new_value: row.newValue,
+    created_at: row.createdAt,
+  });
+  return row;
+}
+
+export async function settingsAuditFor(barnId: string, cameraId?: string) {
+  await resetWait;
+  if (await probeAudit()) {
+    let query = supabase
+      .from("barn_watch_settings_audit")
+      .select("id,stable_id,camera_id,actor_user_id,source,old_value,new_value,created_at")
+      .eq("stable_id", barnId)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (cameraId) query = query.eq("camera_id", cameraId);
+    const { data, error } = await query;
+    if (!error) {
+      return (data ?? []).map((row) => ({
+        id: String(row.id),
+        barnId: String(row.stable_id),
+        cameraId: row.camera_id ? String(row.camera_id) : null,
+        actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
+        source: String(row.source),
+        oldValue: row.old_value ?? null,
+        newValue: row.new_value ?? null,
+        createdAt: String(row.created_at),
+      }));
+    }
+  }
+  return audits
+    .filter((row) => row.barnId === barnId && (!cameraId || row.cameraId === cameraId))
+    .slice()
+    .reverse();
+}
+
+export async function persistTestSchedule(barnId: string, schedule: TestScheduleRow) {
+  await resetWait;
+  if (!(await probeSchedules())) return false;
+  const written = await supabase.from("barn_watch_test_schedules").upsert({
+    stable_id: barnId,
+    enabled: schedule.enabled,
+    time_hhmm: schedule.time,
+    timezone: schedule.timezone,
+    last_run_day: schedule.lastRunDay,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "stable_id" });
+  return !written.error;
+}
+
+export async function loadTestSchedules() {
+  await resetWait;
+  if (!(await probeSchedules())) return [] as { barnId: string; enabled: boolean; time: string; timezone: string; lastRunDay: string | null }[];
+  const { data, error } = await supabase.from("barn_watch_test_schedules").select("stable_id,enabled,time_hhmm,timezone,last_run_day");
+  if (error) return [];
+  return (data ?? []).map((row) => ({
+    barnId: String(row.stable_id),
+    enabled: row.enabled === true,
+    time: typeof row.time_hhmm === "string" ? row.time_hhmm : "20:00",
+    timezone: typeof row.timezone === "string" ? row.timezone : "America/Denver",
+    lastRunDay: typeof row.last_run_day === "string" ? row.last_run_day : null,
+  }));
+}
+
+export function barnWatchMonitoringTablesReady() {
+  return monitoringReady === true;
+}

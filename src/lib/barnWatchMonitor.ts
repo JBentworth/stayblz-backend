@@ -1,9 +1,16 @@
 /**
  * Per-camera Barn Watch monitoring, schedule/zone gating, and training feedback.
- * Runtime state is in memory. Persistence tables are in an unapplied migration.
+ * Memory is the live cache. Saved rows load from Postgres on startup and on read.
  */
 import { randomUUID } from "node:crypto";
 import { barnWatchAudience } from "./barnWatch";
+import {
+  forgetBarnWatchSettingsMemory,
+  loadMonitoringRows,
+  persistMonitoringRow,
+  resetBarnWatchSettingsStore,
+  writeSettingsAudit,
+} from "./barnWatchSettingsStore";
 
 export const MONITOR_MODES = ["watch", "foaling", "security", "vet_alert"] as const;
 export type MonitorMode = (typeof MONITOR_MODES)[number];
@@ -55,6 +62,8 @@ export type TrainingClip = {
 
 const monitoring = new Map<string, CameraMonitoring>();
 const clips = new Map<string, TrainingClip>();
+let hydrated = false;
+let hydrateWait: Promise<void> | null = null;
 
 function key(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
@@ -63,6 +72,17 @@ function key(barnId: string, cameraId: string) {
 export function resetBarnWatchMonitor() {
   monitoring.clear();
   clips.clear();
+  hydrated = false;
+  hydrateWait = null;
+  resetBarnWatchSettingsStore();
+}
+
+export function forgetBarnWatchMonitorMemory() {
+  monitoring.clear();
+  clips.clear();
+  hydrated = false;
+  hydrateWait = null;
+  forgetBarnWatchSettingsMemory();
 }
 
 export function defaultMonitoring(cameraId?: string): CameraMonitoring {
@@ -157,7 +177,12 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     else return null;
   }
   const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
-  const threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
+  let threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
+  if (row.threshold !== undefined) {
+    const nextThreshold = Number(row.threshold);
+    if (!Number.isFinite(nextThreshold) || nextThreshold < THRESHOLD_MIN || nextThreshold > THRESHOLD_MAX) return null;
+    threshold = nextThreshold;
+  }
   let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
   if (row.watchdogEnabled !== undefined) {
     if (typeof row.watchdogEnabled !== "boolean") return null;
@@ -180,6 +205,69 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
 
 export function setMonitoring(barnId: string, cameraId: string, next: CameraMonitoring) {
   monitoring.set(key(barnId, cameraId), next);
+  return next;
+}
+
+function monitoringFromRow(row: Record<string, unknown>, cameraId: string): CameraMonitoring | null {
+  const schedule = row.schedule === "always" || row.schedule == null ? "always" : row.schedule;
+  const parsed = parseMonitoring({
+    mode: row.mode,
+    sensitivity: row.sensitivity,
+    threshold: row.threshold == null ? undefined : Number(row.threshold),
+    timezone: row.timezone,
+    schedule,
+    zones: Array.isArray(row.zones) ? row.zones : [],
+    recipients: row.recipients === undefined ? null : row.recipients,
+    watchdogEnabled: typeof row.watchdog_enabled === "boolean" ? row.watchdog_enabled : undefined,
+    severityOverrides: row.severity_overrides && typeof row.severity_overrides === "object" ? row.severity_overrides : undefined,
+  }, defaultMonitoring(cameraId));
+  return parsed;
+}
+
+export async function hydrateBarnWatchMonitor() {
+  if (hydrated) return;
+  if (hydrateWait) {
+    await hydrateWait;
+    return;
+  }
+  hydrateWait = (async () => {
+    const rows = await loadMonitoringRows();
+    for (const row of rows) {
+      const barnId = String(row.stable_id ?? "");
+      const cameraId = String(row.camera_id ?? "");
+      if (!barnId || !cameraId) continue;
+      const parsed = monitoringFromRow(row, cameraId);
+      if (parsed) monitoring.set(key(barnId, cameraId), parsed);
+    }
+    hydrated = true;
+  })();
+  try {
+    await hydrateWait;
+  } finally {
+    hydrateWait = null;
+  }
+}
+
+export async function saveMonitoring(
+  barnId: string,
+  cameraId: string,
+  next: CameraMonitoring,
+  audit?: { actorUserId: string | null; source: string },
+) {
+  await hydrateBarnWatchMonitor();
+  const previous = monitoring.has(key(barnId, cameraId)) ? getMonitoring(barnId, cameraId) : null;
+  setMonitoring(barnId, cameraId, next);
+  await persistMonitoringRow(barnId, cameraId, next, audit?.actorUserId ?? null);
+  if (audit) {
+    await writeSettingsAudit({
+      barnId,
+      cameraId,
+      actorUserId: audit.actorUserId,
+      source: audit.source,
+      oldValue: previous,
+      newValue: next,
+    });
+  }
   return next;
 }
 
@@ -263,6 +351,22 @@ export function applyFeedback(barnId: string, cameraId: string, label: FeedbackL
   if (label === "false_alarm") threshold = Math.min(THRESHOLD_MAX, Number((threshold + THRESHOLD_STEP).toFixed(2)));
   if (label === "real" || label === "missed") threshold = Math.max(THRESHOLD_MIN, Number((threshold - THRESHOLD_STEP).toFixed(2)));
   return setMonitoring(barnId, cameraId, { ...current, threshold });
+}
+
+export async function saveFeedback(barnId: string, cameraId: string, label: FeedbackLabel, actorUserId: string | null) {
+  await hydrateBarnWatchMonitor();
+  const previous = getMonitoring(barnId, cameraId);
+  const next = applyFeedback(barnId, cameraId, label);
+  await persistMonitoringRow(barnId, cameraId, next, actorUserId);
+  await writeSettingsAudit({
+    barnId,
+    cameraId,
+    actorUserId,
+    source: "feedback",
+    oldValue: previous,
+    newValue: next,
+  });
+  return next;
 }
 
 export function storeClip(input: Omit<TrainingClip, "id" | "createdAt" | "label" | "note"> & { label?: FeedbackLabel | null; note?: string | null }) {
