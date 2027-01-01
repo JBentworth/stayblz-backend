@@ -2,14 +2,29 @@ import { crc32 } from "node:zlib";
 
 /** A real .xlsx (Office Open XML) with several sheets and Excel formulas. No extra package. */
 
-export type Cell = string | number | null | { formula: string; value?: number | string };
+export type Cell =
+  | string
+  | number
+  | null
+  | { formula: string; value?: number | string }
+  | { date: string }
+  | { currencyCents: number }
+  | { text: string; bold?: boolean };
 
 export type Sheet = {
   name: string;
   columns: number[];
   rows: Cell[][];
   freeze?: { row: number; col: number };
+  /** First row is a bold header. Sale shortlists leave this off. */
+  boldHeader?: boolean;
 };
+
+const STYLE_DEFAULT = 0;
+const STYLE_BOLD = 1;
+const STYLE_CURRENCY = 2;
+const STYLE_DATE = 3;
+const STYLE_BOLD_CURRENCY = 4;
 
 const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -25,20 +40,51 @@ function colName(index: number) {
   return name;
 }
 
-function cellXml(cell: Cell, ref: string) {
-  if (cell == null || cell === "") return `<c r="${ref}"/>`;
-  if (typeof cell === "number" && Number.isFinite(cell)) return `<c r="${ref}"><v>${cell}</v></c>`;
+/** Excel 1900 date system serial for a YYYY-MM-DD calendar day. */
+export function excelSerial(isoDate: string) {
+  const day = isoDate.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const year = Number(day.slice(0, 4));
+  const month = Number(day.slice(5, 7));
+  const date = Number(day.slice(8, 10));
+  const utc = Date.UTC(year, month - 1, date);
+  if (!Number.isFinite(utc)) return null;
+  return Math.round((utc - Date.UTC(1899, 11, 30)) / 86_400_000);
+}
+
+function styleAttr(style: number) {
+  return style ? ` s="${style}"` : "";
+}
+
+function cellXml(cell: Cell, ref: string, bold: boolean) {
+  if (cell == null || cell === "") return `<c r="${ref}"${styleAttr(bold ? STYLE_BOLD : STYLE_DEFAULT)}/>`;
+  if (typeof cell === "number" && Number.isFinite(cell)) {
+    return `<c r="${ref}"${styleAttr(bold ? STYLE_BOLD : STYLE_DEFAULT)}><v>${cell}</v></c>`;
+  }
   if (typeof cell === "object" && "formula" in cell) {
     const cached = typeof cell.value === "number" ? `<v>${cell.value}</v>` : "";
-    return `<c r="${ref}"><f>${esc(cell.formula)}</f>${cached}</c>`;
+    return `<c r="${ref}"${styleAttr(bold ? STYLE_BOLD : STYLE_DEFAULT)}><f>${esc(cell.formula)}</f>${cached}</c>`;
   }
-  return `<c r="${ref}" t="inlineStr"><is><t>${esc(String(cell))}</t></is></c>`;
+  if (typeof cell === "object" && "date" in cell) {
+    const serial = excelSerial(cell.date);
+    if (serial == null) return `<c r="${ref}"${styleAttr(bold ? STYLE_BOLD : STYLE_DEFAULT)}/>`;
+    return `<c r="${ref}" s="${STYLE_DATE}"><v>${serial}</v></c>`;
+  }
+  if (typeof cell === "object" && "currencyCents" in cell) {
+    const dollars = Math.round(cell.currencyCents) / 100;
+    const style = bold ? STYLE_BOLD_CURRENCY : STYLE_CURRENCY;
+    return `<c r="${ref}" s="${style}"><v>${dollars}</v></c>`;
+  }
+  const text = typeof cell === "object" && "text" in cell ? cell.text : String(cell);
+  const useBold = bold || (typeof cell === "object" && "text" in cell && cell.bold === true);
+  return `<c r="${ref}" t="inlineStr"${styleAttr(useBold ? STYLE_BOLD : STYLE_DEFAULT)}><is><t>${esc(text)}</t></is></c>`;
 }
 
 function sheetXml(sheet: Sheet) {
   const rows = sheet.rows
     .map((row, r) => {
-      const cells = row.map((cell, c) => cellXml(cell, `${colName(c)}${r + 1}`)).join("");
+      const bold = sheet.boldHeader === true && r === 0;
+      const cells = row.map((cell, c) => cellXml(cell, `${colName(c)}${r + 1}`, bold)).join("");
       return `<row r="${r + 1}">${cells}</row>`;
     })
     .join("");
@@ -134,11 +180,18 @@ ${overrides}</Types>`),
     name: "xl/styles.xml",
     data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
-<fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+<numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/></numFmts>
+<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
 <borders count="1"><border/></borders>
 <cellStyleXfs count="1"><xf/></cellStyleXfs>
-<cellXfs count="1"><xf/></cellXfs>
+<cellXfs count="5">
+<xf/>
+<xf fontId="1" applyFont="1"/>
+<xf numFmtId="165" applyNumberFormat="1"/>
+<xf numFmtId="164" applyNumberFormat="1"/>
+<xf fontId="1" numFmtId="165" applyFont="1" applyNumberFormat="1"/>
+</cellXfs>
 </styleSheet>`),
   });
   sheets.forEach((sheet, i) => {
