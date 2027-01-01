@@ -109,6 +109,13 @@ export type BarnWatchEvent = {
   test?: boolean;
   resolvedAt?: string | null;
   title?: string;
+  suppressedReason?: "paused" | "quieted" | "rolled_up" | "watch_mode" | null;
+  alertAction?: string | null;
+  alertActionBy?: string | null;
+  alertActionAt?: string | null;
+  rollupCount?: number;
+  rollupSince?: string | null;
+  rollupParentId?: string | null;
 };
 
 type ProbeCache = { at: number; ok: boolean };
@@ -213,6 +220,8 @@ export async function resetBarnWatchState() {
   alertDedupe.clear();
   await resetBarnWatchAccess();
   resetBarnWatchEventStore();
+  const { resetBarnWatchAlertControl } = require("./barnWatchAlertControl") as typeof import("./barnWatchAlertControl");
+  resetBarnWatchAlertControl();
 }
 
 export function forgetBarnWatchEventRuntime() {

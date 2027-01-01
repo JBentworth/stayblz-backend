@@ -151,6 +151,14 @@ export function windowEndFor(start: string) {
   return `${String(endHour).padStart(2, "0")}:${String(endMinute).padStart(2, "0")}`;
 }
 
+function rollupClock(iso: string, timeZone: string) {
+  try {
+    return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone }).format(new Date(iso));
+  } catch {
+    return iso.slice(11, 16);
+  }
+}
+
 function formatClock(hhmm: string) {
   const [hourText, minuteText] = hhmm.split(":");
   let hour = Number(hourText);
@@ -354,27 +362,40 @@ export async function persistEventRecord(event: BarnWatchEvent, jpeg: Buffer | n
         { onConflict: "event_id" },
       )
     : Promise.resolve({ error: null });
-  const eventWrite = supabase.from("barn_watch_device_events").upsert(
+  const eventRow = {
+    id: event.id,
+    client_event_id: clientEventId ?? null,
+    stable_id: event.barnId,
+    camera_id: event.cameraId,
+    event_ts: event.at,
+    type: event.type,
+    severity: event.severity === "warn" ? "warning" : event.severity || "info",
+    details: event.details ?? null,
+    snapshot_url: event.snapshotUrl,
+    snapshot_ref: typeof event.snapshotUrl === "string" ? event.snapshotUrl : null,
+    test: Boolean(event.test),
+    title: event.title ?? null,
+    acknowledged_by: event.acknowledgedBy,
+    acknowledged_at: event.acknowledgedAt,
+    resolved_at: event.resolvedAt ?? null,
+  };
+  let stored = await supabase.from("barn_watch_device_events").upsert(
     {
-      id: event.id,
-      client_event_id: clientEventId ?? null,
-      stable_id: event.barnId,
-      camera_id: event.cameraId,
-      event_ts: event.at,
-      type: event.type,
-      severity: event.severity === "warn" ? "warning" : event.severity || "info",
-      details: event.details ?? null,
-      snapshot_url: event.snapshotUrl,
-      snapshot_ref: typeof event.snapshotUrl === "string" ? event.snapshotUrl : null,
-      test: Boolean(event.test),
-      title: event.title ?? null,
-      acknowledged_by: event.acknowledgedBy,
-      acknowledged_at: event.acknowledgedAt,
-      resolved_at: event.resolvedAt ?? null,
+      ...eventRow,
+      suppressed_reason: event.suppressedReason ?? null,
+      alert_action: event.alertAction ?? null,
+      alert_action_by: event.alertActionBy ?? null,
+      alert_action_at: event.alertActionAt ?? null,
+      rollup_count: event.rollupCount ?? 1,
+      rollup_since: event.rollupSince ?? null,
+      rollup_parent_id: event.rollupParentId ?? null,
     },
     { onConflict: "id" },
   );
-  const [snap, stored] = await Promise.all([snapshotWrite, eventWrite]);
+  if (stored.error && (stored.error.code === "42703" || stored.error.code === "PGRST204" || /suppressed_reason|alert_action|rollup_/i.test(stored.error.message ?? ""))) {
+    stored = await supabase.from("barn_watch_device_events").upsert(eventRow, { onConflict: "id" });
+  }
+  const snap = await snapshotWrite;
   if (snap.error && !missingTable(snap.error)) console.error("[barn-watch] snapshot persist failed", snap.error.message);
   if (stored.error && !missingTable(stored.error) && stored.error.code !== "23505") {
     console.error("[barn-watch] event persist failed", stored.error.message);
@@ -492,6 +513,15 @@ export async function hydrateBarnWatchFeedback(barnId: string) {
         test: Boolean(row.test),
         resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
         title: typeof row.title === "string" ? row.title : undefined,
+        suppressedReason: row.suppressed_reason === "paused" || row.suppressed_reason === "quieted" || row.suppressed_reason === "rolled_up" || row.suppressed_reason === "watch_mode"
+          ? row.suppressed_reason
+          : null,
+        alertAction: typeof row.alert_action === "string" ? row.alert_action : null,
+        alertActionBy: row.alert_action_by ? String(row.alert_action_by) : null,
+        alertActionAt: row.alert_action_at ? String(row.alert_action_at) : null,
+        rollupCount: Number.isFinite(Number(row.rollup_count)) ? Number(row.rollup_count) : 1,
+        rollupSince: row.rollup_since ? String(row.rollup_since) : null,
+        rollupParentId: row.rollup_parent_id ? String(row.rollup_parent_id) : null,
       });
     }
   }
@@ -556,6 +586,16 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
     feedback: feedback?.label ?? null,
     feedbackReason: feedback?.reason ?? null,
     acknowledged: Boolean(event.acknowledgedAt || event.resolvedAt),
+    suppressedReason: event.suppressedReason ?? null,
+    action: event.alertAction ?? null,
+    actionBy: event.alertActionBy ?? null,
+    actionAt: event.alertActionAt ?? null,
+    rollupCount: event.rollupCount ?? 1,
+    rollupSince: event.rollupSince ?? null,
+    rollupParentId: event.rollupParentId ?? null,
+    rollupLabel: (event.rollupCount ?? 1) > 1
+      ? `x ${event.rollupCount} since ${rollupClock(event.rollupSince || event.at, cameraTimezone(barnId, event.cameraId))}`
+      : null,
     ...(event.title ? { title: event.title } : {}),
     ...(event.acknowledgedBy ? { acknowledgedBy: event.acknowledgedBy } : {}),
     ...(event.resolvedAt ? { resolvedAt: event.resolvedAt } : {}),
@@ -564,6 +604,6 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
 
 export function listedWatchEvents(barnId: string, activeOnly: boolean) {
   return barnWatchEventsForBarn(barnId)
-    .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt : true))
+    .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt && !event.suppressedReason : true))
     .map((event) => publicWatchEvent(barnId, event));
 }

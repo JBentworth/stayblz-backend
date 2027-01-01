@@ -117,6 +117,14 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/watch-events/:eventId/ack` any viewer.
 
+`POST /api/barn-watch/:barnId/alerts/:eventId/action` barn member or granted viewer. Body `{action:'cleaning'|'normal'|'real', pauseMinutes?:15|30|60}`. `real` acknowledges and stops escalation. `cleaning` acknowledges and pauses that camera (default 30 minutes). `normal` acknowledges and quiets later non-critical events of that camera and type. Each alert includes `action`, `actionBy`, `actionAt`, `suppressedReason`, `rollupCount`, `rollupSince`, and `rollupLabel`.
+
+`POST /api/barn-watch/:barnId/alerts/clear-all` `{cameraId?}`. Acknowledges open non-critical alerts. Critical alerts stay until acknowledged one by one. `foaling`, `foaling_suspected`, and `mare_down_prolonged` are always critical, even at warning severity, and `normal` never quiets them.
+
+During a stall pause, a critical `down_long` sends one push labeled `during cleaning pause` to recipients with a working push device. A recipient with push disabled or no registered push device gets one SMS with that same label, and no call.
+
+`POST /api/barn-watch/:barnId/cameras/:cameraId/pause` `{minutes:15|30|60}`. `DELETE` resumes. `GET /api/barns/:barnId/cameras` and monitoring include `pausedUntil` and `pausedBy`.
+
 `GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides}`.
 
 `GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.

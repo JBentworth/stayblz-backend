@@ -96,7 +96,7 @@ function severityForStore(value: string | undefined) {
 export async function persistBarnWatchEvent(event: BarnWatchEvent & { clientEventId?: string | null; details?: unknown }) {
   await resetWait;
   if (!(await probeEvents())) return false;
-  const written = await supabase.from("barn_watch_device_events").upsert({
+  const base = {
     id: event.id,
     client_event_id: event.clientEventId ?? null,
     stable_id: event.barnId,
@@ -113,7 +113,21 @@ export async function persistBarnWatchEvent(event: BarnWatchEvent & { clientEven
     acknowledged_at: event.acknowledgedAt,
     resolved_at: event.resolvedAt ?? null,
     created_at: event.receivedAt,
-  }, { onConflict: "id" });
+  };
+  const extra = {
+    suppressed_reason: event.suppressedReason ?? null,
+    alert_action: event.alertAction ?? null,
+    alert_action_by: event.alertActionBy ?? null,
+    alert_action_at: event.alertActionAt ?? null,
+    rollup_count: event.rollupCount ?? 1,
+    rollup_since: event.rollupSince ?? null,
+    rollup_parent_id: event.rollupParentId ?? null,
+  };
+  const written = await supabase.from("barn_watch_device_events").upsert({ ...base, ...extra }, { onConflict: "id" });
+  if (written.error && (written.error.code === "42703" || written.error.code === "PGRST204" || /suppressed_reason|alert_action|rollup_/i.test(written.error.message ?? ""))) {
+    const fallback = await supabase.from("barn_watch_device_events").upsert(base, { onConflict: "id" });
+    return !fallback.error;
+  }
   return !written.error;
 }
 
@@ -124,7 +138,22 @@ export async function persistBarnWatchEventAck(event: BarnWatchEvent) {
     acknowledged_by: event.acknowledgedBy,
     acknowledged_at: event.acknowledgedAt,
     resolved_at: event.resolvedAt ?? null,
+    suppressed_reason: event.suppressedReason ?? null,
+    alert_action: event.alertAction ?? null,
+    alert_action_by: event.alertActionBy ?? null,
+    alert_action_at: event.alertActionAt ?? null,
+    rollup_count: event.rollupCount ?? 1,
+    rollup_since: event.rollupSince ?? null,
+    rollup_parent_id: event.rollupParentId ?? null,
   }).eq("id", event.id);
+  if (written.error && (written.error.code === "42703" || written.error.code === "PGRST204" || /suppressed_reason|alert_action|rollup_/i.test(written.error.message ?? ""))) {
+    const fallback = await supabase.from("barn_watch_device_events").update({
+      acknowledged_by: event.acknowledgedBy,
+      acknowledged_at: event.acknowledgedAt,
+      resolved_at: event.resolvedAt ?? null,
+    }).eq("id", event.id);
+    return !fallback.error;
+  }
   return !written.error;
 }
 
@@ -146,6 +175,15 @@ function eventFromRow(row: Record<string, unknown>): BarnWatchEvent & { clientEv
     resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
     title: typeof row.title === "string" ? row.title : undefined,
     clientEventId: typeof row.client_event_id === "string" ? row.client_event_id : null,
+    suppressedReason: row.suppressed_reason === "paused" || row.suppressed_reason === "quieted" || row.suppressed_reason === "rolled_up" || row.suppressed_reason === "watch_mode"
+      ? row.suppressed_reason
+      : null,
+    alertAction: typeof row.alert_action === "string" ? row.alert_action : null,
+    alertActionBy: row.alert_action_by ? String(row.alert_action_by) : null,
+    alertActionAt: row.alert_action_at ? String(row.alert_action_at) : null,
+    rollupCount: Number.isFinite(Number(row.rollup_count)) ? Number(row.rollup_count) : 1,
+    rollupSince: row.rollup_since ? String(row.rollup_since) : null,
+    rollupParentId: row.rollup_parent_id ? String(row.rollup_parent_id) : null,
   };
 }
 
@@ -162,13 +200,23 @@ async function loadBarnWatchEventRows(ascending: boolean) {
     console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
     throw readError("barn_watch_device_events read failed", "forced_read_error");
   }
-  const { data, error } = await supabase
+  const extraSelect = "id,client_event_id,stable_id,camera_id,event_ts,type,severity,details,snapshot_url,snapshot_ref,test,title,acknowledged_by,acknowledged_at,resolved_at,created_at,suppressed_reason,alert_action,alert_action_by,alert_action_at,rollup_count,rollup_since,rollup_parent_id";
+  const baseSelect = "id,client_event_id,stable_id,camera_id,event_ts,type,severity,details,snapshot_url,snapshot_ref,test,title,acknowledged_by,acknowledged_at,resolved_at,created_at";
+  let loaded = await supabase
     .from("barn_watch_device_events")
-    .select("id,client_event_id,stable_id,camera_id,event_ts,type,severity,details,snapshot_url,snapshot_ref,test,title,acknowledged_by,acknowledged_at,resolved_at,created_at")
+    .select(extraSelect)
     .order("created_at", { ascending })
     .limit(500);
+  if (loaded.error && (loaded.error.code === "42703" || loaded.error.code === "PGRST204" || /suppressed_reason|alert_action|rollup_/i.test(loaded.error.message ?? ""))) {
+    loaded = await supabase
+      .from("barn_watch_device_events")
+      .select(baseSelect)
+      .order("created_at", { ascending })
+      .limit(500) as typeof loaded;
+  }
+  const { data, error } = loaded;
   if (error) {
-    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", error.message);
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", error.code ?? "", error.message);
     throw readError("barn_watch_device_events read failed", error.code);
   }
   return (data ?? []).map((row) => eventFromRow(row as Record<string, unknown>));

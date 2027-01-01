@@ -50,6 +50,16 @@ export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: st
   if (!shouldSendBarnWatchAlert(event.barnId, event.cameraId, event.type)) {
     return { ...result, skipped: true, reason: "rate_limited" };
   }
+  const { decideBarnWatchDelivery } = require("./barnWatchAlertControl") as typeof import("./barnWatchAlertControl");
+  const decision = await decideBarnWatchDelivery(event);
+  if (!decision.notify) {
+    return { ...result, skipped: true, reason: decision.suppressedReason ?? "suppressed" };
+  }
+  if (decision.mode === "pause_push") {
+    const { notifyPausePushOnly } = require("./barnWatchEscalation") as typeof import("./barnWatchEscalation");
+    await notifyPausePushOnly(event, cameraName);
+    return { ...result, skipped: false, reason: "pause_push" };
+  }
   const audience = await recipientsFor(event.barnId, event.cameraId);
   const barn = await barnName(event.barnId);
   const when = event.at;
