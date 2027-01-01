@@ -70,7 +70,7 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | `FEATURE_SMS` | Legacy foaling texts send only when this is exactly `on` |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | Invite and alert email |
 
-Voice webhook: `POST /api/barns/watch-calls/webhook`. SMS replies that acknowledge a foaling alert can arrive on the existing `POST /api/sms/webhook`.
+Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Control should use `https://api.stayblz-app.com/api/barns/watch-calls/webhook`. Signatures are checked with `TELNYX_PUBLIC_KEY`. Handled events: `call.answered`, `call.gather.ended` (DTMF 1 acks), `call.hangup`, and `call.machine.detection.ended`. SMS replies that acknowledge an alert can arrive on the existing `POST /api/sms/webhook`.
 
 ## API
 
@@ -102,7 +102,7 @@ Voice webhook: `POST /api/barns/watch-calls/webhook`. SMS replies that acknowled
 
 `POST /api/barns/:barnId/watch-events/:eventId/ack` any viewer.
 
-`GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients}`.
+`GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides}`.
 
 `GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.
 
@@ -122,21 +122,25 @@ Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` wit
 
 `POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode, username?, password?}`. Credentials are encrypted at rest, sent only in device config, and never returned to browsers.
 
+Device routes accept `X-Barn-Watch-Device-Key: <token>` or `Authorization: Bearer <token>`. The key maps to exactly one barn.
+
 `POST /api/barn-watch/device/heartbeat` device key. Empty body still marks the paired device online. Camera body:
 
 ```json
-{"type":"heartbeat","camera":"foalingstall1","ts":"2027-01-01T08:00:00.000Z","video_ok":true,"last_frame_age_s":1.2}
+{"type":"heartbeat","camera":"foalingstall1","ts":"2027-01-01T08:00:00.000Z","video_ok":true,"last_frame_age_s":1.2,"fps_sampled":8,"cpu":0.31,"mem":0.44,"producer_ok":true,"producer_status":"ok","pending_events":0,"uptime_s":1200}
 ```
 
-Stores `last_seen`, `video_ok`, and `last_frame_age_s` per camera. The device key maps to exactly one barn. A camera from another barn is rejected.
+Stores the latest per camera, including those extra fields. `GET /api/barns/:barnId/watch-heartbeats` shows them to the barn owner. A camera from another barn is rejected.
 
-`POST /api/barn-watch/device/events` device key. One event or a batch array. Rate-limited per device. Idempotent on `(barn, camera, ts, type)`: a retry returns `200` with `duplicate: true`.
+`POST /api/barn-watch/device/events` device key. One event per POST, with client `id` and `Idempotency-Key` equal to that id. Arrays are still accepted. Rate-limited per device. Dedupe is `(barn, id)`, or `(barn, camera, ts, type)` when there is no id. A retry returns `200` `{duplicate:true}`.
 
 ```json
-{"ts":"2027-01-01T08:01:00.000Z","camera":"foalingstall1","type":"down_long","severity":"critical","details":{"seconds":180},"snapshot":"<base64 jpeg or https URL>"}
+{"id":"evt-1","ts":"2027-01-01T08:01:00.000Z","camera":"foalingstall1","type":"no_video","severity":"critical","details":{"seconds":30},"snapshot":"<base64 jpeg, data URL, or opaque path>"}
 ```
 
-Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Snapshot JPEG is capped at 256 KB. `down_long` and `critical` start escalation. `warn` notifies in-app and push. `info` is logged. `video_restored` auto-resolves an open offline alert.
+Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Severity is `info`, `warning`, or `critical` (`warn` is accepted as `warning`). Snapshot JPEG is capped at 512 KB decoded (`413` if larger). A path or URL is stored as an opaque reference and is never fetched. Only `critical` events and the dead-man offline alert start SMS/call escalation. `warning` notifies in-app and push. `info` is logged. `video_restored` resolves an open `no_video` or offline alert.
+
+Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_long":"warning"}`. Camera `foalingstall1` defaults those two types to a `warning` cap, so only `no_video`/`critical` and the dead-man switch escalate.
 
 `GET /api/barns/:barnId/watch-events/:id/attempts` owner only. Lists channel, recipient user id, provider id, status, and timestamps.
 

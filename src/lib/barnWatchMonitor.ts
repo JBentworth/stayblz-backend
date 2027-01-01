@@ -35,7 +35,11 @@ export type CameraMonitoring = {
   zones: MonitorZone[];
   recipients: string[] | null;
   watchdogEnabled: boolean;
+  severityOverrides: Record<string, "info" | "warning" | "critical">;
 };
+
+const SEVERITY_RANK = { info: 0, warning: 1, warn: 1, critical: 2 } as const;
+const FOALINGSTALL1_CAPS = { up_down: "warning", down_long: "warning" } as const;
 
 export type TrainingClip = {
   id: string;
@@ -61,7 +65,7 @@ export function resetBarnWatchMonitor() {
   clips.clear();
 }
 
-export function defaultMonitoring(): CameraMonitoring {
+export function defaultMonitoring(cameraId?: string): CameraMonitoring {
   return {
     mode: "watch",
     sensitivity: "med",
@@ -71,6 +75,7 @@ export function defaultMonitoring(): CameraMonitoring {
     zones: [],
     recipients: null,
     watchdogEnabled: false,
+    severityOverrides: cameraId === "foalingstall1" ? { ...FOALINGSTALL1_CAPS } : {},
   };
 }
 
@@ -81,7 +86,23 @@ export function watchdogOn(barnId: string, cameraId: string) {
 }
 
 export function getMonitoring(barnId: string, cameraId: string): CameraMonitoring {
-  return monitoring.get(key(barnId, cameraId)) ?? defaultMonitoring();
+  const stored = monitoring.get(key(barnId, cameraId));
+  if (stored) {
+    if (cameraId === "foalingstall1" && !Object.keys(stored.severityOverrides ?? {}).length) {
+      return { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS } };
+    }
+    return stored;
+  }
+  return defaultMonitoring(cameraId);
+}
+
+export function applySeverityOverride(barnId: string, cameraId: string, type: string, severity: string) {
+  const normalized = severity === "warn" ? "warning" : severity;
+  const cap = getMonitoring(barnId, cameraId).severityOverrides?.[type];
+  if (!cap) return normalized;
+  const currentRank = SEVERITY_RANK[normalized as keyof typeof SEVERITY_RANK] ?? 0;
+  const capRank = SEVERITY_RANK[cap];
+  return currentRank > capRank ? cap : normalized;
 }
 
 function asPoint(value: unknown) {
@@ -144,7 +165,17 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
   } else if (row.mode !== undefined) {
     watchdogEnabled = mode === "foaling" ? true : current.watchdogEnabled;
   }
-  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled };
+  let severityOverrides = { ...(current.severityOverrides ?? {}) };
+  if (row.severityOverrides !== undefined) {
+    if (!row.severityOverrides || typeof row.severityOverrides !== "object" || Array.isArray(row.severityOverrides)) return null;
+    severityOverrides = {};
+    for (const [type, value] of Object.entries(row.severityOverrides as Record<string, unknown>)) {
+      const normalized = value === "warn" ? "warning" : value;
+      if (normalized !== "info" && normalized !== "warning" && normalized !== "critical") return null;
+      severityOverrides[type] = normalized;
+    }
+  }
+  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides };
 }
 
 export function setMonitoring(barnId: string, cameraId: string, next: CameraMonitoring) {
@@ -304,6 +335,7 @@ export function deviceConfigFor(barnId: string, cameras: { id: string; name: str
         zones: config.zones,
         eventTypes: MODE_EVENT_TYPES[config.mode],
         watchdogEnabled: watchdogOn(barnId, camera.id),
+        severityOverrides: config.severityOverrides,
       };
     }),
   };

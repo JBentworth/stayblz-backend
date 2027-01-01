@@ -56,6 +56,17 @@ export function callRounds() {
   return Number.isInteger(raw) && raw >= 1 && raw <= 10 ? raw : 3;
 }
 
+export function barnWatchCallWebhookUrl() {
+  const explicit = (process.env.BARN_WATCH_CALL_WEBHOOK_URL ?? "").trim();
+  if (explicit) return explicit;
+  const api = (process.env.BARN_WATCH_API_ORIGIN ?? process.env.API_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (api) return `${api}/api/barns/watch-calls/webhook`;
+  if (process.env.NODE_ENV === "production" || process.env.RENDER === "true") {
+    return "https://api.stayblz-app.com/api/barns/watch-calls/webhook";
+  }
+  return `${siteOrigin()}/api/barns/watch-calls/webhook`;
+}
+
 export function callsConfigured() {
   return (
     barnWatchCallsOn() &&
@@ -228,7 +239,7 @@ async function placeCall(state: EscalationState, userId: string, phone: string) 
     connection_id: (process.env.TELNYX_CONNECTION_ID ?? "").trim(),
     to: phone,
     from: normalizePhoneE164(process.env.TELNYX_FROM_NUMBER ?? "") ?? process.env.TELNYX_FROM_NUMBER,
-    webhook_url: `${siteOrigin()}/api/barns/watch-calls/webhook`,
+    webhook_url: barnWatchCallWebhookUrl(),
     webhook_url_method: "POST",
     client_state: Buffer.from(JSON.stringify({ eventId: state.eventId, userId })).toString("base64"),
   });
@@ -292,6 +303,19 @@ export async function handleBarnWatchCallEvent(type: string, payload: Record<str
   const digits = String(payload.digits ?? payload.digit ?? "");
   if ((type === "call.gather.ended" || type === "call.dtmf.received") && digits.includes("1")) {
     await acknowledgeBarnWatchEvent(state.eventId, "call", state.callingUserId);
+    return { ok: true };
+  }
+
+  if (type === "call.machine.detection.ended") {
+    const result = String(payload.result ?? payload.machine_detection_result ?? "").toLowerCase();
+    if (result === "machine" || result === "fax" || result === "silence") {
+      if (callControlId && callsConfigured()) {
+        await telnyx(`/calls/${encodeURIComponent(callControlId)}/actions/hangup`, {}).catch(() => undefined);
+      }
+      state.callControlId = null;
+      state.callingUserId = null;
+      await escalate(state.eventId);
+    }
     return { ok: true };
   }
 

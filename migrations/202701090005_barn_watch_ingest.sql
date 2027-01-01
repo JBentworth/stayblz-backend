@@ -11,20 +11,29 @@ create table if not exists public.barn_watch_camera_heartbeats (
   last_seen timestamptz not null default now(),
   video_ok boolean not null default true,
   last_frame_age_s numeric,
+  fps_sampled numeric,
+  cpu numeric,
+  mem numeric,
+  producer_ok boolean,
+  producer_status text,
+  pending_events integer,
+  uptime_s numeric,
   extra jsonb not null default '{}'::jsonb,
   primary key (stable_id, camera_id)
 );
 
 create table if not exists public.barn_watch_device_events (
   id uuid primary key default gen_random_uuid(),
+  client_event_id text,
   stable_id uuid not null,
   camera_id text not null,
   event_ts timestamptz not null,
   type text not null,
-  severity text not null check (severity in ('info', 'warn', 'critical', 'high', 'normal')),
+  severity text not null check (severity in ('info', 'warn', 'warning', 'critical', 'high', 'normal')),
   details jsonb,
   snapshot_jpeg bytea,
   snapshot_url text,
+  snapshot_ref text,
   test boolean not null default false,
   title text,
   acknowledged_by uuid,
@@ -33,6 +42,10 @@ create table if not exists public.barn_watch_device_events (
   created_at timestamptz not null default now(),
   unique (stable_id, camera_id, event_ts, type)
 );
+
+create unique index if not exists barn_watch_device_events_client_id
+  on public.barn_watch_device_events (stable_id, client_event_id)
+  where client_event_id is not null;
 
 create table if not exists public.barn_watch_alert_attempts (
   id uuid primary key default gen_random_uuid(),

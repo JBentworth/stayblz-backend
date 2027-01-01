@@ -11,11 +11,12 @@ import {
   type BarnWatchEvent,
 } from "./barnWatch";
 import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
+import { applySeverityOverride } from "./barnWatchMonitor";
 
 export const HEARTBEAT_STALE_MS = 3 * 60 * 1000;
-export const SNAPSHOT_MAX_BYTES = 256 * 1024;
+export const SNAPSHOT_MAX_BYTES = 512 * 1024;
 export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored"] as const;
-export const DEVICE_SEVERITIES = ["info", "warn", "critical"] as const;
+export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
 
 export type DeviceEventType = (typeof DEVICE_EVENT_TYPES)[number];
 export type DeviceSeverity = (typeof DEVICE_SEVERITIES)[number];
@@ -27,13 +28,21 @@ export type CameraHeartbeat = {
   lastSeenMs: number;
   videoOk: boolean;
   lastFrameAgeS: number | null;
+  fpsSampled: number | null;
+  cpu: number | null;
+  mem: number | null;
+  producerOk: boolean | null;
+  producerStatus: string | null;
+  pendingEvents: number | null;
+  uptimeS: number | null;
   extra: Record<string, unknown>;
 };
 
 export type IngestEvent = BarnWatchEvent & {
-  severity: DeviceSeverity | "critical" | "warn" | "info" | "high";
+  severity: DeviceSeverity | "critical" | "warning" | "info" | "high";
   details: unknown;
   snapshot: string | null;
+  clientEventId?: string | null;
   duplicate?: boolean;
 };
 
@@ -41,14 +50,20 @@ const cameraBeats = new Map<string, CameraHeartbeat>();
 const deviceBeats = new Map<string, { barnId: string; lastSeenMs: number }>();
 const dedupe = new Map<string, IngestEvent>();
 const snapshots = new Map<string, Buffer>();
+const openNoVideo = new Map<string, string>();
 const EVENT_CAP = 2000;
+const CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function cameraKey(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
 }
 
-function dedupeKey(barnId: string, cameraId: string, ts: string, type: string) {
-  return `${barnId}:${cameraId}:${ts}:${type}`;
+function fallbackKey(barnId: string, cameraId: string, ts: string, type: string) {
+  return `${barnId}:fallback:${cameraId}:${ts}:${type}`;
+}
+
+function clientKey(barnId: string, clientId: string) {
+  return `${barnId}:id:${clientId}`;
 }
 
 export function resetBarnWatchIngest() {
@@ -56,6 +71,7 @@ export function resetBarnWatchIngest() {
   deviceBeats.clear();
   dedupe.clear();
   snapshots.clear();
+  openNoVideo.clear();
 }
 
 export function cameraHeartbeat(barnId: string, cameraId: string) {
@@ -64,6 +80,22 @@ export function cameraHeartbeat(barnId: string, cameraId: string) {
 
 export function cameraHeartbeatsForBarn(barnId: string) {
   return [...cameraBeats.values()].filter((row) => row.barnId === barnId);
+}
+
+export function publicCameraHeartbeat(beat: CameraHeartbeat) {
+  return {
+    cameraId: beat.cameraId,
+    lastSeen: beat.lastSeen,
+    videoOk: beat.videoOk,
+    lastFrameAgeS: beat.lastFrameAgeS,
+    fpsSampled: beat.fpsSampled,
+    cpu: beat.cpu,
+    mem: beat.mem,
+    producerOk: beat.producerOk,
+    producerStatus: beat.producerStatus,
+    pendingEvents: beat.pendingEvents,
+    uptimeS: beat.uptimeS,
+  };
 }
 
 export function seenCameraHeartbeats() {
@@ -78,8 +110,18 @@ export function snapshotForEvent(eventId: string) {
   return snapshots.get(eventId) ?? null;
 }
 
-export function ingestEventByDedupe(barnId: string, cameraId: string, ts: string, type: string) {
-  return dedupe.get(dedupeKey(barnId, cameraId, ts, type)) ?? null;
+export function rememberNoVideo(barnId: string, cameraId: string, eventId: string) {
+  openNoVideo.set(cameraKey(barnId, cameraId), eventId);
+}
+
+export function openNoVideoEventId(barnId: string, cameraId: string) {
+  return openNoVideo.get(cameraKey(barnId, cameraId)) ?? null;
+}
+
+export function clearNoVideo(barnId: string, cameraId: string) {
+  const id = openNoVideo.get(cameraKey(barnId, cameraId)) ?? null;
+  openNoVideo.delete(cameraKey(barnId, cameraId));
+  return id;
 }
 
 function parseTs(value: unknown) {
@@ -93,6 +135,12 @@ function parseTs(value: unknown) {
   return new Date().toISOString();
 }
 
+function numOrNull(value: unknown) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function extraFields(row: Record<string, unknown>) {
   const extra: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
@@ -100,6 +148,14 @@ function extraFields(row: Record<string, unknown>) {
     extra[key] = value;
   }
   return extra;
+}
+
+export function normalizeSeverity(value: unknown): DeviceSeverity | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim().toLowerCase();
+  if (raw === "warn" || raw === "warning") return "warning";
+  if (raw === "info" || raw === "critical") return raw;
+  return null;
 }
 
 export function recordDeviceHeartbeat(sent: string, body: unknown) {
@@ -139,54 +195,63 @@ export function recordDeviceHeartbeat(sent: string, body: unknown) {
     lastSeenMs: Date.parse(ts) || now,
     videoOk,
     lastFrameAgeS: age,
+    fpsSampled: numOrNull(row.fps_sampled),
+    cpu: numOrNull(row.cpu),
+    mem: numOrNull(row.mem),
+    producerOk: typeof row.producer_ok === "boolean" ? row.producer_ok : null,
+    producerStatus: typeof row.producer_status === "string" ? row.producer_status.slice(0, 120) : null,
+    pendingEvents: numOrNull(row.pending_events),
+    uptimeS: numOrNull(row.uptime_s),
     extra: extraFields(row),
   };
   cameraBeats.set(cameraKey(barnId, row.camera), beat);
   return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: beat };
 }
 
-function decodeSnapshot(value: unknown): { ok: true; jpeg: Buffer | null; url: string | null } | { ok: false; error: string } {
-  if (value == null || value === "") return { ok: true, jpeg: null, url: null };
-  if (typeof value !== "string") return { ok: false, error: "Snapshot must be a JPEG or a URL." };
-  if (value.length > SNAPSHOT_MAX_BYTES * 2) return { ok: false, error: "Snapshot is too large." };
-  if (/^https:\/\//i.test(value)) {
-    try {
-      const parsed = new URL(value);
-      if (parsed.username || parsed.password || value.length > 2000) return { ok: false, error: "Snapshot URL is invalid." };
-      return { ok: true, jpeg: null, url: parsed.toString() };
-    } catch {
-      return { ok: false, error: "Snapshot URL is invalid." };
-    }
+function decodeSnapshot(value: unknown): { ok: true; jpeg: Buffer | null; ref: string | null } | { ok: false; status: number; error: string } {
+  if (value == null || value === "") return { ok: true, jpeg: null, ref: null };
+  if (typeof value !== "string") return { ok: false, status: 400, error: "Snapshot must be a JPEG or a path." };
+  const dataUrl = /^data:image\/jpe?g;base64,/i.test(value);
+  const rawCandidate = dataUrl || (/^[A-Za-z0-9+/]+=*$/.test(value.slice(0, 80)) && value.length >= 16 && !/^https?:\/\//i.test(value));
+  if (rawCandidate) {
+    if (value.length > SNAPSHOT_MAX_BYTES * 2 + 128) return { ok: false, status: 413, error: "Snapshot is too large." };
+    const raw = dataUrl ? value.slice(value.indexOf(",") + 1) : value;
+    const jpeg = Buffer.from(raw, "base64");
+    if (jpeg.length > SNAPSHOT_MAX_BYTES) return { ok: false, status: 413, error: "Snapshot is too large." };
+    if (jpeg.length >= 2 && jpeg[0] === 0xff && jpeg[1] === 0xd8) return { ok: true, jpeg, ref: null };
+    if (dataUrl) return { ok: false, status: 400, error: "Snapshot must be a JPEG." };
   }
-  const raw = value.includes(",") ? value.slice(value.indexOf(",") + 1) : value;
-  let jpeg: Buffer;
-  try {
-    jpeg = Buffer.from(raw, "base64");
-  } catch {
-    return { ok: false, error: "Snapshot is not valid base64." };
-  }
-  if (!jpeg.length || jpeg.length > SNAPSHOT_MAX_BYTES) return { ok: false, error: "Snapshot is too large." };
-  if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return { ok: false, error: "Snapshot must be a JPEG." };
-  return { ok: true, jpeg, url: null };
+  if (value.length > 2000) return { ok: false, status: 400, error: "Snapshot reference is too long." };
+  return { ok: true, jpeg: null, ref: value };
 }
 
-export function parseDeviceEvent(body: unknown): { ok: true; event: {
+export function parseDeviceEvent(body: unknown, idempotencyKey?: string): { ok: true; event: {
   ts: string;
   camera: string;
   type: DeviceEventType;
   severity: DeviceSeverity;
   details: unknown;
   snapshotJpeg: Buffer | null;
-  snapshotUrl: string | null;
-} } | { ok: false; error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send a camera event." };
+  snapshotRef: string | null;
+  clientEventId: string | null;
+} } | { ok: false; status: number; error: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, status: 400, error: "Send a camera event." };
   const row = body as Record<string, unknown>;
-  if (!isBarnWatchCameraId(row.camera)) return { ok: false, error: "Camera is required." };
+  if (!isBarnWatchCameraId(row.camera)) return { ok: false, status: 400, error: "Camera is required." };
   if (typeof row.type !== "string" || !DEVICE_EVENT_TYPES.includes(row.type as DeviceEventType)) {
-    return { ok: false, error: "Event type is invalid." };
+    return { ok: false, status: 400, error: "Event type is invalid." };
   }
-  const severity = typeof row.severity === "string" ? row.severity : "";
-  if (!DEVICE_SEVERITIES.includes(severity as DeviceSeverity)) return { ok: false, error: "Severity is invalid." };
+  const severity = normalizeSeverity(row.severity);
+  if (!severity) return { ok: false, status: 400, error: "Severity is invalid." };
+  const bodyId = typeof row.id === "string" ? row.id.trim() : "";
+  const headerId = (idempotencyKey ?? "").trim();
+  if (bodyId && headerId && bodyId !== headerId) {
+    return { ok: false, status: 400, error: "Event id must match Idempotency-Key." };
+  }
+  const clientEventId = bodyId || headerId || "";
+  if (clientEventId && !CLIENT_ID.test(clientEventId)) {
+    return { ok: false, status: 400, error: "Event id is invalid." };
+  }
   const snap = decodeSnapshot(row.snapshot);
   if (!snap.ok) return snap;
   return {
@@ -195,10 +260,11 @@ export function parseDeviceEvent(body: unknown): { ok: true; event: {
       ts: parseTs(row.ts),
       camera: row.camera,
       type: row.type as DeviceEventType,
-      severity: severity as DeviceSeverity,
+      severity,
       details: row.details ?? null,
       snapshotJpeg: snap.jpeg,
-      snapshotUrl: snap.url,
+      snapshotRef: snap.ref,
+      clientEventId: clientEventId || null,
     },
   };
 }
@@ -220,12 +286,18 @@ export function storeDeviceEvent(input: {
   details: unknown;
   snapshotJpeg: Buffer | null;
   snapshotUrl: string | null;
+  clientEventId?: string | null;
   test?: boolean;
   title?: string;
 }) {
-  const key = dedupeKey(input.barnId, input.cameraId, input.ts, input.type);
-  const existing = dedupe.get(key);
-  if (existing) return { event: existing, duplicate: true };
+  if (input.clientEventId) {
+    const existing = dedupe.get(clientKey(input.barnId, input.clientEventId));
+    if (existing) return { event: existing, duplicate: true };
+  } else {
+    const existing = dedupe.get(fallbackKey(input.barnId, input.cameraId, input.ts, input.type));
+    if (existing) return { event: existing, duplicate: true };
+  }
+  const severity = applySeverityOverride(input.barnId, input.cameraId, input.type, input.severity);
   const event: IngestEvent = {
     id: randomUUID(),
     barnId: input.barnId,
@@ -237,16 +309,18 @@ export function storeDeviceEvent(input: {
     receivedAt: new Date().toISOString(),
     acknowledgedBy: null,
     acknowledgedAt: null,
-    severity: input.severity as IngestEvent["severity"],
+    severity: severity as IngestEvent["severity"],
     details: input.details ?? null,
     snapshot: input.snapshotJpeg ? `memory:${input.snapshotJpeg.length}` : input.snapshotUrl,
+    clientEventId: input.clientEventId ?? null,
     test: Boolean(input.test),
     resolvedAt: null,
     title: input.title,
   };
   storeBarnWatchEvent(event);
   if (input.snapshotJpeg) snapshots.set(event.id, input.snapshotJpeg);
-  dedupe.set(key, event);
+  if (input.clientEventId) dedupe.set(clientKey(input.barnId, input.clientEventId), event);
+  dedupe.set(fallbackKey(input.barnId, input.cameraId, input.ts, input.type), event);
   if (dedupe.size > EVENT_CAP) {
     const first = dedupe.keys().next().value;
     if (first) dedupe.delete(first);
@@ -255,9 +329,9 @@ export function storeDeviceEvent(input: {
 }
 
 export function startsEscalation(type: string, severity: string) {
-  return type === "down_long" || type === "foal_watch_offline" || type === "test_alert" || severity === "critical";
+  return type === "foal_watch_offline" || type === "test_alert" || severity === "critical";
 }
 
-export function isWarnOnly(severity: string, type: string) {
-  return severity === "warn" && type !== "down_long" && type !== "foal_watch_offline";
+export function isWarnOnly(severity: string, _type?: string) {
+  return severity === "warning" || severity === "warn";
 }

@@ -378,7 +378,7 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
   if (!startsEscalation(event.type, severity) && severity === "info") {
     return { handled: true, escalated: false, logged: true, message };
   }
-  if (!startsEscalation(event.type, severity) && (severity === "warn" || isWarnOnly(severity, event.type))) {
+  if (!startsEscalation(event.type, severity) && (severity === "warn" || severity === "warning" || isWarnOnly(severity, event.type))) {
     await notifyStep1(event, camera, barn, message);
     return { handled: true, escalated: false, warned: true, message };
   }

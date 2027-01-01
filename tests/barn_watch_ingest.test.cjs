@@ -409,3 +409,129 @@ test("push subscription routes stay behind the barn watch flag", async () => {
   delete process.env.FEATURE_BARN_WATCH;
   assert.equal((await call("/api/me/push-subscriptions", { method: "POST", token: ownerToken, body: {} })).status, 404);
 });
+
+test("device routes accept a Bearer token and heartbeat extras are owner-visible", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const beat = await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1" },
+    body: {
+      type: "heartbeat",
+      camera: "foalingstall1",
+      ts: "2027-01-01T13:00:00.000Z",
+      video_ok: true,
+      last_frame_age_s: 0.8,
+      fps_sampled: 7.5,
+      cpu: 0.22,
+      mem: 0.41,
+      producer_ok: true,
+      producer_status: "ok",
+      pending_events: 2,
+      uptime_s: 99,
+    },
+  });
+  assert.equal(beat.status, 200, JSON.stringify(beat.data));
+  assert.equal(beat.data.camera.fpsSampled, 7.5);
+  assert.equal(beat.data.camera.producerOk, true);
+  assert.equal((await call(`/api/barns/${barnId}/watch-heartbeats`, { token: managerToken })).status, 403);
+  const listed = await call(`/api/barns/${barnId}/watch-heartbeats`, { token: ownerToken });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data[0].cameraId, "foalingstall1");
+  assert.equal(listed.data[0].pendingEvents, 2);
+  assert.equal(listed.data[0].uptimeS, 99);
+  assert.equal(listed.data[0].producerStatus, "ok");
+});
+
+test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const monitoring = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(monitoring.data.severityOverrides.down_long, "warning");
+  const body = {
+    id: "evt-down-1",
+    ts: "2027-01-01T14:00:00.000Z",
+    camera: "foalingstall1",
+    type: "down_long",
+    severity: "critical",
+    details: { seconds: 90 },
+    snapshot: "barn/foalingstall1/snap.jpg",
+  };
+  const first = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "Idempotency-Key": "evt-down-1" },
+    body,
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.duplicate, false);
+  assert.equal(first.data.severity, "warning");
+  assert.equal(barnWatchEscalation.stagedEscalation(first.data.eventId), null);
+  const retry = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1", "Idempotency-Key": "evt-down-1" },
+    body,
+  });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.duplicate, true);
+  const warn = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-warn-1", ts: "2027-01-01T14:01:00.000Z", camera: "foalingstall1", type: "up_down", severity: "warn", details: {} },
+  });
+  assert.equal(warn.status, 200, JSON.stringify(warn.data));
+  assert.equal(warn.data.severity, "warning");
+});
+
+test("oversized JPEG snapshots return 413 and no_video critical escalates until restored", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.ESCALATION_SECONDS = "30";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const huge = Buffer.alloc(512 * 1024 + 8, 1);
+  huge[0] = 0xff;
+  huge[1] = 0xd8;
+  const tooBig = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: {
+      id: "evt-snap-1",
+      ts: "2027-01-01T15:00:00.000Z",
+      camera: "stall-1",
+      type: "restless",
+      severity: "info",
+      snapshot: huge.toString("base64"),
+    },
+  });
+  assert.equal(tooBig.status, 413, JSON.stringify(tooBig.data));
+  const lost = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-novideo-1", ts: "2027-01-01T15:01:00.000Z", camera: "stall-1", type: "no_video", severity: "critical", details: {} },
+  });
+  assert.equal(lost.status, 200, JSON.stringify(lost.data));
+  assert.equal(lost.data.severity, "critical");
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(lost.data.eventId)), true);
+  const restored = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-restored-1", ts: "2027-01-01T15:02:00.000Z", camera: "stall-1", type: "video_restored", severity: "info", details: {} },
+  });
+  assert.equal(restored.status, 200, JSON.stringify(restored.data));
+  assert.equal(Boolean(barnWatch.barnWatchEventById(lost.data.eventId).resolvedAt), true);
+  assert.equal(barnWatchEscalation.stagedEscalation(lost.data.eventId).acknowledged, true);
+});
+
+test("production call webhook URL uses the API host and the #579 path", async () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  assert.equal(barnWatchCalls.barnWatchCallWebhookUrl(), "https://api.stayblz-app.com/api/barns/watch-calls/webhook");
+  process.env.NODE_ENV = previous;
+});
