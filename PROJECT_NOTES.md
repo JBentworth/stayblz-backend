@@ -1,4 +1,6 @@
-- 2027-01-01: Barn Watch calls on (branch `cursor/barn-watch-calls-on-dcb8`, from `origin/main` `fec00cfd` after #597). `deploy/env-requests/005-barn-watch-calls-on.enc.json` keeps both Supreme Q cameras and sets `FEATURE_BARN_WATCH_CALLS=on`. Decoded sha256 `2c7898f5915fe56bddabd182b885cd6f2dd8529cf65136ab39b3e481509a7e62`. Rollback SHA: `fec00cfdfd40843bf3318598e3be195312c638e1`.
+- 2027-01-01: Barn Watch alert defaults (branch `cursor/barn-watch-alert-defaults-dcb8`, rebased onto `origin/main` `1a32c2cd` after #599). A member with no saved Barn Watch alert choice gets in-app, text, email, and phone call on. An explicit saved choice stays. Staged SMS and calls follow those choices. `POST /api/barns/:barnId/watch-test-alert?channels=push,sms,call` sends a TEST to the requesting owner only and reports each channel. No migration. Rollback SHA: `1a32c2cdba98606deb1698940d4fe99103621f19`.
+
+- 2027-01-01: Barn Watch calls on merged as #599 (`1a32c2cd`). `deploy/env-requests/005-barn-watch-calls-on.enc.json` keeps both Supreme Q cameras and sets `FEATURE_BARN_WATCH_CALLS=on`. Decoded sha256 `2c7898f5915fe56bddabd182b885cd6f2dd8529cf65136ab39b3e481509a7e62`. Rollback SHA: `fec00cfdfd40843bf3318598e3be195312c638e1`.
 
 - 2027-01-01: Barn Watch Foaling Stall 2 merged as #597 (`fec00cfd`). `deploy/env-requests/004-barn-watch-foalingstall2.enc.json` adds foalingstall2 to `BARN_CAMERAS_JSON`. Rollback SHA: `c8e93a001ad5b894340431b648bae69a0c1a628c`.
 

@@ -107,7 +107,9 @@ import {
 import {
   acknowledgeStagedEvent,
   attemptsForEvent,
+  deliverOwnerChannelTest,
   handleBarnWatchAlert,
+  parseOwnerTestChannels,
 } from "../lib/barnWatchEscalation";
 import {
   fireTestAlert,
@@ -621,6 +623,34 @@ router.post(
       return;
     }
     if (!(await requireOwner(req, res, barnId))) return;
+    const channelsRaw = req.query.channels ?? (req.body && typeof req.body === "object" ? (req.body as { channels?: unknown }).channels : undefined);
+    if (channelsRaw !== undefined && channelsRaw !== "") {
+      const channels = parseOwnerTestChannels(channelsRaw);
+      if (!channels) {
+        fail(res, 400, "Send channels as push, sms, and call.", "barn_watch_test_channels_invalid");
+        return;
+      }
+      const fired = await recordTestAlert(barnId);
+      const title = `TEST: Barn Watch alert check for ${fired.barnName}. Reply SEEN`;
+      fired.event.title = title;
+      const ownerId = (req as AuthenticatedRequest).user.id;
+      const delivery = await deliverOwnerChannelTest({
+        event: fired.event,
+        cameraName: fired.cameraName,
+        barnName: fired.barnName,
+        userId: ownerId,
+        channels,
+      });
+      res.status(201).json({
+        eventId: fired.event.id,
+        test: true,
+        to: "me",
+        title,
+        channels: delivery,
+        acked: fired.run.acked,
+      });
+      return;
+    }
     const channel = String(req.query.channel ?? "").trim().toLowerCase();
     const to = String(req.query.to ?? "").trim().toLowerCase();
     if (channel === "call") {

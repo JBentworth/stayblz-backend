@@ -244,7 +244,7 @@ async function nextCallee(state: EscalationState) {
       const userId = list[state.index++];
       if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
       const prefs = getAlertPrefs(state.barnId, userId);
-      if (!state.staged && !prefs.call) continue;
+      if (!prefs.call) continue;
       const phone = await phoneFor(userId);
       if (!phone) continue;
       return { userId, phone };
