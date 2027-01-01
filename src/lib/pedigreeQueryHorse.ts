@@ -3,6 +3,8 @@
  * A page is kept only when the published name matches and, when known, the
  * sire or dam agrees. A field the page did not publish stays null.
  */
+import { cleanPublicBreeder } from "./publicBreeder";
+
 const PQ = "https://www.pedigreequery.com";
 
 export type PedigreeQueryFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -209,7 +211,7 @@ export function parsePedigreeQueryHorse(html: string, slug: string): PedigreeQue
     sexLetter: subject?.[3] ?? null,
     foalYear: subject?.[4] ? Number(subject[4]) : null,
     foaled: foaledDate(plain),
-    breeder: text(plain.match(/Breeder\s*:\s*([^]+?)(?:State Bred|Winnings|Owner|Foaled|$)/i)?.[1], 160),
+    breeder: cleanPublicBreeder(plain.match(/Breeder\s*:\s*([^]+?)(?:State Bred|Winnings|Owner|Foaled|Buyer|Consignor|$)/i)?.[1], 160),
     owner: text(plain.match(/Owner\s*:\s*([^]+?)(?:Breeder|State Bred|Winnings|Foaled|$)/i)?.[1], 160),
     stateBred: text(plain.match(/State Bred\s*:\s*([A-Z]{2,3})/i)?.[1], 40),
     starts: record ? Number(record[1]) : winRecord ? Number(winRecord[1]) : null,

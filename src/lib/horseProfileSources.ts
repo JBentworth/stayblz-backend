@@ -6,6 +6,7 @@
  */
 import { race, runnerForKnownHorse, search } from "./formFav";
 import { namesAgree } from "./pedigreeQueryHorse";
+import { cleanPublicBreeder } from "./publicBreeder";
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 
@@ -276,5 +277,5 @@ export async function readAbrFamily(name: string, sire: string | null, dam: stri
 export async function storedBreeder(name: string): Promise<string | null> {
   const rows = await quiet<Row[]>(() => supabase.from("racing_horses").select("name,breeder,sire,dam").ilike("name", name).limit(5));
   const match = (rows ?? []).find((row) => namesAgree(String(row.name ?? ""), name));
-  return text(match?.breeder, 120);
+  return cleanPublicBreeder(match?.breeder, 120);
 }

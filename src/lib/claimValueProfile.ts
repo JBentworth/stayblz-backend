@@ -505,8 +505,27 @@ function liveStartView(live: LiveStart): ClaimValueStart {
   };
 }
 
+const LIVE_START_MS = 400;
+
+function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
 async function showCurrentEntry(profile: ClaimValueProfile, horseName: string): Promise<ClaimValueProfile> {
-  const live = await liveUpcomingStart(horseName);
+  const live = await withBudget(liveUpcomingStart(horseName), LIVE_START_MS);
   if (!live) return profile;
   const match = profile.entries.find((entry) => sameStart(entry, live));
   const current = match

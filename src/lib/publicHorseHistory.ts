@@ -11,7 +11,7 @@ import { horseKey } from "./formFavIndex";
 import { channelIdsForTrack, foldTrackName, tvChannel } from "./tvChannels";
 import { raceDayOf } from "./youtubeFeed";
 import { clipWindow, decodeClipMeta, raceClipEmbedUrl } from "./youtubeRaceChapters";
-import { horsePhotoRefreshing, loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
+import { loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
 import { horseNameKey } from "./claimValueProfile";
 import {
   ensureCareerHistory,
@@ -32,7 +32,8 @@ import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFa
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
-import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
+import { blankPublicHorseProfile, careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, presentStoredProfile, splitsConsistentWithCareer, storedProfileUsable, type PublicHorseProfile } from "./publicHorseProfile";
+import { cleanPublicBreeder } from "./publicBreeder";
 import { usdCareerPrize } from "./horseProfileSources";
 import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefetch, type EnrichableEntry } from "./claimPickEnrich";
 import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
@@ -744,6 +745,7 @@ function fillProfileGaps(
   if (horsePageHistory1223On()) body.sex = body.sex ?? horsePageSex(profile.sex);
   body.age = body.age ?? profile.age;
   body.trainer = body.trainer || profile.trainer;
+  profile.breeder = cleanPublicBreeder(profile.breeder);
 }
 
 function hrnRace(row: Row): HistoryRace | null {
@@ -990,9 +992,10 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     videoCoverageNote: coverageNote(races, clips),
     photo,
     historyRefreshing:
-      career.refreshing ||
-      formFavCareerRefreshing(code, name) ||
-      horsePhotoRefreshing({ name, code, breed, sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20), foalYear: int(racing.horse?.foaled_year) }),
+      (career.refreshing || formFavCareerRefreshing(code, name)) &&
+      !career.starts.length &&
+      !stored.some((row) => row.status === "finished") &&
+      !(horseProfile?.career?.starts),
     sources,
     canBackfillWithWeb: canBackfillCareerWithWeb({
       sportingStarts,
@@ -1155,17 +1158,25 @@ function applyInferredBreed(
 function alignProfileCareer(body: PublicHorseHistory) {
   const profile = body.profile;
   const stats = body.careerStats;
-  if (!profile || !stats || !stats.starts) return;
-  const current = profile.career;
-  profile.career = {
-    year: "career",
-    starts: stats.starts,
-    wins: stats.wins,
-    places: stats.places,
-    shows: stats.shows ?? 0,
-    earnings: stats.earnings ?? current?.earnings ?? null,
-    bestFigure: current?.bestFigure ?? null,
-  };
+  if (!profile) return;
+  if (stats?.starts) {
+    const current = profile.career;
+    profile.career = {
+      year: "career",
+      starts: stats.starts,
+      wins: stats.wins,
+      places: stats.places,
+      shows: stats.shows ?? 0,
+      earnings: stats.earnings ?? current?.earnings ?? null,
+      bestFigure: current?.bestFigure ?? null,
+    };
+  }
+  const presented = presentStoredProfile(profile);
+  profile.breeder = presented.breeder;
+  profile.surfaceSplits = presented.surfaceSplits;
+  profile.distanceSplits = presented.distanceSplits;
+  if (storedProfileUsable(profile)) profile.refreshing = false;
+  body.profileRefreshing = profile.refreshing;
 }
 
 function attachPedigreeLinks(body: PublicHorseHistory) {
