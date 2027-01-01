@@ -33,6 +33,7 @@ import {
   getAlertPrefs,
   inviteLink,
   isAllowedTarget,
+  rememberAllowedTarget,
   isBarnWatchCameraId,
   isPlaylistTarget,
   knownPlaylists,
@@ -1121,10 +1122,15 @@ router.get(
     const token = typeof req.query.t === "string" ? req.query.t : null;
     if (!isAllowedTarget(barnId, camera, target, quality)) {
       await refreshAllowlist(barnId, camera, token, quality);
-      if (!isAllowedTarget(barnId, camera, target, quality)) {
-        hidden(res);
-        return;
-      }
+    }
+    const sessionBound = target.searchParams.has("id") || /\.m3u8$/i.test(target.pathname);
+    // After a process restart the in-memory allowlist is empty. A signed-in viewer
+    // may still be polling the previous go2rtc session URL, which resolveProxyTarget
+    // already constrained to this camera's upstream origin.
+    const recoveringSession = !isAllowedTarget(barnId, camera, target, quality);
+    if (recoveringSession && !sessionBound) {
+      hidden(res);
+      return;
     }
 
     const playlistGuess = /\.m3u8$/i.test(target.pathname) || splat.endsWith("index.m3u8") || splat.endsWith(".m3u8");
@@ -1144,8 +1150,15 @@ router.get(
       return;
     }
     if (cached.status === 404) {
+      if (sessionBound) {
+        fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
+        return;
+      }
       hidden(res);
       return;
+    }
+    if (recoveringSession && cached.status >= 200 && cached.status < 300) {
+      rememberAllowedTarget(barnId, camera.id, target, quality);
     }
     if (cached.status < 200 || cached.status >= 300) {
       fail(res, 502, "The barn camera is unavailable.", "barn_watch_upstream");
