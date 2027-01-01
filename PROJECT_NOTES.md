@@ -1,3 +1,5 @@
+- 2027-01-01: Merged updated `cursor/barn-watch-backend-dcb8` into `cursor/barn-watch-ingest-d520`. Voice settings accept `TELNYX_VOICE_*` first, including connection, public key, and outbound profile, then the shared Telnyx fallbacks.
+
 - 2027-01-01: Barn Watch Telnyx split on `cursor/barn-watch-ingest-d520`. Voice uses `TELNYX_VOICE_API_KEY` / `TELNYX_VOICE_FROM_NUMBER` with fallback to the shared Telnyx key and from-number. SMS stays on the existing Stayblz `TELNYX_API_KEY` / `TELNYX_FROM_NUMBER` / messaging profile. Owner test call: `POST /api/barns/:barnId/watch-test-alert?channel=call&to=me`.
 
 - 2027-01-01: Barn Watch device-client follow-up on `cursor/barn-watch-ingest-d520`. Device routes accept `X-Barn-Watch-Device-Key` or `Authorization: Bearer`. Events dedupe on client `id` / `Idempotency-Key`. Severity is `info|warning|critical` (`warn` alias). `foalingstall1` caps `up_down` and `down_long` at warning. Snapshots are 512 KB JPEG or an opaque path. Production Call Control webhook is `https://api.stayblz-app.com/api/barns/watch-calls/webhook`. Migration still unapplied.
