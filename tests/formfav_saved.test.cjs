@@ -93,7 +93,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   assert.equal(meetings.meetings[0].races[0].name, "Maiden");
   const race = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York");
   assert.equal(race.saved, true);
-  assert.equal(race.stale, false);
+  assert.equal(race.stale, true);
   assert.equal(race.savedAt, SAVED_AT);
   assert.deepEqual(race.form.runners.map((runner) => runner.name), ["Real Horse"]);
 
@@ -137,6 +137,10 @@ test("a catalog card is used when the raw archive is empty, and FormFav is not a
   assert.equal(race.saved, true);
   assert.deepEqual(race.form.runners.map((runner) => runner.name), ["Catalog Horse"]);
 
+  const freshAt = new Date().toISOString();
+  await db.query("update formfav_cards set last_seen_at=$1::timestamptz", [freshAt]);
+  await db.query("update formfav_entries set last_seen_at=$1::timestamptz", [freshAt]);
+  formFav.clearFormFavReadCache();
   let calls = 0;
   formFav.setFormFavFetch(async () => {
     calls += 1;

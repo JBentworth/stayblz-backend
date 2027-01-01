@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { presentRaceMoney, resolveClaiming, type RaceMoneyFields } from './raceMoney';
 import { sexRestrictionOf, type SexRestriction } from './sexRestriction';
@@ -93,9 +94,9 @@ function equibaseMoney(race: Raw): { money: RaceMoneyFields; perRunner: Array<nu
   };
 }
 
-function load(): Store {
-  if (store) return store;
-  const parsed = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as Raw;
+let loading: Promise<Store> | null = null;
+
+function parseStore(parsed: Raw): Store {
   const races = arr(parsed.races)
     .filter((r) => typeof r.race_id === 'string')
     .map((r): Raw => ({ ...r, track_name: trackName(String(r.track_code), r.track_name) }))
@@ -164,7 +165,7 @@ function load(): Store {
       entered_race_ids: Array.isArray(h.entered_race_ids) ? h.entered_race_ids.map(String) : [],
     };
   });
-  store = {
+  return {
     raceDate: String(parsed.race_date ?? ''),
     source: String(parsed.source ?? 'Equibase'),
     races,
@@ -172,7 +173,52 @@ function load(): Store {
     raceRows,
     horseRows,
   };
+}
+
+function load(): Store {
+  if (store) return store;
+  const parsed = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as Raw;
+  store = parseStore(parsed);
   return store;
+}
+
+export function stayblzDataReady() {
+  return !!store;
+}
+
+export function warmStayblzData() {
+  if (store || loading) return loading;
+  loading = readFile(DATA_FILE, 'utf8')
+    .then((text) => {
+      store = parseStore(JSON.parse(text) as Raw);
+      return store;
+    })
+    .finally(() => {
+      loading = null;
+    });
+  return loading;
+}
+
+/** First load never blocks the request for minutes. Callers retry while loading is true. */
+export async function ensureStayblzData(waitMs = 300): Promise<boolean> {
+  if (store) return true;
+  const work = warmStayblzData();
+  if (!work) return !!store;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work.then(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return !!store;
 }
 
 export interface ListQuery {

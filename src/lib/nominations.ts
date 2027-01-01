@@ -111,7 +111,11 @@ export async function openHorse(horseId: string, viewer: string): Promise<OpenHo
   if (!isUuid(horseId)) throw notFound();
   const { data, error } = await supabase.from("owner_horses").select(HORSE_LIST).eq("id", horseId).maybeSingle();
   if (error) throwDb(error);
-  if (!data) throw notFound();
+  if (!data) {
+    const followed = await followedHorse(horseId, viewer);
+    if (followed) return followed;
+    throw notFound();
+  }
   const access = await horseAccess(data, viewer);
   if (!access) throw notFound();
   if (access.role === "provider" && access.providerType !== "trainer") {
@@ -119,6 +123,48 @@ export async function openHorse(horseId: string, viewer: string): Promise<OpenHo
   }
   const level = access.role === "provider" && access.level === "view" ? "view" : "edit";
   return { horse: data, access, level };
+}
+
+async function followedHorse(horseId: string, viewer: string): Promise<OpenHorse | null> {
+  const owned = await supabase
+    .from("virtual_horses")
+    .select("id,user_id,name,breed,sex,foaled_year,sire,dam")
+    .eq("id", horseId)
+    .eq("user_id", viewer)
+    .maybeSingle();
+  if (owned.error) throwDb(owned.error);
+  let row = owned.data;
+  if (!row) {
+    const tracked = await supabase
+      .from("virtual_horses")
+      .select("id,user_id,name,breed,sex,foaled_year,sire,dam")
+      .eq("racing_horse_id", horseId)
+      .eq("user_id", viewer)
+      .limit(1)
+      .maybeSingle();
+    if (tracked.error) throwDb(tracked.error);
+    row = tracked.data;
+  }
+  if (!row) return null;
+  return {
+    horse: {
+      id: row.id,
+      owner_id: viewer,
+      name: row.name ?? "",
+      breed: row.breed ?? "",
+      sex: row.sex ?? "",
+      foaled_year: row.foaled_year ?? null,
+      sire: row.sire ?? "",
+      dam: row.dam ?? "",
+      dam_sire: null,
+      state_bred: null,
+      in_foal_to: null,
+      cover_date: null,
+      require_approval: false,
+    },
+    access: { role: "lead", level: "view", canBill: false },
+    level: "view",
+  };
 }
 
 function openedHorse(horse: OpenHorse["horse"], access: HorseAccess): OpenHorse {
@@ -855,12 +901,26 @@ function raceState(catalog: Catalog, race: Record<string, unknown>) {
   return text(race.state) || stateCode(text(track?.state)) || "";
 }
 
-export async function listFilters(query: Record<string, unknown> = {}) {
-  const breed = text(query.breed);
+export async function listFilters(query: Record<string, unknown> = {}, viewer = "") {
+  let breed = text(query.breed);
   if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") {
     throw new NominationError(400, "Breed is quarter_horse or thoroughbred.", "invalid");
   }
+  const horseId = text(query.horseId);
+  if (horseId) {
+    if (!viewer) throw new NominationError(401, "Sign in to continue.", "signed_out");
+    const opened = await openHorse(horseId, viewer);
+    const facts = await loadFacts(opened.horse);
+    if (facts.breed === "quarter_horse" || facts.breed === "thoroughbred") breed = facts.breed;
+  }
   const catalog = await loadCatalog(false);
+  const splitOn = stakesUpcomingPastOn();
+  const askedStatus = parseStakeStatusFilter(text(query.status));
+  if (splitOn && askedStatus.error) throw new NominationError(400, askedStatus.error, "invalid");
+  const today = utahToday();
+  const loadedEvents = splitOn ? await loadPublishedEvents() : { rows: [] as Record<string, unknown>[], error: null };
+  if (loadedEvents.error) throwDb(loadedEvents.error);
+  const events = splitOn ? groupEvents(loadedEvents.rows) : new Map<string, Record<string, unknown>[]>();
   const states = new Map<string, number>();
   const tracks = new Map<string, number>();
   const unmapped: { id: string; name: string; year: number; missing: string[] }[] = [];
@@ -869,6 +929,11 @@ export async function listFilters(query: Record<string, unknown> = {}) {
     const raceBreed = text(race.eligibility_breed);
     if (!raceBreed) unsetBreed += 1;
     if (breed && raceBreed !== breed) continue;
+    if (splitOn) {
+      const bucket = statusFor(catalog, race, events.get(race.id as string) ?? [], today).statusBucket;
+      const wanted = askedStatus.status || "upcoming";
+      if (wanted !== "all" && bucket !== wanted) continue;
+    }
     const code = raceState(catalog, race);
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
     const missing = [...(!track ? ["track"] : []), ...(!code ? ["state"] : [])];
@@ -895,6 +960,9 @@ export async function listFilters(query: Record<string, unknown> = {}) {
       .sort((a, b) => a.name.localeCompare(b.name)),
     unmapped,
     unsetBreed,
+    total: [...states.values()].reduce((sum, count) => sum + count, 0) + unmapped.filter((row) => row.missing.includes("state")).length,
+    horseId: horseId || undefined,
+    breed: breed || undefined,
   };
 }
 
@@ -1047,7 +1115,8 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   )
     .filter((item) => !picked.types || picked.types.has(item.type))
     .slice(0, CALENDAR_ITEM_CAP);
-  if (!splitOn) return { races: withCounts, items, total: matched.length, limit, offset, horseId: horseId || undefined, horseBreed: horseBreed || undefined, breed: breed || undefined };
+  const stateCounts = facetCounts(catalog, visible);
+  if (!splitOn) return { races: withCounts, items, total: matched.length, limit, offset, horseId: horseId || undefined, horseBreed: horseBreed || undefined, breed: breed || undefined, states: stateCounts.states, tracks: stateCounts.tracks };
   const upcomingCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "upcoming").length;
   const pastCount = matched.filter((race) => statusByRace.get(String(race.id))?.statusBucket === "past").length;
   return {
@@ -1062,6 +1131,26 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     horseId: horseId || undefined,
     horseBreed: horseBreed || undefined,
     breed: breed || undefined,
+    states: stateCounts.states,
+    tracks: stateCounts.tracks,
+  };
+}
+
+function facetCounts(catalog: Catalog, races: Record<string, unknown>[]) {
+  const states = new Map<string, number>();
+  const tracks = new Map<string, number>();
+  for (const race of races) {
+    const code = raceState(catalog, race);
+    const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+    if (code) states.set(code, (states.get(code) ?? 0) + 1);
+    if (track) tracks.set(track.id as string, (tracks.get(track.id as string) ?? 0) + 1);
+  }
+  return {
+    states: [...states.entries()].map(([code, count]) => ({ state: code, name: stateName(code), count })).sort((a, b) => a.name.localeCompare(b.name)),
+    tracks: [...tracks.entries()].map(([id, count]) => {
+      const track = catalog.tracks.get(id)!;
+      return { id, slug: text(track.slug), name: String(track.name), state: stateCode(text(track.state)) || text(track.state), count };
+    }),
   };
 }
 

@@ -559,6 +559,8 @@ const MIGRATIONS = [
   "202701090001_horse_watch_groups.sql",
   // Not applied to production. Charge-type split rules and dated owner-share changes.
   "202701090002_barn_split_rules.sql",
+  // Not applied to production. Community horse-name search index.
+  "202701090003_community_search_name_idx.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

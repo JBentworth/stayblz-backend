@@ -72,7 +72,8 @@ export type BriefingTimings = {
 
 let lastBriefingTimings: BriefingTimings | null = null;
 const BRIEFING_CACHE_MS = 5 * 60_000;
-export const BRIEFING_TOTAL_TIMEOUT_MS = 12_000;
+export const BRIEFING_TOTAL_TIMEOUT_MS = 2_200;
+export const BRIEFING_FALLBACK_TIMEOUT_MS = 700;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
 export function getLastBriefingTimings() {
@@ -96,8 +97,9 @@ function storedFactsEnough(race: GroundRace | null) {
   return live.every((runner) => !!(runner.form || runner.last20));
 }
 
-function cacheKey(userId: string, input: { horseName: string | null; trackName: string; raceDate: string; raceNumber: number; mode: string; form: unknown }) {
-  return [userId, input.trackName, input.raceDate, input.raceNumber, input.mode, input.horseName ?? "", JSON.stringify(input.form ?? null)].join("|");
+function cacheKey(_userId: string, input: { horseName: string | null; trackName: string; raceDate: string; raceNumber: number; mode: string; form: unknown }) {
+  // Shared per race so a second viewer gets the cached briefing instead of waiting on the model again.
+  return [input.trackName.trim().toLowerCase(), input.raceDate, input.raceNumber, input.mode].join("|");
 }
 
 type Row = Record<string, any>;

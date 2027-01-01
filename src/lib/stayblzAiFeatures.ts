@@ -51,7 +51,7 @@ import {
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
 import { recordHipAiAnalysis } from "./hipAiValue";
-import { BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BRIEFING_FALLBACK_TIMEOUT_MS, BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 import {
@@ -1274,32 +1274,43 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     ]);
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "briefing_timeout" || factsOnly) {
-      return {
-        status: 503,
-        body: {
-          error: "The race briefing took too long. Try again.",
-          code: "briefing_timeout",
-          fallback: true,
-        },
-      };
-    }
-    try {
-      built = await Promise.race([
-        buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
-        new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error("briefing_timeout")), 4_000);
-          if (typeof timer.unref === "function") timer.unref();
-        }),
-      ]);
-    } catch {
-      return {
-        status: 503,
-        body: {
-          error: "The race briefing took too long. Try again.",
-          code: "briefing_timeout",
-          fallback: true,
-        },
-      };
+      try {
+        built = await Promise.race([
+          buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
+          new Promise<never>((_, reject) => {
+            const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_FALLBACK_TIMEOUT_MS);
+            if (typeof timer.unref === "function") timer.unref();
+          }),
+        ]);
+      } catch {
+        return {
+          status: 504,
+          body: {
+            error: "The race briefing took too long. Try again.",
+            code: "briefing_timeout",
+            fallback: true,
+          },
+        };
+      }
+    } else {
+      try {
+        built = await Promise.race([
+          buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
+          new Promise<never>((_, reject) => {
+            const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_FALLBACK_TIMEOUT_MS);
+            if (typeof timer.unref === "function") timer.unref();
+          }),
+        ]);
+      } catch {
+        return {
+          status: 504,
+          body: {
+            error: "The race briefing took too long. Try again.",
+            code: "briefing_timeout",
+            fallback: true,
+          },
+        };
+      }
     }
   }
   const storedRace = built.storedRace;

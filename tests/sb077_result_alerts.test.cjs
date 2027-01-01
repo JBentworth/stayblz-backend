@@ -86,12 +86,12 @@ test("storedDecision keeps a fully finalized card and does not close a 0-race ra
   assert.equal(pastFinal.use, true);
 });
 
-test("race-day polling stays bounded to today, yesterday, and recent unfinished cards", () => {
+test("race-day polling stays bounded to yesterday, today, tomorrow, and recent unfinished cards", () => {
   index.resetIndex(() => new Date(NOW));
   const jobs = index.raceDayPollJobs();
   const dates = [...new Set(jobs.map((job) => job.date))].sort();
-  assert.deepEqual(dates, [YESTERDAY, TODAY]);
-  assert.equal(jobs.length, 4, "gallops and harness for each open day");
+  assert.deepEqual(dates, [YESTERDAY, TODAY, "2026-12-22"]);
+  assert.equal(jobs.length, 6, "gallops and harness for each open day");
   assert.equal(index.RACE_DAY_POLL_MS, 3 * 60_000);
 });
 

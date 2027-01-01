@@ -120,8 +120,9 @@ router.get(
   asyncRoute(async (_req, res) => {
     const started = Date.now();
     const body = await ff.status();
+    const index = idx.indexStatus();
     res.set("Server-Timing", `formfav-status;dur=${Date.now() - started}`);
-    res.json(body);
+    res.json({ ...body, building: index.building, loading: index.building, retryAfterMs: index.building ? 500 : 0, loadError: index.loadError });
   }),
 );
 

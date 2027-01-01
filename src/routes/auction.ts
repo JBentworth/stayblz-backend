@@ -272,6 +272,30 @@ async function horseSubject(req: Request, res: Response): Promise<HorseSubject |
     return null;
   }
   if (!owner.data) {
+    const viewer = (req as Partial<AuthenticatedRequest>).user?.id ?? "";
+    if (viewer) {
+      const followed = await supabase
+        .from("virtual_horses")
+        .select("id,name,sire,dam,foaled_year,breed")
+        .eq("id", req.params.id)
+        .eq("user_id", viewer)
+        .maybeSingle();
+      if (followed.error) {
+        down(res, followed.error);
+        return null;
+      }
+      if (followed.data) {
+        return {
+          kind: "owner",
+          id: followed.data.id,
+          name: followed.data.name ?? "",
+          sire: followed.data.sire ?? "",
+          dam: followed.data.dam ?? "",
+          year: followed.data.foaled_year ?? null,
+          breed: auctionBreed(followed.data.breed) ?? "",
+        };
+      }
+    }
     res.status(404).json({ error: "Horse not found." });
     return null;
   }

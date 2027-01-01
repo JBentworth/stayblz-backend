@@ -58,7 +58,7 @@ import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import resultsArchiveRoutes from "./routes/resultsArchive";
-import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
+import { formFavFailure, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
@@ -337,6 +337,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     raceData: raceDataState(),
     // Separates a missing key, a refused key, a timeout, a quota response, and an upstream error. Null when FormFav has answered.
     raceDataDetail: formFavFailure(),
+    // Today's and tomorrow's live card refresh. A failed upstream fetch is named here and in the API log.
+    raceRefresh: raceRefreshHealth(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
     horseLookup: await horseLookupHealth().catch(() => null),

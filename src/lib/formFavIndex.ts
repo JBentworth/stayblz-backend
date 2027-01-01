@@ -539,9 +539,10 @@ export function raceDayPollJobs(): Array<{ date: string; code: IndexCode }> {
   const { today } = span();
   const yesterday = shift(today, -1);
   const oldest = shift(today, -SETTLE_DAYS);
-  const dates = new Set<string>([yesterday, today]);
+  const tomorrow = shift(today, 1);
+  const dates = new Set<string>([yesterday, today, tomorrow]);
   for (const day of days.values()) {
-    if (day.date >= oldest && day.date <= today && !day.complete) dates.add(day.date);
+    if (day.date >= oldest && day.date <= tomorrow && !day.complete) dates.add(day.date);
   }
   return [...dates].sort().flatMap((date) => INDEX_CODES.map((code) => ({ date, code })));
 }

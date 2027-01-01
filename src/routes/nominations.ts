@@ -166,7 +166,7 @@ router.get("/tracks/:id", asyncRoute(async (req, res) => {
 
 router.get("/filters", asyncRoute(async (req, res) => {
   try {
-    res.json(await nominations.listFilters(req.query as Record<string, unknown>));
+    res.json(await nominations.listFilters(req.query as Record<string, unknown>, me(req).id));
   } catch (err) {
     fail(res, err);
   }
