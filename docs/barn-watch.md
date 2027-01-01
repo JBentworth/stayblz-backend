@@ -1,8 +1,8 @@
 # Barn Watch
 
-Live barn cameras for Stayblz. Hidden unless `FEATURE_BARN_WATCH` is exactly `on`. While the flag is off, a platform admin or a user listed in `BARN_WATCH_VIEWERS_JSON` can still open the barn routes for a private check. Everyone else gets 404. No database migration. Camera upstream URLs stay on the server.
+Live barn cameras for Stayblz. Hidden unless `FEATURE_BARN_WATCH` is exactly `on`. While the flag is off, a platform admin or a user listed in `BARN_WATCH_VIEWERS_JSON` can still open the barn routes for a private check. Everyone else gets 404. Camera upstream URLs stay on the server.
 
-pm2 stays fork mode, 1 instance. Viewer grants, invites, alert prefs, and on-call order still live in process memory until #604. Camera monitoring modes and per-camera watch settings load from Postgres. If a camera has no saved row, a foaling stall (`foalingstall1`, `foalingstall2`, or a name like `Foaling Stall`) defaults to `foaling`, and that resolved value is saved once. Pending escalations resume after a restart when `202701090015` is applied.
+pm2 stays fork mode, 1 instance. Invites, accepted viewers, alert prefs, and on-call order are stored in `barn_watch_invites`, `barn_watch_viewers`, `barn_watch_alert_prefs`, and `barn_watch_on_call` after migration `202701090008_barn_watch_access`. Until that apply request lands, those rows stay in process memory and a restart loses them. Camera monitoring modes and per-camera watch settings load from Postgres. If a camera has no saved row, a foaling stall (`foalingstall1`, `foalingstall2`, or a name like `Foaling Stall`) defaults to `foaling`, and that resolved value is saved once. Pending escalations resume after a restart when `202701090015` is applied.
 
 ## Who can watch
 
@@ -91,9 +91,17 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`
 
-`POST /api/barns/:barnId/watch-invites` owner only, `{email or phone, name?}` → invite plus `copyableLink`. Sends email/SMS only on this call.
+`POST /api/barns/:barnId/watch-invites` owner only. `{invitedUserId}` invites a Stayblz member and writes an in-app notification. `{name}` with no email or phone creates a link and sends nothing. `{email or phone, name?}` sends email/SMS only on this call. `{channel:"link"}` creates a link without sending.
 
-`GET /api/barns/:barnId/watch-invites` and `DELETE /api/barns/:barnId/watch-invites/:inviteId` owner only.
+`GET /api/barns/:barnId/watch-invites` and `GET /api/barns/:barnId/watch-access` owner only. Returns owner, managers, accepted viewers, pending invites, and declined, expired, or revoked invites.
+
+`GET /api/barns/:barnId/watch-people?q=` owner only. Minimal member search: id, display name, avatar, stable name.
+
+`GET /api/me/barn-watch/invites` pending member invites for the signed-in account.
+
+`POST /api/barns/watch-invites/id/:inviteId/accept` and `.../decline` for the invited member.
+
+`DELETE /api/barns/:barnId/watch-invites/:inviteId` owner only.
 
 `GET /api/public/barn-watch/invites/:token` no auth, rate-limited → `{barnName, inviterName, status}` where status is `pending`, `accepted`, `revoked`, or `expired`. No email, phone, or token is returned.
 
@@ -103,7 +111,7 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `GET /api/barns/:barnId/watch-events/:eventId/snapshot.jpg` authorized barn viewer. Serves the stored event JPEG. Strangers get 403. Missing snapshots get 404.
 
-`GET/PUT /api/barns/:barnId/watch-alerts/me` `{inApp, sms, email, call}`
+`GET/PUT /api/barns/:barnId/watch-alerts/me` `{inApp, push, sms, email, call}`. Defaults are in-app, push, SMS, email, and call on.
 
 `GET/PUT /api/barns/:barnId/watch-oncall` owner only, `{userIds: [...]}` in call order.
 

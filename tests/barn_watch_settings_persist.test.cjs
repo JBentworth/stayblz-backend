@@ -42,8 +42,8 @@ function resetRuntime() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
 }
 
-function resetAll() {
-  barnWatch.resetBarnWatchState();
+async function resetAll() {
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
@@ -52,9 +52,9 @@ function resetAll() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
 }
 
-function camerasJson(map) {
+async function camerasJson(map) {
   process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
-  resetAll();
+  await resetAll();
 }
 
 function sleep(ms) {
@@ -105,7 +105,7 @@ after(async () => {
   delete process.env.BARN_CAMERAS_JSON;
   delete process.env.BARN_WATCH_DEVICE_KEYS_JSON;
   delete process.env.ESCALATION_SECONDS;
-  resetAll();
+  await resetAll();
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
@@ -132,7 +132,7 @@ async function call(path, { method = "GET", token, body, headers } = {}) {
 
 test("camera foaling mode and watch settings survive a simulated restart", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
     [otherBarnId]: [{ id: "other-stall", name: "Other stall" }],
   });
@@ -196,7 +196,7 @@ test("camera foaling mode and watch settings survive a simulated restart", async
 
 test("heartbeat and a default read do not rewrite a saved foaling mode", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -236,7 +236,7 @@ test("heartbeat and a default read do not rewrite a saved foaling mode", async (
 
 test("settings changes are audited and stay barn scoped", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   const first = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
@@ -266,7 +266,7 @@ test("settings changes are audited and stay barn scoped", async () => {
 
 test("pending escalation timers and attempts resume after a simulated restart", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -331,7 +331,7 @@ test("pending escalation timers and attempts resume after a simulated restart", 
 
 test("active alarm banner and camera history share the same persisted events", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -403,7 +403,7 @@ test("active alarm banner and camera history share the same persisted events", a
 
 test("feedback tuning does not overwrite saved camera settings after a restart", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -459,7 +459,7 @@ test("feedback tuning does not overwrite saved camera settings after a restart",
 
 test("foalingstall1 down_long stays uncapped and is not persisted as a warning cap", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -519,7 +519,7 @@ test("foalingstall1 down_long stays uncapped and is not persisted as a warning c
 
 test("empty monitoring table plus restart brings foaling-stall cameras up as foaling", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [
       { id: "foalingstall1", name: "Foaling Stall 1" },
       { id: "foalingstall2", name: "Foaling Stall 2" },
@@ -579,7 +579,7 @@ test("empty monitoring table plus restart brings foaling-stall cameras up as foa
 
 test("a failed monitoring read at boot writes nothing and leaves saved modes unchanged", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   const saved = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
@@ -618,7 +618,7 @@ test("a failed monitoring read at boot writes nothing and leaves saved modes unc
 
 test("startup seed leaves an existing monitoring row untouched", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   await waitForEmptyMonitoring(barnId);
@@ -655,7 +655,7 @@ test("startup seed leaves an existing monitoring row untouched", async () => {
 
 test("feedback and settings writes after a failed read do not persist defaults", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -740,7 +740,7 @@ test("a missing-table probe retries and a barn_watch_ error is not treated as mi
 
 test("applying 015 keeps each camera's current mode", async () => {
   const fs = require("node:fs");
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   await waitForEmptyMonitoring(barnId);

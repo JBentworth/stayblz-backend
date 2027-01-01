@@ -207,7 +207,7 @@ async function alertAudience(barnId: string) {
 }
 
 async function onCallAudience(barnId: string) {
-  const listed = getOnCallList(barnId);
+  const listed = await getOnCallList(barnId);
   const source = listed.length ? listed : await barnWatchMemberIds(barnId);
   const kept: string[] = [];
   for (const id of source) {
@@ -253,7 +253,7 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
   const link = `${liveViewPath(event.barnId, event.cameraId)}&event=${encodeURIComponent(event.id)}`;
   const vapid = barnWatchVapid();
   for (const userId of audience) {
-    const prefs = getAlertPrefs(event.barnId, userId);
+    const prefs = await getAlertPrefs(event.barnId, userId);
     if (!prefs.inApp) {
       logAttempt({
         eventId: event.id,
@@ -283,6 +283,17 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
       providerId: null,
       status: saved.saved ? "sent" : "skipped",
     });
+    if (!prefs.push) {
+      logAttempt({
+        eventId: event.id,
+        barnId: event.barnId,
+        channel: "push",
+        recipientUserId: userId,
+        providerId: null,
+        status: "alerts_off",
+      });
+      continue;
+    }
     if (!vapid) {
       logAttempt({
         eventId: event.id,
@@ -320,7 +331,7 @@ async function sendSmsStep(state: StagedState) {
   if (state.acknowledged) return;
   const people = await onCallAudience(state.barnId);
   for (const userId of people) {
-    if (!getAlertPrefs(state.barnId, userId).sms) {
+    if (!(await getAlertPrefs(state.barnId, userId)).sms) {
       logAttempt({
         eventId: state.eventId,
         barnId: state.barnId,
@@ -778,7 +789,7 @@ export async function notifyCameraBackOnline(barnId: string, cameraId: string, c
   const audience = await alertAudience(barnId);
   const message = `Barn Watch watching restored for ${cameraName} at ${barn}.`;
   for (const userId of audience) {
-    if (!getAlertPrefs(barnId, userId).inApp) continue;
+    if (!(await getAlertPrefs(barnId, userId)).inApp) continue;
     await sendNotice({
       kind: "reproduction",
       to: [userId],
