@@ -168,6 +168,10 @@ test("Barn Watch push reaches devices saved through the app subscribe flow and s
 
 test("calls fall back to barn members when the on-call list is empty", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
+  delete process.env.PUSH_VAPID_PUBLIC_KEY;
+  delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  barnWatchPush.resetBarnWatchPush();
+  push.resetPush();
   process.env.FEATURE_BARN_WATCH_CALLS = "on";
   process.env.TELNYX_API_KEY = "test-telnyx";
   process.env.TELNYX_FROM_NUMBER = "+15555550999";
@@ -208,6 +212,10 @@ test("calls fall back to barn members when the on-call list is empty", async () 
 
 test("alert handler errors are logged, recorded, and returned instead of swallowed", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
+  delete process.env.PUSH_VAPID_PUBLIC_KEY;
+  delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  barnWatchPush.resetBarnWatchPush();
+  push.resetPush();
   camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const originalMembers = barnWatch.barnWatchMemberIds;
@@ -285,6 +293,134 @@ test("older camera events route surfaces fan-out failure", async () => {
   }
 });
 
+test("partial failure retry sends only to recipient/channel pairs that failed", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const keys = webpush.generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const ownerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-owner-partial";
+  const managerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-manager-partial";
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: ownerToken,
+    body: { endpoint: ownerEndpoint, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } },
+  })).status, 201);
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: managerToken,
+    body: { endpoint: managerEndpoint, keys: { p256dh: "C".repeat(87), auth: "b".repeat(22) } },
+  })).status, 201);
+
+  const sends = [];
+  let failManager = true;
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async (target) => {
+    sends.push(target.endpoint);
+    if (failManager && target.endpoint === managerEndpoint) {
+      const error = new Error("manager-push-down");
+      error.statusCode = 500;
+      throw error;
+    }
+  };
+  try {
+    const created = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "partial-1", ts: "2027-01-01T16:00:00.000Z", camera: "stall-1", type: "up_down", severity: "warning", details: {} },
+    });
+    assert.equal(created.status, 503, JSON.stringify(created.data));
+    assert.equal(created.data.deliveryOk, false);
+    const ownerFirst = sends.filter((endpoint) => endpoint === ownerEndpoint).length;
+    const managerFirst = sends.filter((endpoint) => endpoint === managerEndpoint).length;
+    assert.equal(ownerFirst, 1);
+    assert.equal(managerFirst >= 1, true);
+
+    failManager = false;
+    const retry = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "partial-1", ts: "2027-01-01T16:00:00.000Z", camera: "stall-1", type: "up_down", severity: "warning", details: {} },
+    });
+    assert.equal(retry.status, 200, JSON.stringify(retry.data));
+    assert.equal(retry.data.duplicate, true);
+    assert.equal(retry.data.retried, true);
+    assert.equal(retry.data.deliveryOk, true);
+    assert.equal(sends.filter((endpoint) => endpoint === ownerEndpoint).length, ownerFirst);
+    assert.equal(sends.filter((endpoint) => endpoint === managerEndpoint).length, managerFirst + 1);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+  }
+});
+
+test("duplicate event post after full success sends nothing new", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.ESCALATION_SECONDS = "1";
+  const keys = webpush.generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const endpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-success-dup";
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: ownerToken,
+    body: { endpoint, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } },
+  })).status, 201);
+
+  const pushes = [];
+  const placed = [];
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async (target) => {
+    pushes.push(target.endpoint);
+  };
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-dup" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-dup" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  try {
+    const created = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "success-1", ts: "2027-01-01T17:00:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.data.deliveryOk, true);
+    await sleep(1200);
+    await sleep(1200);
+    const pushCount = pushes.length;
+    const smsCount = placed.filter((row) => row.url.endsWith("/v2/messages")).length;
+    const callCount = placed.filter((row) => row.url.endsWith("/v2/calls")).length;
+    assert.equal(pushCount >= 1, true);
+    assert.equal(smsCount >= 1, true);
+    assert.equal(callCount >= 1, true);
+
+    const duplicate = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "success-1", ts: "2027-01-01T17:00:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+    });
+    assert.equal(duplicate.status, 200, JSON.stringify(duplicate.data));
+    assert.equal(duplicate.data.duplicate, true);
+    assert.equal(duplicate.data.retried, undefined);
+    await sleep(300);
+    assert.equal(pushes.length, pushCount);
+    assert.equal(placed.filter((row) => row.url.endsWith("/v2/messages")).length, smsCount);
+    assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, callCount);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+  }
+});
+
 test("a push failure still lets in-app delivery finish", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   const keys = webpush.generateVAPIDKeys();
@@ -302,7 +438,8 @@ test("a push failure still lets in-app delivery finish", async () => {
       headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
       body: { ts: "2027-01-01T15:00:00.000Z", camera: "stall-1", type: "restless", severity: "warning", details: {} },
     });
-    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.status, 503, JSON.stringify(created.data));
+    assert.equal(created.data.deliveryOk, false);
     const ownerAlerts = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
     assert.equal(ownerAlerts.length >= 1, true);
   } finally {

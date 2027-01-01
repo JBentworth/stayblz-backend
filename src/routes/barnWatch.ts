@@ -135,6 +135,7 @@ import {
   acknowledgeStagedEvent,
   attemptsForEvent,
   barnWatchAlertDeliveryFailed,
+  barnWatchAlertNeedsRetry,
   deliverBarnWatchAlert,
   deliverOwnerChannelTest,
   parseOwnerTestChannels,
@@ -1885,7 +1886,7 @@ barnWatchDevice.post(
         await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
       }
       if (stored.duplicate) {
-        if (barnWatchAlertDeliveryFailed(stored.event.id)) {
+        if (barnWatchAlertDeliveryFailed(stored.event.id) || await barnWatchAlertNeedsRetry(auth.barnId, stored.event.id)) {
           const camera = cameraForBarn(auth.barnId, parsed.event.camera);
           const delivery = await deliverBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera);
           results.push({
