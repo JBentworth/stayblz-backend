@@ -595,6 +595,8 @@ const MIGRATIONS = [
   "202701090022_barn_watch_alert_labels.sql",
   // Not applied to production. Official race-replay references for horse past races.
   "202701090023_race_videos.sql",
+  // Not applied to production. Barn Watch TV pairing codes and read-only TV sessions.
+  "202701090017_barn_watch_tv.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

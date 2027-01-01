@@ -170,7 +170,11 @@ import {
 } from "../lib/barnWatchPush";
 import { barnWatchHealth } from "../lib/barnWatchHealth";
 import { barnWatchSelfTestAuthorized, runBarnWatchSelfTest } from "../lib/barnWatchSelfTest";
+import { barnWatchTvOn } from "../lib/features";
+import { readBarnWatchTvPlaybackToken, tvSessionById, type BarnWatchTvSession } from "../lib/barnWatchTv";
 import express from "express";
+
+type BarnWatchRequest = AuthenticatedRequest & { tvSession?: BarnWatchTvSession };
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -211,8 +215,11 @@ router.use((req, res, next) => {
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
+  const tvSession = (req as Partial<BarnWatchRequest>).tvSession?.id;
+  if (tvSession) return `tv:${tvSession}:${req.params.barnId}:${req.params.cameraId}`;
   const user = (req as Partial<AuthenticatedRequest>).user?.id;
-  const tokenUser = typeof req.query.t === "string" ? readBarnWatchToken(req.query.t)?.userId : null;
+  const token = typeof req.query.t === "string" ? req.query.t : "";
+  const tokenUser = token ? readBarnWatchToken(token)?.userId : null;
   return `${user ?? tokenUser ?? "anon"}:${req.params.barnId}:${req.params.cameraId}`;
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
@@ -367,6 +374,14 @@ async function loadUser(userId: string): Promise<User | null> {
 }
 
 async function requireBarnAccess(req: Request, res: Response, barnId: string) {
+  const tvSession = (req as Partial<BarnWatchRequest>).tvSession;
+  if (tvSession) {
+    if (tvSession.barnId !== barnId) {
+      hidden(res);
+      return false;
+    }
+    return true;
+  }
   const user = (req as AuthenticatedRequest).user;
   const access = await barnWatchAccess(user, barnId);
   if (access === "unavailable") {
@@ -397,6 +412,25 @@ async function requireBarnMember(req: Request, res: Response, barnId: string) {
 async function hlsAuth(req: Request, res: Response, next: NextFunction) {
   const token = typeof req.query.t === "string" ? req.query.t : "";
   if (token) {
+    const tv = readBarnWatchTvPlaybackToken(token);
+    if (tv) {
+      if (!barnWatchTvOn() || tv.barnId !== req.params.barnId || tv.cameraId !== req.params.cameraId) {
+        fail(res, 401, "This TV session is no longer valid.", "tv_session_invalid");
+        return;
+      }
+      try {
+        const session = await tvSessionById(tv.sessionId);
+        if (!session || session.barnId !== tv.barnId) {
+          fail(res, 401, "This TV session is no longer valid.", "tv_session_invalid");
+          return;
+        }
+        (req as BarnWatchRequest).tvSession = session;
+        next();
+      } catch {
+        fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+      }
+      return;
+    }
     const parsed = readBarnWatchToken(token);
     if (!parsed || parsed.barnId !== req.params.barnId || parsed.cameraId !== req.params.cameraId) {
       fail(res, 401, "Sign in with a verified account to continue.", "barn_watch_token_invalid");
@@ -1668,7 +1702,9 @@ router.get(
       hidden(res);
       return;
     }
-    const userId = (req as AuthenticatedRequest).user.id;
+    const userId = (req as Partial<BarnWatchRequest>).tvSession
+      ? `tv:${(req as BarnWatchRequest).tvSession!.id}`
+      : (req as AuthenticatedRequest).user.id;
     if (quality === "sub" && (splat === "index.m3u8" || splat.endsWith(".m3u8"))) {
       if (!admitSubStream(userId, barnId, cameraId)) {
         fail(res, 429, "This session already has the maximum number of live cameras open.", "barn_watch_stream_limit");
