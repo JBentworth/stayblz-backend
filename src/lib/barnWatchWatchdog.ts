@@ -5,7 +5,9 @@
  */
 import { supabase } from "./supabase";
 import { barnWatchOn, cameraForBarn, camerasForBarn } from "./barnWatch";
-import { watchdogOn } from "./barnWatchMonitor";
+import { hydrateBarnWatchMonitor, watchdogOn } from "./barnWatchMonitor";
+import { hydrateBarnWatchEscalations } from "./barnWatchEscalation";
+import { loadTestSchedules, persistTestSchedule } from "./barnWatchSettingsStore";
 import {
   CAMERA_UNHEALTHY_MS,
   HEARTBEAT_STALE_MS,
@@ -18,9 +20,11 @@ import {
   storeDeviceEvent,
 } from "./barnWatchIngest";
 import { handleBarnWatchAlert, notifyCameraBackOnline, acknowledgeStagedEvent } from "./barnWatchEscalation";
-import { barnWatchEventById, barnWatchEventsForBarn, markBarnWatchEventAcked } from "./barnWatch";
+import { barnWatchEventById, barnWatchEventsForBarn, hydrateBarnWatchEventLog, markBarnWatchEventAcked, resolveBarnWatchEvent } from "./barnWatch";
 import { persistEventRecord, hydrateBarnWatchFeedback } from "./barnWatchFeedback";
 import { configuredBarnIdsFromCameras, parseBarnCamerasJson } from "./barnWatchConfig";
+import { rememberHydratedDeviceEvent } from "./barnWatchIngest";
+import { loadBarnWatchEvents } from "./barnWatchEventStore";
 import {
   armedAtMs,
   hydrateBarnWatchHeartbeatStore,
@@ -81,6 +85,21 @@ export function defaultTestSchedule(): TestSchedule {
 
 export function getTestSchedule(barnId: string) {
   return schedules.get(barnId) ?? defaultTestSchedule();
+}
+
+export async function saveTestSchedule(barnId: string, next: TestSchedule, actorUserId: string | null = null) {
+  schedules.set(barnId, next);
+  await persistTestSchedule(barnId, { ...next, lastRunDay: lastTestDay.get(barnId) ?? null });
+  const { writeSettingsAudit } = await import("./barnWatchSettingsStore.js");
+  await writeSettingsAudit({
+    barnId,
+    cameraId: null,
+    actorUserId,
+    source: "test_schedule",
+    oldValue: null,
+    newValue: next,
+  });
+  return next;
 }
 
 export function parseTestSchedule(body: unknown, current = defaultTestSchedule()): TestSchedule | null {
@@ -321,6 +340,7 @@ async function resolveOfflineAlert(barnId: string, cameraId: string, now = Date.
   }
   const targets = event ? [event, ...openEvents.filter((row) => row.id !== event.id)] : openEvents;
   for (const row of targets) {
+    resolveBarnWatchEvent(row.id);
     row.resolvedAt = recoveredAt;
     const details = row.details && typeof row.details === "object" && !Array.isArray(row.details)
       ? { ...(row.details as Record<string, unknown>) }
@@ -369,9 +389,29 @@ async function barnIdsToScan() {
 
 async function ensureHydrated() {
   if (hydrated) return;
-  hydrated = true;
-  await hydrateBarnWatchHeartbeatStore();
-  await hydrateBarnWatchIngest();
+  try {
+    await hydrateBarnWatchHeartbeatStore();
+    await hydrateBarnWatchIngest();
+    await hydrateBarnWatchEventLog();
+    for (const row of await loadBarnWatchEvents()) {
+      rememberHydratedDeviceEvent({
+        ...row,
+        severity: (row.severity as "info" | "warning" | "critical") ?? "warning",
+        details: row.details ?? null,
+        snapshot: row.snapshotUrl,
+        clientEventId: row.clientEventId ?? null,
+      });
+    }
+    await hydrateBarnWatchMonitor();
+    await hydrateBarnWatchEscalations();
+    for (const row of await loadTestSchedules()) {
+      schedules.set(row.barnId, { enabled: row.enabled, time: row.time, timezone: row.timezone });
+      if (row.lastRunDay) lastTestDay.set(row.barnId, row.lastRunDay);
+    }
+    hydrated = true;
+  } catch (error) {
+    console.error("[barn-watch] persisted watchdog load failed; in-memory state was left unchanged", error instanceof Error ? error.message : error);
+  }
 }
 
 export async function fireTestAlert(barnId: string) {
@@ -492,6 +532,7 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
     if (local.time !== schedule.time) continue;
     if (lastTestDay.get(barnId) === local.day) continue;
     lastTestDay.set(barnId, local.day);
+    void persistTestSchedule(barnId, { ...schedule, lastRunDay: local.day });
     await fireTestAlert(barnId);
     tests += 1;
   }

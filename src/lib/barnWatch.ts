@@ -7,6 +7,13 @@ import { supabase } from "./supabase";
 import { roleRank } from "./accounts";
 import { siteOrigin } from "./site";
 import type { User } from "../types";
+import {
+  forgetBarnWatchEventMemory,
+  hydrateBarnWatchEvents,
+  persistBarnWatchEvent,
+  persistBarnWatchEventAck,
+  resetBarnWatchEventStore,
+} from "./barnWatchEventStore";
 
 export const BARN_WATCH_TEST_HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
 export const BARN_WATCH_TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -41,6 +48,7 @@ export type BarnWatchCameraConfig = {
   misconfigured: boolean;
   hasMain: boolean;
   hasSnapshot: boolean;
+  mode?: "watch" | "foaling" | "security" | "vet_alert";
 };
 
 export type BarnWatchCameraStatus = "live" | "offline" | "test" | "misconfigured";
@@ -122,6 +130,15 @@ export function markBarnWatchEventAcked(eventId: string, userId: string | null) 
     event.acknowledgedAt = new Date().toISOString();
     event.acknowledgedBy = userId;
   }
+  void persistBarnWatchEventAck(event);
+  return event;
+}
+
+export function resolveBarnWatchEvent(eventId: string) {
+  const event = barnWatchEventById(eventId);
+  if (!event) return null;
+  if (!event.resolvedAt) event.resolvedAt = new Date().toISOString();
+  void persistBarnWatchEventAck(event);
   return event;
 }
 
@@ -190,6 +207,20 @@ export function resetBarnWatchState() {
   alertPrefs.clear();
   alertDedupe.clear();
   onCallLists.clear();
+  resetBarnWatchEventStore();
+}
+
+export function forgetBarnWatchEventRuntime() {
+  events.length = 0;
+  forgetBarnWatchEventMemory();
+}
+
+export async function hydrateBarnWatchEventLog() {
+  await hydrateBarnWatchEvents((row) => {
+    if (events.some((event) => event.id === row.id)) return;
+    events.push(row);
+    if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
+  });
 }
 
 export function barnWatchEvents() {
@@ -300,6 +331,9 @@ function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
         misconfigured,
         hasMain: Boolean(!isTest && !misconfigured && parsedMain),
         hasSnapshot: Boolean(!isTest && !misconfigured && parsedSnap),
+        ...(item.mode === "watch" || item.mode === "foaling" || item.mode === "security" || item.mode === "vet_alert"
+          ? { mode: item.mode }
+          : {}),
       });
     }
     map.set(barnId, cameras);
@@ -1023,6 +1057,7 @@ export function storeBarnWatchEvent(event: BarnWatchEvent) {
   event.acknowledgedAt = event.acknowledgedAt ?? null;
   events.push(event);
   if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
+  void persistBarnWatchEvent(event);
   logBarnWatch("event accepted", {
     barnId: event.barnId,
     cameraId: event.cameraId,

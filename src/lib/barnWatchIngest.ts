@@ -91,6 +91,14 @@ export function resetBarnWatchIngest() {
   resetBarnWatchHeartbeatStore();
 }
 
+export function rememberHydratedDeviceEvent(event: IngestEvent) {
+  if (event.clientEventId) dedupe.set(clientKey(event.barnId, event.clientEventId), event);
+  dedupe.set(fallbackKey(event.barnId, event.cameraId, event.at, event.type), event);
+  if (event.type === "no_video" && !event.resolvedAt && !event.acknowledgedAt) {
+    openNoVideo.set(cameraKey(event.barnId, event.cameraId), event.id);
+  }
+}
+
 export async function hydrateBarnWatchIngest() {
   await hydrateBarnWatchHeartbeatStore();
   for (const row of cameraWatchRows()) {

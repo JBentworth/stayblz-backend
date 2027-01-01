@@ -454,14 +454,15 @@ test("device routes accept a Bearer token and heartbeat extras are owner-visible
   assert.equal(listed.data[0].producerStatus, "ok");
 });
 
-test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", async () => {
+test("event ids dedupe, warning is accepted, and foalingstall1 still caps up_down", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const monitoring = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
-  assert.equal(monitoring.data.severityOverrides.down_long, "warning");
+  assert.equal(monitoring.data.severityOverrides.up_down, "warning");
+  assert.equal(monitoring.data.severityOverrides.down_long, undefined);
   const body = {
     id: "evt-down-1",
     ts: "2027-01-01T14:00:00.000Z",
@@ -478,8 +479,9 @@ test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", 
   });
   assert.equal(first.status, 200, JSON.stringify(first.data));
   assert.equal(first.data.duplicate, false);
-  assert.equal(first.data.severity, "warning");
-  assert.equal(barnWatchEscalation.stagedEscalation(first.data.eventId), null);
+  assert.equal(first.data.severity, "critical");
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(first.data.eventId)), true);
+  assert.equal((await call(`/api/barns/${barnId}/watch-events/${first.data.eventId}/ack`, { method: "POST", token: ownerToken })).status, 200);
   const retry = await call("/api/barn-watch/device/events", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1", "Idempotency-Key": "evt-down-1" },
@@ -494,6 +496,67 @@ test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", 
   });
   assert.equal(warn.status, 200, JSON.stringify(warn.data));
   assert.equal(warn.data.severity, "warning");
+  const upDownCritical = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-updown-crit-1", ts: "2027-01-01T14:02:00.000Z", camera: "foalingstall1", type: "up_down", severity: "critical", details: {} },
+  });
+  assert.equal(upDownCritical.status, 200, JSON.stringify(upDownCritical.data));
+  assert.equal(upDownCritical.data.severity, "warning");
+  assert.equal(barnWatchEscalation.stagedEscalation(upDownCritical.data.eventId), null);
+});
+
+test("foalingstall1 critical down_long escalates in-app, then SMS, then call", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.ESCALATION_SECONDS = "1";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling(barnId, "foalingstall1");
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
+  assert.equal((await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner, manager] } })).status, 200);
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true } });
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: managerToken, body: { sms: true, call: true } });
+
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-stall1-" + placed.length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-stall1-" + placed.length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-stall1-down-long", ts: "2027-01-01T14:30:00.000Z", camera: "foalingstall1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.severity, "critical");
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(created.data.eventId)), true);
+  assert.equal(placed.length, 0);
+  const ownerAlerts = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
+  assert.equal(ownerAlerts.length >= 1, true);
+  await sleep(1200);
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/messages")), true);
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), false);
+  await sleep(1200);
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/calls")), true);
+  const attempts = await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/attempts`, { token: ownerToken });
+  assert.equal(attempts.status, 200, JSON.stringify(attempts.data));
+  assert.equal(attempts.data.attempts.some((row) => row.channel === "in_app"), true);
+  assert.equal(attempts.data.attempts.some((row) => row.channel === "sms"), true);
+  assert.equal(attempts.data.attempts.some((row) => row.channel === "call"), true);
+  const ack = await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/ack`, { method: "POST", token: ownerToken });
+  assert.equal(ack.status, 200, JSON.stringify(ack.data));
 });
 
 test("oversized JPEG snapshots return 413 and no_video critical escalates until restored", async () => {

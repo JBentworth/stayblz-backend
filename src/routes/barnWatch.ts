@@ -40,6 +40,8 @@ import {
   listWatchInvites,
   liveViewPath,
   barnWatchEventById,
+  hydrateBarnWatchEventLog,
+  resolveBarnWatchEvent,
   eventSeverity,
   getOnCallList,
   setOnCallList,
@@ -78,9 +80,10 @@ import {
   deviceConfigFor,
   gateDeviceEvent,
   getMonitoring,
+  hydrateBarnWatchMonitor,
   labelClipForEvent,
   parseMonitoring,
-  setMonitoring,
+  saveMonitoring,
   storeClip,
   trainingClips,
   type FeedbackLabel,
@@ -97,6 +100,8 @@ import {
   recordFeedback,
   resetCameraTraining,
 } from "../lib/barnWatchFeedback";
+import { settingsAuditFor } from "../lib/barnWatchSettingsStore";
+import { hydrateBarnWatchEscalations } from "../lib/barnWatchEscalation";
 import { fanOutBarnWatchEvent, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
 import {
   acknowledgeBarnWatchEvent,
@@ -128,6 +133,7 @@ import {
   markTestAcked,
   parseTestSchedule,
   resolveOfflineForCamera,
+  saveTestSchedule,
   setTestSchedule,
   testRunFor,
 } from "../lib/barnWatchWatchdog";
@@ -516,11 +522,13 @@ router.get(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await hydrateBarnWatchEventLog();
     await hydrateBarnWatchFeedback(barnId);
     const activeOnly = String(req.query.active ?? "") === "1";
     const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
       ...event,
       severity: eventSeverity(event.type, event.severity),
+      acknowledged: Boolean(event.acknowledgedBy || event.resolvedAt),
     }));
     res.json(listed);
   }),
@@ -537,6 +545,8 @@ router.post(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await hydrateBarnWatchEventLog();
+    await hydrateBarnWatchEscalations();
     const event = barnWatchEventById(eventId);
     if (!event || event.barnId !== barnId) {
       hidden(res);
@@ -578,7 +588,7 @@ router.get(
       acknowledgedAt: event.acknowledgedAt,
       testAcked: run?.acked ?? null,
       testAckedBy: run?.ackedBy ?? null,
-      attempts: attemptsForEvent(barnId, eventId),
+      attempts: (await hydrateBarnWatchEscalations(), attemptsForEvent(barnId, eventId)),
     });
   }),
 );
@@ -593,6 +603,9 @@ router.get(
       return;
     }
     if (!(await requireOwner(req, res, barnId))) return;
+    const { loadTestSchedules } = await import("../lib/barnWatchSettingsStore.js");
+    const saved = (await loadTestSchedules()).find((row) => row.barnId === barnId);
+    if (saved) setTestSchedule(barnId, { enabled: saved.enabled, time: saved.time, timezone: saved.timezone });
     res.json(getTestSchedule(barnId));
   }),
 );
@@ -612,7 +625,7 @@ router.put(
       fail(res, 400, "Send enabled, time HH:MM, and a timezone.", "barn_watch_test_schedule_invalid");
       return;
     }
-    res.json(setTestSchedule(barnId, parsed));
+    res.json(await saveTestSchedule(barnId, parsed, (req as AuthenticatedRequest).user.id));
   }),
 );
 
@@ -708,7 +721,31 @@ router.get(
       hidden(res);
       return;
     }
+    await hydrateBarnWatchMonitor();
     res.json(getMonitoring(barnId, cameraId));
+  }),
+);
+
+router.get(
+  "/:barnId/cameras/:cameraId/monitoring/audit",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can read camera setting history.", "barn_watch_staff_only");
+      return;
+    }
+    if (!cameraForBarn(barnId, cameraId)) {
+      hidden(res);
+      return;
+    }
+    res.json({ barnId, cameraId, changes: await settingsAuditFor(barnId, cameraId) });
   }),
 );
 
@@ -730,12 +767,26 @@ router.put(
       hidden(res);
       return;
     }
+    await hydrateBarnWatchMonitor();
+    const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+    if (!barnWatchMonitorLoaded()) {
+      fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+      return;
+    }
     const parsed = parseMonitoring(req.body, getMonitoring(barnId, cameraId));
     if (!parsed) {
       fail(res, 400, "That monitoring setup could not be saved.", "barn_watch_monitoring_invalid");
       return;
     }
-    res.json(setMonitoring(barnId, cameraId, parsed));
+    const saved = await saveMonitoring(barnId, cameraId, parsed, {
+      actorUserId: (req as AuthenticatedRequest).user.id,
+      source: "put",
+    });
+    if (!saved) {
+      fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+      return;
+    }
+    res.json(saved);
   }),
 );
 
@@ -750,6 +801,13 @@ router.post(
       return;
     }
     if (!(await requireBarnAccess(req, res, barnId))) return;
+    await hydrateBarnWatchMonitor();
+    const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+    if (!barnWatchMonitorLoaded()) {
+      fail(res, 503, "Camera settings could not be loaded, so feedback was not saved.", "barn_watch_settings_unavailable");
+      return;
+    }
+    await hydrateBarnWatchEventLog();
     const event = barnWatchEventById(eventId);
     if (!event || event.barnId !== barnId) {
       hidden(res);
@@ -1038,9 +1096,24 @@ router.post(
       return;
     }
     if (typeof req.body?.mode === "string") {
-      const { getMonitoring, parseMonitoring, setMonitoring } = await import("../lib/barnWatchMonitor.js");
+      const { getMonitoring, hydrateBarnWatchMonitor, parseMonitoring, saveMonitoring } = await import("../lib/barnWatchMonitor.js");
+      await hydrateBarnWatchMonitor();
+      const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+      if (!barnWatchMonitorLoaded()) {
+        fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+        return;
+      }
       const parsed = parseMonitoring({ mode: req.body.mode }, getMonitoring(barnId, added.id));
-      if (parsed) setMonitoring(barnId, added.id, parsed);
+      if (parsed) {
+        const saved = await saveMonitoring(barnId, added.id, parsed, {
+          actorUserId: (req as AuthenticatedRequest).user.id,
+          source: "camera_add",
+        });
+        if (!saved) {
+          fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+          return;
+        }
+      }
     }
     res.status(201).json({ id: added.id, name: added.name });
   }),
@@ -1136,6 +1209,7 @@ router.post(
     const point = req.body?.point && typeof req.body.point === "object"
       ? { x: Number(req.body.point.x), y: Number(req.body.point.y) }
       : null;
+    await hydrateBarnWatchMonitor();
     const gated = gateDeviceEvent({
       barnId,
       cameraId,
@@ -1364,6 +1438,7 @@ barnWatchDevice.get(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
+    await hydrateBarnWatchMonitor();
     await hydrateBarnWatchFeedback(barnId);
     res.json(deviceTuningFor(barnId));
   }),
@@ -1379,6 +1454,7 @@ barnWatchDevice.get(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
+    await hydrateBarnWatchMonitor();
     const config = deviceConfigFor(barnId, camerasForBarn(barnId).map((camera) => ({ id: camera.id, name: camera.name })));
     const secrets = new Map(deviceCameraSecrets(barnId).map((row) => [row.id, row]));
     res.json({
@@ -1526,6 +1602,8 @@ barnWatchDevice.post(
       return;
     }
     const auth = { barnId, sent };
+    await hydrateBarnWatchMonitor();
+    await hydrateBarnWatchEscalations();
     const batch = parseDeviceEventBatch(req.body);
     if (!batch.length || batch.length > 50) {
       fail(res, 400, "Send one event or a batch of up to 50.", "barn_watch_event_invalid");
@@ -1567,7 +1645,7 @@ barnWatchDevice.post(
         if (noVideoId) {
           const open = barnWatchEventById(noVideoId);
           if (open && !open.resolvedAt) {
-            open.resolvedAt = new Date().toISOString();
+            resolveBarnWatchEvent(noVideoId);
             await acknowledgeStagedEvent(noVideoId, "app", null);
           }
         }

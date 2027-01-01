@@ -254,6 +254,7 @@ test("recovery SMS is sent only when the offline alarm actually texted or called
   assert.equal(providerCalls.some((row) => /watching .* again/i.test(String(row.body.text || ""))), false);
 
   barnWatchEscalation.resetBarnWatchEscalation();
+  await new Promise((resolve) => setTimeout(resolve, 80));
   await db.query(
     "insert into barn_watch_alert_attempts(event_id, stable_id, channel, recipient_user_id, status) values ($1,$2,'sms',$3,'sent')",
     [escalated.id, barnId, owner],
