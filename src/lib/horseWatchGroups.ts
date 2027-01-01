@@ -10,6 +10,9 @@ import { notify } from "./notify";
 import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml, transactionalEmailConfigured } from "./transactionalEmail";
 import { siteOrigin } from "./site";
 import { horseWatchGroupsOn } from "./features";
+import { normalizePhoneE164 } from "./sms";
+import { sendAlertSms, alertSmsConfigured } from "./alertSms";
+import { ensureGroupChat, removeGroupChatMember, syncGroupChatMember } from "./horseWatchChat";
 
 export class WatchGroupError extends Error {
   status: number;
@@ -228,6 +231,18 @@ export async function rotateInvite(userId: string, groupId: string) {
 async function findAccount(query: string) {
   const value = clip(query, 254);
   if (!value) return null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    const { data } = await supabase.from("accounts").select("id,email,first_name,last_name,status,phone_e164").eq("id", value).eq("status", "active").maybeSingle();
+    return data ?? null;
+  }
+  const phone = normalizePhoneE164(value);
+  if (phone && !value.includes("@") && /^[+\d\s().-]+$/.test(value)) {
+    const { data, error } = await supabase.from("accounts").select("id,email,first_name,last_name,status,phone_e164").eq("phone_e164", phone).eq("status", "active").limit(2);
+    if (error && !schemaMissing(error)) throw error;
+    if (data?.length === 1) return data[0];
+    if ((data ?? []).length > 1) throw new WatchGroupError(409, "ambiguous_member", "More than one member uses that phone. Invite by email.");
+    return null;
+  }
   if (value.includes("@")) {
     const { data } = await supabase.from("accounts").select("id,email,first_name,last_name,status").ilike("email", value).eq("status", "active").limit(2);
     return data?.length === 1 ? data[0] : data?.[0] ?? null;
@@ -242,31 +257,82 @@ async function findAccount(query: string) {
   return null;
 }
 
-export async function inviteMember(userId: string, groupId: string, queryRaw: unknown) {
+function inviteFields(body: unknown) {
+  if (typeof body === "string") return { query: clip(body, 254), userId: "", email: "", phone: "" };
+  const row = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  return {
+    query: clip(row.query ?? row.name, 254),
+    userId: clip(row.userId, 40),
+    email: clip(row.email, 254).toLowerCase(),
+    phone: clip(row.phone, 40),
+  };
+}
+
+export async function inviteMember(userId: string, groupId: string, body: unknown) {
   const { group } = await requireMember(groupId, userId);
-  const query = clip(queryRaw, 254);
-  if (!query) throw new WatchGroupError(400, "invalid_invite", "Enter an email or member name.");
-  const account = await findAccount(query);
+  const input = inviteFields(body);
+  const phone = input.phone ? normalizePhoneE164(input.phone) : input.query && /^[+\d\s().-]+$/.test(input.query) ? normalizePhoneE164(input.query) : null;
+  if (input.phone && !phone) throw new WatchGroupError(400, "invalid_phone", "Enter a valid phone number.");
+  const lookup = input.userId || input.email || phone || input.query;
+  if (!lookup) throw new WatchGroupError(400, "invalid_invite", "Choose a Stayblz member, or enter an email or phone.");
+  const account = await findAccount(lookup);
   if (account) {
     if (account.id === userId) throw new WatchGroupError(400, "self_invite", "You are already in this group.");
     const existing = await membership(group.id, account.id);
     if (existing) throw new WatchGroupError(409, "already_member", "That person is already in this group.");
   }
   const inviteToken = token();
-  const email = account?.email ?? (query.includes("@") ? query.toLowerCase() : null);
-  const { data, error } = await supabase
+  const email = account?.email ?? (input.email || (lookup.includes("@") ? lookup.toLowerCase() : null));
+  const insert: Record<string, unknown> = {
+    group_id: group.id,
+    invited_by: userId,
+    email,
+    user_id: account?.id ?? null,
+    token: inviteToken,
+  };
+  if (phone) insert.phone = phone;
+  let { data, error } = await supabase
     .from("horse_watch_group_invites")
-    .insert({
-      group_id: group.id,
-      invited_by: userId,
-      email,
-      user_id: account?.id ?? null,
-      token: inviteToken,
-    })
+    .insert(insert)
     .select("id,token,email,user_id,status,created_at")
     .single();
-  if (error || !data) throw error ?? new Error("invite_failed");
+  if (error && phone && schemaMissing(error)) {
+    delete insert.phone;
+    if (!insert.email && !insert.user_id) {
+      const inviteUrl = `${siteOrigin()}/watch-groups/join/${group.invite_token}`;
+      let smsSent = false;
+      if (alertSmsConfigured()) {
+        const inviter = (await namesFor([userId])).get(userId) ?? "A Stayblz member";
+        const sent = await sendAlertSms({
+          to: phone,
+          text: `${inviter} invited you to the ${group.name} horse group on Stayblz. Open ${inviteUrl} to join.`,
+        });
+        smsSent = !!sent.sent;
+      }
+      return {
+        id: null,
+        email: null,
+        phone,
+        userId: null,
+        status: "pending",
+        inviteUrl,
+        pendingSignup: true,
+        sent: { email: false, sms: smsSent },
+      };
+    }
+    ({ data, error } = await supabase
+      .from("horse_watch_group_invites")
+      .insert(insert)
+      .select("id,token,email,user_id,status,created_at")
+      .single());
+  }
+  if (error || !data) {
+    if (String(error?.code) === "23514") throw new WatchGroupError(400, "invalid_invite", "Enter an email, phone, or Stayblz member.");
+    throw error ?? new Error("invite_failed");
+  }
   const inviteUrl = `${siteOrigin()}/watch-groups/join/${inviteToken}`;
+  let emailSent = false;
+  let smsSent = false;
   if (account?.id) {
     notify({
       kind: "watch_group_invite",
@@ -293,15 +359,49 @@ export async function inviteMember(userId: string, groupId: string, queryRaw: un
         footer: "Stayblz",
       }),
     });
+    emailSent = true;
+  }
+  if (!account && phone && alertSmsConfigured()) {
+    const inviter = (await namesFor([userId])).get(userId) ?? "A Stayblz member";
+    const sent = await sendAlertSms({
+      to: phone,
+      text: `${inviter} invited you to the ${group.name} horse group on Stayblz. Open ${inviteUrl} to join.`,
+    });
+    smsSent = !!sent.sent;
   }
   return {
     id: data.id,
     email: data.email,
+    phone: phone,
     userId: data.user_id,
     status: data.status,
     inviteUrl,
     pendingSignup: !account,
+    sent: { email: emailSent, sms: smsSent },
   };
+}
+
+export async function revokeInvite(userId: string, groupId: string, inviteId: string) {
+  const { group } = await requireOwner(groupId, userId);
+  if (!isUuid(inviteId)) throw new WatchGroupError(404, "not_found", "That invite was not found.");
+  const { data, error } = await supabase
+    .from("horse_watch_group_invites")
+    .update({ status: "canceled" })
+    .eq("id", inviteId)
+    .eq("group_id", group.id)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new WatchGroupError(404, "not_found", "That invite was not found.");
+  return { ok: true };
+}
+
+export async function getGroupChat(userId: string, groupId: string) {
+  const { group } = await requireMember(groupId, userId);
+  const chat = await ensureGroupChat(group, userId);
+  if (!chat) throw new WatchGroupError(503, "chat_unavailable", "Group chat is not available right now.");
+  return chat;
 }
 
 export async function previewInvite(rawToken: string) {
@@ -343,6 +443,8 @@ export async function acceptInvite(userId: string, rawToken: string) {
     .update({ status: "accepted", accepted_at: new Date().toISOString(), user_id: userId })
     .eq("token", clip(rawToken, 48))
     .eq("status", "pending");
+  const group = await loadGroup(preview.groupId);
+  void syncGroupChatMember(group, userId);
   return { groupId: preview.groupId, groupName: preview.groupName };
 }
 
@@ -352,6 +454,7 @@ export async function removeMember(userId: string, groupId: string, memberId: st
   if (memberId === group.owner_id) throw new WatchGroupError(400, "owner_stays", "The owner cannot be removed.");
   const { error } = await supabase.from("horse_watch_group_members").delete().eq("group_id", group.id).eq("user_id", memberId);
   if (error) throw error;
+  void removeGroupChatMember(group, memberId);
   return { ok: true };
 }
 
@@ -362,6 +465,7 @@ export async function leaveGroup(userId: string, groupId: string) {
   }
   const { error } = await supabase.from("horse_watch_group_members").delete().eq("group_id", group.id).eq("user_id", userId);
   if (error) throw error;
+  void removeGroupChatMember(group, userId);
   return { ok: true };
 }
 
@@ -471,6 +575,7 @@ export async function getGroup(userId: string, groupId: string, sort = "priority
     group.owner_id,
     ...(members ?? []).map((row: { user_id: string }) => row.user_id),
     ...(horses ?? []).map((row: { added_by: string }) => row.added_by),
+    ...(invites ?? []).map((row: { user_id?: string | null }) => row.user_id).filter((id): id is string => !!id),
   ]);
   const presented = (horses ?? []).map((row: any) => presentHorse(row, names));
   presented.sort((a, b) => compareHorses(a, b, sort));
@@ -490,7 +595,10 @@ export async function getGroup(userId: string, groupId: string, sort = "priority
     pendingInvites: (invites ?? []).map((row: any) => ({
       id: row.id,
       email: row.email,
+      phone: row.phone ?? null,
       userId: row.user_id,
+      name: row.user_id ? names.get(row.user_id) ?? "A Stayblz member" : row.email || row.phone || "Invite",
+      inviteUrl: `${siteOrigin()}/watch-groups/join/${row.token}`,
       createdAt: row.created_at,
     })),
     horses: presented,

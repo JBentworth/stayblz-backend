@@ -160,3 +160,37 @@ test("only the owner can rename, remove members, or delete", async () => {
   const deleted = await call(`/api/watch-groups/${groupId}`, { as: owner, method: "DELETE" });
   assert.equal(deleted.status, 200);
 });
+
+test("owner can invite a member by id, list the pending invite, revoke it, and open group chat", async () => {
+  const created = await call("/api/watch-groups", { as: owner, json: { name: "Pinhooking partners" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const groupId = created.data.group.id;
+
+  const invited = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { userId: partner } });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal(invited.data.invite.userId, partner);
+  assert.match(invited.data.invite.inviteUrl, /\/watch-groups\/join\/[0-9a-f]{48}$/);
+
+  const page = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(page.status, 200);
+  assert.equal(page.data.group.pendingInvites.length, 1);
+  assert.equal(page.data.group.pendingInvites[0].userId, partner);
+  assert.match(page.data.group.pendingInvites[0].inviteUrl, /\/watch-groups\/join\//);
+
+  const revoked = await call(`/api/watch-groups/${groupId}/invites/${page.data.group.pendingInvites[0].id}`, { as: owner, method: "DELETE" });
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.data));
+  const after = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(after.data.group.pendingInvites.length, 0);
+
+  const preview = await call(`/api/public/watch-groups/${invited.data.invite.inviteUrl.split("/").pop()}`);
+  assert.equal(preview.data.valid, false);
+
+  const chat = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(chat.status, 200, JSON.stringify(chat.data));
+  assert.match(chat.data.chat.conversationId, /^[0-9a-f-]{36}$/);
+  const again = await call(`/api/watch-groups/${groupId}/chat`, { as: owner });
+  assert.equal(again.data.chat.conversationId, chat.data.chat.conversationId);
+
+  const outsiderChat = await call(`/api/watch-groups/${groupId}/chat`, { as: outsider });
+  assert.equal(outsiderChat.status, 404);
+});

@@ -23,9 +23,11 @@ import {
   listComments,
   listGroups,
   previewInvite,
+  getGroupChat,
   removeHorse,
   removeMember,
   renameGroup,
+  revokeInvite,
   rotateInvite,
   schemaPendingBody,
   updateHorse,
@@ -158,9 +160,33 @@ router.post(
   asyncRoute(async (req, res) => {
     if (!featureGate(res)) return;
     try {
-      res.status(201).json({ invite: await inviteMember(me(req).id, String(req.params.id), req.body?.query ?? req.body?.email ?? req.body?.name) });
+      res.status(201).json({ invite: await inviteMember(me(req).id, String(req.params.id), req.body ?? {}) });
     } catch (error) {
       fail(res, error, "invite");
+    }
+  }),
+);
+
+router.delete(
+  "/:id/invites/:inviteId",
+  asyncRoute(async (req, res) => {
+    if (!featureGate(res)) return;
+    try {
+      res.json(await revokeInvite(me(req).id, String(req.params.id), String(req.params.inviteId)));
+    } catch (error) {
+      fail(res, error, "revoke-invite");
+    }
+  }),
+);
+
+router.get(
+  "/:id/chat",
+  asyncRoute(async (req, res) => {
+    if (!featureGate(res)) return;
+    try {
+      res.json({ chat: await getGroupChat(me(req).id, String(req.params.id)) });
+    } catch (error) {
+      fail(res, error, "chat");
     }
   }),
 );
