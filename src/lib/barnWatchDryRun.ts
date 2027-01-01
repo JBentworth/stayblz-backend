@@ -75,7 +75,7 @@ async function audience(barnId: string) {
 }
 
 async function onCallAudience(barnId: string) {
-  const listed = getOnCallList(barnId);
+  const listed = await getOnCallList(barnId);
   const source = listed.length ? listed : await barnWatchMemberIds(barnId);
   const kept: string[] = [];
   for (const id of source) {
@@ -123,7 +123,7 @@ export async function runBarnWatchDryRun(input: {
   const onCall = await onCallAudience(input.barnId);
   const recipients: DryRunRecipient[] = [];
   for (const userId of onCall.length ? onCall : members) {
-    const prefs = getAlertPrefs(input.barnId, userId);
+    const prefs = await getAlertPrefs(input.barnId, userId);
     recipients.push({
       userId,
       inApp: prefs.inApp,

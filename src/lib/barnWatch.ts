@@ -35,6 +35,7 @@ export {
   BARN_WATCH_INVITE_TTL_MS,
   acceptWatchInviteById,
   barnWatchAccessTablesReady,
+  resetBarnWatchAccessMemory,
   declineWatchInvite,
   inviteLink,
   markInviteSent,
