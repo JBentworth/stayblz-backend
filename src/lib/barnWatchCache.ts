@@ -17,6 +17,9 @@ export const BARN_WATCH_SNAPSHOT_TTL_MS = 4_000;
 export const BARN_WATCH_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
 const LIVE_STREAM_IDLE_MS = 15_000;
 const MAIN_IDLE_MS = 30_000;
+const FMP4_RETRY_MS = 4_000;
+const FMP4_RETRY_EVERY_MS = 250;
+const INIT_SESSION_TTL_MS = 5 * 60_000;
 
 type CacheEntry = {
   at: number;
@@ -63,6 +66,62 @@ function playlistTtlMs(barnId: string, cameraId: string, quality: BarnWatchQuali
 function segmentTtlMs(barnId: string, cameraId: string, quality: BarnWatchQuality) {
   const duration = targetDuration.get(qualityKey(barnId, cameraId, quality)) ?? 2;
   return Math.max(2_000, duration * 2 * 1000);
+}
+
+function isInitTarget(target: URL) {
+  return /(?:^|\/)init\.mp4$/i.test(target.pathname);
+}
+
+export function isFmp4Part(target: URL) {
+  return isInitTarget(target) || /\.m4s$/i.test(target.pathname);
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function firstMediaUri(playlist: string) {
+  for (const raw of playlist.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    return line;
+  }
+  return "";
+}
+
+async function primeInit(camera: BarnWatchCameraConfig, target: URL) {
+  const playlistUrl = new URL("playlist.m3u8", target);
+  playlistUrl.search = target.search;
+  const playlist = await fetchUpstream(camera, playlistUrl, BARN_WATCH_PLAYLIST_TIMEOUT_MS);
+  if (!playlist.ok) return;
+  const text = Buffer.from(await playlist.arrayBuffer()).toString("utf8");
+  const media = firstMediaUri(text);
+  if (!media) return;
+  const segmentUrl = new URL(media, playlistUrl);
+  if (segmentUrl.origin !== target.origin) return;
+  await fetchUpstream(camera, segmentUrl, BARN_WATCH_SEGMENT_TIMEOUT_MS).catch(() => undefined);
+}
+
+async function loadFmp4Part(
+  camera: BarnWatchCameraConfig,
+  target: URL,
+  playlist: boolean,
+): Promise<CacheEntry> {
+  const deadline = Date.now() + FMP4_RETRY_MS;
+  let entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
+  while (entry.status === 404 && Date.now() < deadline) {
+    await sleep(FMP4_RETRY_EVERY_MS);
+    entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
+  }
+  if (entry.status === 404 && isInitTarget(target)) {
+    await primeInit(camera, target);
+    const retryUntil = Date.now() + FMP4_RETRY_MS;
+    while (entry.status === 404 && Date.now() < retryUntil) {
+      entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
+      if (entry.status === 404) await sleep(FMP4_RETRY_EVERY_MS);
+    }
+  }
+  return entry;
 }
 
 function rememberTargetDuration(barnId: string, cameraId: string, quality: BarnWatchQuality, text: string) {
@@ -117,14 +176,17 @@ export async function cachedCameraFetch(input: {
   if (hit && Date.now() - hit.at < hit.ttlMs) return hit;
   const pending = inflight.get(key);
   if (pending) return pending;
-  const work = loadUpstream(
-    input.camera,
-    input.target,
-    input.playlist,
-    input.playlist ? BARN_WATCH_PLAYLIST_MAX_BYTES : BARN_WATCH_SEGMENT_MAX_BYTES,
-    input.playlist ? BARN_WATCH_PLAYLIST_TIMEOUT_MS : BARN_WATCH_SEGMENT_TIMEOUT_MS,
-  ).then((entry) => {
-    entry.ttlMs = ttlMs;
+  const load = isFmp4Part(input.target)
+    ? loadFmp4Part(input.camera, input.target, input.playlist)
+    : loadUpstream(
+      input.camera,
+      input.target,
+      input.playlist,
+      input.playlist ? BARN_WATCH_PLAYLIST_MAX_BYTES : BARN_WATCH_SEGMENT_MAX_BYTES,
+      input.playlist ? BARN_WATCH_PLAYLIST_TIMEOUT_MS : BARN_WATCH_SEGMENT_TIMEOUT_MS,
+    );
+  const work = load.then((entry) => {
+    entry.ttlMs = isInitTarget(input.target) ? INIT_SESSION_TTL_MS : ttlMs;
     if (entry.playlist && entry.status >= 200 && entry.status < 300) {
       rememberTargetDuration(input.barnId, input.camera.id, input.quality, entry.body.toString("utf8"));
       entry.ttlMs = playlistTtlMs(input.barnId, input.camera.id, input.quality);
