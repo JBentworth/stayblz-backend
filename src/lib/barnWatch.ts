@@ -55,6 +55,11 @@ export type BarnWatchEvent = {
   receivedAt: string;
   acknowledgedBy: string | null;
   acknowledgedAt: string | null;
+  severity?: string;
+  details?: unknown;
+  test?: boolean;
+  resolvedAt?: string | null;
+  title?: string;
 };
 
 type ProbeCache = { at: number; ok: boolean };
@@ -119,8 +124,12 @@ export function markBarnWatchEventAcked(eventId: string, userId: string | null) 
   return event;
 }
 
-export function eventSeverity(type: string) {
-  return type.trim().toLowerCase() === "foaling" ? "high" : "normal";
+export function eventSeverity(type: string, stored?: string | null) {
+  if (stored && stored.trim()) return stored.trim();
+  const value = type.trim().toLowerCase();
+  if (value === "foaling" || value === "down_long" || value === "foal_watch_offline" || value === "test_alert") return "high";
+  if (value === "restless" || value === "up_down" || value === "no_video") return "warn";
+  return "normal";
 }
 
 export function getOnCallList(barnId: string) {
@@ -478,6 +487,51 @@ export async function barnWatchStaffIds(barnId: string) {
   return (data ?? [])
     .filter((row) => STAFF_ROLES.has(String(row.role)))
     .map((row) => String(row.user_id));
+}
+
+export async function barnWatchMemberIds(barnId: string) {
+  const { data, error } = await supabase
+    .from("stable_memberships")
+    .select("user_id")
+    .eq("stable_id", barnId);
+  if (error) throw error;
+  return (data ?? []).map((row) => String(row.user_id));
+}
+
+export async function barnWatchIsCurrentMember(userId: string, barnId: string) {
+  try {
+    const role = await barnMembershipRole(userId, barnId);
+    if (role) return true;
+    return barnWatchUserHasAccess(userId, barnId);
+  } catch {
+    return false;
+  }
+}
+
+export async function barnWatchMemberAccess(user: User, barnId: string): Promise<"ok" | "denied" | "unavailable"> {
+  if (user.passwordSetupRequired) return "denied";
+  if (isPlatformAdmin(user)) return "ok";
+  try {
+    const role = await barnMembershipRole(user.id, barnId);
+    if (role) return "ok";
+    const viewers = await barnWatchViewerIds(barnId);
+    return viewers.has(user.id) ? "ok" : "denied";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export function barnIdForDeviceKey(sent: string) {
+  if (!sent) return null;
+  const { deviceForKey } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+  const paired = deviceForKey(sent);
+  if (paired) return paired.barnId;
+  const parsed = parseJsonEnv("BARN_WATCH_DEVICE_KEYS_JSON");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  for (const barnId of Object.keys(parsed as Record<string, unknown>)) {
+    if (BARN_ID.test(barnId) && deviceKeyMatches(barnId, sent)) return barnId;
+  }
+  return null;
 }
 
 export async function barnWatchAudience(barnId: string) {
