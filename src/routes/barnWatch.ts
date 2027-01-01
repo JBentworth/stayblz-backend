@@ -127,6 +127,8 @@ import {
   removeBarnWatchPush,
   saveBarnWatchPush,
 } from "../lib/barnWatchPush";
+import { barnWatchHealth } from "../lib/barnWatchHealth";
+import { barnWatchSelfTestAuthorized, runBarnWatchSelfTest } from "../lib/barnWatchSelfTest";
 import express from "express";
 
 const router = Router();
@@ -875,6 +877,20 @@ router.get(
 );
 
 router.get(
+  "/:barnId/watch-health",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    res.json(barnWatchHealth(barnId));
+  }),
+);
+
+router.get(
   "/:barnId/watch-heartbeats",
   requireAuth,
   asyncRoute(async (req, res) => {
@@ -1317,11 +1333,29 @@ const deviceBeatLimit = authLimit("barn-watch-device-heartbeat", 180, 60_000, (r
 const deviceEventsJson = express.json({ limit: "2mb" });
 
 barnWatchDevice.post(
+  "/self-test",
+  asyncRoute(async (req, res) => {
+    const sent = deviceToken(req);
+    const auth = barnWatchSelfTestAuthorized(sent);
+    if (!auth.ok) {
+      fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
+      return;
+    }
+    const requested = typeof req.body?.barnId === "string" ? req.body.barnId : "";
+    const result = await runBarnWatchSelfTest({
+      barnId: requested || null,
+      deviceBarnId: auth.barnId,
+    });
+    res.status(result.ok ? 200 : 503).json(result);
+  }),
+);
+
+barnWatchDevice.post(
   "/device/heartbeat",
   deviceBeatLimit,
   asyncRoute(async (req, res) => {
     const sent = deviceToken(req);
-    const recorded = recordDeviceHeartbeat(sent, req.body);
+    const recorded = await recordDeviceHeartbeat(sent, req.body);
     if (!recorded.ok) {
       if (recorded.status === 404) {
         hidden(res);
@@ -1348,8 +1382,15 @@ barnWatchDevice.post(
             producerStatus: recorded.camera.producerStatus,
             pendingEvents: recorded.camera.pendingEvents,
             uptimeS: recorded.camera.uptimeS,
+            status: recorded.camera.status,
           }
         : null,
+      cameras: (recorded.cameras ?? []).map((camera) => ({
+        id: camera.cameraId,
+        lastSeen: camera.lastSeen,
+        videoOk: camera.videoOk,
+        status: camera.status,
+      })),
     });
   }),
 );

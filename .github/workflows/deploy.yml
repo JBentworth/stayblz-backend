@@ -272,6 +272,45 @@ jobs:
               tail -n 40 "$LOG"
               exit 1
             fi
+            # Barn Watch dry-run: walk the alert pipeline against the live barn config and never send.
+            barn_watch_self_test() {
+              token=""
+              if [ -f .env ]; then
+                token=$(grep -E '^BARN_WATCH_SELF_TEST_TOKEN=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+                if [ -z "$token" ]; then
+                  keys=$(grep -E '^BARN_WATCH_DEVICE_KEYS_JSON=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+                  token=$(printf '%s' "$keys" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const parsed=JSON.parse(s||"{}");const first=parsed&&typeof parsed==="object"?Object.values(parsed).find(v=>typeof v==="string"&&v.trim()):"" ;process.stdout.write(first||"");}catch{process.stdout.write("");}})')
+                fi
+              fi
+              if [ -z "$token" ]; then
+                echo "== Barn Watch self-test skipped; no device key or self-test token is configured" | tee -a "$LOG"
+                return 0
+              fi
+              body=$(curl -sS --max-time 20 -X POST http://localhost:4000/api/barn-watch/self-test \
+                -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" -d '{}' || true)
+              printf '%s' "$body" | node -e '
+                let s = "";
+                process.stdin.on("data", (d) => { s += d; });
+                process.stdin.on("end", () => {
+                  try {
+                    const body = JSON.parse(s);
+                    if (body && body.ok === true && body.dryRun === true && body.sent === false) process.exit(0);
+                  } catch {}
+                  process.exit(1);
+                });
+              '
+            }
+            if ! barn_watch_self_test; then
+              echo "== BAD DEPLOY: $NEW_VER failed Barn Watch self-test; rolling back to $PREV_VER" | tee -a "$LOG"
+              if rollback_to_prev; then
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed Barn Watch self-test; rolled back to $PREV; live health restored" | tee -a "$LOG"
+              else
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed Barn Watch self-test AND rollback to $PREV did not restore health" | tee -a "$LOG"
+              fi
+              tail -n 40 "$LOG"
+              exit 1
+            fi
+            echo "== Barn Watch self-test passed" | tee -a "$LOG"
             # Probe upload size only after the API is answering, so nginx does not log a 502 from connect() failed.
             if sudo -n true 2>/dev/null; then
               code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
