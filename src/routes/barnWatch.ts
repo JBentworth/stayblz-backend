@@ -5,7 +5,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
@@ -21,6 +21,7 @@ import {
   barnWatchCanConfigure,
   barnWatchUserHasAccess,
   barnWatchOn,
+  barnWatchPreviewAllowed,
   cameraForBarn,
   cameraStatus,
   camerasForBarn,
@@ -95,12 +96,28 @@ import express from "express";
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
-router.use((_req, res, next) => {
-  if (!barnWatchOn()) {
-    hidden(res);
+router.use((req, res, next) => {
+  if (barnWatchOn()) {
+    next();
     return;
   }
-  next();
+  optionalAuth(req, res, () => {
+    const user = (req as Partial<AuthenticatedRequest>).user;
+    if (barnWatchPreviewAllowed(user)) {
+      next();
+      return;
+    }
+    const token = typeof req.query.t === "string" ? req.query.t : "";
+    const parsed = token ? readBarnWatchToken(token) : null;
+    if (!parsed) {
+      hidden(res);
+      return;
+    }
+    void loadUser(parsed.userId).then((tokenUser) => {
+      if (barnWatchPreviewAllowed(tokenUser)) next();
+      else hidden(res);
+    }).catch(() => hidden(res));
+  });
 });
 
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);

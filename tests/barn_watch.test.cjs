@@ -355,7 +355,8 @@ test("cameras answer 200 for a viewer when the flag is on and 404 when it is off
   assert.equal(on.status, 200, JSON.stringify(on.data));
   delete process.env.FEATURE_BARN_WATCH;
   const off = await call(`/api/barns/${barnId}/cameras`, { token: memberToken });
-  assert.equal(off.status, 404);
+  assert.equal(off.status, 200, JSON.stringify(off.data));
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 404);
   process.env.FEATURE_BARN_WATCH = "on";
   delete process.env.BARN_WATCH_VIEWERS_JSON;
 });
@@ -986,6 +987,77 @@ test("device keys and alerts stay inside the camera barn", async () => {
     "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Manager','manager')",
     [barnId, manager],
   );
+});
+
+test("flag off still lets an admin or viewers allowlist open cameras", async () => {
+  delete process.env.FEATURE_BARN_WATCH;
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: ownerToken })).status, 404);
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: adminToken })).status, 200);
+  process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [member] });
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: memberToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 404);
+  delete process.env.BARN_WATCH_VIEWERS_JSON;
+  process.env.FEATURE_BARN_WATCH = "on";
+});
+
+test("go2rtc master playlists resolve relative variants and keep the session id", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const prefix = "/secret-prefix/api";
+  const hits = [];
+  const go2rtc = http.createServer((req, res) => {
+    hits.push(req.url);
+    if (req.url === prefix + "/stream.m3u8?src=foalingstall1") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nhls/playlist.m3u8?id=sess1\n");
+      return;
+    }
+    if (req.url === prefix + "/hls/playlist.m3u8?id=sess1") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts?id=sess1\n#EXTINF:2.0,\nseg1.ts?id=sess1\n");
+      return;
+    }
+    if (req.url === prefix + "/hls/seg0.ts?id=sess1" || req.url === prefix + "/hls/seg1.ts?id=sess1") {
+      res.writeHead(200, { "Content-Type": "video/mp2t" });
+      res.end(Buffer.from(req.url.includes("seg0") ? "segment-zero" : "segment-one"));
+      return;
+    }
+    res.writeHead(404);
+    res.end("missing");
+  });
+  await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
+  const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
+  try {
+    camerasJson({
+      [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1" }],
+    });
+    const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
+    assert.equal(master.status, 200, master.text);
+    assert.match(master.text, /\/api\/barns\/[^/]+\/cameras\/foalingstall1\/hls\/hls\/playlist\.m3u8\?id=sess1/);
+    assert.equal(master.text.includes("secret-prefix"), false);
+    assert.equal(master.text.includes(goOrigin), false);
+    const variantPath = master.text.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+    const variant = await call(variantPath, { token: ownerToken });
+    assert.equal(variant.status, 200, variant.text);
+    assert.match(variant.text, /hls\/seg0\.ts\?id=sess1/);
+    assert.match(variant.text, /hls\/seg1\.ts\?id=sess1/);
+    assert.equal(variant.text.includes("secret-prefix"), false);
+    const seg0 = await fetch(origin + `/api/barns/${barnId}/cameras/foalingstall1/hls/hls/seg0.ts?id=sess1`, {
+      headers: { Authorization: "Bearer " + ownerToken },
+    });
+    const seg1 = await fetch(origin + `/api/barns/${barnId}/cameras/foalingstall1/hls/hls/seg1.ts?id=sess1`, {
+      headers: { Authorization: "Bearer " + ownerToken },
+    });
+    assert.equal(seg0.status, 200);
+    assert.equal(seg1.status, 200);
+    assert.equal(await seg0.text(), "segment-zero");
+    assert.equal(await seg1.text(), "segment-one");
+    assert.equal(hits.includes(prefix + "/hls/playlist.m3u8?id=sess1"), true);
+  } finally {
+    await new Promise((resolve) => go2rtc.close(resolve));
+  }
 });
 
 test("camera config ignores a camera whose barnId does not match its barn", async () => {

@@ -1,6 +1,6 @@
 # Barn Watch
 
-Live barn cameras for Stayblz. Hidden unless `FEATURE_BARN_WATCH` is exactly `on`. No database migration. Camera upstream URLs stay on the server.
+Live barn cameras for Stayblz. Hidden unless `FEATURE_BARN_WATCH` is exactly `on`. While the flag is off, a platform admin or a user listed in `BARN_WATCH_VIEWERS_JSON` can still open the barn routes for a private check. Everyone else gets 404. No database migration. Camera upstream URLs stay on the server.
 
 pm2 stays fork mode, 1 instance. Viewer grants, invites, alert prefs, on-call order, and foaling escalation live in process memory.
 
@@ -41,6 +41,8 @@ https://<tunnel-host>/api/frame.jpeg?src=<camera-name>
 ```
 
 The barn uploads each quality once. Stayblz caches that playlist and its segments in memory and fans the same bytes out to every viewer. Viewers never pull from the barn per person. Main quality is fetched only while someone is watching it.
+
+A go2rtc master playlist may point at a relative variant such as `hls/playlist.m3u8?id=...`. The proxy resolves that relative URI against the camera's upstream directory, keeps the session `id` query, and rewrites the variant and its segments to Stayblz paths. Use the plain `.m3u8` URL.
 
 If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`:
 

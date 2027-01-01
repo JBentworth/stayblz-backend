@@ -137,6 +137,32 @@ export function barnWatchOn() {
   return (process.env.FEATURE_BARN_WATCH ?? "").trim() === "on";
 }
 
+export function barnWatchViewerListed(user: User) {
+  const parsed = parseJsonEnv("BARN_WATCH_VIEWERS_JSON");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const email = (user.email ?? "").trim().toLowerCase();
+  for (const list of Object.values(parsed as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (typeof entry === "string") {
+        if (entry === user.id) return true;
+        if (email && entry.trim().toLowerCase() === email) return true;
+        continue;
+      }
+      if (!entry || typeof entry !== "object") continue;
+      const row = entry as { userId?: unknown; email?: unknown };
+      if (row.userId === user.id) return true;
+      if (email && typeof row.email === "string" && row.email.trim().toLowerCase() === email) return true;
+    }
+  }
+  return false;
+}
+
+export function barnWatchPreviewAllowed(user: User | null | undefined) {
+  if (!user || user.passwordSetupRequired) return false;
+  return isPlatformAdmin(user) || barnWatchViewerListed(user);
+}
+
 export function barnWatchTestStreamForced() {
   return (process.env.BARN_WATCH_TEST_STREAM ?? "").trim() === "1";
 }
@@ -655,8 +681,9 @@ export function resolveProxyTarget(camera: BarnWatchCameraConfig, splat: string,
   const path = safeRelativePath(qualityPath || "index.m3u8");
   if (!path) return null;
   if (path === "index.m3u8") return upstream;
-  const target = new URL(path, `${upstream.origin}/`);
-  if (target.origin !== upstream.origin) return null;
+  const base = new URL(".", upstream);
+  const target = new URL(path, base);
+  if (target.origin !== upstream.origin || !target.pathname.startsWith(base.pathname)) return null;
   for (const [key, value] of search.entries()) {
     if (key === "t" || key === "q") continue;
     target.searchParams.append(key, value);
@@ -664,8 +691,20 @@ export function resolveProxyTarget(camera: BarnWatchCameraConfig, splat: string,
   return target;
 }
 
-function proxyUri(barnId: string, cameraId: string, target: URL, token: string | null, quality: BarnWatchQuality) {
-  const path = target.pathname.replace(/^\/+/, "");
+function proxyUri(
+  barnId: string,
+  cameraId: string,
+  target: URL,
+  token: string | null,
+  quality: BarnWatchQuality,
+  camera: BarnWatchCameraConfig,
+) {
+  const source = cameraQualityUrl(camera, quality);
+  const upstream = source ? allowedUpstreamUrl(source) : null;
+  const basePath = upstream ? new URL(".", upstream).pathname : "/";
+  const path = target.pathname.startsWith(basePath)
+    ? target.pathname.slice(basePath.length)
+    : target.pathname.replace(/^\/+/, "");
   const params = new URLSearchParams(target.search);
   if (token) params.set("t", token);
   const query = params.toString();
@@ -712,7 +751,7 @@ export function rewritePlaylist(input: {
     if (resolved.origin !== upstream.origin) return null;
     if (resolved.username || resolved.password) return null;
     allowed.push(resolved);
-    return proxyUri(input.barnId, input.cameraId, resolved, input.token, quality);
+    return proxyUri(input.barnId, input.cameraId, resolved, input.token, quality, input.camera);
   };
 
   const lines = input.text.split(/\r?\n/).map((rawLine) => {
