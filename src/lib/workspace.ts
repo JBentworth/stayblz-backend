@@ -4,7 +4,7 @@ import { inventoryPedigree } from "./horsePedigree";
 import { barnTrainingStatus } from "./barnStatus";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
-import { utahToday } from "./appTime";
+import { racingAge, utahToday } from "./appTime";
 export const scope = (req: Request) => req as StableRequest;
 // Preserve PostgreSQL's microseconds; converting through Date would truncate
 // the cursor and skip messages sharing the same millisecond.
@@ -137,8 +137,11 @@ function shownInventory(inventory: any) {
   const { photo, trainer, ...rest } = inventory ?? {};
   const details = presentTrainer(trainer);
   const pedigree = inventoryPedigree(inventory);
+  const foalYear = typeof rest.foalYear === "number" ? rest.foalYear : typeof rest.foaledYear === "number" ? rest.foaledYear : null;
+  const computedAge = racingAge(foalYear);
   return {
     ...rest,
+    ...(computedAge != null ? { age: computedAge, foalYear } : {}),
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,

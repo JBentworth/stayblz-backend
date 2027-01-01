@@ -619,7 +619,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
     });
   }
   for (const row of trackResult.data ?? []) catalog.tracks.set(row.id as string, row);
-  if (!ids.length) return dedupeCatalog(applyNominationSeed(catalog));
+  if (!ids.length) return dedupeDeadlines(dedupeCatalog(applyNominationSeed(catalog)));
   const [deadlines, links] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
@@ -649,7 +649,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
   const raceIds = new Set(catalog.races.map((race) => race.id));
   catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
   catalog.deadlinesByRace = byRace(catalog.deadlines);
-  return dedupeCatalog(applyNominationSeed(catalog));
+  return dedupeDeadlines(dedupeCatalog(applyNominationSeed(catalog)));
 }
 
 function raceScore(race: Record<string, unknown>, catalog: Catalog): number {
@@ -701,6 +701,25 @@ function dedupeCatalog(catalog: Catalog): Catalog {
     if (kept) race.track_id = kept.id;
   }
   catalog.tracks = tracks.size ? tracks : catalog.tracks;
+  return catalog;
+}
+
+function deadlineDedupeKey(row: Record<string, unknown>) {
+  return [row.race_id, row.kind ?? "", day(row.due_on) ?? "", row.amount_cents ?? "", String(row.label ?? "").trim().toLowerCase()].join("|");
+}
+
+/** One payment step per race, date, amount, and label. Seed rows and stored rows can repeat. */
+function dedupeDeadlines(catalog: Catalog): Catalog {
+  const seen = new Set<string>();
+  const kept: Record<string, unknown>[] = [];
+  for (const row of catalog.deadlines) {
+    const key = deadlineDedupeKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(row);
+  }
+  catalog.deadlines = kept;
+  catalog.deadlinesByRace = byRace(catalog.deadlines);
   return catalog;
 }
 
@@ -2173,7 +2192,8 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         }
       }
     }
-    if (breedOk) {
+    // A single-horse schedule is the nomination list for that horse. Eligible races stay on suggestions.
+    if (breedOk && !horseId) {
       for (const race of catalog.races) {
         if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
         const judged = judge(facts, rulesByRace.get(String(race.id)) ?? rulesOf(race), href, false, false);
@@ -2189,7 +2209,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         }
       }
     }
-    if (foal && knownBreed(foal.facts)) {
+    if (!horseId && foal && knownBreed(foal.facts)) {
       let extra = 0;
       for (const race of catalog.races) {
         if (extra >= 40) break;
@@ -2299,7 +2319,18 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       unpaid: horse.status === "nominated",
     }));
   });
-  return { schedule, items: schedule, nominations: nominated, skipped, prompts: [...prompts.values()] };
+  const pointedNominations = (nominations.data ?? []).filter((row) => POINTED.has(String(row.status)));
+  return {
+    schedule,
+    items: schedule,
+    nominations: nominated,
+    nominationSummary: {
+      pointedCount: pointedNominations.length,
+      nominatedCount: pointedNominations.length,
+    },
+    skipped,
+    prompts: [...prompts.values()],
+  };
 }
 
 export async function upcoming(viewer: string) {

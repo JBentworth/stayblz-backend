@@ -22,6 +22,7 @@ import { liveHttpCount, runAsBackground } from "./dbGate";
 import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
+import { utahToday } from "./appTime";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -1061,7 +1062,7 @@ export async function meetings(q: MeetingsQuery) {
 export function startMeetingsWarm() {
   if (process.env.NODE_ENV === "test") return false;
   const run = async () => {
-    const from = nyDay(Date.now());
+    const from = utahToday();
     const span = Math.max(0, meetingsRangeDays() - 1);
     const to = new Date(Date.parse(`${from}T12:00:00Z`) + span * 86_400_000).toISOString().slice(0, 10);
     await meetings({
@@ -1205,8 +1206,27 @@ async function finishMeetings(
     const country = meetingCountry(meeting.country);
     if (!meeting.slug || !country || !q.countries.includes(country)) return;
     const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
-    const key = `${raceCode}|${country}|${meeting.slug}|${first.slice(0, 13)}`;
-    if (seen.has(key)) return;
+    const date = meeting.date ?? fallbackDate;
+    const key = `${raceCode}|${country}|${meeting.slug}|${date}`;
+    const prior = out.findIndex((row) => `${row.raceCode}|${row.country}|${row.slug}|${row.date}` === key);
+    if (prior >= 0) {
+      if ((meeting.races?.length ?? 0) > (out[prior]?.races.length ?? 0)) {
+        seen.add(key);
+        out[prior] = {
+          track: canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track,
+          slug: meeting.slug,
+          country,
+          abandoned: meeting.abandoned,
+          races: meeting.races,
+          date,
+          raceCode: meeting.raceCode ?? raceCode,
+          timezone: meeting.timezone ?? timezone,
+          savedAt: meeting.savedAt,
+          firstStart: first,
+        };
+      }
+      return;
+    }
     seen.add(key);
     const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     out.push({

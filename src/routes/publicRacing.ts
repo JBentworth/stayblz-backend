@@ -16,6 +16,7 @@ import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 import { sexRestrictionOf, withSexRestriction } from '../lib/sexRestriction';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
+import { racingAge } from '../lib/appTime';
 
 const router = Router();
 export const kinds = [
@@ -476,7 +477,7 @@ function decorateStarts(body: Json): Json {
   if (horse && typeof horse === 'object') {
     const foalYear = typeof horse.foaled === 'number' ? horse.foaled : null;
     horse.foalYear = foalYear;
-    horse.age = foalYear ? new Date().getUTCFullYear() - foalYear : null;
+    horse.age = racingAge(foalYear);
     horse.about = null;
     const latest = Array.isArray(body.starts) ? body.starts.find((start: Json) => start?.trainer?.name) : null;
     horse.trainer = latest?.trainer?.name ?? horse.trainer ?? null;

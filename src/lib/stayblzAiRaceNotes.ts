@@ -650,15 +650,20 @@ export function breedingSection(runner: GroundRunner, bloodstock: Bloodstock) {
   );
 }
 
+function emptyStoredRecord(value: string) {
+  return /^(?:record\s*)?0+\s*(?:sts?|starts?)?\b/i.test(value.trim()) || /^0-0-0\b/.test(value.trim());
+}
+
 export function recordFromHistory(history: RunnerHistory | null) {
-  const stored = history?.facts.find((fact) => /record/i.test(fact.label))?.value ?? null;
-  if (stored) return stored;
   const starts = finishedStarts(history?.starts);
-  if (!starts.length) return null;
   const wins = starts.filter((start) => start.finish === 1).length;
   const seconds = starts.filter((start) => start.finish === 2).length;
   const thirds = starts.filter((start) => start.finish === 3).length;
-  return `${countLabel(starts.length, "stored start")}, ${wins}-${seconds}-${thirds}`;
+  const fromStarts = starts.length ? `${countLabel(starts.length, "stored start")}, ${wins}-${seconds}-${thirds}` : null;
+  const stored = history?.facts.find((fact) => /record/i.test(fact.label))?.value ?? null;
+  if (fromStarts && (!stored || emptyStoredRecord(stored))) return fromStarts;
+  if (stored) return stored;
+  return fromStarts;
 }
 
 export function earningsFromHistory(history: RunnerHistory | null) {

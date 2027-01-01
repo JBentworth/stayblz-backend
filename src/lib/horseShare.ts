@@ -7,6 +7,7 @@
  * A race-data horse with no photo still returns the public fields. An unknown id is null.
  */
 import { breedFor } from "./formFavLink";
+import { racingAge } from "./appTime";
 import { getHorse, horseKey, INDEX_CODES, type IndexCode } from "./formFavIndex";
 import { statsFromRaces, type RaceStatRow } from "./earningsRecord";
 import { siteOrigin, PRODUCTION_SITE } from "./site";
@@ -99,10 +100,7 @@ const blank = {
 };
 
 export function ageFrom(year: unknown, now = new Date()): number | null {
-  const y = typeof year === "number" ? year : Number(year);
-  if (!Number.isInteger(y) || y < 1980 || y > 2100) return null;
-  const age = now.getUTCFullYear() - y;
-  return age >= 0 && age <= 40 ? age : null;
+  return racingAge(year, now);
 }
 
 export function breedLabel(value: unknown, code?: string | null): string {

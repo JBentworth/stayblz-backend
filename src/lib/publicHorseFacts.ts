@@ -6,6 +6,7 @@
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { schemaMissing } from "./schemaGap";
+import { racingAge } from "./appTime";
 
 type Row = Record<string, unknown>;
 
@@ -45,9 +46,7 @@ function yearOf(value: unknown): number | null {
 }
 
 function ageFromYear(year: number | null, now = new Date()): number | null {
-  if (year == null) return null;
-  const age = now.getUTCFullYear() - year;
-  return age >= 0 && age <= 40 ? age : null;
+  return racingAge(year, now);
 }
 
 function asObject(value: unknown): Row | null {

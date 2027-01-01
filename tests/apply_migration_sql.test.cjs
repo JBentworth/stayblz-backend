@@ -23,6 +23,19 @@ test("apply and rollback pick the named migration and its down file", () => {
   assertPair(migrations, "202701090003_barn_watch_monitoring.sql");
   assertPair(migrations, "202701090004_barn_watch_devices.sql");
   assertPair(migrations, "202701090006_community_search_name_idx.sql");
+  assertPair(migrations, "202701090007_qa_read_indexes.sql");
+});
+
+test("the QA read indexes stay unapplied until a separate apply request", () => {
+  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202701090007_qa_read_indexes.apply")), false);
+  const sql = fs.readFileSync(path.join(migrations, "202701090007_qa_read_indexes.sql"), "utf8");
+  const down = fs.readFileSync(path.join(migrations, "202701090007_qa_read_indexes.down.sql"), "utf8");
+  assert.match(sql, /create index if not exists racing_horses_name_lower/);
+  assert.match(sql, /create index if not exists horse_nominations_horse_race/);
+  assert.equal(/create\s+index\s+concurrently/i.test(sql), false);
+  assert.equal(/drop\s+index\s+concurrently/i.test(down), false);
+  assert.match(down, /drop index if exists public\.racing_horses_name_lower/);
+  assert.match(down, /drop index if exists public\.horse_nominations_horse_race/);
 });
 
 test("the community search index stays unapplied until a separate apply request", () => {

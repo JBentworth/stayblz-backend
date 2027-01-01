@@ -1037,6 +1037,17 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     body.profileRefreshing = horseProfile.refreshing;
   }
   if (!pageHistory) {
+    const listed = statsFromRaces(body.races);
+    if (listed) {
+      body.careerStats = {
+        starts: listed.starts,
+        wins: listed.wins,
+        places: listed.places,
+        shows: listed.shows ?? 0,
+        earnings: body.careerStats?.earnings ?? listed.earnings,
+        source: body.careerStats?.source ?? listed.source,
+      };
+    }
     fillUpcomingRaceFacts(body, claims, racingIdentity);
     fillProfileGaps(body, claims, horseProfile, racingIdentity);
     alignProfileCareer(body);
@@ -1076,6 +1087,17 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
       shows: detail.formfavCareer.shows ?? body.careerStats?.shows ?? 0,
       earnings: body.careerStats?.earnings ?? null,
       source: "formfav",
+    };
+  }
+  const listed = statsFromRaces(body.races);
+  if (listed) {
+    body.careerStats = {
+      starts: listed.starts,
+      wins: listed.wins,
+      places: listed.places,
+      shows: listed.shows ?? 0,
+      earnings: body.careerStats?.earnings ?? listed.earnings,
+      source: body.careerStats?.source ?? listed.source,
     };
   }
   if (detail?.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
@@ -1135,7 +1157,6 @@ function alignProfileCareer(body: PublicHorseHistory) {
   const stats = body.careerStats;
   if (!profile || !stats || !stats.starts) return;
   const current = profile.career;
-  if (current?.starts != null && current.starts >= stats.starts) return;
   profile.career = {
     year: "career",
     starts: stats.starts,
