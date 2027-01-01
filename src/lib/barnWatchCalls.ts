@@ -1,0 +1,279 @@
+/**
+ * Barn Watch voice escalation. Calls go through Telnyx Call Control when
+ * FEATURE_BARN_WATCH_CALLS is on and the voice settings are present.
+ */
+import { supabase } from "./supabase";
+import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
+import { barnWatchCallsOn, barnWatchOn, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
+import { siteOrigin } from "./site";
+
+export type EscalationState = {
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  cameraName: string;
+  barnName: string;
+  type: string;
+  acknowledged: boolean;
+  acknowledgedBy: string | null;
+  acknowledgedVia: "app" | "sms" | "call" | null;
+  round: number;
+  index: number;
+  callingUserId: string | null;
+  callControlId: string | null;
+  texted: Map<string, string>;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const escalations = new Map<string, EscalationState>();
+let fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis);
+
+export function useBarnWatchCallFetch(next: typeof fetch | null) {
+  fetchImpl = next ?? globalThis.fetch.bind(globalThis);
+}
+
+export function resetBarnWatchCalls() {
+  for (const state of escalations.values()) {
+    if (state.timer) clearTimeout(state.timer);
+  }
+  escalations.clear();
+}
+
+export function barnWatchEscalation(eventId: string) {
+  return escalations.get(eventId) ?? null;
+}
+
+export function escalationSeconds() {
+  const raw = Number(process.env.ESCALATION_SECONDS ?? 120);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 120;
+}
+
+export function callRounds() {
+  const raw = Number(process.env.BARN_WATCH_CALL_ROUNDS ?? 3);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 10 ? raw : 3;
+}
+
+export function callsConfigured() {
+  return (
+    barnWatchCallsOn() &&
+    !!(process.env.TELNYX_API_KEY ?? "").trim() &&
+    !!(process.env.TELNYX_FROM_NUMBER ?? "").trim() &&
+    !!(process.env.TELNYX_CONNECTION_ID ?? "").trim()
+  );
+}
+
+export function highSeverity(type: string) {
+  const value = type.trim().toLowerCase();
+  return [
+    "foaling",
+    "foaling_suspected",
+    "mare_down_prolonged",
+    "horse_down",
+    "cast",
+    "rolling_thrashing",
+    "no_motion",
+    "iv_tamper",
+  ].includes(value);
+}
+
+async function phoneFor(userId: string) {
+  const full = await supabase.from("accounts").select("phone_e164,sms_opt_out_at,status").eq("id", userId).maybeSingle();
+  if (full.error || !full.data || full.data.status !== "active") return null;
+  return normalizePhoneE164(full.data.phone_e164 ?? "");
+}
+
+async function telnyx(path: string, body: Record<string, unknown>) {
+  const response = await fetchImpl(`https://api.telnyx.com/v2${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${(process.env.TELNYX_API_KEY ?? "").trim()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => null)) as { data?: { call_control_id?: string } } | null;
+  return { ok: response.ok, callControlId: data?.data?.call_control_id ?? null };
+}
+
+export function rememberTextedPhone(eventId: string, phone: string, userId: string) {
+  const state = escalations.get(eventId);
+  if (state) state.texted.set(phone, userId);
+}
+
+export function startEscalation(input: {
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  cameraName: string;
+  barnName: string;
+  type: string;
+}) {
+  const existing = escalations.get(input.eventId);
+  if (existing) return existing;
+  const state: EscalationState = {
+    ...input,
+    acknowledged: false,
+    acknowledgedBy: null,
+    acknowledgedVia: null,
+    round: 1,
+    index: 0,
+    callingUserId: null,
+    callControlId: null,
+    texted: new Map(),
+    timer: null,
+  };
+  escalations.set(input.eventId, state);
+  if (!highSeverity(input.type)) return state;
+  state.timer = setTimeout(() => {
+    void escalate(input.eventId);
+  }, escalationSeconds() * 1000);
+  if (typeof state.timer.unref === "function") state.timer.unref();
+  return state;
+}
+
+export async function acknowledgeBarnWatchEvent(
+  eventId: string,
+  via: "app" | "sms" | "call",
+  userId: string | null,
+) {
+  markBarnWatchEventAcked(eventId, userId);
+  const state = escalations.get(eventId);
+  if (!state) return null;
+  if (state.acknowledged) return state;
+  state.acknowledged = true;
+  state.acknowledgedBy = userId;
+  state.acknowledgedVia = via;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  if (state.callControlId && callsConfigured()) {
+    await telnyx(`/calls/${encodeURIComponent(state.callControlId)}/actions/hangup`, {}).catch(() => undefined);
+  }
+  state.callControlId = null;
+  state.callingUserId = null;
+  return state;
+}
+
+export async function acknowledgeByPhone(phone: string, via: "sms" | "call") {
+  const normalized = normalizePhoneE164(phone);
+  if (!normalized) return null;
+  for (const state of escalations.values()) {
+    if (state.acknowledged) continue;
+    const userId = state.texted.get(normalized) ?? (state.callingUserId && (await phoneFor(state.callingUserId)) === normalized ? state.callingUserId : null);
+    if (!userId && state.callingUserId) {
+      const callingPhone = await phoneFor(state.callingUserId);
+      if (callingPhone === normalized) {
+        return acknowledgeBarnWatchEvent(state.eventId, via, state.callingUserId);
+      }
+    }
+    if (userId) return acknowledgeBarnWatchEvent(state.eventId, via, userId);
+  }
+  return null;
+}
+
+async function nextCallee(state: EscalationState) {
+  const list = getOnCallList(state.barnId);
+  while (state.round <= callRounds()) {
+    while (state.index < list.length) {
+      const userId = list[state.index++];
+      const prefs = getAlertPrefs(state.barnId, userId);
+      if (!prefs.call) continue;
+      const phone = await phoneFor(userId);
+      if (!phone) continue;
+      return { userId, phone };
+    }
+    state.round += 1;
+    state.index = 0;
+  }
+  return null;
+}
+
+async function placeCall(state: EscalationState, userId: string, phone: string) {
+  if (!callsConfigured() || state.acknowledged) return false;
+  const placed = await telnyx("/calls", {
+    connection_id: (process.env.TELNYX_CONNECTION_ID ?? "").trim(),
+    to: phone,
+    from: normalizePhoneE164(process.env.TELNYX_FROM_NUMBER ?? "") ?? process.env.TELNYX_FROM_NUMBER,
+    webhook_url: `${siteOrigin()}/api/barns/watch-calls/webhook`,
+    webhook_url_method: "POST",
+    client_state: Buffer.from(JSON.stringify({ eventId: state.eventId, userId })).toString("base64"),
+  });
+  if (!placed.ok || !placed.callControlId) return false;
+  state.callingUserId = userId;
+  state.callControlId = placed.callControlId;
+  return true;
+}
+
+export async function escalate(eventId: string) {
+  const state = escalations.get(eventId);
+  if (!state || state.acknowledged) return state ?? null;
+  if (!callsConfigured()) return state;
+  if (state.callControlId) return state;
+  const next = await nextCallee(state);
+  if (!next) return state;
+  const placed = await placeCall(state, next.userId, next.phone);
+  if (!placed) {
+    state.timer = setTimeout(() => {
+      void escalate(eventId);
+    }, 1_000);
+    if (typeof state.timer.unref === "function") state.timer.unref();
+  }
+  return state;
+}
+
+function clientState(payload: Record<string, unknown>) {
+  const raw = typeof payload.client_state === "string" ? payload.client_state : "";
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64").toString("utf8")) as { eventId?: string; userId?: string };
+    return parsed.eventId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleBarnWatchCallEvent(type: string, payload: Record<string, unknown>) {
+  const callControlId = typeof payload.call_control_id === "string" ? payload.call_control_id : "";
+  const stateFromCall = [...escalations.values()].find((row) => row.callControlId && row.callControlId === callControlId) ?? null;
+  const fromClient = clientState(payload);
+  const state = stateFromCall ?? (fromClient?.eventId ? escalations.get(fromClient.eventId) ?? null : null);
+  if (!state) return { ok: true };
+  if (state.acknowledged) return { ok: true };
+
+  if (type === "call.answered" && callControlId) {
+    await telnyx(`/calls/${encodeURIComponent(callControlId)}/actions/gather_using_speak`, {
+      payload: `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`,
+      voice: "female",
+      language: "en-US",
+      minimum_digits: 1,
+      maximum_digits: 1,
+      valid_digits: "1",
+    });
+    return { ok: true };
+  }
+
+  const digits = String(payload.digits ?? payload.digit ?? "");
+  if ((type === "call.gather.ended" || type === "call.dtmf.received") && digits.includes("1")) {
+    await acknowledgeBarnWatchEvent(state.eventId, "call", state.callingUserId);
+    return { ok: true };
+  }
+
+  if (type === "call.hangup" || (type === "call.gather.ended" && !digits.includes("1"))) {
+    state.callControlId = null;
+    state.callingUserId = null;
+    await escalate(state.eventId);
+  }
+  return { ok: true };
+}
+
+export function verifyBarnWatchCallWebhook(body: Buffer, signature: string, timestamp: string) {
+  if (process.env.NODE_ENV === "test" && process.env.BARN_WATCH_CALL_WEBHOOK_LIVE !== "on" && !process.env.TELNYX_PUBLIC_KEY) {
+    return false;
+  }
+  return verifyTelnyxSignature(body, signature, timestamp, process.env.TELNYX_PUBLIC_KEY ?? "");
+}
+
+export function barnWatchCallsReady() {
+  return barnWatchOn() && callsConfigured();
+}
