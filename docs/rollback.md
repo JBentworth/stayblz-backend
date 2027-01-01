@@ -1,3 +1,7 @@
+# Barn Office paid30 net
+
+Pre-merge `main` is `7a68cd2`. Overview `paid30` is the last-30-day barn net after fees. No migration. To roll back the API, redeploy `7a68cd2`.
+
 # Barn Watch alert feedback
 
 Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824` after #606. Alert history returns event time, timezone, severity, and snapshot path. Feedback is stored with reason. Device tuning never changes critical or safety types. Migration `migrations/202701090010_barn_watch_feedback.sql` is additive. Pair: `migrations/202701090010_barn_watch_feedback.down.sql`. Deploy does not apply it. Merging `db/apply-requests/202701090010_barn_watch_feedback.apply` runs Apply migration. To roll back the API, redeploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Run the down file only after this API is no longer deployed.
