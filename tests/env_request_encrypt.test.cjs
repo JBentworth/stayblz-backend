@@ -30,7 +30,25 @@ test("env upsert keeps JSON values and does not rewrite unrelated lines", () => 
   const next = upsertEnv("KEEP=yes\nFEATURE_BARN_WATCH=off\n", new Map([["FEATURE_BARN_WATCH", "on"], ["BARN_CAMERAS_JSON", "{\"a\":1}"]]));
   assert.match(next, /^KEEP=yes$/m);
   assert.match(next, /^FEATURE_BARN_WATCH=on$/m);
-  assert.match(next, /^BARN_CAMERAS_JSON="{\\"a\\":1}"$/m);
+  assert.match(next, /^BARN_CAMERAS_JSON='{"a":1}'$/m);
+});
+
+test("JSON env values with quotes and backslashes round-trip through upsertEnv and loadEnv parse", () => {
+  const { parse } = require("../dist/lib/loadEnv");
+  const cameras = '{"barn":[{"id":"stall-1","note":"path\\\\cam"}]}';
+  const devices = '{"keys":[{"barnId":"barn-1","secret":"a\\\\b\\"c"}]}';
+  const next = upsertEnv("KEEP=yes\n", new Map([
+    ["BARN_CAMERAS_JSON", cameras],
+    ["BARN_WATCH_DEVICE_KEYS_JSON", devices],
+  ]));
+  const parsed = parse(next);
+  assert.equal(parsed.KEEP, "yes");
+  assert.equal(parsed.BARN_CAMERAS_JSON, cameras);
+  assert.equal(parsed.BARN_WATCH_DEVICE_KEYS_JSON, devices);
+  assert.deepEqual(JSON.parse(parsed.BARN_CAMERAS_JSON), JSON.parse(cameras));
+  assert.deepEqual(JSON.parse(parsed.BARN_WATCH_DEVICE_KEYS_JSON), JSON.parse(devices));
+  assert.match(next, /^BARN_CAMERAS_JSON='/m);
+  assert.match(next, /^BARN_WATCH_DEVICE_KEYS_JSON='/m);
 });
 
 test("the server env request workflow prints the public key markers and never echoes values", () => {

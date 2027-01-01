@@ -1,3 +1,5 @@
+- 2027-01-01: Barn Watch env requote (branch `cursor/barn-watch-env-requote-dcb8`). `formatValue` now writes JSON env values in single quotes so `loadEnv` keeps the quotes. `deploy/env-requests/002-barn-watch-requote.enc.json` re-sends the Barn Watch keys so the fixed writer rewrites them. Next: merge the requote PR; do not merge until asked.
+
 - 2027-01-01: Recreated Barn Watch ingest on `cursor/barn-watch-ingest-main-d520` from `origin/main` `47545138`. Includes device heartbeat/events, dead-man switch, staged escalation, push, and daily test. Migration `202701090005_barn_watch_ingest` has a down file and apply request `db/apply-requests/202701090005_barn_watch_ingest.apply`. Until applied, this state is in memory and is lost on restart. Do not merge until asked.
 
 - 2027-01-01: Merged updated `cursor/barn-watch-backend-dcb8` into `cursor/barn-watch-ingest-d520`. Voice settings accept `TELNYX_VOICE_*` first, including connection, public key, and outbound profile, then the shared Telnyx fallbacks.
