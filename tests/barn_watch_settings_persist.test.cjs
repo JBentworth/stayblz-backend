@@ -653,12 +653,98 @@ test("startup seed leaves an existing monitoring row untouched", async () => {
   assert.equal(String(after.rows[0].updated_at), String(before.rows[0].updated_at));
 });
 
+test("feedback and settings writes after a failed read do not persist defaults", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const saved = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "low" },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const posted = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: {
+      id: "evt-feedback-after-failed-read",
+      ts: "2027-01-01T17:00:00.000Z",
+      camera: "foalingstall1",
+      type: "up_down",
+      severity: "warning",
+    },
+  });
+  assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  const before = await db.query(
+    "select mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+  assert.equal(before.rows[0].mode, "foaling");
+
+  resetRuntime();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  process.env.FEATURE_BARN_WATCH = "on";
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
+
+  const put = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "watch" },
+  });
+  assert.equal(put.status, 503, JSON.stringify(put.data));
+  const feedback = await call(`/api/barns/${barnId}/watch-events/${posted.data.eventId}/feedback`, {
+    method: "POST",
+    token: ownerToken,
+    body: { label: "false_alarm", reason: "other" },
+  });
+  assert.equal(feedback.status, 503, JSON.stringify(feedback.data));
+  const during = await db.query(
+    "select mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+  assert.equal(during.rows[0].mode, "foaling");
+  assert.equal(during.rows[0].sensitivity, "low");
+  assert.equal(String(during.rows[0].updated_at), String(before.rows[0].updated_at));
+
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  const recovered = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(recovered.data.mode, "foaling");
+});
+
+test("a missing-table probe retries and a barn_watch_ error is not treated as missing", async () => {
+  barnWatchMonitor.resetBarnWatchMonitor();
+  barnWatchSettingsStore.forceBarnWatchSettingsProbeError({
+    table: "barn_watch_monitoring",
+    code: "57014",
+    message: "barn_watch_monitoring statement timeout",
+  });
+  await assert.rejects(() => barnWatchSettingsStore.loadMonitoringRows(), /read failed/);
+
+  barnWatchMonitor.resetBarnWatchMonitor();
+  barnWatchSettingsStore.forceBarnWatchSettingsProbeError({
+    table: "barn_watch_monitoring",
+    code: "42P01",
+    message: "relation does not exist",
+  });
+  assert.deepEqual(await barnWatchSettingsStore.loadMonitoringRows(), []);
+  barnWatchSettingsStore.forceBarnWatchSettingsProbeError(null);
+  await sleep(50);
+  const rows = await barnWatchSettingsStore.loadMonitoringRows();
+  assert.equal(Array.isArray(rows), true);
+});
+
 test("applying 015 keeps each camera's current mode", async () => {
   const fs = require("node:fs");
   camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   await waitForEmptyMonitoring(barnId);
+  await sleep(60);
   await db.query(
     `insert into barn_watch_monitoring (stable_id, camera_id, mode, sensitivity, threshold, timezone, schedule, zones)
      values ($1, 'foalingstall1', 'foaling', 'high', 0.5, 'America/Denver', '"always"'::jsonb, '[]'::jsonb)

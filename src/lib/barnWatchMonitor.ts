@@ -297,6 +297,10 @@ async function persistMissingCameraDefaults() {
   }
 }
 
+export function barnWatchMonitorLoaded() {
+  return hydrated;
+}
+
 export async function hydrateBarnWatchMonitor() {
   if (hydrated) return;
   if (hydrateWait) {
@@ -333,6 +337,7 @@ export async function saveMonitoring(
   audit?: { actorUserId: string | null; source: string },
 ) {
   await hydrateBarnWatchMonitor();
+  if (!hydrated) return null;
   const previous = monitoring.has(key(barnId, cameraId)) ? getMonitoring(barnId, cameraId) : null;
   const saved = monitoringForSave(cameraId, next);
   setMonitoring(barnId, cameraId, saved);
@@ -434,6 +439,7 @@ export function applyFeedback(barnId: string, cameraId: string, label: FeedbackL
 
 export async function saveFeedback(barnId: string, cameraId: string, label: FeedbackLabel, actorUserId: string | null) {
   await hydrateBarnWatchMonitor();
+  if (!hydrated) return null;
   const previous = getMonitoring(barnId, cameraId);
   const next = monitoringForSave(cameraId, applyFeedback(barnId, cameraId, label));
   setMonitoring(barnId, cameraId, next);

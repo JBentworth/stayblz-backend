@@ -42,8 +42,12 @@ export type StoredAttempt = {
 
 let escalationReady: boolean | null = null;
 let attemptsReady: boolean | null = null;
+let escalationMissingUntil = 0;
+let attemptsMissingUntil = 0;
 let resetWait: Promise<void> = Promise.resolve();
 let forcedReadError: string | null = null;
+let forcedProbeError: { table: string; code?: string; message: string } | null = null;
+const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
 
 export function forceBarnWatchEscalationReadError(table: string | null) {
   if (process.env.NODE_ENV !== "test") return;
@@ -55,17 +59,30 @@ function failRead(table: string, message: string) {
   throw new Error(table + " read failed");
 }
 
+export function forceBarnWatchEscalationProbeError(error: { table: string; code?: string; message: string } | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedProbeError = error;
+}
+
 function missingTable(error: { message?: string; code?: string } | null) {
-  const text = `${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
-  return text.includes("barn_watch_") || text.includes("does not exist") || text.includes("schema cache") || error?.code === "42P01" || error?.code === "PGRST205";
+  return error?.code === "42P01" || error?.code === "PGRST205";
+}
+
+function probeError(table: string) {
+  if (forcedProbeError?.table !== table) return null;
+  return { code: forcedProbeError.code, message: forcedProbeError.message };
 }
 
 async function probeEscalations() {
   if (forcedReadError === "barn_watch_escalations") failRead("barn_watch_escalations", "forced test read error");
-  if (escalationReady !== null) return escalationReady;
-  const { error } = await supabase.from("barn_watch_escalations").select("event_id").limit(1);
+  if (escalationReady === true) return true;
+  if (escalationReady === false && Date.now() < escalationMissingUntil) return false;
+  const forced = probeError("barn_watch_escalations");
+  const probed = forced ? { error: forced } : await supabase.from("barn_watch_escalations").select("event_id").limit(1);
+  const error = probed.error;
   if (error && missingTable(error)) {
     escalationReady = false;
+    escalationMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
     return false;
   }
   if (error) failRead("barn_watch_escalations", error.message ?? "unknown error");
@@ -75,10 +92,14 @@ async function probeEscalations() {
 
 async function probeAttempts() {
   if (forcedReadError === "barn_watch_alert_attempts") failRead("barn_watch_alert_attempts", "forced test read error");
-  if (attemptsReady !== null) return attemptsReady;
-  const { error } = await supabase.from("barn_watch_alert_attempts").select("id").limit(1);
+  if (attemptsReady === true) return true;
+  if (attemptsReady === false && Date.now() < attemptsMissingUntil) return false;
+  const forced = probeError("barn_watch_alert_attempts");
+  const probed = forced ? { error: forced } : await supabase.from("barn_watch_alert_attempts").select("id").limit(1);
+  const error = probed.error;
   if (error && missingTable(error)) {
     attemptsReady = false;
+    attemptsMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
     return false;
   }
   if (error) failRead("barn_watch_alert_attempts", error.message ?? "unknown error");
@@ -98,7 +119,10 @@ async function truncateTables() {
 export function resetBarnWatchEscalationStore() {
   escalationReady = null;
   attemptsReady = null;
+  escalationMissingUntil = 0;
+  attemptsMissingUntil = 0;
   forcedReadError = null;
+  forcedProbeError = null;
   if (process.env.NODE_ENV === "test") {
     resetWait = truncateTables().catch(() => undefined);
   }
@@ -107,7 +131,10 @@ export function resetBarnWatchEscalationStore() {
 export function forgetBarnWatchEscalationMemory() {
   escalationReady = null;
   attemptsReady = null;
+  escalationMissingUntil = 0;
+  attemptsMissingUntil = 0;
   forcedReadError = null;
+  forcedProbeError = null;
 }
 
 export async function persistEscalation(row: StoredEscalation) {

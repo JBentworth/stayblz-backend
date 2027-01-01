@@ -768,15 +768,25 @@ router.put(
       return;
     }
     await hydrateBarnWatchMonitor();
+    const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+    if (!barnWatchMonitorLoaded()) {
+      fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+      return;
+    }
     const parsed = parseMonitoring(req.body, getMonitoring(barnId, cameraId));
     if (!parsed) {
       fail(res, 400, "That monitoring setup could not be saved.", "barn_watch_monitoring_invalid");
       return;
     }
-    res.json(await saveMonitoring(barnId, cameraId, parsed, {
+    const saved = await saveMonitoring(barnId, cameraId, parsed, {
       actorUserId: (req as AuthenticatedRequest).user.id,
       source: "put",
-    }));
+    });
+    if (!saved) {
+      fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+      return;
+    }
+    res.json(saved);
   }),
 );
 
@@ -791,6 +801,12 @@ router.post(
       return;
     }
     if (!(await requireBarnAccess(req, res, barnId))) return;
+    await hydrateBarnWatchMonitor();
+    const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+    if (!barnWatchMonitorLoaded()) {
+      fail(res, 503, "Camera settings could not be loaded, so feedback was not saved.", "barn_watch_settings_unavailable");
+      return;
+    }
     await hydrateBarnWatchEventLog();
     const event = barnWatchEventById(eventId);
     if (!event || event.barnId !== barnId) {
@@ -1081,12 +1097,21 @@ router.post(
     if (typeof req.body?.mode === "string") {
       const { getMonitoring, hydrateBarnWatchMonitor, parseMonitoring, saveMonitoring } = await import("../lib/barnWatchMonitor.js");
       await hydrateBarnWatchMonitor();
+      const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
+      if (!barnWatchMonitorLoaded()) {
+        fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+        return;
+      }
       const parsed = parseMonitoring({ mode: req.body.mode }, getMonitoring(barnId, added.id));
       if (parsed) {
-        await saveMonitoring(barnId, added.id, parsed, {
+        const saved = await saveMonitoring(barnId, added.id, parsed, {
           actorUserId: (req as AuthenticatedRequest).user.id,
           source: "camera_add",
         });
+        if (!saved) {
+          fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
+          return;
+        }
       }
     }
     res.status(201).json({ id: added.id, name: added.name });

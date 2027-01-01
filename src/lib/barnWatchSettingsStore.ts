@@ -30,12 +30,22 @@ let monitoringReady: boolean | null = null;
 let extraColumnsReady: boolean | null = null;
 let auditReady: boolean | null = null;
 let scheduleReady: boolean | null = null;
+let monitoringMissingUntil = 0;
+let auditMissingUntil = 0;
+let scheduleMissingUntil = 0;
 let resetWait: Promise<void> = Promise.resolve();
 let forcedReadError: string | null = null;
+let forcedProbeError: { table: string; code?: string; message: string } | null = null;
+const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
 
 export function forceBarnWatchSettingsReadError(table: string | null) {
   if (process.env.NODE_ENV !== "test") return;
   forcedReadError = table;
+}
+
+export function forceBarnWatchSettingsProbeError(error: { table: string; code?: string; message: string } | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedProbeError = error;
 }
 
 function readFailed(table: string, error: { message?: string } | null) {
@@ -46,8 +56,12 @@ function readFailed(table: string, error: { message?: string } | null) {
 }
 
 function missingTable(error: { message?: string; code?: string } | null) {
-  const text = `${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
-  return text.includes("barn_watch_") || text.includes("does not exist") || text.includes("schema cache") || error?.code === "42P01" || error?.code === "PGRST205";
+  return error?.code === "42P01" || error?.code === "PGRST205";
+}
+
+function probeError(table: string) {
+  if (forcedProbeError?.table !== table) return null;
+  return { code: forcedProbeError.code, message: forcedProbeError.message };
 }
 
 function missingColumn(error: { message?: string; code?: string } | null) {
@@ -60,11 +74,15 @@ async function probeMonitoring() {
     readFailed("barn_watch_monitoring", null);
     throw new Error("barn_watch_monitoring read failed");
   }
-  if (monitoringReady !== null) return monitoringReady;
-  const { error } = await supabase.from("barn_watch_monitoring").select("stable_id").limit(1);
+  if (!forcedProbeError && monitoringReady === true) return true;
+  if (monitoringReady === false && Date.now() < monitoringMissingUntil) return false;
+  const forced = probeError("barn_watch_monitoring");
+  const probed = forced ? { error: forced } : await supabase.from("barn_watch_monitoring").select("stable_id").limit(1);
+  const error = probed.error;
   if (error && missingTable(error)) {
     monitoringReady = false;
     extraColumnsReady = false;
+    monitoringMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
     return false;
   }
   if (error) {
@@ -85,11 +103,22 @@ async function probeMonitoring() {
 }
 
 async function probeAudit() {
-  if (auditReady !== null) return auditReady;
-  const { error } = await supabase.from("barn_watch_settings_audit").select("id").limit(1);
-  auditReady = !error;
-  if (error && !missingTable(error)) auditReady = false;
-  return auditReady;
+  if (auditReady === true) return true;
+  if (auditReady === false && Date.now() < auditMissingUntil) return false;
+  const forced = probeError("barn_watch_settings_audit");
+  const probed = forced ? { error: forced } : await supabase.from("barn_watch_settings_audit").select("id").limit(1);
+  const error = probed.error;
+  if (error && missingTable(error)) {
+    auditReady = false;
+    auditMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
+    return false;
+  }
+  if (error) {
+    readFailed("barn_watch_settings_audit", error);
+    throw new Error("barn_watch_settings_audit read failed");
+  }
+  auditReady = true;
+  return true;
 }
 
 async function probeSchedules() {
@@ -97,10 +126,14 @@ async function probeSchedules() {
     readFailed("barn_watch_test_schedules", null);
     throw new Error("barn_watch_test_schedules read failed");
   }
-  if (scheduleReady !== null) return scheduleReady;
-  const { error } = await supabase.from("barn_watch_test_schedules").select("stable_id").limit(1);
+  if (scheduleReady === true) return true;
+  if (scheduleReady === false && Date.now() < scheduleMissingUntil) return false;
+  const forced = probeError("barn_watch_test_schedules");
+  const probed = forced ? { error: forced } : await supabase.from("barn_watch_test_schedules").select("stable_id").limit(1);
+  const error = probed.error;
   if (error && missingTable(error)) {
     scheduleReady = false;
+    scheduleMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
     return false;
   }
   if (error) {
@@ -129,7 +162,11 @@ export function resetBarnWatchSettingsStore() {
   extraColumnsReady = null;
   auditReady = null;
   scheduleReady = null;
+  monitoringMissingUntil = 0;
+  auditMissingUntil = 0;
+  scheduleMissingUntil = 0;
   forcedReadError = null;
+  forcedProbeError = null;
   if (process.env.NODE_ENV === "test") {
     resetWait = truncateTables().catch(() => undefined);
   }
@@ -141,7 +178,11 @@ export function forgetBarnWatchSettingsMemory() {
   extraColumnsReady = null;
   auditReady = null;
   scheduleReady = null;
+  monitoringMissingUntil = 0;
+  auditMissingUntil = 0;
+  scheduleMissingUntil = 0;
   forcedReadError = null;
+  forcedProbeError = null;
 }
 
 function monitoringPayload(barnId: string, cameraId: string, next: CameraMonitoring, actorUserId: string | null) {

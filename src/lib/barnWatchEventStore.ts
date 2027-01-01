@@ -9,19 +9,26 @@ import type { BarnWatchEvent } from "./barnWatch";
 const ALLOWED_SEVERITY = new Set(["info", "warn", "warning", "critical", "high", "normal"]);
 
 let eventsReady: boolean | null = null;
+let eventsMissingUntil = 0;
 let resetWait: Promise<void> = Promise.resolve();
 let hydrated = false;
 let hydrateWait: Promise<void> | null = null;
 let forcedReadError = false;
+let forcedProbeError: { code?: string; message: string } | null = null;
+const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
 
 export function forceBarnWatchEventReadError(on: boolean) {
   if (process.env.NODE_ENV !== "test") return;
   forcedReadError = on;
 }
 
+export function forceBarnWatchEventProbeError(error: { code?: string; message: string } | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedProbeError = error;
+}
+
 function missingTable(error: { message?: string; code?: string } | null) {
-  const text = `${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
-  return text.includes("barn_watch_") || text.includes("does not exist") || text.includes("schema cache") || error?.code === "42P01" || error?.code === "PGRST205";
+  return error?.code === "42P01" || error?.code === "PGRST205";
 }
 
 async function probeEvents() {
@@ -29,10 +36,13 @@ async function probeEvents() {
     console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
     throw new Error("barn_watch_device_events read failed");
   }
-  if (eventsReady !== null) return eventsReady;
-  const { error } = await supabase.from("barn_watch_device_events").select("id").limit(1);
+  if (eventsReady === true) return true;
+  if (eventsReady === false && Date.now() < eventsMissingUntil) return false;
+  const probed = forcedProbeError ? { error: forcedProbeError } : await supabase.from("barn_watch_device_events").select("id").limit(1);
+  const error = probed.error;
   if (error && missingTable(error)) {
     eventsReady = false;
+    eventsMissingUntil = Date.now() + MISSING_TABLE_RETRY_MS;
     return false;
   }
   if (error) {
@@ -50,9 +60,11 @@ async function truncateEvents() {
 
 export function resetBarnWatchEventStore() {
   eventsReady = null;
+  eventsMissingUntil = 0;
   hydrated = false;
   hydrateWait = null;
   forcedReadError = false;
+  forcedProbeError = null;
   if (process.env.NODE_ENV === "test") {
     resetWait = truncateEvents().catch(() => undefined);
   }
@@ -60,9 +72,11 @@ export function resetBarnWatchEventStore() {
 
 export function forgetBarnWatchEventMemory() {
   eventsReady = null;
+  eventsMissingUntil = 0;
   hydrated = false;
   hydrateWait = null;
   forcedReadError = false;
+  forcedProbeError = null;
 }
 
 function severityForStore(value: string | undefined) {
