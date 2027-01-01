@@ -338,6 +338,165 @@ test("a live FormFav request retries after joining an in-flight background busy 
   }
 });
 
+function busyThenLiveSavedLookup() {
+  let lookups = 0;
+  formFav.setFormFavSavedLookup(async () => {
+    lookups += 1;
+    if (!require("../dist/lib/dbGate").liveHttpRequest()) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      throw new DatabaseBusyError();
+    }
+    return {
+      body: { raceName: "Live Retry", runners: [{ number: 1, name: "Retry Horse" }], meetings: [] },
+      savedAt: new Date().toISOString(),
+      source: "archive",
+    };
+  });
+  return () => lookups;
+}
+
+test("a live FormFav cached call retries after joining a background busy lookup", async () => {
+  const previousCache = process.env.FRESH_CACHE;
+  delete process.env.FRESH_CACHE;
+  formFav.resetBackgroundFormFavPause();
+  formFav.clearFormFavReadCache();
+  process.env.FORMFAV_API_KEY = "fk_test_only_key_never_in_responses";
+  formFav.setFormFavFetch(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+  const lookups = busyThenLiveSavedLookup();
+  try {
+    const where = { date: "2027-01-01", track: "santa-anita", race: 5, raceCode: "gallops", country: "us", timezone: "America/New_York" };
+    const background = runAsBackground(() => formFav.race(where));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const live = runAsHttp(() => formFav.race(where));
+    await background.catch(() => undefined);
+    const body = await live;
+    assert.ok(body && typeof body === "object");
+    assert.ok(lookups() >= 2, `lookups ${lookups()}`);
+  } finally {
+    if (previousCache === undefined) delete process.env.FRESH_CACHE;
+    else process.env.FRESH_CACHE = previousCache;
+    formFav.setFormFavSavedLookup(null);
+    formFav.setFormFavFetch(null);
+    formFav.resetBackgroundFormFavPause();
+    formFav.clearFormFavReadCache();
+    delete process.env.FORMFAV_API_KEY;
+  }
+});
+
+test("a live FormFav race call retries after joining a background busy startRaceLoad", async () => {
+  const previousCache = process.env.FRESH_CACHE;
+  process.env.FRESH_CACHE = "on";
+  formFav.resetBackgroundFormFavPause();
+  formFav.clearFormFavReadCache();
+  process.env.FORMFAV_API_KEY = "fk_test_only_key_never_in_responses";
+  formFav.setFormFavFetch(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+  const lookups = busyThenLiveSavedLookup();
+  try {
+    const where = { date: "2027-01-01", track: "santa-anita", race: 4, raceCode: "gallops", country: "us", timezone: "America/New_York" };
+    const background = runAsBackground(() => formFav.race(where));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const live = runAsHttp(() => formFav.race(where));
+    await background.catch(() => undefined);
+    const body = await live;
+    assert.ok(body && typeof body === "object");
+    assert.ok(lookups() >= 2, `lookups ${lookups()}`);
+  } finally {
+    if (previousCache === undefined) delete process.env.FRESH_CACHE;
+    else process.env.FRESH_CACHE = previousCache;
+    formFav.setFormFavSavedLookup(null);
+    formFav.setFormFavFetch(null);
+    formFav.resetBackgroundFormFavPause();
+    formFav.clearFormFavReadCache();
+    delete process.env.FORMFAV_API_KEY;
+  }
+});
+
+test("a topic 402 is kept when Gemini times out or returns 500 and xAI returns 402", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini";
+  process.env.XAI_API_KEY = "test-xai";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.HORSE_PUBLIC_LOOKUP_GAP_MS = "0";
+  process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS = "40";
+  resetHorsePublicLookupForTests();
+  const run = async (geminiMode) => {
+    resetHorsePublicLookupForTests();
+    setHorsePublicLookupFetch(async (url, init) => {
+      const host = new URL(String(url)).hostname;
+      if (host === "generativelanguage.googleapis.com") {
+        if (geminiMode === "timeout") {
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          const error = new Error("The operation was aborted due to timeout");
+          error.name = "TimeoutError";
+          throw error;
+        }
+        return new Response("upstream", { status: 500 });
+      }
+      return new Response("payment required", { status: 402 });
+    });
+    return lookupHorsePublic(
+      { name: `Paywall ${geminiMode}`, sire: "Sire", dam: "Dam", year: 2018 },
+      { trigger: "backfill", skipCache: true },
+    );
+  };
+  try {
+    const timed = await run("timeout");
+    assert.equal(timed.status, "error");
+    assert.equal(timed.reason, "xai_http_402");
+    const failed = await run("500");
+    assert.equal(failed.status, "error");
+    assert.equal(failed.reason, "xai_http_402");
+  } finally {
+    setHorsePublicLookupFetch(null);
+    resetHorsePublicLookupForTests();
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.XAI_API_KEY;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.HORSE_PUBLIC_LOOKUP_GAP_MS;
+    delete process.env.HORSE_PUBLIC_LOOKUP_TIMEOUT_MS;
+  }
+});
+
+test("a 402 during lookup extraction triggers a payment-required error", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini";
+  process.env.XAI_API_KEY = "test-xai";
+  process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.HORSE_PUBLIC_LOOKUP_GAP_MS = "0";
+  resetHorsePublicLookupForTests();
+  const citeUrl = "https://www.bloodhorse.com/horse/extract-paywall";
+  setHorsePublicLookupFetch(async (url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const prompt = String(body.input ?? body.contents?.[0]?.parts?.[0]?.text ?? "");
+    if (prompt.includes("Extract structured facts")) return new Response("payment required", { status: 402 });
+    if (Array.isArray(body.tools) || prompt.includes("Research the public")) {
+      return Response.json({
+        output_text: "Extract Paywall started 4 times.",
+        output: [{ content: [{ annotations: [{ url: citeUrl }] }] }],
+        candidates: [{ content: { parts: [{ text: "Extract Paywall started 4 times." }] }, groundingMetadata: { groundingChunks: [{ web: { uri: citeUrl } }] } }],
+      });
+    }
+    return new Response("payment required", { status: 402 });
+  });
+  try {
+    const result = await lookupHorsePublic(
+      { name: "Extract Paywall", sire: "Sire", dam: "Dam", year: 2018 },
+      { trigger: "backfill", skipCache: true },
+    );
+    assert.equal(result.status, "error");
+    assert.equal(result.reason === "gemini_http_402" || result.reason === "xai_http_402", true, result.reason);
+  } finally {
+    setHorsePublicLookupFetch(null);
+    resetHorsePublicLookupForTests();
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.XAI_API_KEY;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.HORSE_PUBLIC_LOOKUP_GAP_MS;
+  }
+});
+
 test("feedback snapshots stay bounded by count, bytes, expiry, and the 500-event list", async () => {
   const previousMax = process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX;
   const previousBytes = process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES;

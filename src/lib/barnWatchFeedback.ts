@@ -614,7 +614,6 @@ export async function resetCameraTraining(barnId: string, cameraId: string, user
 export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
   const camera = cameraForBarn(barnId, event.cameraId);
   const feedback = latestFeedbackForEvent(event.id);
-  pruneBarnWatchFeedbackSnapshots();
   const jpeg = snapshots.get(event.id)?.jpeg ?? snapshotForEvent(event.id);
   return {
     id: event.id,
@@ -650,6 +649,7 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
 }
 
 export function listedWatchEvents(barnId: string, activeOnly: boolean) {
+  pruneBarnWatchFeedbackSnapshots();
   return barnWatchEventsForBarn(barnId)
     .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt && !event.suppressedReason : true))
     .map((event) => publicWatchEvent(barnId, event));

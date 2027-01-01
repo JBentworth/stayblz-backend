@@ -598,18 +598,22 @@ async function fetchUrlOnce(url: string): Promise<any> {
   throw new FormFavError(503, reason);
 }
 
+function liveBusyJoin(error: unknown) {
+  return liveHttpRequest() && (error instanceof DatabaseBusyError || isDatabaseBusy(error));
+}
+
+async function joinShared<T>(running: Promise<T>, retry: () => Promise<T>): Promise<T> {
+  try {
+    return await running;
+  } catch (error) {
+    if (liveBusyJoin(error)) return retry();
+    throw error;
+  }
+}
+
 async function fetchUrl(url: string): Promise<any> {
   const running = fetchInflight.get(url);
-  if (running) {
-    try {
-      return await running;
-    } catch (error) {
-      if (liveHttpRequest() && (error instanceof DatabaseBusyError || isDatabaseBusy(error))) {
-        return fetchUrlOnce(url);
-      }
-      throw error;
-    }
-  }
+  if (running) return joinShared(running, () => fetchUrl(url));
   const job = fetchUrlOnce(url);
   fetchInflight.set(url, job);
   try {
@@ -634,7 +638,7 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
   const hit = cache.get(url);
   if (hit && Date.now() < hit.until) return hit.value as T;
   const running = inflight.get(url);
-  if (running) return running as Promise<T>;
+  if (running) return joinShared(running as Promise<T>, () => call(path, params, ttl, shape));
   const job = (async () => {
     const body = await fetchUrl(url);
     const value = marked(url, shape(body));
@@ -1059,10 +1063,10 @@ async function loadMeetings(q: MeetingsQuery, refresh: boolean) {
   return meetingsSavedHint.run(savedRange, () => finishMeetings(q, jobs, own, catalogFirst, ahead, refresh));
 }
 
-function startMeetingsLoad(q: MeetingsQuery, refresh: boolean) {
+function startMeetingsLoad(q: MeetingsQuery, refresh: boolean): Promise<Awaited<ReturnType<typeof loadMeetings>>> {
   const key = `${meetingsAnswerKey(q)}|${refresh ? "refresh" : "read"}`;
   const running = meetingsLoad.get(key);
-  if (running) return running as ReturnType<typeof loadMeetings>;
+  if (running) return joinShared(running as ReturnType<typeof loadMeetings>, () => startMeetingsLoad(q, refresh));
   const job = loadMeetings(q, refresh).finally(() => {
     if (meetingsLoad.get(key) === job) meetingsLoad.delete(key);
   });
@@ -1535,9 +1539,9 @@ function rememberRace(key: string, value: unknown) {
   while (raceAnswer.size > RACE_ANSWER_MAX) raceAnswer.delete(raceAnswer.keys().next().value as string);
 }
 
-function startRaceLoad(w: RaceWhere, key: string) {
+function startRaceLoad(w: RaceWhere, key: string): Promise<unknown> {
   const running = raceInflight.get(key);
-  if (running) return running;
+  if (running) return joinShared(running, () => startRaceLoad(w, key));
   const job = raceUncached(w).then((value) => {
     rememberRace(key, value);
     return value;

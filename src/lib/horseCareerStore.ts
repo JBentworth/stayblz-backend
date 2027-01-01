@@ -548,10 +548,14 @@ export async function runHorseLookupJob(
     if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
   }
   const { isLookupPaymentRequired, pauseBackfillLookups } = await import("./horsePublicBackfill.js");
-  if (trigger === "backfill" && result.status === "error" && isLookupPaymentRequired(result.reason)) {
-    pauseBackfillLookups(result.reason ?? "provider_http_402");
-    await restoreJobAfterPaymentPause(kind, horse.id, before);
-    return result;
+  const { lastLookupPaymentRequired } = await import("./horsePublicLookup.js");
+  const paymentReason = isLookupPaymentRequired(result.reason) ? result.reason : lastLookupPaymentRequired();
+  if (trigger === "backfill" && paymentReason) {
+    pauseBackfillLookups(paymentReason);
+    if (result.status === "error") {
+      await restoreJobAfterPaymentPause(kind, horse.id, before);
+      return result;
+    }
   }
   const retry = result.status === "error";
   const attempts = retry ? Math.min(1000, Number(before?.attempts ?? current.job?.attempts ?? 0) + 1) : 0;
