@@ -30,4 +30,12 @@ test("the horse watch groups apply workflow is manual and does not run on push",
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202701090001_horse_watch_groups\.sql/);
+  assert.match(text, /df -h \/ \/tmp "\$HOME"/);
+  assert.match(text, /\$HOST:\$REMOTE_TGZ/);
+  assert.match(text, /archive="\$HOME\/stayblz-horse-watch-groups-sql-/);
+  assert.match(text, /mktemp -d "\$HOME\/stayblz-horse-watch-groups-sql\.XXXXXX"/);
+  assert.match(text, /rm -rf "\$work"/);
+  assert.match(text, /rm -f "\$archive"/);
+  assert.equal(text.includes("/tmp/stayblz-horse-watch-groups-sql-"), false);
+  assert.equal(text.includes("rm -rf /tmp"), false);
 });
