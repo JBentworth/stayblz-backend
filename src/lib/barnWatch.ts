@@ -553,7 +553,7 @@ function prefsKey(barnId: string, userId: string) {
 }
 
 export function defaultAlertPrefs(): BarnWatchAlertPrefs {
-  return { inApp: true, sms: false, email: false, call: false };
+  return { inApp: true, sms: true, email: true, call: true };
 }
 
 export function getAlertPrefs(barnId: string, userId: string): BarnWatchAlertPrefs {

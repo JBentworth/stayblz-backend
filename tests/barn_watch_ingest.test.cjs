@@ -612,6 +612,82 @@ test("owner test call rings only the requesting owner", async () => {
   delete process.env.TELNYX_VOICE_FROM_NUMBER;
 });
 
+test("alert prefs default every channel on and keep an explicit off", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  const ownerPrefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: ownerToken });
+  assert.equal(ownerPrefs.status, 200, JSON.stringify(ownerPrefs.data));
+  assert.deepEqual(ownerPrefs.data, { inApp: true, sms: true, email: true, call: true });
+  const managerPrefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: managerToken });
+  assert.equal(managerPrefs.status, 200, JSON.stringify(managerPrefs.data));
+  assert.deepEqual(managerPrefs.data, { inApp: true, sms: true, email: true, call: true });
+  const saved = await call(`/api/barns/${barnId}/watch-alerts/me`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { sms: false },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.deepEqual(saved.data, { inApp: true, sms: false, email: true, call: true });
+  const again = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: ownerToken });
+  assert.deepEqual(again.data, { inApp: true, sms: false, email: true, call: true });
+  const managerAgain = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: managerToken });
+  assert.deepEqual(managerAgain.data, { inApp: true, sms: true, email: true, call: true });
+});
+
+test("owner channel test alerts only the requesting owner", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "sms-key";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.TELNYX_VOICE_API_KEY = "voice-key";
+  process.env.TELNYX_VOICE_FROM_NUMBER = "+15555550888";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [manager, "+15555550101"]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [member, "+15555550102"]);
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-owner-channels" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-owner-channels" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  assert.equal((await call(`/api/barns/${barnId}/watch-test-alert?channels=push,sms,call`, { method: "POST", token: managerToken })).status, 403);
+  assert.equal((await call(`/api/barns/${barnId}/watch-test-alert?channels=push,fax`, { method: "POST", token: ownerToken })).status, 400);
+  const memberBefore = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [member])).rows.length;
+  const managerBefore = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [manager])).rows.length;
+  const fired = await call(`/api/barns/${barnId}/watch-test-alert?channels=push,sms,call`, { method: "POST", token: ownerToken });
+  assert.equal(fired.status, 201, JSON.stringify(fired.data));
+  assert.equal(fired.data.test, true);
+  assert.equal(fired.data.to, "me");
+  assert.match(fired.data.title, /^TEST: Barn Watch alert check for Watch Barn\. Reply SEEN$/);
+  assert.equal(fired.data.channels.push.delivered, true);
+  assert.equal(fired.data.channels.sms.delivered, true);
+  assert.equal(fired.data.channels.sms.id, "msg-owner-channels");
+  assert.equal(fired.data.channels.call.placed, true);
+  assert.equal(fired.data.channels.call.callControlId, "cc-owner-channels");
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/messages")).length, 1);
+  assert.equal(placed.find((row) => row.url.endsWith("/v2/messages")).body.to, "+15555550100");
+  assert.match(placed.find((row) => row.url.endsWith("/v2/messages")).body.text, /^TEST:/);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+  assert.equal(placed.find((row) => row.url.endsWith("/v2/calls")).body.to, "+15555550100");
+  const ownerAlerts = (await db.query("select body from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
+  assert.equal(ownerAlerts.some((row) => String(row.body).includes("TEST: Barn Watch alert check")), true);
+  assert.equal((await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [member])).rows.length, memberBefore);
+  assert.equal((await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [manager])).rows.length, managerBefore);
+  barnWatchEscalation.useBarnWatchEscalationFetch(null);
+  delete process.env.TELNYX_VOICE_API_KEY;
+  delete process.env.TELNYX_VOICE_FROM_NUMBER;
+  delete process.env.TELNYX_MESSAGING_PROFILE_ID;
+});
+
 test("production call webhook URL uses the API host and the #579 path", async () => {
   const previous = process.env.NODE_ENV;
   process.env.NODE_ENV = "production";

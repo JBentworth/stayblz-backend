@@ -24,6 +24,7 @@ import {
   callRounds,
   callsConfigured,
   escalationSeconds,
+  placeOwnerTestCall,
   rememberTextedPhone,
   startEscalation,
   useBarnWatchCallFetch,
@@ -236,6 +237,17 @@ async function sendSmsStep(state: StagedState) {
   if (state.acknowledged) return;
   const people = await onCallAudience(state.barnId);
   for (const userId of people) {
+    if (!getAlertPrefs(state.barnId, userId).sms) {
+      logAttempt({
+        eventId: state.eventId,
+        barnId: state.barnId,
+        channel: "sms",
+        recipientUserId: userId,
+        providerId: null,
+        status: "alerts_off",
+      });
+      continue;
+    }
     const phone = await phoneFor(userId);
     if (!phone) {
       logAttempt({
@@ -428,6 +440,153 @@ export async function acknowledgeStagedEvent(eventId: string, via: "app" | "sms"
     }
   }
   return acknowledgeBarnWatchEvent(eventId, via, userId);
+}
+
+export type OwnerTestChannel = "push" | "sms" | "call";
+
+export function parseOwnerTestChannels(raw: unknown): OwnerTestChannel[] | null {
+  const parts: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) parts.push(String(item ?? ""));
+  } else if (typeof raw === "string") {
+    parts.push(...raw.split(","));
+  } else {
+    return null;
+  }
+  const channels: OwnerTestChannel[] = [];
+  for (const part of parts) {
+    const value = part.trim().toLowerCase();
+    if (!value) continue;
+    const channel: OwnerTestChannel | null =
+      value === "sms" || value === "text"
+        ? "sms"
+        : value === "push" || value === "inapp" || value === "in_app"
+          ? "push"
+          : value === "call" || value === "phone"
+            ? "call"
+            : null;
+    if (!channel) return null;
+    if (!channels.includes(channel)) channels.push(channel);
+  }
+  return channels.length ? channels : null;
+}
+
+export async function deliverOwnerChannelTest(input: {
+  event: BarnWatchEvent;
+  cameraName: string;
+  barnName: string;
+  userId: string;
+  channels: OwnerTestChannel[];
+}) {
+  const title = input.event.title || `TEST: Barn Watch alert check for ${input.barnName}. Reply SEEN`;
+  const message = `${title} This test goes only to the barn owner.`;
+  const link = `${liveViewPath(input.event.barnId, input.event.cameraId)}&event=${encodeURIComponent(input.event.id)}`;
+  const result: {
+    push?: { delivered: boolean; inApp: boolean; devices: number; status: string };
+    sms?: { delivered: boolean; id: string | null; status: string };
+    call?: { placed: boolean; reason: string | null; callControlId: string | null };
+  } = {};
+
+  if (input.channels.includes("push")) {
+    const saved = await sendNotice({
+      kind: "reproduction",
+      to: [input.userId],
+      actor: null,
+      title,
+      body: `${message} Open the live view.`,
+      link,
+      ref: `barn-watch-test:${input.event.barnId}:${input.event.id}:${input.userId}`,
+      push: false,
+    });
+    const vapid = barnWatchVapid();
+    let devices = 0;
+    let pushed = 0;
+    let status = "sent";
+    if (!vapid) {
+      status = saved.saved ? "in_app" : "provider not configured";
+    } else {
+      const push = await sendBarnWatchPush(input.userId, {
+        title,
+        body: message,
+        tag: `barn-watch-${input.event.id}`,
+        url: link,
+        eventId: input.event.id,
+        barnId: input.event.barnId,
+        ackPath: `/api/barns/${input.event.barnId}/watch-events/${input.event.id}/ack`,
+        kind: "alert",
+      });
+      devices = push.devices ?? 0;
+      pushed = push.sent;
+      status = pushed ? "sent" : devices ? "failed" : saved.saved ? "no_subscription" : "skipped";
+    }
+    logAttempt({
+      eventId: input.event.id,
+      barnId: input.event.barnId,
+      channel: "push",
+      recipientUserId: input.userId,
+      providerId: null,
+      status,
+    });
+    result.push = {
+      delivered: Boolean(saved.saved || pushed),
+      inApp: Boolean(saved.saved),
+      devices: pushed,
+      status,
+    };
+  }
+
+  if (input.channels.includes("sms")) {
+    const phone = await phoneFor(input.userId);
+    if (!phone) {
+      logAttempt({
+        eventId: input.event.id,
+        barnId: input.event.barnId,
+        channel: "sms",
+        recipientUserId: input.userId,
+        providerId: null,
+        status: "no_phone",
+      });
+      result.sms = { delivered: false, id: null, status: "no_phone" };
+    } else {
+      const sent = await sendTelnyxSms(phone, `${title} Reply SEEN or 1.`);
+      if (sent.sent) rememberTextedPhone(input.event.id, phone, input.userId);
+      logAttempt({
+        eventId: input.event.id,
+        barnId: input.event.barnId,
+        channel: "sms",
+        recipientUserId: input.userId,
+        providerId: sent.id,
+        status: sent.status,
+      });
+      result.sms = { delivered: sent.sent, id: sent.id, status: sent.status };
+    }
+  }
+
+  if (input.channels.includes("call")) {
+    const placed = await placeOwnerTestCall({
+      eventId: input.event.id,
+      barnId: input.event.barnId,
+      cameraId: input.event.cameraId,
+      cameraName: input.cameraName,
+      barnName: input.barnName,
+      userId: input.userId,
+    });
+    logAttempt({
+      eventId: input.event.id,
+      barnId: input.event.barnId,
+      channel: "call",
+      recipientUserId: input.userId,
+      providerId: placed.ok ? placed.callControlId : null,
+      status: placed.ok ? "placed" : placed.reason,
+    });
+    result.call = {
+      placed: placed.ok,
+      reason: placed.ok ? null : placed.reason,
+      callControlId: placed.ok ? placed.callControlId : null,
+    };
+  }
+
+  return result;
 }
 
 export function isBarnWatchAckText(text: string) {
