@@ -108,6 +108,16 @@ async function run(direction, filename, migrationsDir, client, log = console.log
       log(formatCheck("After:", after));
       return { skipped: true, before: after, after };
     }
+    if (direction === "apply" && names.length) {
+      const beforeExisting = await tableCheck(client, names);
+      if (beforeExisting.every((row) => row.exists)) {
+        await client.query("insert into public.schema_migrations(version) values ($1)", [pair.name]);
+        await client.query("commit");
+        log("Tables for " + pair.name + " already exist. Recorded the ledger and skipped.");
+        log(formatCheck("After:", beforeExisting));
+        return { skipped: true, before: beforeExisting, after: beforeExisting };
+      }
+    }
     if (direction === "rollback" && !already) {
       throw new Error(pair.name + " is not in schema_migrations, so rollback was refused.");
     }

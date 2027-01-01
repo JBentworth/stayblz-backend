@@ -45,7 +45,9 @@ test("the apply migration workflow runs on request files and uploads to the home
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /db\/apply-requests\/\*\*/);
   assert.match(text, /--diff-filter=A/);
-  assert.match(fs.readFileSync(path.join(root, "scripts/apply-migration-sql.cjs"), "utf8"), /schema_migrations/);
+  const script = fs.readFileSync(path.join(root, "scripts/apply-migration-sql.cjs"), "utf8");
+  assert.match(script, /schema_migrations/);
+  assert.match(script, /already exist/);
   assert.match(text, /\$HOST:\$REMOTE_TGZ/);
   assert.match(text, /archive="\$HOME\/stayblz-apply-migration-sql-/);
   assert.equal(text.includes("/tmp/stayblz-apply-migration-sql-"), false);
