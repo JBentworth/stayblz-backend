@@ -227,6 +227,9 @@ const server = app.listen(port, '0.0.0.0', () => {
   server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
   startEventLoopLagMonitor();
+  void import('./lib/barnWatchCache.js').then(({ startBarnWatchMemLog }) => {
+    startBarnWatchMemLog();
+  });
   // Open the port first. Schedulers and warm-ups load after /api/health can answer.
   setImmediate(() => {
     void startLightSchedulers().catch((error) => {

@@ -36,6 +36,96 @@ const targetDuration = new Map<string, number>();
 const liveSubs = new Map<string, Map<string, number>>();
 const mainWatch = new Map<string, number>();
 let upstreamFetches = 0;
+const DEFAULT_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const CACHE_SWEEP_MS = 15_000;
+const MEM_LOG_MS = 10 * 60_000;
+let sweepTimer: ReturnType<typeof setInterval> | null = null;
+let memTimer: ReturnType<typeof setInterval> | null = null;
+
+export function barnWatchCacheMaxBytes() {
+  const raw = Number(process.env.BARN_WATCH_CACHE_MAX_BYTES);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_CACHE_MAX_BYTES;
+}
+
+export function barnWatchCacheBytes() {
+  let bytes = 0;
+  for (const entry of cache.values()) bytes += entry.body.length;
+  return bytes;
+}
+
+export function barnWatchCacheSize() {
+  return cache.size;
+}
+
+function entryExpired(entry: CacheEntry, now = Date.now()) {
+  return now - entry.at >= entry.ttlMs;
+}
+
+/** Drop entries whose TTL has passed. Hits already ignored them; this frees the bytes. */
+export function sweepBarnWatchCache(now = Date.now()) {
+  for (const [key, entry] of cache) {
+    if (entryExpired(entry, now)) cache.delete(key);
+  }
+}
+
+function evictOldestUntilUnderCap() {
+  const maxBytes = barnWatchCacheMaxBytes();
+  while (cache.size && barnWatchCacheBytes() > maxBytes) {
+    let oldestKey: string | null = null;
+    let oldestAt = Infinity;
+    for (const [key, entry] of cache) {
+      if (entry.at < oldestAt) {
+        oldestAt = entry.at;
+        oldestKey = key;
+      }
+    }
+    if (!oldestKey) break;
+    cache.delete(oldestKey);
+  }
+}
+
+function rememberCacheEntry(key: string, entry: CacheEntry) {
+  sweepBarnWatchCache();
+  if (entry.body.length > barnWatchCacheMaxBytes()) return;
+  cache.set(key, entry);
+  evictOldestUntilUnderCap();
+}
+
+function readCacheHit(key: string) {
+  const hit = cache.get(key);
+  if (!hit) return null;
+  if (entryExpired(hit)) {
+    cache.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+export function startBarnWatchCacheSweep() {
+  if (sweepTimer) return false;
+  sweepTimer = setInterval(() => sweepBarnWatchCache(), CACHE_SWEEP_MS);
+  if (typeof sweepTimer.unref === "function") sweepTimer.unref();
+  return true;
+}
+
+export function logBarnWatchMemory() {
+  const mem = process.memoryUsage();
+  console.info(
+    `[mem] rss=${mem.rss} heapUsed=${mem.heapUsed} heapTotal=${mem.heapTotal} external=${mem.external} cacheBytes=${barnWatchCacheBytes()}`,
+  );
+}
+
+export function startBarnWatchMemLog() {
+  if (memTimer || process.env.NODE_ENV === "test") return false;
+  startBarnWatchCacheSweep();
+  logBarnWatchMemory();
+  memTimer = setInterval(() => {
+    sweepBarnWatchCache();
+    logBarnWatchMemory();
+  }, MEM_LOG_MS);
+  if (typeof memTimer.unref === "function") memTimer.unref();
+  return true;
+}
 
 export function resetBarnWatchCache() {
   cache.clear();
@@ -172,8 +262,8 @@ export async function cachedCameraFetch(input: {
   const ttlMs = input.playlist
     ? playlistTtlMs(input.barnId, input.camera.id, input.quality)
     : segmentTtlMs(input.barnId, input.camera.id, input.quality);
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < hit.ttlMs) return hit;
+  const hit = readCacheHit(key);
+  if (hit) return hit;
   const pending = inflight.get(key);
   if (pending) return pending;
   const load = isFmp4Part(input.target)
@@ -191,7 +281,7 @@ export async function cachedCameraFetch(input: {
       rememberTargetDuration(input.barnId, input.camera.id, input.quality, entry.body.toString("utf8"));
       entry.ttlMs = playlistTtlMs(input.barnId, input.camera.id, input.quality);
     }
-    if (entry.status >= 200 && entry.status < 300) cache.set(key, entry);
+    if (entry.status >= 200 && entry.status < 300) rememberCacheEntry(key, entry);
     return entry;
   }).finally(() => {
     inflight.delete(key);
@@ -203,8 +293,8 @@ export async function cachedCameraFetch(input: {
 export async function cachedSnapshot(barnId: string, camera: BarnWatchCameraConfig) {
   if (!camera.snapshotUrl) return null;
   const key = `${barnId}:${camera.id}:snapshot`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < hit.ttlMs) return hit;
+  const hit = readCacheHit(key);
+  if (hit) return hit;
   const pending = inflight.get(key);
   if (pending) return pending;
   const work = loadUpstream(
@@ -215,7 +305,7 @@ export async function cachedSnapshot(barnId: string, camera: BarnWatchCameraConf
     BARN_WATCH_SEGMENT_TIMEOUT_MS,
   ).then((entry) => {
     entry.ttlMs = BARN_WATCH_SNAPSHOT_TTL_MS;
-    if (entry.status >= 200 && entry.status < 300) cache.set(key, entry);
+    if (entry.status >= 200 && entry.status < 300) rememberCacheEntry(key, entry);
     return entry;
   }).finally(() => {
     inflight.delete(key);
