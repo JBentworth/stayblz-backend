@@ -128,34 +128,15 @@ function attemptPairKey(channel: string, recipientUserId: string | null) {
 
 async function hydrateAttempts(barnId: string, eventId: string) {
   if (!barnId || !eventId) return;
-  try {
-    const { data, error } = await supabase
-      .from("barn_watch_alert_attempts")
-      .select("id,event_id,stable_id,channel,recipient_user_id,provider_id,status,created_at,updated_at")
-      .eq("stable_id", barnId)
-      .eq("event_id", eventId);
-    if (error || !Array.isArray(data)) return;
-    const known = new Set(attempts.map((row) => row.id));
-    for (const row of data) {
-      const id = String(row.id ?? "");
-      if (!id || known.has(id)) continue;
-      attempts.push({
-        id,
-        eventId: String(row.event_id ?? eventId),
-        barnId: String(row.stable_id ?? barnId),
-        channel: row.channel as AlertAttempt["channel"],
-        recipientUserId: row.recipient_user_id ? String(row.recipient_user_id) : null,
-        providerId: row.provider_id ? String(row.provider_id) : null,
-        status: String(row.status ?? ""),
-        createdAt: String(row.created_at ?? new Date().toISOString()),
-        updatedAt: String(row.updated_at ?? new Date().toISOString()),
-      });
-      known.add(id);
-    }
-    attempts.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  } catch {
-    // Memory remains the live source when the ingest table is absent.
+  const saved = await loadAttempts();
+  const known = new Set(attempts.map((row) => row.id));
+  for (const row of saved) {
+    if (row.barnId !== barnId || row.eventId !== eventId) continue;
+    if (!row.id || known.has(row.id)) continue;
+    attempts.push(row);
+    known.add(row.id);
   }
+  attempts.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 }
 
 function latestAttemptsByPair(barnId: string, eventId: string) {
@@ -281,6 +262,7 @@ export function recordBarnWatchAlertFailure(event: { id: string; barnId: string;
 }
 
 export async function deliverBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  await hydrateBarnWatchEscalations();
   await hydrateAttempts(event.barnId, event.id);
   if (!(await claimBarnWatchDelivery(event.barnId, event.id))) {
     return { ok: false as const, error: "alert_delivery_failed" as const };

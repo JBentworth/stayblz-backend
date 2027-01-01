@@ -99,6 +99,20 @@ export function rememberHydratedDeviceEvent(event: IngestEvent) {
   }
 }
 
+/** Restore ingest dedupe keys from persisted alert events so a restart does not treat a retry as a new event. */
+export async function hydrateBarnWatchDeviceDedupe() {
+  const { loadBarnWatchEvents } = require("./barnWatchEventStore") as typeof import("./barnWatchEventStore");
+  for (const row of await loadBarnWatchEvents()) {
+    rememberHydratedDeviceEvent({
+      ...row,
+      severity: (row.severity as IngestEvent["severity"]) ?? "warning",
+      details: row.details ?? null,
+      snapshot: row.snapshotUrl,
+      clientEventId: row.clientEventId ?? null,
+    });
+  }
+}
+
 export async function hydrateBarnWatchIngest() {
   await hydrateBarnWatchHeartbeatStore();
   for (const row of cameraWatchRows()) {

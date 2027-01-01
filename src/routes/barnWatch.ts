@@ -130,6 +130,7 @@ import {
   recordDeviceHeartbeat,
   rememberNoVideo,
   storeDeviceEvent,
+  hydrateBarnWatchDeviceDedupe,
 } from "../lib/barnWatchIngest";
 import {
   acknowledgeStagedEvent,
@@ -1845,6 +1846,7 @@ barnWatchDevice.post(
     const auth = { barnId, sent };
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
+    await hydrateBarnWatchDeviceDedupe();
     const batch = parseDeviceEventBatch(req.body);
     if (!batch.length || batch.length > 50) {
       fail(res, 400, "Send one event or a batch of up to 50.", "barn_watch_event_invalid");

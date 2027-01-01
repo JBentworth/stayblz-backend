@@ -18,11 +18,10 @@ import {
   hydrateBarnWatchIngest,
   seenCameraHeartbeats,
   storeDeviceEvent,
+  hydrateBarnWatchDeviceDedupe,
 } from "./barnWatchIngest";
 import { deliverBarnWatchAlert, notifyCameraBackOnline, acknowledgeStagedEvent } from "./barnWatchEscalation";
 import { barnWatchEventById, barnWatchEventsForBarn, hydrateBarnWatchEventLog, markBarnWatchEventAcked, resolveBarnWatchEvent } from "./barnWatch";
-import { rememberHydratedDeviceEvent } from "./barnWatchIngest";
-import { loadBarnWatchEvents } from "./barnWatchEventStore";
 import {
   armedAtMs,
   hydrateBarnWatchHeartbeatStore,
@@ -359,15 +358,7 @@ async function ensureHydrated() {
     await hydrateBarnWatchHeartbeatStore();
     await hydrateBarnWatchIngest();
     await hydrateBarnWatchEventLog();
-    for (const row of await loadBarnWatchEvents()) {
-      rememberHydratedDeviceEvent({
-        ...row,
-        severity: (row.severity as "info" | "warning" | "critical") ?? "warning",
-        details: row.details ?? null,
-        snapshot: row.snapshotUrl,
-        clientEventId: row.clientEventId ?? null,
-      });
-    }
+    await hydrateBarnWatchDeviceDedupe();
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
     for (const row of await loadTestSchedules()) {

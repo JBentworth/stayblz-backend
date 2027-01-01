@@ -480,6 +480,29 @@ test("duplicate event post after full success sends nothing new", async () => {
     assert.equal(pushes.length, pushCount);
     assert.equal(placed.filter((row) => row.url.endsWith("/v2/messages")).length, smsCount);
     assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, callCount);
+
+    for (let i = 0; i < 40; i += 1) {
+      const saved = (await db.query("select id from barn_watch_device_events where client_event_id=$1", ["success-1"])).rows;
+      if (saved.length) break;
+      await sleep(50);
+    }
+    barnWatch.forgetBarnWatchEventRuntime();
+    barnWatchIngest.resetBarnWatchIngest();
+    barnWatchEscalation.forgetBarnWatchEscalationRuntime();
+    barnWatchCalls.resetBarnWatchCalls();
+    barnWatchPush.resetBarnWatchPush();
+    const afterRestart = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "success-1", ts: "2027-01-01T17:00:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+    });
+    assert.equal(afterRestart.status, 200, JSON.stringify(afterRestart.data));
+    assert.equal(afterRestart.data.duplicate, true);
+    assert.equal(afterRestart.data.retried, undefined);
+    await sleep(300);
+    assert.equal(pushes.length, pushCount);
+    assert.equal(placed.filter((row) => row.url.endsWith("/v2/messages")).length, smsCount);
+    assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, callCount);
   } finally {
     barnWatchPush.barnWatchPushSender.send = originalSend;
   }
