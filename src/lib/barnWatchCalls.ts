@@ -5,6 +5,7 @@
 import { supabase } from "./supabase";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
 import { barnWatchCallsOn, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
+import { claimBarnWatchAlertPairResult, finishBarnWatchAlertPair } from "./barnWatchAlertClaim";
 import { siteOrigin } from "./site";
 
 export type EscalationState = {
@@ -363,7 +364,20 @@ export async function escalate(eventId: string) {
   if (state.callControlId) return state;
   const next = await nextCallee(state);
   if (!next) return state;
+  const claim = await claimBarnWatchAlertPairResult(state.barnId, state.eventId, "call", next.userId);
+  if (!claim.claimed && !claim.error) return state;
+  if (claim.error) {
+    console.error("[barn-watch] call claim failed; placing the call anyway", {
+      barnId: state.barnId,
+      eventId: state.eventId,
+      userId: next.userId,
+      code: claim.code,
+    });
+  }
   const placed = await placeCall(state, next.userId, next.phone);
+  if (claim.claimed) {
+    await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", next.userId, placed ? "placed" : "failed");
+  }
   if (!placed) {
     state.timer = setTimeout(() => {
       void escalate(eventId);

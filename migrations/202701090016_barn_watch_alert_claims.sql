@@ -80,5 +80,10 @@ $$;
 
 revoke all on function public.barn_watch_claim_alert_pair(uuid, uuid, text, uuid) from public, anon, authenticated;
 revoke all on function public.barn_watch_finish_alert_pair(uuid, uuid, text, uuid, text) from public, anon, authenticated;
+grant select, insert, update, delete on public.barn_watch_alert_claims to service_role;
+grant execute on function public.barn_watch_claim_alert_pair(uuid, uuid, text, uuid) to service_role;
+grant execute on function public.barn_watch_finish_alert_pair(uuid, uuid, text, uuid, text) to service_role;
+
+notify pgrst, 'reload schema';
 
 commit;

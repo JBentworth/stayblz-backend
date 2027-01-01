@@ -584,11 +584,6 @@ async function startCalls(state: StagedState) {
       const { escalate } = await import("./barnWatchCalls.js");
       await escalate(state.eventId);
     }
-    const placed = barnWatchEscalation(state.eventId);
-    if (placed?.callingUserId && placed.callControlId) {
-      await claimBarnWatchAlertPair(state.barnId, state.eventId, "call", placed.callingUserId);
-      await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", placed.callingUserId, "placed");
-    }
   } catch (error) {
     console.warn("[barn-watch] call alert failed", {
       barnId: state.barnId,

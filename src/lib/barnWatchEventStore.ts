@@ -14,12 +14,18 @@ let resetWait: Promise<void> = Promise.resolve();
 let hydrated = false;
 let hydrateWait: Promise<void> | null = null;
 let forcedReadError = false;
+let forcedRecentReadError = false;
 let forcedProbeError: { code?: string; message: string } | null = null;
 const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
 
 export function forceBarnWatchEventReadError(on: boolean) {
   if (process.env.NODE_ENV !== "test") return;
   forcedReadError = on;
+}
+
+export function forceBarnWatchRecentReadError(on: boolean) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedRecentReadError = on;
 }
 
 export function forceBarnWatchEventProbeError(error: { code?: string; message: string } | null) {
@@ -34,7 +40,7 @@ function missingTable(error: { message?: string; code?: string } | null) {
 async function probeEvents() {
   if (forcedReadError) {
     console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
-    throw new Error("barn_watch_device_events read failed");
+    throw readError("barn_watch_device_events read failed", "forced_read_error");
   }
   if (eventsReady === true) return true;
   if (eventsReady === false && Date.now() < eventsMissingUntil) return false;
@@ -64,6 +70,7 @@ export function resetBarnWatchEventStore() {
   hydrated = false;
   hydrateWait = null;
   forcedReadError = false;
+  forcedRecentReadError = false;
   forcedProbeError = null;
   if (process.env.NODE_ENV === "test") {
     resetWait = truncateEvents().catch(() => undefined);
@@ -76,6 +83,7 @@ export function forgetBarnWatchEventMemory() {
   hydrated = false;
   hydrateWait = null;
   forcedReadError = false;
+  forcedRecentReadError = false;
   forcedProbeError = null;
 }
 
@@ -141,23 +149,42 @@ function eventFromRow(row: Record<string, unknown>): BarnWatchEvent & { clientEv
   };
 }
 
-export async function loadBarnWatchEvents() {
+function readError(message: string, code?: string) {
+  const error = new Error(message) as Error & { code?: string };
+  if (code) error.code = code;
+  return error;
+}
+
+async function loadBarnWatchEventRows(ascending: boolean) {
   await resetWait;
   if (!(await probeEvents())) return [] as ReturnType<typeof eventFromRow>[];
   if (forcedReadError) {
     console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test read error");
-    throw new Error("barn_watch_device_events read failed");
+    throw readError("barn_watch_device_events read failed", "forced_read_error");
   }
   const { data, error } = await supabase
     .from("barn_watch_device_events")
     .select("id,client_event_id,stable_id,camera_id,event_ts,type,severity,details,snapshot_url,snapshot_ref,test,title,acknowledged_by,acknowledged_at,resolved_at,created_at")
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending })
     .limit(500);
   if (error) {
     console.error("[barn-watch] persisted read failed", "barn_watch_device_events", error.message);
-    throw new Error("barn_watch_device_events read failed");
+    throw readError("barn_watch_device_events read failed", error.code);
   }
   return (data ?? []).map((row) => eventFromRow(row as Record<string, unknown>));
+}
+
+export async function loadBarnWatchEvents() {
+  return loadBarnWatchEventRows(true);
+}
+
+/** Newest persisted events, used to restore ingest dedupe after a restart. */
+export async function loadRecentBarnWatchEvents() {
+  if (forcedRecentReadError) {
+    console.error("[barn-watch] persisted read failed", "barn_watch_device_events", "forced test recent read error");
+    throw readError("barn_watch_device_events read failed", "forced_recent_read_error");
+  }
+  return loadBarnWatchEventRows(false);
 }
 
 export async function hydrateBarnWatchEvents(restore: (event: BarnWatchEvent & { clientEventId?: string | null; details?: unknown }) => void) {

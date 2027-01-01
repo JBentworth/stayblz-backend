@@ -10,6 +10,12 @@ const STALE_MS = 2 * 60 * 1000;
 
 export type AlertClaimChannel = "in_app" | "push" | "sms" | "call" | "delivery";
 
+export type AlertClaimResult = {
+  claimed: boolean;
+  error: boolean;
+  code: string | null;
+};
+
 function claimKey(barnId: string, eventId: string, channel: string, userId: string) {
   return `${barnId}:${eventId}:${channel}:${userId}`;
 }
@@ -33,16 +39,35 @@ function memoryFinish(barnId: string, eventId: string, channel: AlertClaimChanne
   return true;
 }
 
+function errorCode(error: unknown) {
+  if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code) {
+    return String((error as { code?: unknown }).code);
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return "claim_rpc_failed";
+}
+
+function logClaimError(kind: "claim" | "finish", channel: string, error: unknown) {
+  const code = errorCode(error);
+  console.error("[barn-watch] alert claim rpc failed", {
+    kind,
+    channel,
+    code,
+    error: error instanceof Error ? error.message : code,
+  });
+  return code;
+}
+
 export function resetBarnWatchAlertClaims() {
   memoryClaims.clear();
 }
 
-export async function claimBarnWatchAlertPair(
+export async function claimBarnWatchAlertPairResult(
   barnId: string,
   eventId: string,
   channel: AlertClaimChannel,
   userId: string | null,
-) {
+): Promise<AlertClaimResult> {
   const recipient = userId || NIL_USER;
   try {
     const { data, error } = await supabase.rpc("barn_watch_claim_alert_pair", {
@@ -51,11 +76,22 @@ export async function claimBarnWatchAlertPair(
       p_channel: channel,
       p_user: recipient,
     });
-    if (!error) return data === true;
-  } catch {
-    // Fall through to the same-process claim.
+    if (!error) return { claimed: data === true, error: false, code: null };
+    const code = logClaimError("claim", channel, error);
+    return { claimed: memoryClaim(barnId, eventId, channel, recipient), error: true, code };
+  } catch (error) {
+    const code = logClaimError("claim", channel, error);
+    return { claimed: memoryClaim(barnId, eventId, channel, recipient), error: true, code };
   }
-  return memoryClaim(barnId, eventId, channel, recipient);
+}
+
+export async function claimBarnWatchAlertPair(
+  barnId: string,
+  eventId: string,
+  channel: AlertClaimChannel,
+  userId: string | null,
+) {
+  return (await claimBarnWatchAlertPairResult(barnId, eventId, channel, userId)).claimed;
 }
 
 export async function finishBarnWatchAlertPair(
@@ -75,8 +111,9 @@ export async function finishBarnWatchAlertPair(
       p_status: status,
     });
     if (!error) return data === true;
-  } catch {
-    // Fall through to the same-process claim.
+    logClaimError("finish", channel, error);
+  } catch (error) {
+    logClaimError("finish", channel, error);
   }
   return memoryFinish(barnId, eventId, channel, recipient, status);
 }

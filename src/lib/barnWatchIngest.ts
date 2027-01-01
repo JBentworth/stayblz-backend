@@ -101,14 +101,22 @@ export function rememberHydratedDeviceEvent(event: IngestEvent) {
 
 /** Restore ingest dedupe keys from persisted alert events so a restart does not treat a retry as a new event. */
 export async function hydrateBarnWatchDeviceDedupe() {
-  const { loadBarnWatchEvents } = require("./barnWatchEventStore") as typeof import("./barnWatchEventStore");
-  for (const row of await loadBarnWatchEvents()) {
-    rememberHydratedDeviceEvent({
-      ...row,
-      severity: (row.severity as IngestEvent["severity"]) ?? "warning",
-      details: row.details ?? null,
-      snapshot: row.snapshotUrl,
-      clientEventId: row.clientEventId ?? null,
+  const { loadRecentBarnWatchEvents } = require("./barnWatchEventStore") as typeof import("./barnWatchEventStore");
+  try {
+    for (const row of await loadRecentBarnWatchEvents()) {
+      rememberHydratedDeviceEvent({
+        ...row,
+        severity: (row.severity as IngestEvent["severity"]) ?? "warning",
+        details: row.details ?? null,
+        snapshot: row.snapshotUrl,
+        clientEventId: row.clientEventId ?? null,
+      });
+    }
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
+    console.error("[barn-watch] device event dedupe restore failed; accepting the event and deduping in memory", {
+      code: code || "unknown",
+      error: error instanceof Error ? error.message : "dedupe_restore_failed",
     });
   }
 }
