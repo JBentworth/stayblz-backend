@@ -132,6 +132,10 @@ async function enableDefaultOnPrefs() {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function stubProviders() {
   providerCalls.length = 0;
   const stub = async (url, init) => {
@@ -459,6 +463,91 @@ test("one worker silent for more than 10 minutes raises a low-priority redundanc
   const health = await call(`/api/barns/${barnId}/watch-health`, { token: ownerToken });
   assert.equal(health.status, 200, JSON.stringify(health.data));
   assert.equal(health.data.cameras[0].workers.length, 2);
+});
+
+test("a second worker duplicate cannot escalate a capped Stall 1 up_down", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.ESCALATION_SECONDS = "1";
+  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner] } });
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true } });
+  stubProviders();
+  const first = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { id: "primary-updown-1", worker: "barnwatch-1", ts: "2027-01-01T16:20:00.000Z", camera: "foalingstall1", type: "up_down", severity: "critical", details: {} },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.severity, "warning");
+  assert.equal(barnWatchEscalation.stagedEscalation(first.data.eventId), null);
+  const second = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { id: "standby-updown-1", worker: "barnwatch-standby", ts: "2027-01-01T16:20:15.000Z", camera: "foalingstall1", type: "up_down", severity: "critical", details: {} },
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(second.data.duplicate, true);
+  assert.equal(second.data.merged, true);
+  assert.equal(second.data.eventId, first.data.eventId);
+  assert.equal(second.data.severity, "warning");
+  assert.equal(barnWatch.barnWatchEventById(first.data.eventId).severity, "warning");
+  assert.equal(barnWatchEscalation.stagedEscalation(first.data.eventId), null);
+  await sleep(1200);
+  assert.equal(providerCalls.some((row) => row.url.endsWith("/v2/messages")), false);
+  assert.equal(providerCalls.some((row) => row.url.endsWith("/v2/calls")), false);
+});
+
+test("a critical Stall 1 down_long from two workers escalates exactly once", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.ESCALATION_SECONDS = "1";
+  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const monitoring = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { severityOverrides: { up_down: "warning" } },
+  });
+  assert.equal(monitoring.status, 200, JSON.stringify(monitoring.data));
+  assert.equal(monitoring.data.severityOverrides.up_down, "warning");
+  assert.equal(monitoring.data.severityOverrides.down_long, undefined);
+  await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner] } });
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true } });
+  stubProviders();
+  const first = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-1" },
+    body: { id: "primary-down-1", worker: "barnwatch-1", ts: "2027-01-01T16:30:00.000Z", camera: "foalingstall1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.severity, "critical");
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(first.data.eventId)), true);
+  const second = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { Authorization: "Bearer device-secret-1", "X-Barn-Watch-Worker": "barnwatch-standby" },
+    body: { id: "standby-down-1", worker: "barnwatch-standby", ts: "2027-01-01T16:30:20.000Z", camera: "foalingstall1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(second.data.duplicate, true);
+  assert.equal(second.data.merged, true);
+  assert.equal(second.data.eventId, first.data.eventId);
+  assert.equal(second.data.severity, "critical");
+  await sleep(1200);
+  assert.equal(providerCalls.filter((row) => row.url.endsWith("/v2/messages")).length, 1);
+  await sleep(1200);
+  assert.equal(providerCalls.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+  const ack = await call(`/api/barns/${barnId}/watch-events/${first.data.eventId}/ack`, { method: "POST", token: ownerToken });
+  assert.equal(ack.status, 200, JSON.stringify(ack.data));
 });
 
 test("invites and viewers survive a simulated restart when persistence is merged", async (t) => {

@@ -163,7 +163,7 @@ export async function recordWorkerHeartbeat(input: {
 export function findMerge(barnId: string, cameraId: string, type: string, now: number) {
   const row = merges.get(mergeKey(barnId, cameraId, type));
   if (!row) return null;
-  if (now - row.openedAtMs > mergeWindowMs(type)) return null;
+  if (Math.abs(now - row.openedAtMs) > mergeWindowMs(type)) return null;
   return row;
 }
 

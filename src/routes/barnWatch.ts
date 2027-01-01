@@ -77,6 +77,7 @@ import {
   clipById,
   deviceConfigFor,
   gateDeviceEvent,
+  applySeverityOverride,
   getMonitoring,
   labelClipForEvent,
   parseMonitoring,
@@ -120,6 +121,7 @@ import {
   deliverOwnerChannelTest,
   handleBarnWatchAlert,
   parseOwnerTestChannels,
+  stagedEscalation,
 } from "../lib/barnWatchEscalation";
 import {
   fireTestAlert,
@@ -1537,26 +1539,34 @@ barnWatchDevice.post(
         return;
       }
       const worker = workerIdFrom(req.get("X-Barn-Watch-Worker"), item) ?? "default";
-      const openMerge = findMerge(auth.barnId, parsed.event.camera, parsed.event.type, Date.now());
+      const cappedSeverity = applySeverityOverride(auth.barnId, parsed.event.camera, parsed.event.type, parsed.event.severity);
+      const observation = {
+        worker,
+        clientEventId: parsed.event.clientEventId,
+        severity: cappedSeverity,
+        ts: parsed.event.ts,
+      };
+      const eventMs = Date.parse(parsed.event.ts) || Date.now();
+      const openMerge = findMerge(auth.barnId, parsed.event.camera, parsed.event.type, eventMs);
       if (openMerge) {
-        const previousSeverity = openMerge.severity;
-        const nextSeverity = higherSeverity(openMerge.severity, parsed.event.severity);
+        const previousSeverity = applySeverityOverride(auth.barnId, parsed.event.camera, parsed.event.type, openMerge.severity);
+        const nextSeverity = applySeverityOverride(
+          auth.barnId,
+          parsed.event.camera,
+          parsed.event.type,
+          higherSeverity(previousSeverity, cappedSeverity),
+        );
         openMerge.severity = nextSeverity;
-        openMerge.workers.push({
-          worker,
-          clientEventId: parsed.event.clientEventId,
-          severity: parsed.event.severity,
-          ts: parsed.event.ts,
-        });
+        openMerge.workers.push(observation);
         await rememberMerge(openMerge);
         const existing = barnWatchEventById(openMerge.eventId);
         if (existing) {
-          existing.severity = nextSeverity;
+          existing.severity = nextSeverity as typeof existing.severity;
           existing.details = {
             ...(existing.details && typeof existing.details === "object" && !Array.isArray(existing.details) ? existing.details as Record<string, unknown> : {}),
             workers: openMerge.workers,
           };
-          if (nextSeverity === "critical" && previousSeverity !== "critical") {
+          if (nextSeverity === "critical" && previousSeverity !== "critical" && !stagedEscalation(existing.id)) {
             const camera = cameraForBarn(auth.barnId, parsed.event.camera);
             await handleBarnWatchAlert(existing, camera?.name ?? parsed.event.camera).catch(() => undefined);
           }
@@ -1577,18 +1587,15 @@ barnWatchDevice.post(
         cameraId: parsed.event.camera,
         ts: parsed.event.ts,
         type: parsed.event.type,
-        severity: parsed.event.severity,
+        severity: cappedSeverity,
         details: {
           ...(parsed.event.details && typeof parsed.event.details === "object" && !Array.isArray(parsed.event.details) ? parsed.event.details as Record<string, unknown> : { raw: parsed.event.details }),
-          workers: [{ worker, clientEventId: parsed.event.clientEventId, severity: parsed.event.severity, ts: parsed.event.ts }],
+          workers: [observation],
         },
         snapshotJpeg: parsed.event.snapshotJpeg,
         snapshotUrl: parsed.event.snapshotRef,
         clientEventId: parsed.event.clientEventId,
       });
-      if (!stored.duplicate) {
-        await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
-      }
       if (stored.duplicate) {
         results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
         continue;
@@ -1599,9 +1606,10 @@ barnWatchDevice.post(
         type: parsed.event.type,
         eventId: stored.event.id,
         severity: String(stored.event.severity),
-        openedAtMs: Date.now(),
-        workers: [{ worker, clientEventId: parsed.event.clientEventId, severity: parsed.event.severity, ts: parsed.event.ts }],
+        openedAtMs: eventMs,
+        workers: [observation],
       });
+      await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
       if (parsed.event.type === "video_restored") {
         await resolveOfflineForCamera(auth.barnId, parsed.event.camera);
         const noVideoId = clearNoVideo(auth.barnId, parsed.event.camera);
