@@ -25,9 +25,11 @@ import {
   clearTvCookie,
   createTvPairing,
   createTvSessionForOwner,
+  listApprovedTvPairings,
   listTvSessions,
   mintBarnWatchTvToken,
   readTvCookie,
+  revokeTvPairing,
   revokeTvSession,
   setTvCookie,
   tvSessionFromToken,
@@ -147,10 +149,6 @@ barnWatchTvOwner.post(
         name,
       });
       if (!approved.ok) {
-        if (approved.reason === "limit") {
-          fail(res, 409, "This barn already has the maximum number of TV displays.", "barn_watch_tv_limit");
-          return;
-        }
         fail(res, 400, "That pairing code is not valid.", "barn_watch_tv_code_invalid");
         return;
       }
@@ -189,6 +187,58 @@ barnWatchTvOwner.post(
       }
       setTvCookie(res, created.token, created.session.expiresAt);
       res.status(201).json({ session: tvSessionPublic(created.session) });
+    } catch (error) {
+      if (error instanceof BarnWatchTvStoreError) {
+        tvUnavailable(res);
+        return;
+      }
+      throw error;
+    }
+  }),
+);
+
+barnWatchTvOwner.get(
+  "/:barnId/watch-tv/pairings",
+  requireAuth,
+  ownerManageLimit,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireTvOwner(req, res, barnId))) return;
+    try {
+      res.json({ pairings: await listApprovedTvPairings(barnId) });
+    } catch (error) {
+      if (error instanceof BarnWatchTvStoreError) {
+        tvUnavailable(res);
+        return;
+      }
+      throw error;
+    }
+  }),
+);
+
+barnWatchTvOwner.delete(
+  "/:barnId/watch-tv/pairings/:id",
+  requireAuth,
+  ownerManageLimit,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const pairingId = String(req.params.id ?? "");
+    if (!isUuid(barnId) || !isUuid(pairingId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireTvOwner(req, res, barnId))) return;
+    try {
+      const revoked = await revokeTvPairing(barnId, pairingId);
+      if (!revoked) {
+        hidden(res);
+        return;
+      }
+      res.json({ ok: true, pairing: revoked });
     } catch (error) {
       if (error instanceof BarnWatchTvStoreError) {
         tvUnavailable(res);

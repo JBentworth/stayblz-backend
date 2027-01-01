@@ -371,3 +371,139 @@ test("TV playback tokens use the existing HLS path and stop after revoke", async
   const blocked = await call(minted.data.playbackPath);
   assert.equal(blocked.status, 401);
 });
+
+test("missing mare-link table marks the mare panel partial", async () => {
+  const { cookie } = await pairAndClaim();
+  const snapshot = await call("/api/tv/barn-watch/snapshot", { cookie });
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  assert.equal(snapshot.data.mare, null);
+  assert.equal(snapshot.data.partial.includes("mare"), true);
+});
+
+test("mare links tolerate the #610 stable_id and member_horse_id columns", async () => {
+  await db.exec(`
+    create table if not exists public.barn_watch_camera_mares (
+      stable_id uuid not null,
+      camera_id text not null,
+      member_horse_id uuid,
+      pregnancy_id uuid,
+      mare_name text not null default '',
+      stallion_name text not null default '',
+      due_date date,
+      primary key (stable_id, camera_id)
+    )
+  `);
+  const horseId = (await db.query(
+    "insert into member_horses(stable_id, created_by, inventory, tracking) values ($1, $2, $3, '{}') returning id",
+    [barnId, owner, { horseName: "Linked Mare" }],
+  )).rows[0].id;
+  await db.query(
+    "insert into barn_watch_camera_mares(stable_id, camera_id, member_horse_id, mare_name, due_date) values ($1, 'foalingstall1', $2, 'Linked Mare', '2027-01-24')",
+    [barnId, horseId],
+  );
+  barnWatchTv.resetBarnWatchTvCache();
+  const { cookie } = await pairAndClaim();
+  const snapshot = await call("/api/tv/barn-watch/snapshot", { cookie });
+  await db.exec("drop table if exists public.barn_watch_camera_mares");
+  barnWatchTv.resetBarnWatchTvCache();
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  assert.equal(snapshot.data.partial.includes("mare"), false);
+  assert.equal(snapshot.data.cameras.find((camera) => camera.id === "foalingstall1").mare.name, "Linked Mare");
+});
+
+test("TV playback tokens accept camera ids with dots and HLS reuses a cached session", async () => {
+  await camerasJson({
+    [barnId]: [{ id: "stall.1", name: "Stall 1", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  await call(`/api/barns/${barnId}/cameras/stall.1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  const { cookie } = await pairAndClaim();
+  const minted = await call("/api/tv/barn-watch/cameras/stall.1/token", { method: "POST", cookie });
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+  const first = await call(minted.data.playbackPath);
+  const second = await call(minted.data.playbackPath);
+  assert.equal(first.status, 200, first.text);
+  assert.equal(second.status, 200, second.text);
+});
+
+test("five failed approve attempts invalidate that pairing", async () => {
+  const started = await call("/api/tv/barn-watch/pairing", { method: "POST" });
+  const approved = await call(`/api/barns/${barnId}/watch-tv/pairings/approve`, {
+    method: "POST",
+    token: ownerToken,
+    body: { code: started.data.code, name: "House TV" },
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  for (let i = 0; i < 5; i++) {
+    const again = await call(`/api/barns/${barnId}/watch-tv/pairings/approve`, {
+      method: "POST",
+      token: ownerToken,
+      body: { code: started.data.code, name: "House TV" },
+    });
+    assert.equal(again.status, 400);
+  }
+  const claimed = await call("/api/tv/barn-watch/pairing/claim", {
+    method: "POST",
+    body: { pairingId: started.data.pairingId, claimSecret: started.data.claimSecret },
+  });
+  assert.equal(claimed.status, 410);
+});
+
+test("owners can list and revoke approved unclaimed pairings", async () => {
+  const started = await call("/api/tv/barn-watch/pairing", { method: "POST" });
+  const approved = await call(`/api/barns/${barnId}/watch-tv/pairings/approve`, {
+    method: "POST",
+    token: ownerToken,
+    body: { code: started.data.code, name: "Pending TV" },
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const listed = await call(`/api/barns/${barnId}/watch-tv/pairings`, { token: ownerToken });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.pairings.length, 1);
+  assert.equal(listed.data.pairings[0].name, "Pending TV");
+  const revoked = await call(`/api/barns/${barnId}/watch-tv/pairings/${listed.data.pairings[0].id}`, {
+    method: "DELETE",
+    token: ownerToken,
+  });
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.data));
+  const claimed = await call("/api/tv/barn-watch/pairing/claim", {
+    method: "POST",
+    body: { pairingId: started.data.pairingId, claimSecret: started.data.claimSecret },
+  });
+  assert.equal(claimed.status, 410);
+});
+
+test("the sixth TV session is refused and cleanup removes stale rows", async () => {
+  for (let i = 0; i < 5; i++) {
+    const created = await call(`/api/barns/${barnId}/watch-tv/sessions`, {
+      method: "POST",
+      token: ownerToken,
+      body: { name: `TV ${i + 1}` },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+  }
+  const sixth = await call(`/api/barns/${barnId}/watch-tv/sessions`, {
+    method: "POST",
+    token: ownerToken,
+    body: { name: "TV 6" },
+  });
+  assert.equal(sixth.status, 409);
+
+  await db.query(
+    "insert into barn_watch_tv_pairings(code_hash, claim_secret_hash, created_at, expires_at, claimed_at) values ('old-claimed', 'secret', now() - interval '3 days', now() - interval '3 days', now() - interval '2 days')",
+  );
+  await db.query(
+    "insert into barn_watch_tv_sessions(barn_id, name, token_hash, created_by, created_at, expires_at, revoked_at) values ($1, 'Old TV', 'old-revoked', $2, now() - interval '10 days', now() - interval '9 days', now() - interval '8 days')",
+    [barnId, owner],
+  );
+  const swept = await barnWatchTv.sweepBarnWatchTv();
+  assert.equal(swept.pairings >= 1, true);
+  assert.equal(swept.sessions >= 1, true);
+  const leftoverPairings = await db.query("select id from barn_watch_tv_pairings where code_hash='old-claimed'");
+  const leftoverSessions = await db.query("select id from barn_watch_tv_sessions where token_hash='old-revoked'");
+  assert.equal(leftoverPairings.rows.length, 0);
+  assert.equal(leftoverSessions.rows.length, 0);
+});

@@ -32,6 +32,12 @@ export const TV_MAX_SESSIONS_PER_BARN = 5;
 export const TV_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LAST_SEEN_MIN_MS = 60_000;
 const MARE_CACHE_MS = 60_000;
+const SESSION_CACHE_TTL_MS = 30_000;
+const SESSION_CACHE_MAX = 500;
+const PAIRING_FAIL_LIMIT = 5;
+const SWEEP_EVERY_MS = 60 * 60 * 1000;
+const PAIRING_KEEP_MS = 24 * 60 * 60 * 1000;
+const SESSION_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FOALING_BEHAVIOR = new Set([
   "foaling",
@@ -64,6 +70,9 @@ export class BarnWatchTvStoreError extends Error {
 
 type MareCache = { at: number; partial: boolean; byCamera: Map<string, TvMare | null> };
 const mareCache = new Map<string, MareCache>();
+type SessionCacheEntry = { at: number; session: BarnWatchTvSession | null };
+const sessionCache = new Map<string, SessionCacheEntry>();
+let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export type TvMare = {
   name: string;
@@ -240,11 +249,10 @@ export async function approveTvPairing(input: { barnId: string; ownerId: string;
   throwIfStoreError(pairingResult.error);
   const pairing = pairingResult.data as Record<string, unknown> | null;
   if (!pairing) return { ok: false as const, reason: "invalid" as const };
-  if (pairing.claimed_at) return { ok: false as const, reason: "used" as const };
-  if (Date.parse(String(pairing.expires_at)) <= Date.now()) return { ok: false as const, reason: "expired" as const };
-  if (pairing.approved_barn_id) return { ok: false as const, reason: "used" as const };
-  const active = await countActiveTvSessions(input.barnId);
-  if (active >= TV_MAX_SESSIONS_PER_BARN) return { ok: false as const, reason: "limit" as const };
+  if (pairing.claimed_at || Date.parse(String(pairing.expires_at)) <= Date.now() || pairing.approved_barn_id) {
+    await noteFailedApprove(pairing);
+    return { ok: false as const, reason: pairing.claimed_at || pairing.approved_barn_id ? "used" as const : "expired" as const };
+  }
   const updated = await supabase
     .from("barn_watch_tv_pairings")
     .update({
@@ -261,19 +269,63 @@ export async function approveTvPairing(input: { barnId: string; ownerId: string;
     if (storeFailed(updated.error)) throw new BarnWatchTvStoreError();
     throw updated.error;
   }
-  if (!updated.data) return { ok: false as const, reason: "used" as const };
+  if (!updated.data) {
+    await noteFailedApprove(pairing);
+    return { ok: false as const, reason: "used" as const };
+  }
   return { ok: true as const, pairingId: String(pairing.id), name, expiresAt: String(pairing.expires_at) };
 }
 
-async function countActiveTvSessions(barnId: string) {
+async function noteFailedApprove(pairing: Record<string, unknown>) {
+  const attempts = Number(pairing.failed_attempts ?? 0) + 1;
+  const patch: Record<string, unknown> = { failed_attempts: attempts };
+  if (attempts >= PAIRING_FAIL_LIMIT) patch.expires_at = new Date().toISOString();
+  const updated = await supabase.from("barn_watch_tv_pairings").update(patch).eq("id", pairing.id);
+  throwIfStoreError(updated.error);
+}
+
+export async function listApprovedTvPairings(barnId: string) {
+  if (!(await barnWatchTvTablesReady())) throw new BarnWatchTvStoreError();
   const listed = await supabase
-    .from("barn_watch_tv_sessions")
-    .select("id,expires_at,revoked_at")
-    .eq("barn_id", barnId)
-    .is("revoked_at", null);
+    .from("barn_watch_tv_pairings")
+    .select("id,name,created_at,expires_at,approved_barn_id,claimed_at")
+    .eq("approved_barn_id", barnId)
+    .is("claimed_at", null);
   throwIfStoreError(listed.error);
   const now = Date.now();
-  return (listed.data ?? []).filter((row) => Date.parse(String(row.expires_at)) > now).length;
+  return (listed.data ?? [])
+    .filter((row) => Date.parse(String(row.expires_at)) > now)
+    .map((row) => ({
+      id: String(row.id),
+      name: typeof row.name === "string" && row.name.trim() ? row.name.trim() : "Barn TV",
+      createdAt: String(row.created_at),
+      expiresAt: String(row.expires_at),
+    }));
+}
+
+export async function revokeTvPairing(barnId: string, pairingId: string) {
+  if (!UUID.test(pairingId)) return null;
+  if (!(await barnWatchTvTablesReady())) throw new BarnWatchTvStoreError();
+  const updated = await supabase
+    .from("barn_watch_tv_pairings")
+    .update({ expires_at: new Date().toISOString() })
+    .eq("id", pairingId)
+    .eq("approved_barn_id", barnId)
+    .is("claimed_at", null)
+    .select("id,name,created_at,expires_at")
+    .maybeSingle();
+  if (updated.error) {
+    if (storeFailed(updated.error)) throw new BarnWatchTvStoreError();
+    throw updated.error;
+  }
+  return updated.data
+    ? {
+        id: String(updated.data.id),
+        name: typeof updated.data.name === "string" && updated.data.name.trim() ? updated.data.name.trim() : "Barn TV",
+        createdAt: String(updated.data.created_at),
+        expiresAt: String(updated.data.expires_at),
+      }
+    : null;
 }
 
 export async function claimTvPairing(pairingId: string, claimSecret: string) {
@@ -311,26 +363,24 @@ export async function claimTvPairing(pairingId: string, claimSecret: string) {
 
 export async function createTvSessionForOwner(input: { barnId: string; ownerId: string; name: string }) {
   if (!(await barnWatchTvTablesReady())) throw new BarnWatchTvStoreError();
-  const active = await countActiveTvSessions(input.barnId);
-  if (active >= TV_MAX_SESSIONS_PER_BARN) return { ok: false as const, reason: "limit" as const };
   const token = newTvToken();
   const expiresAt = new Date(Date.now() + TV_SESSION_TTL_MS).toISOString();
-  const row = {
-    id: randomUUID(),
-    barn_id: input.barnId,
-    name: input.name.trim().slice(0, 80) || "Barn TV",
-    token_hash: hashTvSecret(token),
-    scope: TV_SCOPE,
-    created_by: input.ownerId,
-    expires_at: expiresAt,
-    last_seen_at: new Date().toISOString(),
-  };
-  const inserted = await supabase.from("barn_watch_tv_sessions").insert(row).select("*").maybeSingle();
-  if (inserted.error) {
-    if (storeFailed(inserted.error)) throw new BarnWatchTvStoreError();
-    throw inserted.error;
+  const rpc = await supabase.rpc("barn_watch_tv_create_session", {
+    p_session_id: randomUUID(),
+    p_barn_id: input.barnId,
+    p_name: input.name.trim().slice(0, 80) || "Barn TV",
+    p_token_hash: hashTvSecret(token),
+    p_created_by: input.ownerId,
+    p_expires_at: expiresAt,
+  });
+  if (rpc.error) {
+    if (storeFailed(rpc.error)) throw new BarnWatchTvStoreError();
+    throw rpc.error;
   }
-  return { ok: true as const, token, session: sessionFromRow(inserted.data as Record<string, unknown>) };
+  const payload = (rpc.data ?? {}) as { status?: string; session?: Record<string, unknown> };
+  if (payload.status === "limit") return { ok: false as const, reason: "limit" as const };
+  if (payload.status !== "created" || !payload.session) throw new BarnWatchTvStoreError();
+  return { ok: true as const, token, session: sessionFromRow(payload.session) };
 }
 
 export async function listTvSessions(barnId: string) {
@@ -355,7 +405,31 @@ export async function revokeTvSession(barnId: string, sessionId: string) {
     if (storeFailed(updated.error)) throw new BarnWatchTvStoreError();
     throw updated.error;
   }
-  return updated.data ? sessionFromRow(updated.data as Record<string, unknown>) : null;
+  const session = updated.data ? sessionFromRow(updated.data as Record<string, unknown>) : null;
+  if (session) forgetTvSessionCache(session.id);
+  return session;
+}
+
+function cacheSession(sessionId: string, session: BarnWatchTvSession | null) {
+  if (sessionCache.size >= SESSION_CACHE_MAX && !sessionCache.has(sessionId)) {
+    const oldest = sessionCache.keys().next().value;
+    if (oldest) sessionCache.delete(oldest);
+  }
+  sessionCache.set(sessionId, { at: Date.now(), session });
+}
+
+function forgetTvSessionCache(sessionId: string) {
+  sessionCache.delete(sessionId);
+}
+
+function cachedSession(sessionId: string) {
+  const hit = sessionCache.get(sessionId);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > SESSION_CACHE_TTL_MS) {
+    sessionCache.delete(sessionId);
+    return undefined;
+  }
+  return hit.session;
 }
 
 async function touchTvSession(session: BarnWatchTvSession) {
@@ -385,14 +459,21 @@ export async function tvSessionFromToken(token: string | null) {
 
 export async function tvSessionById(sessionId: string) {
   if (!UUID.test(sessionId)) return null;
+  const cached = cachedSession(sessionId);
+  if (cached !== undefined) return cached;
   if (!(await barnWatchTvTablesReady())) throw new BarnWatchTvStoreError();
   const found = await supabase.from("barn_watch_tv_sessions").select("*").eq("id", sessionId).maybeSingle();
   throwIfStoreError(found.error);
-  if (!found.data) return null;
+  if (!found.data) {
+    cacheSession(sessionId, null);
+    return null;
+  }
   const session = sessionFromRow(found.data as Record<string, unknown>);
-  if (session.revokedAt) return null;
-  if (Date.parse(session.expiresAt) <= Date.now()) return null;
-  if (!(await ownerStillValid(session.createdBy, session.barnId))) return null;
+  if (session.revokedAt || Date.parse(session.expiresAt) <= Date.now() || !(await ownerStillValid(session.createdBy, session.barnId))) {
+    cacheSession(sessionId, null);
+    return null;
+  }
+  cacheSession(sessionId, session);
   return session;
 }
 
@@ -403,7 +484,8 @@ export function mintBarnWatchTvToken(input: { sessionId: string; barnId: string;
   const cap = Date.parse(input.sessionExpiresAt);
   const exp = Math.min(now + BARN_WATCH_TOKEN_TTL_MS, Number.isFinite(cap) ? cap : now + BARN_WATCH_TOKEN_TTL_MS);
   if (exp <= now) return null;
-  const payload = `tv1.${input.sessionId}.${input.barnId}.${input.cameraId}.${exp}`;
+  const cameraPart = Buffer.from(input.cameraId, "utf8").toString("base64url");
+  const payload = `tv1.${input.sessionId}.${input.barnId}.${cameraPart}.${exp}`;
   const sig = createHmac("sha256", secret).update(payload).digest("base64url");
   return {
     token: `${Buffer.from(payload).toString("base64url")}.${sig}`,
@@ -430,7 +512,13 @@ export function readBarnWatchTvPlaybackToken(token: string, now = Date.now()) {
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
   const parts = payload.split(".");
   if (parts.length !== 5) return null;
-  const [, sessionId, barnId, cameraId, expRaw] = parts;
+  const [, sessionId, barnId, cameraPart, expRaw] = parts;
+  let cameraId = "";
+  try {
+    cameraId = Buffer.from(cameraPart, "base64url").toString("utf8");
+  } catch {
+    return null;
+  }
   const exp = Number(expRaw);
   if (!UUID.test(sessionId) || !UUID.test(barnId) || !isBarnWatchCameraId(cameraId) || !Number.isFinite(exp)) return null;
   if (exp <= now) return null;
@@ -480,13 +568,35 @@ function gestationDay(conception: string | null, now = new Date()) {
   return Math.max(0, Math.round((current - start) / 86_400_000));
 }
 
-async function cameraMareLinks(barnId: string) {
-  const probe = await supabase.from("barn_watch_camera_mares").select("camera_id,pregnancy_id,horse_id").eq("barn_id", barnId);
+type CameraMareLink = {
+  camera_id?: string;
+  pregnancy_id?: string;
+  horse_id?: string;
+  member_horse_id?: string;
+  mare_name?: string;
+  stallion_name?: string;
+  due_date?: string;
+  barn_id?: string;
+  stable_id?: string;
+};
+
+// TODO: align this reader with #610's final barn_watch_camera_mares schema once that PR lands.
+async function cameraMareLinks(barnId: string): Promise<{ links: CameraMareLink[]; partial: boolean }> {
+  const probe = await supabase.from("barn_watch_camera_mares").select("*");
   if (probe.error) {
-    if (schemaMissing(probe.error)) return [];
+    if (schemaMissing(probe.error) || /column|schema cache|does not exist/i.test(String(probe.error.message ?? ""))) {
+      return { links: [], partial: true };
+    }
     throw probe.error;
   }
-  return (probe.data ?? []) as { camera_id?: string; pregnancy_id?: string; horse_id?: string }[];
+  const rows = (probe.data ?? []) as CameraMareLink[];
+  if (rows.length && rows.every((row) => !row.camera_id || (!row.barn_id && !row.stable_id))) {
+    return { links: [], partial: true };
+  }
+  return {
+    links: rows.filter((row) => String(row.stable_id ?? row.barn_id ?? "") === barnId),
+    partial: false,
+  };
 }
 
 async function loadMare(barnId: string, pregnancyId: string | null, horseId: string | null): Promise<TvMare | null> {
@@ -551,14 +661,33 @@ async function maresForBarn(barnId: string) {
   const cached = mareCache.get(barnId);
   if (cached && Date.now() - cached.at < MARE_CACHE_MS) return cached;
   try {
-    const links = await cameraMareLinks(barnId);
+    const loaded = await cameraMareLinks(barnId);
     const byCamera = new Map<string, TvMare | null>();
-    for (const link of links) {
+    for (const link of loaded.links) {
       const cameraId = String(link.camera_id ?? "");
       if (!cameraId) continue;
-      byCamera.set(cameraId, await loadMare(barnId, link.pregnancy_id ?? null, link.horse_id ?? null));
+      const horseId = link.member_horse_id ?? link.horse_id ?? null;
+      let mare = await loadMare(barnId, link.pregnancy_id ?? null, horseId);
+      if (!mare && typeof link.mare_name === "string" && link.mare_name.trim()) {
+        const dueDate = typeof link.due_date === "string" ? link.due_date : null;
+        const days = daysUntilDue(dueDate);
+        const posture = postureFor(days, null);
+        mare = {
+          name: link.mare_name.trim(),
+          stallionName: typeof link.stallion_name === "string" && link.stallion_name.trim() ? link.stallion_name.trim() : null,
+          dueDate,
+          daysUntilDue: days,
+          gestationDay: null,
+          foalWatchStartDate: null,
+          pregnancyStatus: null,
+          posture,
+          postureLabel: postureLabel(posture),
+          latestCheck: null,
+        };
+      }
+      byCamera.set(cameraId, mare);
     }
-    const value = { at: Date.now(), partial: false, byCamera };
+    const value = { at: Date.now(), partial: loaded.partial, byCamera };
     mareCache.set(barnId, value);
     return value;
   } catch {
@@ -703,6 +832,35 @@ export async function barnWatchTvSnapshot(session: BarnWatchTvSession) {
   };
 }
 
+export async function sweepBarnWatchTv(now = Date.now()) {
+  if (!(await barnWatchTvTablesReady())) return { pairings: 0, sessions: 0 };
+  const pairingCut = new Date(now - PAIRING_KEEP_MS).toISOString();
+  const sessionCut = new Date(now - SESSION_KEEP_MS).toISOString();
+  const claimed = await supabase.from("barn_watch_tv_pairings").delete().lt("claimed_at", pairingCut);
+  throwIfStoreError(claimed.error);
+  const expiredPairings = await supabase.from("barn_watch_tv_pairings").delete().lt("expires_at", pairingCut);
+  throwIfStoreError(expiredPairings.error);
+  const revoked = await supabase.from("barn_watch_tv_sessions").delete().lt("revoked_at", sessionCut);
+  throwIfStoreError(revoked.error);
+  const expiredSessions = await supabase.from("barn_watch_tv_sessions").delete().lt("expires_at", sessionCut);
+  throwIfStoreError(expiredSessions.error);
+  const count = (rows: unknown) => (Array.isArray(rows) ? rows.length : 0);
+  return {
+    pairings: count(claimed.data) + count(expiredPairings.data),
+    sessions: count(revoked.data) + count(expiredSessions.data),
+  };
+}
+
+export function startBarnWatchTvSweep() {
+  if (sweepTimer) return true;
+  sweepTimer = setInterval(() => {
+    void sweepBarnWatchTv().catch(() => undefined);
+  }, SWEEP_EVERY_MS);
+  if (typeof sweepTimer.unref === "function") sweepTimer.unref();
+  return true;
+}
+
 export function resetBarnWatchTvCache() {
   mareCache.clear();
+  sessionCache.clear();
 }
