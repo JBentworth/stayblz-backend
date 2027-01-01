@@ -138,13 +138,13 @@ async function arm() {
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
 }
 
-async function postEvent({ type, severity, camera = "stall-1", ts } = {}) {
+async function postEvent({ type, severity, camera = "stall-1", ts, snapshot } = {}) {
   eventSeq += 1;
   const at = ts ?? new Date(Date.parse("2027-01-01T16:00:00.000Z") + eventSeq * 1000).toISOString();
   return call("/api/barn-watch/device/events", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
-    body: { id: `evt-control-${eventSeq}-${type}-${severity}`, ts: at, camera, type, severity, details: {} },
+    body: { id: `evt-control-${eventSeq}-${type}-${severity}`, ts: at, camera, type, severity, details: {}, ...(snapshot ? { snapshot } : {}) },
   });
 }
 
@@ -158,6 +158,16 @@ test("migration 017 files exist and grant service_role", () => {
   assert.equal(fs.existsSync("db/apply-requests/202701090017_barn_watch_alert_control.apply"), true);
   const sql = fs.readFileSync("migrations/202701090017_barn_watch_alert_control.sql", "utf8");
   assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_camera_pauses to service_role/);
+  assert.match(sql, /notify pgrst, 'reload schema'/);
+});
+
+test("migration 019 files exist and grant service_role", () => {
+  assert.equal(fs.existsSync("migrations/202701090019_barn_watch_alert_labels.sql"), true);
+  assert.equal(fs.existsSync("migrations/202701090019_barn_watch_alert_labels.down.sql"), true);
+  assert.equal(fs.existsSync("db/apply-requests/202701090019_barn_watch_alert_labels.apply"), true);
+  const sql = fs.readFileSync("migrations/202701090019_barn_watch_alert_labels.sql", "utf8");
+  assert.match(sql, /create table if not exists public\.barn_watch_alert_labels/);
+  assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_alert_labels to service_role/);
   assert.match(sql, /notify pgrst, 'reload schema'/);
 });
 
@@ -647,4 +657,153 @@ test("a failed pause read fails toward alerting", async () => {
   assert.equal(restless.data.suppressedReason, null);
   assert.equal(await noticeCount() > before, true);
   barnWatchAlertControl.forceBarnWatchAlertControlReadError(null);
+});
+
+const FALSE_ALARM_REASONS = ["horse_standing", "no_horse", "people_in_stall", "lighting_or_shadow", "other"];
+
+test("false_alarm requires a reason and rejects a long note", async () => {
+  await arm();
+  const event = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "false_alarm" },
+  })).status, 400);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "false_alarm", reason: "chores" },
+  })).data.code, "barn_watch_false_alarm_reason_invalid");
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "false_alarm", reason: "other", note: "x".repeat(201) },
+  })).data.code, "barn_watch_false_alarm_note_invalid");
+});
+
+for (const reason of FALSE_ALARM_REASONS) {
+  test(`false_alarm ${reason} acks a non-critical alert and quiets later events of that type`, async () => {
+    await arm();
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+    const first = await postEvent({ type: "restless", severity: "warning", snapshot: jpeg });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    const tapped = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
+      method: "POST",
+      token: memberToken,
+      body: { action: "false_alarm", reason, note: reason === "other" ? "stall light" : undefined },
+    });
+    assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+    assert.equal(tapped.data.action, "false_alarm");
+    assert.equal(tapped.data.reason, reason);
+    assert.equal(tapped.data.feedbackReason, reason);
+    assert.equal(tapped.data.acknowledged, true);
+    assert.equal(Boolean(tapped.data.quietUntil), true);
+    const later = await postEvent({ type: "restless", severity: "warning" });
+    assert.equal(later.data.suppressedReason, "quieted");
+    const history = await call(`/api/barns/${barnId}/watch-events`, { token: ownerToken });
+    const row = history.data.find((event) => event.id === first.data.eventId);
+    assert.equal(row.feedbackReason, reason);
+    assert.equal(row.action, "false_alarm");
+    const stored = await db.query(
+      "select event_id, stable_id, camera_id, event_type, reason, note, user_id, has_snapshot from barn_watch_alert_labels where event_id=$1",
+      [first.data.eventId],
+    );
+    assert.equal(stored.rows.length, 1);
+    assert.equal(stored.rows[0].reason, reason);
+    assert.equal(stored.rows[0].camera_id, "stall-1");
+    assert.equal(stored.rows[0].event_type, "restless");
+    assert.equal(stored.rows[0].user_id, member);
+    assert.equal(stored.rows[0].has_snapshot, true);
+    if (reason === "other") assert.equal(stored.rows[0].note, "stall light");
+  });
+}
+
+test("false_alarm on a critical down_long acks and never quiets later critical events", async () => {
+  await arm();
+  const down = await postEvent({ type: "down_long", severity: "critical" });
+  assert.equal(down.status, 200, JSON.stringify(down.data));
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(down.data.eventId)), true);
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${down.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "false_alarm", reason: "horse_standing", note: "horse is up" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.quietUntil, null);
+  assert.equal(barnWatchEscalation.stagedEscalation(down.data.eventId)?.acknowledged, true);
+  assert.equal(Boolean(barnWatch.barnWatchEventById(down.data.eventId).acknowledgedAt), true);
+  const later = await postEvent({ type: "down_long", severity: "critical" });
+  assert.equal(later.status, 200, JSON.stringify(later.data));
+  assert.equal(later.data.suppressedReason, null);
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(later.data.eventId)), true);
+});
+
+test("false_alarm on a warning foaling event acks and does not quiet later foaling alerts", async () => {
+  await arm();
+  const foaling = await storeFoalingWarning("foaling");
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${foaling.id}/action`, {
+    method: "POST",
+    token: managerToken,
+    body: { action: "false_alarm", reason: "people_in_stall" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.quietUntil, null);
+  const later = await storeFoalingWarning("foaling");
+  const decision = await barnWatchAlertControl.decideBarnWatchDelivery(later);
+  assert.equal(decision.notify, true);
+  assert.equal(decision.suppressedReason, null);
+});
+
+test("alert labels are manager-only and include snapshot URLs", async () => {
+  await arm();
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const event = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "false_alarm", reason: "lighting_or_shadow" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`)).status, 401);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: memberToken })).status, 403);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: strangerToken })).status, 403);
+  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: managerToken });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  const row = listed.data.labels.find((label) => label.eventId === event.data.eventId);
+  assert.equal(row.reason, "lighting_or_shadow");
+  assert.equal(row.hasSnapshot, true);
+  assert.equal(row.snapshotUrl, `/api/barns/${barnId}/watch-events/${event.data.eventId}/snapshot.jpg`);
+  assert.equal(row.userId, member);
+  const ownerListed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
+  assert.equal(ownerListed.status, 200, JSON.stringify(ownerListed.data));
+});
+
+test("false_alarm still acks when the label write fails", async () => {
+  await arm();
+  const event = await postEvent({ type: "down_long", severity: "critical" });
+  barnWatchAlertControl.forceBarnWatchAlertLabelWriteError({ code: "57014", message: "forced label write error" });
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "false_alarm", reason: "no_horse" },
+  });
+  barnWatchAlertControl.forceBarnWatchAlertLabelWriteError(null);
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.acknowledged, true);
+  assert.equal(Boolean(barnWatch.barnWatchEventById(event.data.eventId).acknowledgedAt), true);
+  assert.equal(barnWatchEscalation.stagedEscalation(event.data.eventId)?.acknowledged, true);
+});
+
+test("false_alarm action is barn-member only", async () => {
+  await arm();
+  const event = await postEvent({ type: "restless", severity: "warning" });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    body: { action: "false_alarm", reason: "other" },
+  })).status, 401);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: strangerToken,
+    body: { action: "false_alarm", reason: "other" },
+  })).status, 403);
 });

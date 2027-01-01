@@ -771,6 +771,8 @@ router.get(
     if (!(await requireBarnMember(req, res, barnId))) return;
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchFeedback(barnId);
+    const { hydrateBarnWatchAlertLabels } = await import("../lib/barnWatchAlertControl.js");
+    await hydrateBarnWatchAlertLabels();
     const activeOnly = String(req.query.active ?? "") === "1";
     const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
       ...event,

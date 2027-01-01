@@ -8,6 +8,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import {
   barnWatchMemberAccess,
+  barnWatchCanConfigure,
   barnWatchOn,
   barnWatchEventById,
   cameraForBarn,
@@ -23,7 +24,11 @@ import {
   clearCameraPause,
   clearNonCriticalAlerts,
   hydrateBarnWatchAlertControl,
+  hydrateBarnWatchAlertLabels,
+  listBarnWatchAlertLabels,
   parseAlertAction,
+  parseFalseAlarmLabelReason,
+  parseFalseAlarmNote,
   parsePauseMinutes,
   startCameraPause,
 } from "../lib/barnWatchAlertControl";
@@ -94,6 +99,25 @@ router.post(
   }),
 );
 
+router.get(
+  "/:barnId/alert-labels",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner and managers can read alert labels.", "barn_watch_staff_only");
+      return;
+    }
+    await hydrateAlertState(barnId);
+    await hydrateBarnWatchAlertLabels();
+    res.json({ labels: await listBarnWatchAlertLabels(barnId) });
+  }),
+);
+
 router.post(
   "/:barnId/alerts/:eventId/action",
   requireAuth,
@@ -107,7 +131,7 @@ router.post(
     if (!(await requireBarnMember(req, res, barnId))) return;
     const action = parseAlertAction(req.body?.action);
     if (!action) {
-      fail(res, 400, "Choose cleaning, normal, or real.", "barn_watch_alert_action_invalid");
+      fail(res, 400, "Choose cleaning, normal, real, or false_alarm.", "barn_watch_alert_action_invalid");
       return;
     }
     let pauseMinutes: ReturnType<typeof parsePauseMinutes> = null;
@@ -117,6 +141,21 @@ router.post(
         fail(res, 400, "Pause minutes must be 15, 30, or 60.", "barn_watch_pause_invalid");
         return;
       }
+    }
+    let reason: ReturnType<typeof parseFalseAlarmLabelReason> = null;
+    let note: string | null = null;
+    if (action === "false_alarm") {
+      reason = parseFalseAlarmLabelReason(req.body?.reason);
+      if (!reason) {
+        fail(res, 400, "Choose horse_standing, no_horse, people_in_stall, lighting_or_shadow, or other.", "barn_watch_false_alarm_reason_invalid");
+        return;
+      }
+      const parsedNote = parseFalseAlarmNote(req.body?.note);
+      if (!parsedNote.ok) {
+        fail(res, 400, "Note must be 200 characters or fewer.", "barn_watch_false_alarm_note_invalid");
+        return;
+      }
+      note = parsedNote.note;
     }
     await hydrateAlertState(barnId);
     const event = barnWatchEventById(eventId);
@@ -130,6 +169,8 @@ router.post(
       userId: (req as AuthenticatedRequest).user.id,
       action,
       pauseMinutes: pauseMinutes ?? undefined,
+      reason: reason ?? undefined,
+      note,
     });
     if (!saved) {
       hidden(res);

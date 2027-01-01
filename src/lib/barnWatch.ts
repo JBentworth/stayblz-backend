@@ -116,6 +116,7 @@ export type BarnWatchEvent = {
   rollupCount?: number;
   rollupSince?: string | null;
   rollupParentId?: string | null;
+  feedbackReason?: string | null;
 };
 
 type ProbeCache = { at: number; ok: boolean };

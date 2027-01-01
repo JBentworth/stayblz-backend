@@ -584,7 +584,7 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
     snapshotPath: jpeg ? snapshotPathForEvent(barnId, event.id) : null,
     snapshotUrl: jpeg ? snapshotPathForEvent(barnId, event.id) : null,
     feedback: feedback?.label ?? null,
-    feedbackReason: feedback?.reason ?? null,
+    feedbackReason: event.feedbackReason ?? feedback?.reason ?? null,
     acknowledged: Boolean(event.acknowledgedAt || event.resolvedAt),
     suppressedReason: event.suppressedReason ?? null,
     action: event.alertAction ?? null,
