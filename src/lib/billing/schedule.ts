@@ -8,6 +8,7 @@ import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
 import { shortDay } from "../appTime";
 import { recordDueSmsNumberFees } from "../smsNumbers";
+import { forgetClaimGameStatus } from "../claimGameStatusCache";
 
 /**
  * The billing schedule (every minute while the server is awake, and once when it starts):
@@ -189,9 +190,10 @@ async function disputes(out: SweepReport) {
 }
 
 async function cycle(out: SweepReport) {
-  const r = await rpc<{ created: unknown[]; ended: unknown[]; trialsEnding: { accountId: string; trialEnd: string; amount: number }[] }>(supabase, "billing_cycle", { p_limit: 100 });
+  const r = await rpc<{ created: { accountId?: string }[]; ended: { accountId?: string }[]; trialsEnding: { accountId: string; trialEnd: string; amount: number }[] }>(supabase, "billing_cycle", { p_limit: 100 });
   out.renewalsOpened += r.created.length;
   out.ended += r.ended.length;
+  for (const row of [...r.created, ...r.ended]) forgetClaimGameStatus(row.accountId);
   for (const t of r.trialsEnding)
     billingAlert(
       [t.accountId],

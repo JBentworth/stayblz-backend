@@ -4,6 +4,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
+import { forgetClaimGameStatus, onClaimGameStatusForget } from "./claimGameStatusCache";
 import {
   claimingFromCondition,
   claimingFromText,
@@ -47,8 +48,9 @@ import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
  * Stayblz Claim Game. While CLAIM_GAME_FREE is unset or on, every signed-in
  * member opens Claim Game free during beta. Status copy says it is free while
  * bugs are being refined, with no billing and no monthly charge.
- * Set CLAIM_GAME_FREE=off to restore the $99/month Stayblz price, consent, and
- * payment-method gate. That paid price is Stayblz's own, not a third-party pass-through.
+ * Set CLAIM_GAME_FREE=off to restore the $99/month Stayblz price. Paid mode needs
+ * consent and an active Claim Game subscription (or Stayblz Pro). A saved card
+ * alone does not unlock. That paid price is Stayblz's own, not a third-party pass-through.
  * An admin or superadmin (the role this request acts with, or the account's real
  * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, still
  * opens Claim Game as complimentary. That grant is not a consent row and not a charge.
@@ -66,11 +68,18 @@ import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
 export const CLAIM_GAME_PLAN_NAME = "Stayblz Claim Game";
 export const CLAIM_GAME_PRO_NAME = "Stayblz Pro";
+export const CLAIM_GAME_PLAN_ID = "claim_game_pro";
+export const CLAIM_GAME_FAMILY = "claim_game";
 export const BILLING_RETURN_PATH = "/billing/methods?returnTo=/claim-game";
 export const PAYMENT_REQUIRED_BODY = {
   error: "Add a payment method to unlock Claim Game.",
   code: "PAYMENT_METHOD_REQUIRED",
   returnTo: BILLING_RETURN_PATH,
+} as const;
+export const SUBSCRIPTION_REQUIRED_BODY = {
+  error: "Subscribe to Stayblz Claim Game to unlock it.",
+  code: "SUBSCRIPTION_REQUIRED",
+  planId: CLAIM_GAME_PLAN_ID,
 } as const;
 
 const DEFAULT_PRICE_CENTS = 9900;
@@ -249,6 +258,11 @@ export interface ClaimGameStatus {
   consentText: string;
   billingReturnPath: string;
   billingDown: boolean;
+  planId: string | null;
+  subscriptionStatus: string | null;
+  catalogAmountCents: number | null;
+  catalogAmountMatches: boolean | null;
+  purchasable: boolean;
 }
 
 const STAFF_ROLES = new Set(["admin", "superadmin"]);
@@ -899,34 +913,76 @@ async function paymentOnFile(userId: string) {
   }
 }
 
+const LIVE_SUB_STATUSES = new Set(["trialing", "active", "past_due"]);
+
+function recognizedClaimGamePlan(row: Row, plan: Row | undefined) {
+  const features = textList(plan?.features);
+  const family = String(plan?.family ?? row.family ?? "");
+  const id = String(row.plan_id ?? "");
+  return family === "pro" || family === CLAIM_GAME_FAMILY || id === "stayblz_pro" || id === CLAIM_GAME_PLAN_ID
+    || features.includes("pro") || features.includes("claim_game");
+}
+
+async function catalogForPlans(ids: string[]) {
+  if (!ids.length) return [] as Row[];
+  const plans = await supabase.from("billing_catalog").select("id,family,name,features,interval,amount_cents,status,kind").in("id", ids).limit(20);
+  if (plans.error) return [] as Row[];
+  return (plans.data ?? []) as Row[];
+}
+
 async function proSubscription(userId: string) {
   const found = await supabase
     .from("billing_subscriptions")
     .select("plan_id,family,status,interval")
     .eq("account_id", userId)
-    .in("status", ["trialing", "active", "past_due"])
     .limit(20);
-  if (found.error || !found.data?.length) return null;
-  const subs = found.data as Row[];
+  if (found.error) return { live: null, status: null as string | null, known: false };
+  const subs = (found.data ?? []) as Row[];
   const ids = [...new Set(subs.map((row) => String(row.plan_id ?? "")).filter(Boolean))];
-  let catalog: Row[] = [];
-  if (ids.length) {
-    const plans = await supabase.from("billing_catalog").select("id,family,name,features,interval").in("id", ids).limit(20);
-    if (!plans.error) catalog = (plans.data ?? []) as Row[];
-  }
+  const catalog = await catalogForPlans(ids);
+  let live: { interval: string; name: string; status: string; planId: string } | null = null;
+  let reported: string | null = null;
   for (const row of subs) {
     const plan = catalog.find((item) => item.id === row.plan_id);
-    const features = textList(plan?.features);
-    const family = String(plan?.family ?? row.family ?? "");
-    const id = String(row.plan_id ?? "");
-    const included = family === "pro" || id === "stayblz_pro" || id === "claim_game_pro" || features.includes("pro") || features.includes("claim_game");
-    if (!included) continue;
-    return {
+    if (!recognizedClaimGamePlan(row, plan)) continue;
+    const status = String(row.status ?? "");
+    if (!reported || LIVE_SUB_STATUSES.has(status)) reported = status;
+    if (!LIVE_SUB_STATUSES.has(status) || live) continue;
+    live = {
       interval: String(plan?.interval ?? row.interval ?? "month"),
       name: CLAIM_GAME_PRO_NAME,
+      status,
+      planId: String(row.plan_id ?? ""),
     };
   }
-  return null;
+  return { live, status: live?.status ?? reported, known: true };
+}
+
+async function claimGameCatalogOffer() {
+  const empty = { planId: null as string | null, catalogAmountCents: null as number | null, catalogAmountMatches: null as boolean | null, purchasable: false };
+  try {
+    const found = await supabase
+      .from("billing_catalog")
+      .select("id,family,amount_cents,status,kind")
+      .eq("status", "active")
+      .eq("kind", "plan")
+      .limit(50);
+    if (found.error) return empty;
+    const rows = (found.data ?? []) as Row[];
+    const plan = rows.find((row) => String(row.id) === CLAIM_GAME_PLAN_ID)
+      ?? rows.find((row) => String(row.family) === CLAIM_GAME_FAMILY);
+    if (!plan) return empty;
+    const amount = Number(plan.amount_cents);
+    const matches = Number.isFinite(amount) && amount === claimGamePriceCents();
+    return {
+      planId: String(plan.id),
+      catalogAmountCents: Number.isFinite(amount) ? amount : null,
+      catalogAmountMatches: matches,
+      purchasable: matches,
+    };
+  } catch {
+    return empty;
+  }
 }
 
 function statusFrom(input: {
@@ -937,12 +993,19 @@ function statusFrom(input: {
   interval: string;
   billingDown: boolean;
   complimentary: boolean;
+  subscriptionStatus?: string | null;
+  planId?: string | null;
+  catalogAmountCents?: number | null;
+  catalogAmountMatches?: boolean | null;
+  purchasable?: boolean;
 }): ClaimGameStatus {
   const free = claimGameFreeBeta();
   const cents = free ? 0 : claimGamePriceCents();
   const granted = input.available && (input.complimentary || free);
   const hasConsent = input.hasConsent || granted;
-  const hasUnlock = input.hasPaymentMethod || input.includedInPro || granted;
+  const hasUnlock = free
+    ? input.hasPaymentMethod || input.includedInPro || granted
+    : input.includedInPro || granted;
   return {
     available: input.available,
     hasAccess: input.available && hasUnlock && hasConsent,
@@ -960,6 +1023,11 @@ function statusFrom(input: {
     consentText: consentCopy(cents),
     billingReturnPath: BILLING_RETURN_PATH,
     billingDown: free ? false : input.billingDown,
+    planId: free ? null : (input.planId ?? null),
+    subscriptionStatus: input.subscriptionStatus ?? null,
+    catalogAmountCents: free ? null : (input.catalogAmountCents ?? null),
+    catalogAmountMatches: free ? null : (input.catalogAmountMatches ?? null),
+    purchasable: free ? false : input.purchasable === true,
   };
 }
 
@@ -980,10 +1048,27 @@ export function publicStatus(status: ClaimGameStatus) {
     consentVersion: status.consentVersion,
     consentText: status.consentText,
     billingReturnPath: status.billingReturnPath,
+    planId: status.planId,
+    subscriptionStatus: status.subscriptionStatus,
+    catalogAmountCents: status.catalogAmountCents,
+    catalogAmountMatches: status.catalogAmountMatches,
+    purchasable: status.purchasable,
   };
 }
 
 const lastGoodStatus = new Map<string, ClaimGameStatus>();
+
+onClaimGameStatusForget((userId) => {
+  lastGoodStatus.delete(userId);
+  for (const key of [...statusInflight.keys()]) if (key.startsWith(`${userId}:`)) statusInflight.delete(key);
+});
+
+export { forgetClaimGameStatus };
+
+/** Test-only: shorten the status-read race so a hung read can be asserted. */
+export function setClaimGameStatusReadMs(ms: number | null) {
+  statusReadMsOverride = ms;
+}
 
 async function readConsentProbe(userId: string, complimentary: boolean) {
   const columns = complimentary ? "id" : "id,consent_version,price_cents,currency";
@@ -1005,25 +1090,60 @@ function transientClaimGameStatus(
   userId: string,
   complimentary: boolean,
   payment?: { hasPaymentMethod: boolean; billingDown: boolean },
-  pro?: { interval: string } | null,
+  pro?: { interval: string; status?: string } | null,
 ): ClaimGameStatus {
   const kept = lastGoodStatus.get(userId);
-  if (kept && kept.available && (kept.hasAccess || !claimGameFreeBeta())) return kept;
-  // A signed-in member already reached this request. A slow or failed consent
-  // read must not bounce them to 402 CONSENT_REQUIRED or a dead-end error.
+  if (claimGameFreeBeta()) {
+    if (kept && kept.available && kept.hasAccess) return kept;
+    // A signed-in member already reached this request. A slow or failed consent
+    // read must not bounce them to 402 CONSENT_REQUIRED or a dead-end error.
+    return statusFrom({
+      available: true,
+      hasConsent: true,
+      hasPaymentMethod: payment?.hasPaymentMethod ?? complimentary,
+      includedInPro: !!pro,
+      interval: pro?.interval ?? "month",
+      billingDown: false,
+      complimentary,
+    });
+  }
+  // Paid mode fails closed: a timeout or partial read never grants a regular user.
+  if (complimentary) {
+    return statusFrom({
+      available: true,
+      hasConsent: true,
+      hasPaymentMethod: payment?.hasPaymentMethod ?? true,
+      includedInPro: !!pro,
+      interval: pro?.interval ?? "month",
+      billingDown: false,
+      complimentary: true,
+      subscriptionStatus: pro?.status ?? kept?.subscriptionStatus ?? null,
+    });
+  }
+  if (kept && kept.available && kept.includedInPro && kept.hasAccess) return kept;
   return statusFrom({
     available: true,
-    hasConsent: true,
-    hasPaymentMethod: payment?.hasPaymentMethod ?? complimentary,
+    hasConsent: kept?.hasConsent === true && kept.includedInPro,
+    hasPaymentMethod: payment?.hasPaymentMethod ?? false,
     includedInPro: !!pro,
     interval: pro?.interval ?? "month",
     billingDown: false,
-    complimentary,
+    complimentary: false,
+    subscriptionStatus: pro?.status ?? null,
+    planId: kept?.planId ?? null,
+    catalogAmountCents: kept?.catalogAmountCents ?? null,
+    catalogAmountMatches: kept?.catalogAmountMatches ?? null,
+    purchasable: kept?.purchasable === true,
   });
 }
 
 const STATUS_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 180;
+let statusReadMsOverride: number | null = null;
 const statusInflight = new Map<string, Promise<ClaimGameStatus>>();
+
+function statusReadMs() {
+  return statusReadMsOverride ?? STATUS_READ_MS;
+}
 
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
@@ -1033,10 +1153,11 @@ export async function loadStatus(userId: string, actor?: ClaimGameActor): Promis
   let timer: ReturnType<typeof setTimeout> | undefined;
   const job = (async () => {
     try {
+      const waitMs = statusReadMs();
       return await Promise.race([
-        withDatabaseDeadline(STATUS_READ_MS, () => loadStatusUncapped(userId, actor)),
+        withDatabaseDeadline(waitMs, () => loadStatusUncapped(userId, actor)),
         new Promise<ClaimGameStatus>((resolve) => {
-          timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), STATUS_READ_MS);
+          timer = setTimeout(() => resolve(transientClaimGameStatus(userId, complimentary)), waitMs);
         }),
       ]);
     } catch {
@@ -1050,6 +1171,15 @@ export async function loadStatus(userId: string, actor?: ClaimGameActor): Promis
   });
   statusInflight.set(inflightKey, job);
   return job;
+}
+
+function offerFields(offer: Awaited<ReturnType<typeof claimGameCatalogOffer>>) {
+  return {
+    planId: offer.planId,
+    catalogAmountCents: offer.catalogAmountCents,
+    catalogAmountMatches: offer.catalogAmountMatches,
+    purchasable: offer.purchasable,
+  };
 }
 
 async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
@@ -1069,31 +1199,39 @@ async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promi
             available: false,
             hasConsent: false,
             hasPaymentMethod: payment.hasPaymentMethod,
-            includedInPro: !!pro,
-            interval: pro?.interval ?? "month",
+            includedInPro: !!pro.live,
+            interval: pro.live?.interval ?? "month",
             billingDown: false,
             complimentary,
+            subscriptionStatus: pro.status,
           });
         }
         warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-        return transientClaimGameStatus(userId, complimentary, payment, pro);
+        return transientClaimGameStatus(userId, complimentary, payment, pro.live);
       }
       return rememberGoodStatus(userId, statusFrom({
         available: true,
         hasConsent: true,
         hasPaymentMethod: payment.hasPaymentMethod,
-        includedInPro: !!pro,
-        interval: pro?.interval ?? "month",
+        includedInPro: !!pro.live,
+        interval: pro.live?.interval ?? "month",
         billingDown: false,
         complimentary,
+        subscriptionStatus: pro.status,
       }));
     }
-    const [payment, pro, firstProbe] = await Promise.all([
+    const [payment, pro, firstProbe, offer] = await Promise.all([
       paymentOnFile(userId),
       proSubscription(userId),
       readConsentProbe(userId, false),
+      claimGameCatalogOffer(),
     ]);
+    const paid = offerFields(offer);
     const probe = firstProbe;
+    if (!pro.known) {
+      warnOnce("claim-game-subscription-error", "[claim-game] subscription records could not be read.");
+      return transientClaimGameStatus(userId, complimentary, payment, null);
+    }
     if (probe.error) {
       if (schemaMissing(probe.error)) {
         lastGoodStatus.delete(userId);
@@ -1101,14 +1239,16 @@ async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promi
           available: false,
           hasConsent: false,
           hasPaymentMethod: payment.hasPaymentMethod,
-          includedInPro: !!pro,
-          interval: pro?.interval ?? "month",
+          includedInPro: !!pro.live,
+          interval: pro.live?.interval ?? "month",
           billingDown: payment.billingDown,
           complimentary,
+          subscriptionStatus: pro.status,
+          ...paid,
         });
       }
       warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
-      return transientClaimGameStatus(userId, complimentary, payment, pro);
+      return transientClaimGameStatus(userId, complimentary, payment, pro.live);
     }
     const cents = claimGamePriceCents();
     const rows = (probe.data ?? []) as Row[];
@@ -1119,15 +1259,30 @@ async function loadStatusUncapped(userId: string, actor?: ClaimGameActor): Promi
       available: true,
       hasConsent,
       hasPaymentMethod: payment.hasPaymentMethod,
-      includedInPro: !!pro,
-      interval: pro?.interval ?? "month",
+      includedInPro: !!pro.live,
+      interval: pro.live?.interval ?? "month",
       billingDown: payment.billingDown,
       complimentary,
+      subscriptionStatus: pro.status,
+      ...paid,
     }));
   } catch {
     warnOnce("claim-game-status-error", "[claim-game] status could not be read.");
     return transientClaimGameStatus(userId, complimentary);
   }
+}
+
+function paymentRequiredError() {
+  const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
+  (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
+  return error;
+}
+
+function subscriptionRequiredError(status: ClaimGameStatus) {
+  return new BillingError(402, SUBSCRIPTION_REQUIRED_BODY.code, SUBSCRIPTION_REQUIRED_BODY.error, {
+    ...publicStatus(status),
+    planId: status.purchasable ? status.planId : null,
+  });
 }
 
 export function assertUnlocked(status: ClaimGameStatus) {
@@ -1137,13 +1292,12 @@ export function assertUnlocked(status: ClaimGameStatus) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
   if (!status.hasPaymentMethod && !status.includedInPro) {
-    const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
-    (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
-    throw error;
+    throw paymentRequiredError();
   }
   if (!status.hasConsent) {
     throw new BillingError(402, "CONSENT_REQUIRED", "Approve the Stayblz Claim Game price before opening the board.", publicStatus(status));
   }
+  if (!status.includedInPro) throw subscriptionRequiredError(status);
 }
 
 export async function recordConsent(userId: string, ip: string | null, userAgent: string | null, actor?: ClaimGameActor) {
@@ -1154,9 +1308,7 @@ export async function recordConsent(userId: string, ip: string | null, userAgent
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
   if (!status.hasPaymentMethod && !status.includedInPro) {
-    const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
-    (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
-    throw error;
+    throw paymentRequiredError();
   }
   const { error } = await supabase.from("claim_game_consents").insert({
     user_id: userId,
