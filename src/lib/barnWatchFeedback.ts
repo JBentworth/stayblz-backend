@@ -1,9 +1,9 @@
 /**
  * Barn Watch alert feedback, bounded restless tuning, and event snapshot copies.
  * Restless can be desensitized after repeated chores false alarms in the same
- * 30-minute local window. up_down and down_long can be desensitized only from
- * explicit #628 `normal` alert-action feedback. Night never lowers sensitivity
- * for those critical types.
+ * 30-minute local window. up_down can be desensitized only from explicit #628
+ * `normal` alert-action feedback, daytime only, capped at 1.5x. down_long stays
+ * at multiplier 1. Critical thresholds are never raised by feedback.
  */
 import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
@@ -248,16 +248,14 @@ export function deriveCameraTuning(barnId: string, cameraId: string, cameraName:
   const choresByWindow = new Map<string, number>();
   let missedCount = 0;
   let upDownNormal = 0;
-  let downLongNormal = 0;
   for (const row of rows) {
     if (row.label === "missed") missedCount += 1;
     if (row.label === "false_alarm" && row.reason === "chores" && row.eventType === "restless") {
       const start = windowStartFor(row.eventAt, timezone);
       choresByWindow.set(start, (choresByWindow.get(start) ?? 0) + 1);
     }
-    if (row.label === "false_alarm" && typeof row.note === "string" && /alert action normal/i.test(row.note)) {
-      if (row.eventType === "up_down") upDownNormal += 1;
-      if (row.eventType === "down_long") downLongNormal += 1;
+    if (row.label === "false_alarm" && typeof row.note === "string" && /alert action normal/i.test(row.note) && row.eventType === "up_down") {
+      upDownNormal += 1;
     }
   }
   const windows: TuningWindow[] = [...choresByWindow.entries()]
@@ -272,11 +270,10 @@ export function deriveCameraTuning(barnId: string, cameraId: string, cameraName:
     }));
   const cameraSensitivityMultiplier = missedMultiplier(missedCount);
   const night = profileActiveAt(getMonitoring(barnId, cameraId), new Date(now)) === "night";
-  const upDownMultiplier = night || upDownNormal < CHORES_MARKS_REQUIRED ? 1 : choresMultiplier(upDownNormal);
-  const downLongMultiplier = night || downLongNormal < CHORES_MARKS_REQUIRED ? 1 : choresMultiplier(downLongNormal);
+  const upDownMultiplier = night || upDownNormal < CHORES_MARKS_REQUIRED ? 1 : Math.min(RESTLESS_DESENSE_MAX, choresMultiplier(upDownNormal));
   const types: CameraTuning["types"] = {
     restless: { tunable: true, thresholdMultiplier: cameraSensitivityMultiplier },
-    down_long: { tunable: true, thresholdMultiplier: downLongMultiplier },
+    down_long: { tunable: false, thresholdMultiplier: 1 },
     up_down: { tunable: true, thresholdMultiplier: upDownMultiplier },
     no_video: { tunable: false, thresholdMultiplier: 1 },
     video_restored: { tunable: false, thresholdMultiplier: 1 },
@@ -333,8 +330,8 @@ export function deviceTuningFor(barnId: string) {
     generatedAt: new Date().toISOString(),
     timezone: DEFAULT_BARN_TIMEZONE,
     rules: {
-      tunableTypes: ["restless", "up_down", "down_long"],
-      neverTunedTypes: SAFETY_EVENT_TYPES.filter((type) => type !== "up_down" && type !== "down_long"),
+      tunableTypes: ["restless", "up_down"],
+      neverTunedTypes: SAFETY_EVENT_TYPES.filter((type) => type !== "up_down"),
       normalMovementMarksRequired: CHORES_MARKS_REQUIRED,
       neverDesenseCriticalAtNight: true,
       windowMinutes: TUNING_WINDOW_MINUTES,
