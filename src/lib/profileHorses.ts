@@ -14,6 +14,7 @@ import {
 } from "./communityHorses";
 import { getHorse } from "./formFavIndex";
 import { parentForDisplay } from "./parentage";
+import { loadPublicHorseHistory } from "./publicHorseHistory";
 import { supabase } from "./supabase";
 
 export const VIRTUAL_PROFILE_COLUMNS =
@@ -56,9 +57,35 @@ export function normalizedHorseName(name: unknown) {
   return horseNameKey(String(name ?? ""));
 }
 
-function followedRaceStats(row: VirtualHorseRow) {
-  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
-  const name = String(row.formfav_name || row.name || "").trim();
+function formfavRef(row: VirtualHorseRow) {
+  const key = String(row.formfav_key ?? "").trim();
+  const keyed = key.match(/^(gallops|harness)\|(.+)$/i);
+  const code = keyed
+    ? (keyed[1].toLowerCase() as "gallops" | "harness")
+    : row.formfav_code === "harness" || row.formfav_code === "gallops"
+      ? row.formfav_code
+      : null;
+  const name = String(keyed?.[2] || row.formfav_name || row.name || "").trim();
+  return { code, name };
+}
+
+async function followedRaceStats(row: VirtualHorseRow) {
+  const { code, name } = formfavRef(row);
+  if (code && name) {
+    const history = await loadPublicHorseHistory(code, name).catch(() => null);
+    const career = history?.careerStats;
+    if (career && career.starts != null) {
+      const last = history?.races?.find((race) => race.finishPosition != null)?.date ?? null;
+      return {
+        starts: career.starts,
+        wins: career.wins ?? 0,
+        places: career.places ?? 0,
+        shows: career.shows ?? 0,
+        earningsCents: career.earnings == null ? 0 : Math.round(career.earnings * 100),
+        lastRace: last,
+      };
+    }
+  }
   const live = code && name ? getHorse(name, code) : null;
   if (!live) {
     return { starts: 0, wins: 0, places: 0, shows: 0, earningsCents: 0, lastRace: null as string | null };
@@ -84,10 +111,10 @@ function followedProfilePath(row: VirtualHorseRow) {
   return `/h/${row.id}`;
 }
 
-function virtualCard(row: VirtualHorseRow, ownerId: string, mine: boolean, showEarnings: boolean) {
+async function virtualCard(row: VirtualHorseRow, ownerId: string, mine: boolean, showEarnings: boolean) {
   const name = String(row.name ?? "");
-  const stats = followedRaceStats(row);
-  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
+  const stats = await followedRaceStats(row);
+  const { code } = formfavRef(row);
   return {
     id: row.id,
     ownerId,
@@ -214,7 +241,7 @@ export async function extraVirtualProfileHorses(
   for (const image of images.data ?? []) imageCounts.set(image.horse_id, (imageCounts.get(image.horse_id) ?? 0) + 1);
 
   const mine = viewer === owner;
-  return extras.map((row) => {
+  return Promise.all(extras.map(async (row) => {
     const linkedHorse = row.community_horse_id ? linkedById.get(row.community_horse_id) : undefined;
     if (linkedHorse && activeOwners.has(linkedHorse.owner_id)) {
       const linkedCtx = contexts.get(linkedHorse.owner_id) ?? ctx;
@@ -234,7 +261,7 @@ export async function extraVirtualProfileHorses(
       }
     }
     return virtualCard(row, owner, mine, ctx.showEarnings);
-  });
+  }));
 }
 
 /** Visible owned + Virtual Stable horses for profile headers and the Members directory. */
@@ -286,10 +313,48 @@ export async function visibleProfileHorseCounts(viewer: string, ownerIds: string
   return counts;
 }
 
-export async function withProfileHorseCounts<T extends { id?: string; horses?: number }>(viewer: string, rows: T[]) {
-  const counts = await visibleProfileHorseCounts(
-    viewer,
-    rows.map((row) => String(row.id ?? "")),
-  );
-  return rows.map((row) => ({ ...row, horses: counts.get(String(row.id ?? "")) ?? row.horses ?? 0 }));
+async function visibleProfileFigures(viewer: string, ownerIds: string[]) {
+  const figures = new Map<string, { starts: number; wins: number; earnings_cents: number }>();
+  const unique = [...new Set(ownerIds.filter(Boolean))];
+  for (const id of unique) figures.set(id, { starts: 0, wins: 0, earnings_cents: 0 });
+  if (!unique.length) return figures;
+
+  const [contexts, owned] = await Promise.all([ownerContexts(viewer, unique), loadOwnerHorseKeys(unique)]);
+  const visibleIds: string[] = [];
+  const ownerByHorse = new Map<string, string>();
+  for (const horse of owned) {
+    const ctx = contexts.get(horse.owner_id) ?? { level: "members" as const, showEarnings: true, follows: viewer === horse.owner_id, headline: "" };
+    if (!canSeeHorse(viewer, horse, ctx)) continue;
+    visibleIds.push(horse.id);
+    ownerByHorse.set(horse.id, horse.owner_id);
+  }
+  const stats = await loadStats(visibleIds);
+  for (const horseId of visibleIds) {
+    const owner = ownerByHorse.get(horseId);
+    if (!owner) continue;
+    const current = figures.get(owner) ?? { starts: 0, wins: 0, earnings_cents: 0 };
+    const row = stats.get(horseId);
+    current.starts += Number(row?.starts ?? 0);
+    current.wins += Number(row?.wins ?? 0);
+    current.earnings_cents += Number(row?.earnings_cents ?? 0);
+    figures.set(owner, current);
+  }
+  return figures;
+}
+
+export async function withProfileHorseCounts<T extends { id?: string; horses?: number; starts?: number; wins?: number; earnings_cents?: number | null }>(viewer: string, rows: T[]) {
+  const ids = rows.map((row) => String(row.id ?? ""));
+  const [counts, figures] = await Promise.all([visibleProfileHorseCounts(viewer, ids), visibleProfileFigures(viewer, ids)]);
+  return rows.map((row) => {
+    const id = String(row.id ?? "");
+    const fig = figures.get(id);
+    const hidden = row.earnings_cents == null;
+    return {
+      ...row,
+      horses: counts.get(id) ?? row.horses ?? 0,
+      starts: fig?.starts ?? row.starts ?? 0,
+      wins: fig?.wins ?? row.wins ?? 0,
+      earnings_cents: hidden ? null : (fig?.earnings_cents ?? 0),
+    };
+  });
 }

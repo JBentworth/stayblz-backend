@@ -153,7 +153,9 @@ test("SB-068/070: a Quarter Horse suggestions count matches the breed-filtered u
   assert.equal(shop.data.races.every((row) => row.eligibility?.breed === "quarter_horse" || row.eligibilitySummary), true);
   assert.equal(shop.data.races.some((row) => /Rod Galloway/.test(row.name)), false);
   assert.equal(shop.data.races.some((row) => /Gary Waite/.test(row.name)), false);
-  assert.equal(shop.data.races.some((row) => /Wyoming Downs QH Derby/.test(row.name)), true);
+  const eligibleIds = new Set(suggestions.data.eligible.map((row) => row.raceId));
+  assert.equal(shop.data.total, suggestions.data.eligibleCount);
+  assert.equal(shop.data.races.every((row) => eligibleIds.has(row.id)), true);
 
   const forcedTb = await call(owner, `/api/nominations/races?horseId=${horse}&breed=thoroughbred&status=upcoming&limit=50`);
   assert.equal(forcedTb.status, 200, JSON.stringify(forcedTb.data));

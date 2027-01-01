@@ -73,13 +73,13 @@ export function gradeFromText(value: unknown): StakesGrade | null {
 }
 
 function finishKind(text: string): "win" | "place" | null {
+  if (/\b(?:2nd|3rd|4th|second|third|fourth|placed)\b/i.test(text)) return "place";
   if (/\b(?:1st|won|wins|winner)\b/i.test(text)) return "win";
-  if (/\b(?:2nd|3rd|second|third|placed)\b/i.test(text)) return "place";
   if (/\bS\.(?:\s|$|\[)/.test(text) || /\b(?:stakes|handicap)\b/i.test(text) || gradeFromText(text)) return "win";
   return null;
 }
 
-function isStakesLine(text: string, trackName?: string | null) {
+export function isStakesLine(text: string, trackName?: string | null) {
   if (gradeFromText(text) || /\bListed\b/i.test(text)) return true;
   const kind = blackTypeRace({ raceName: text, raceClass: text, track: trackName ?? null, country: "us" });
   if (kind === "yes") return true;

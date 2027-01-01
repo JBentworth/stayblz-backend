@@ -20,7 +20,7 @@ import {
   type StudFeeFact,
   type WorkoutFact,
 } from "./claimPickScore";
-import { aggregateStakesCredentials, type CareerStartFact } from "./claimPickStakes";
+import { aggregateStakesCredentials, isStakesLine, type CareerStartFact } from "./claimPickStakes";
 import { maxClaimSaleUsd, parseClaimMoney, parseClaimSaleUsd, saleInputFromHistory } from "./claimSaleComps";
 import { usdCareerPrize } from "./horseProfileSources";
 
@@ -686,13 +686,26 @@ export async function attachLocalPickCards(entries: EnrichableEntry[]) {
   }
 }
 
+function blackTypeTextFromStarts(starts: CareerStartFact[]) {
+  const lines: string[] = [];
+  for (const start of starts) {
+    const finish = start.finishPosition;
+    if (finish !== 1 && finish !== 2 && finish !== 3) continue;
+    const text = [start.raceName, start.raceType].filter((part) => typeof part === "string" && part.trim()).join(" ");
+    if (!text || !isStakesLine(text, start.trackName)) continue;
+    if (/\b(?:maiden|claiming|starter|allowance)\b/i.test(text) && !/\b(?:stakes|S\.)\b/i.test(text)) continue;
+    lines.push(`${finish === 1 ? "1st" : finish === 2 ? "2nd" : "3rd"} ${text}`);
+  }
+  return lines.join("\n");
+}
+
 export function confirmOwnBlackTypeFromStarts(entry: EnrichableEntry, starts: CareerStartFact[]) {
-  if (entry.ownBlackType === true || entry.ownBlackTypeText) return;
-  if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) {
-    entry.ownBlackType = false;
+  if (entry.ownBlackType === true && entry.ownBlackTypeText) return;
+  if (!starts.length) {
+    if (entry.ownBlackType === true || entry.ownBlackTypeText) return;
+    if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) entry.ownBlackType = false;
     return;
   }
-  if (!starts.length) return;
   const credentials = aggregateStakesCredentials({
     starts,
     ownBlackTypeText: entry.ownBlackTypeText,
@@ -700,6 +713,14 @@ export function confirmOwnBlackTypeFromStarts(entry: EnrichableEntry, starts: Ca
     ownStakesPlaced: entry.ownStakesPlaced,
   });
   if (credentials.highestStakesGrade || credentials.stakesWins.total || credentials.stakesPlaced.total) {
+    entry.ownBlackType = true;
+    if (!entry.ownBlackTypeText) entry.ownBlackTypeText = blackTypeTextFromStarts(starts) || entry.ownBlackTypeText;
+    if (credentials.stakesWins.total) entry.ownStakesWinner = true;
+    if (credentials.stakesPlaced.total) entry.ownStakesPlaced = true;
+    if (!credentials.stakesWins.total) entry.ownStakesWinner = false;
+    return;
+  }
+  if (entry.ownBlackTypeText) {
     entry.ownBlackType = true;
     return;
   }
