@@ -7,8 +7,6 @@ import {
   barnIdForDeviceKey,
   cameraForBarn,
   isBarnWatchCameraId,
-  barnWatchEventById,
-  barnWatchEvents,
   storeBarnWatchEvent,
   type BarnWatchEvent,
 } from "./barnWatch";
@@ -70,48 +68,6 @@ const snapshots = new Map<string, Buffer>();
 const openNoVideo = new Map<string, string>();
 const EVENT_CAP = 2000;
 const CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-const DEFAULT_SNAPSHOT_STORE_MAX = 500;
-const DEFAULT_SNAPSHOT_STORE_MAX_BYTES = 16 * 1024 * 1024;
-
-export function barnWatchSnapshotStoreMax() {
-  const raw = Number(process.env.BARN_WATCH_EVENT_SNAPSHOT_MAX);
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_SNAPSHOT_STORE_MAX;
-}
-
-export function barnWatchSnapshotStoreMaxBytes() {
-  const raw = Number(process.env.BARN_WATCH_EVENT_SNAPSHOT_MAX_BYTES);
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_SNAPSHOT_STORE_MAX_BYTES;
-}
-
-export function barnWatchSnapshotStoreBytes() {
-  let bytes = 0;
-  for (const jpeg of snapshots.values()) bytes += jpeg.length;
-  return bytes;
-}
-
-export function barnWatchSnapshotStoreSize() {
-  return snapshots.size;
-}
-
-/** Keep snapshots only for events still in the 500-event list, then cap count and bytes. */
-export function pruneBarnWatchSnapshots() {
-  const live = new Set(barnWatchEvents().map((event) => event.id));
-  for (const eventId of [...snapshots.keys()]) {
-    if (!live.has(eventId) || !barnWatchEventById(eventId)) snapshots.delete(eventId);
-  }
-  const maxCount = barnWatchSnapshotStoreMax();
-  const maxBytes = barnWatchSnapshotStoreMaxBytes();
-  while (snapshots.size > maxCount || (snapshots.size > 0 && barnWatchSnapshotStoreBytes() > maxBytes)) {
-    const oldest = snapshots.keys().next().value;
-    if (!oldest) break;
-    snapshots.delete(oldest);
-  }
-}
-
-function rememberEventSnapshot(eventId: string, jpeg: Buffer) {
-  snapshots.set(eventId, jpeg);
-  pruneBarnWatchSnapshots();
-}
 
 function cameraKey(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
@@ -172,7 +128,6 @@ export async function hydrateBarnWatchIngest() {
       deviceBeats.set(row.barnId, { barnId: row.barnId, lastSeenMs: row.lastSeenMs });
     }
   }
-  pruneBarnWatchSnapshots();
 }
 
 export function cameraHeartbeat(barnId: string, cameraId: string) {
@@ -210,7 +165,6 @@ export function deviceLastSeenMs(barnId: string) {
 }
 
 export function snapshotForEvent(eventId: string) {
-  pruneBarnWatchSnapshots();
   return snapshots.get(eventId) ?? null;
 }
 
@@ -524,8 +478,7 @@ export function storeDeviceEvent(input: {
     title: input.title,
   };
   storeBarnWatchEvent(event);
-  if (input.snapshotJpeg) rememberEventSnapshot(event.id, input.snapshotJpeg);
-  else pruneBarnWatchSnapshots();
+  if (input.snapshotJpeg) snapshots.set(event.id, input.snapshotJpeg);
   if (input.clientEventId) dedupe.set(clientKey(input.barnId, input.clientEventId), event);
   dedupe.set(fallbackKey(input.barnId, input.cameraId, input.ts, input.type), event);
   if (dedupe.size > EVENT_CAP) {
