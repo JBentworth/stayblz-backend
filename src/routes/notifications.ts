@@ -27,6 +27,15 @@ const me = (req: any) => (req as AuthenticatedRequest).user;
 const unavailable = (res: Response) =>
   res.status(503).json({ error: "Notification settings are unavailable right now. Try again shortly." });
 
+function logRpcFailed(rpc: string, error: unknown) {
+  const row = error && typeof error === "object" ? (error as { code?: unknown; message?: unknown }) : {};
+  console.warn("[notifications] rpc_failed", {
+    rpc,
+    code: typeof row.code === "string" || typeof row.code === "number" ? row.code : null,
+    message: typeof row.message === "string" ? row.message : null,
+  });
+}
+
 function pushInfo() {
   const config = pushConfig();
   return { available: !!config, publicKey: config?.publicKey ?? null };
@@ -48,10 +57,15 @@ router.get(
           supabase.rpc("notification_settings_get", { p_user: id }),
           categoriesFor(id),
         ]);
-        if (settings.error) throw new Error("notification_settings_unavailable");
+        if (settings.error) {
+          logRpcFailed("notification_settings_get", settings.error);
+          throw Object.assign(new Error("notification_settings_unavailable"), { logged: true });
+        }
         return { settings: settings.data, categories, push: pushInfo() };
       }));
-    } catch {
+    } catch (error) {
+      if (!(error && typeof error === "object" && (error as { logged?: boolean }).logged))
+        logRpcFailed("notification_settings_get", error);
       unavailable(res);
     }
   }),
@@ -85,12 +99,20 @@ router.post(
     if (levels) {
       // The SQL refuses unknown categories, Chat/calls (their own switches) and levels below a category's minimum.
       const { error } = await supabase.rpc("notification_categories_set", { p_user: id, p_changes: levels });
-      if (error) return String(error.message ?? "").includes("invalid_settings") ? refused(res) : unavailable(res);
+      if (error) {
+        if (String(error.message ?? "").includes("invalid_settings")) return refused(res);
+        logRpcFailed("notification_categories_set", error);
+        return unavailable(res);
+      }
     }
+    const settingsRpc = Object.keys(changes).length ? "notification_settings_set" : "notification_settings_get";
     const settings = Object.keys(changes).length
       ? await supabase.rpc("notification_settings_set", { p_user: id, p_changes: changes })
       : await supabase.rpc("notification_settings_get", { p_user: id });
-    if (settings.error) return unavailable(res);
+    if (settings.error) {
+      logRpcFailed(settingsRpc, settings.error);
+      return unavailable(res);
+    }
     forgetUser(id);
     res.json({ settings: settings.data, categories: await categoriesFor(id), push: pushInfo() });
   }),
@@ -116,9 +138,16 @@ router.get(
         p_racing: racing,
         p_all: all,
       });
-      if (listed.error) throw listed.error;
+      if (listed.error) {
+        logRpcFailed("chat_alerts_list", listed.error);
+        throw Object.assign(new Error("chat_alerts_unavailable"), { logged: true });
+      }
       return listed.data;
-    }).catch(() => null);
+    }).catch((error) => {
+      if (!(error && typeof error === "object" && (error as { logged?: boolean }).logged))
+        logRpcFailed("chat_alerts_list", error);
+      return null;
+    });
     if (data == null) return unavailable(res);
     res.set("Cache-Control", "no-store");
     res.json(maskAlertPayload(data));
