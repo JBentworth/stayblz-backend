@@ -269,7 +269,7 @@ test("dead-man fires for a configured foaling camera even when monitoring memory
   process.env.FEATURE_BARN_WATCH = "on";
   await camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
-  assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "watch");
+  assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "foaling");
   const armedAt = Date.now();
   await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt);
   const duringGrace = await barnWatchWatchdog.tickBarnWatchWatchdog(armedAt + 60 * 1000);

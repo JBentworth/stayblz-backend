@@ -46,6 +46,65 @@ export function barnWatchEscalation(eventId: string) {
   return escalations.get(eventId) ?? null;
 }
 
+export function snapshotCallEscalation(eventId: string) {
+  const state = escalations.get(eventId);
+  if (!state) return null;
+  return {
+    acknowledged: state.acknowledged,
+    acknowledgedBy: state.acknowledgedBy,
+    acknowledgedVia: state.acknowledgedVia,
+    round: state.round,
+    index: state.index,
+    callingUserId: state.callingUserId,
+    callControlId: state.callControlId,
+    texted: Object.fromEntries(state.texted),
+  };
+}
+
+export function restoreCallEscalation(input: {
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  cameraName: string;
+  barnName: string;
+  type: string;
+  test?: boolean;
+  speak?: string;
+  acknowledged: boolean;
+  acknowledgedBy: string | null;
+  acknowledgedVia: "app" | "sms" | "call" | null;
+  round: number;
+  index: number;
+  callingUserId: string | null;
+  callControlId: string | null;
+  texted: Record<string, string>;
+}) {
+  const existing = escalations.get(input.eventId);
+  if (existing) return existing;
+  const state: EscalationState = {
+    eventId: input.eventId,
+    barnId: input.barnId,
+    cameraId: input.cameraId,
+    cameraName: input.cameraName,
+    barnName: input.barnName,
+    type: input.type,
+    acknowledged: input.acknowledged,
+    acknowledgedBy: input.acknowledgedBy,
+    acknowledgedVia: input.acknowledgedVia,
+    round: input.round,
+    index: input.index,
+    callingUserId: input.callingUserId,
+    callControlId: input.callControlId,
+    texted: new Map(Object.entries(input.texted)),
+    timer: null,
+    staged: true,
+    test: Boolean(input.test),
+    speak: input.speak,
+  };
+  escalations.set(input.eventId, state);
+  return state;
+}
+
 export function escalationSeconds() {
   const raw = Number(process.env.ESCALATION_SECONDS ?? 120);
   return Number.isFinite(raw) && raw >= 0 ? raw : 120;
@@ -203,6 +262,13 @@ export async function acknowledgeBarnWatchEvent(
   }
   state.callControlId = null;
   state.callingUserId = null;
+  const escalation = require("./barnWatchEscalation") as typeof import("./barnWatchEscalation");
+  const stagedNow = escalation.stagedEscalation(eventId);
+  if (stagedNow) {
+    stagedNow.acknowledged = true;
+    stagedNow.nextFireAt = null;
+  }
+  void escalation.persistBarnWatchEscalation(eventId);
   return state;
 }
 

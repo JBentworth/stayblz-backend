@@ -30,6 +30,13 @@ import {
   type BarnWatchInvite,
   type BarnWatchInviteStatus,
 } from "./barnWatchAccess";
+import {
+  forgetBarnWatchEventMemory,
+  hydrateBarnWatchEvents,
+  persistBarnWatchEvent,
+  persistBarnWatchEventAck,
+  resetBarnWatchEventStore,
+} from "./barnWatchEventStore";
 
 export {
   BARN_WATCH_INVITE_TTL_MS,
@@ -81,6 +88,7 @@ export type BarnWatchCameraConfig = {
   isTest: boolean;
   hasMain: boolean;
   hasSnapshot: boolean;
+  mode?: "watch" | "foaling" | "security" | "vet_alert";
 };
 
 export type BarnWatchCameraStatus = "live" | "offline" | "test";
@@ -132,6 +140,15 @@ export function markBarnWatchEventAcked(eventId: string, userId: string | null) 
     event.acknowledgedAt = new Date().toISOString();
     event.acknowledgedBy = userId;
   }
+  void persistBarnWatchEventAck(event);
+  return event;
+}
+
+export function resolveBarnWatchEvent(eventId: string) {
+  const event = barnWatchEventById(eventId);
+  if (!event) return null;
+  if (!event.resolvedAt) event.resolvedAt = new Date().toISOString();
+  void persistBarnWatchEventAck(event);
   return event;
 }
 
@@ -195,6 +212,20 @@ export async function resetBarnWatchState() {
   events.length = 0;
   alertDedupe.clear();
   await resetBarnWatchAccess();
+  resetBarnWatchEventStore();
+}
+
+export function forgetBarnWatchEventRuntime() {
+  events.length = 0;
+  forgetBarnWatchEventMemory();
+}
+
+export async function hydrateBarnWatchEventLog() {
+  await hydrateBarnWatchEvents((row) => {
+    if (events.some((event) => event.id === row.id)) return;
+    events.push(row);
+    if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
+  });
 }
 
 export function barnWatchEvents() {
@@ -303,6 +334,9 @@ function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
         isTest,
         hasMain: Boolean(!isTest && parsedMain),
         hasSnapshot: Boolean(!isTest && parsedSnap),
+        ...(item.mode === "watch" || item.mode === "foaling" || item.mode === "security" || item.mode === "vet_alert"
+          ? { mode: item.mode }
+          : {}),
       });
     }
     map.set(barnId, cameras);
@@ -970,6 +1004,7 @@ export function storeBarnWatchEvent(event: BarnWatchEvent) {
   event.acknowledgedAt = event.acknowledgedAt ?? null;
   events.push(event);
   if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
+  void persistBarnWatchEvent(event);
   logBarnWatch("event accepted", {
     barnId: event.barnId,
     cameraId: event.cameraId,

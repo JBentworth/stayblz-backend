@@ -2,7 +2,7 @@
 
 Live barn cameras for Stayblz. Hidden unless `FEATURE_BARN_WATCH` is exactly `on`. While the flag is off, a platform admin or a user listed in `BARN_WATCH_VIEWERS_JSON` can still open the barn routes for a private check. Everyone else gets 404. Camera upstream URLs stay on the server.
 
-pm2 stays fork mode, 1 instance. Invites, accepted viewers, alert prefs, and on-call order are stored in `barn_watch_invites`, `barn_watch_viewers`, `barn_watch_alert_prefs`, and `barn_watch_on_call` after migration `202701090008_barn_watch_access`. Until that apply request lands, those rows stay in process memory and a restart loses them.
+pm2 stays fork mode, 1 instance. Invites, accepted viewers, alert prefs, and on-call order are stored in `barn_watch_invites`, `barn_watch_viewers`, `barn_watch_alert_prefs`, and `barn_watch_on_call` after migration `202701090008_barn_watch_access`. Until that apply request lands, those rows stay in process memory and a restart loses them. Camera monitoring modes and per-camera watch settings load from Postgres. If a camera has no saved row, a foaling stall (`foalingstall1`, `foalingstall2`, or a name like `Foaling Stall`) defaults to `foaling`, and that resolved value is saved once. Pending escalations resume after a restart when `202701090015` is applied.
 
 ## Who can watch
 
@@ -107,7 +107,7 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/watch-invites/:token/accept` signed-in accept.
 
-`GET /api/barns/:barnId/watch-events?active=1` viewer auth → `[{id, cameraId, cameraName, type, severity, createdAt, at, timezone, hasSnapshot, snapshotPath, snapshotUrl, feedback, feedbackReason, acknowledgedBy?}]`. `createdAt` and `at` are the event time. `timezone` is the camera timezone (`America/Denver` for Supreme Q). `snapshotPath` is set when the device sent a JPEG.
+`GET /api/barns/:barnId/watch-events?active=1` viewer auth → `[{id, cameraId, cameraName, type, severity, createdAt, at, timezone, hasSnapshot, snapshotPath, snapshotUrl, feedback, feedbackReason, acknowledged, acknowledgedBy?}]`. `createdAt` and `at` are the event time. `timezone` is the camera timezone (`America/Denver` for Supreme Q). `snapshotPath` is set when the device sent a JPEG. The same persisted event list feeds the active-alarm banner (`active=1`) and camera alert history (no `active` filter). Events are stored in `barn_watch_device_events`. A restart reloads them, and acknowledgements are written back, so an alarm that is still showing is also in history and can be acknowledged.
 
 `GET /api/barns/:barnId/watch-events/:eventId/snapshot.jpg` authorized barn viewer. Serves the stored event JPEG. Strangers get 403. Missing snapshots get 404.
 
@@ -131,7 +131,7 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/cameras/:id/clips?eventId=` device key, raw body, 8 MB cap. `GET /api/barns/:barnId/training-clips` owner only. Clips are kept 30 days.
 
-Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` with a down file. Deploy does not apply them. Until then the API keeps monitoring, thresholds, and clips in memory.
+Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql`. That file was applied on 2027-01-01, but the API did not read or write it, so a restart reset every camera to Watch. The API now loads and saves those rows. `GET /api/barns/:barnId/cameras/:id/monitoring/audit` is owner or manager and lists who changed a camera, when, and the old and new values. Extra columns, the audit table, and pending escalations are in `migrations/202701090015_barn_watch_settings.sql` with a down file and apply request `db/apply-requests/202701090015_barn_watch_settings.apply`. Applying 015 adds columns and tables only. It does not change any camera's current mode and does not seed a Stall 1 `down_long` cap. Deploy does not apply 015. Until 015 is applied, mode, sensitivity, threshold, schedule, zones, and recipients still persist on the 003 table. #607 feedback tuning reads those saved values and does not write them back. Training clip bytes stay in memory.
 
 `POST /api/barns/:barnId/watch-devices/pairing-code` owner → `{code, expiresAt}`. The code is 6 characters and lasts 15 minutes.
 
@@ -161,7 +161,7 @@ Stores the latest per camera, including those extra fields. `GET /api/barns/:bar
 
 Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Severity is `info`, `warning`, or `critical` (`warn` is accepted as `warning`). Snapshot JPEG is capped at 512 KB decoded (`413` if larger). A path or URL is stored as an opaque reference and is never fetched. Only `critical` events and the dead-man offline alert start SMS/call escalation. `warning` notifies in-app and push. `info` is logged. `video_restored` resolves an open `no_video` or offline alert.
 
-Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_long":"warning"}`. Camera `foalingstall1` defaults those two types to a `warning` cap, so only `no_video`/`critical` and the dead-man switch escalate.
+Monitoring may set `severityOverrides`, for example `{"up_down":"warning"}`. Camera `foalingstall1` defaults `up_down` to a `warning` cap. A critical `down_long` on that camera escalates like any other critical alert: in-app/push, then SMS, then a Telnyx call. Saving or reloading camera settings does not write a `down_long` cap for `foalingstall1`.
 
 `GET /api/barns/:barnId/watch-events/:id/attempts` owner only. Lists channel, recipient user id, provider id, status, and timestamps.
 

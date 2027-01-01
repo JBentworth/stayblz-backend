@@ -1,6 +1,6 @@
 /**
  * Staged Barn Watch escalation: in-app/push, then SMS, then Telnyx calls, then SMS repeats.
- * Reuses #579 call webhook, on-call lists, and ack. Attempts stay in memory until migrated.
+ * Reuses #579 call webhook, on-call lists, and ack. Open escalations and attempts persist when the tables exist.
  */
 import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
@@ -31,6 +31,17 @@ import {
 } from "./barnWatchCalls";
 import { barnWatchVapid, sendBarnWatchPush } from "./barnWatchPush";
 import { startsEscalation, isWarnOnly } from "./barnWatchIngest";
+import { barnWatchEventById as eventById, storeBarnWatchEvent } from "./barnWatch";
+import {
+  forgetBarnWatchEscalationMemory,
+  loadAttempts,
+  loadOpenEscalations,
+  persistAttempt,
+  persistEscalation,
+  resetBarnWatchEscalationStore,
+  type StoredEscalation,
+} from "./barnWatchEscalationStore";
+import { restoreCallEscalation, snapshotCallEscalation } from "./barnWatchCalls";
 
 export type AlertAttempt = {
   id: string;
@@ -57,7 +68,11 @@ type StagedState = {
   acknowledged: boolean;
   smsRound: number;
   timer: ReturnType<typeof setTimeout> | null;
+  nextFireAt: string | null;
+  startedAt: string;
 };
+
+let escalationsHydrated = false;
 
 const attempts: AlertAttempt[] = [];
 const staged = new Map<string, StagedState>();
@@ -75,6 +90,18 @@ export function resetBarnWatchEscalation() {
   }
   staged.clear();
   attempts.length = 0;
+  escalationsHydrated = false;
+  resetBarnWatchEscalationStore();
+}
+
+export function forgetBarnWatchEscalationRuntime() {
+  for (const state of staged.values()) {
+    if (state.timer) clearTimeout(state.timer);
+  }
+  staged.clear();
+  attempts.length = 0;
+  escalationsHydrated = false;
+  forgetBarnWatchEscalationMemory();
 }
 
 export function attemptsForEvent(barnId: string, eventId: string) {
@@ -85,12 +112,66 @@ export function stagedEscalation(eventId: string) {
   return staged.get(eventId) ?? null;
 }
 
+export function persistBarnWatchEscalation(eventId: string) {
+  const state = staged.get(eventId);
+  if (state) persistState(state);
+}
+
 function logAttempt(input: Omit<AlertAttempt, "id" | "createdAt" | "updatedAt">) {
   const now = new Date().toISOString();
   const row: AlertAttempt = { id: randomUUID(), createdAt: now, updatedAt: now, ...input };
   attempts.push(row);
   if (attempts.length > ATTEMPT_CAP) attempts.splice(0, attempts.length - ATTEMPT_CAP);
+  void persistAttempt(row);
   return row;
+}
+
+function storedFrom(state: StagedState): StoredEscalation {
+  const call = snapshotCallEscalation(state.eventId);
+  const event = eventById(state.eventId);
+  return {
+    eventId: state.eventId,
+    barnId: state.barnId,
+    cameraId: state.cameraId,
+    cameraName: state.cameraName,
+    barnName: state.barnName,
+    type: state.type,
+    test: state.test,
+    message: state.message,
+    step: state.step,
+    smsRound: state.smsRound,
+    acknowledged: state.acknowledged,
+    acknowledgedBy: call?.acknowledgedBy ?? event?.acknowledgedBy ?? null,
+    acknowledgedVia: call?.acknowledgedVia ?? null,
+    nextFireAt: state.nextFireAt,
+    startedAt: state.startedAt,
+    callRound: call?.round ?? 1,
+    callIndex: call?.index ?? 0,
+    callingUserId: call?.callingUserId ?? null,
+    callControlId: call?.callControlId ?? null,
+    texted: call?.texted ?? {},
+    eventSnapshot: event
+      ? {
+        id: event.id,
+        barnId: event.barnId,
+        cameraId: event.cameraId,
+        type: event.type,
+        confidence: event.confidence,
+        snapshotUrl: event.snapshotUrl,
+        at: event.at,
+        receivedAt: event.receivedAt,
+        acknowledgedBy: event.acknowledgedBy,
+        acknowledgedAt: event.acknowledgedAt,
+        severity: event.severity ?? null,
+        test: Boolean(event.test),
+        title: event.title ?? null,
+      }
+      : {},
+  };
+}
+
+function persistState(state: StagedState) {
+  return persistEscalation(storedFrom(state));
 }
 
 export function smsRepeatSeconds() {
@@ -137,6 +218,8 @@ async function onCallAudience(barnId: string) {
 
 function schedule(state: StagedState, ms: number, work: () => void) {
   if (state.timer) clearTimeout(state.timer);
+  state.nextFireAt = new Date(Date.now() + Math.max(0, ms)).toISOString();
+  persistState(state);
   state.timer = setTimeout(work, ms);
   if (typeof state.timer.unref === "function") state.timer.unref();
 }
@@ -419,8 +502,11 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
     acknowledged: false,
     smsRound: 0,
     timer: null,
+    nextFireAt: null,
+    startedAt: new Date().toISOString(),
   };
   staged.set(event.id, state);
+  await persistState(state);
   startEscalation({
     eventId: event.id,
     barnId: event.barnId,
@@ -445,12 +531,105 @@ export async function acknowledgeStagedEvent(eventId: string, via: "app" | "sms"
   const state = staged.get(eventId);
   if (state && !state.acknowledged) {
     state.acknowledged = true;
+    state.nextFireAt = null;
     if (state.timer) {
       clearTimeout(state.timer);
       state.timer = null;
     }
+    await persistState(state);
   }
   return acknowledgeBarnWatchEvent(eventId, via, userId);
+}
+
+function resumeWork(state: StagedState) {
+  if (state.acknowledged) return;
+  if (state.step <= 1) {
+    void advanceFromStep1(state.eventId);
+    return;
+  }
+  if (state.step === 2) {
+    void advanceFromStep2(state.eventId);
+    return;
+  }
+  if (state.step === 3) {
+    void afterCallWindow(state.eventId);
+    return;
+  }
+  void repeatSms(state.eventId);
+}
+
+export async function hydrateBarnWatchEscalations() {
+  if (escalationsHydrated) return;
+  const { hydrateBarnWatchEventLog } = require("./barnWatch") as typeof import("./barnWatch");
+  await hydrateBarnWatchEventLog();
+  let open: Awaited<ReturnType<typeof loadOpenEscalations>>;
+  let savedAttempts: Awaited<ReturnType<typeof loadAttempts>>;
+  try {
+    [open, savedAttempts] = await Promise.all([loadOpenEscalations(), loadAttempts()]);
+  } catch (error) {
+    console.error("[barn-watch] escalation load failed; pending timers were left unchanged", error instanceof Error ? error.message : error);
+    return;
+  }
+  escalationsHydrated = true;
+  if (!attempts.length) {
+    for (const row of savedAttempts) attempts.push(row);
+  }
+  for (const row of open) {
+    if (staged.has(row.eventId)) continue;
+    if (!eventById(row.eventId) && row.eventSnapshot.id) {
+      storeBarnWatchEvent({
+        id: String(row.eventSnapshot.id),
+        barnId: row.barnId,
+        cameraId: row.cameraId,
+        type: String(row.eventSnapshot.type ?? row.type),
+        confidence: Number(row.eventSnapshot.confidence ?? 1),
+        snapshotUrl: typeof row.eventSnapshot.snapshotUrl === "string" ? row.eventSnapshot.snapshotUrl : null,
+        at: String(row.eventSnapshot.at ?? row.startedAt),
+        receivedAt: String(row.eventSnapshot.receivedAt ?? row.startedAt),
+        acknowledgedBy: row.eventSnapshot.acknowledgedBy ? String(row.eventSnapshot.acknowledgedBy) : null,
+        acknowledgedAt: row.eventSnapshot.acknowledgedAt ? String(row.eventSnapshot.acknowledgedAt) : null,
+        severity: typeof row.eventSnapshot.severity === "string" ? row.eventSnapshot.severity : undefined,
+        test: row.test,
+        title: typeof row.eventSnapshot.title === "string" ? row.eventSnapshot.title : undefined,
+      });
+    }
+    restoreCallEscalation({
+      eventId: row.eventId,
+      barnId: row.barnId,
+      cameraId: row.cameraId,
+      cameraName: row.cameraName,
+      barnName: row.barnName,
+      type: "watch",
+      test: row.test,
+      acknowledged: row.acknowledged,
+      acknowledgedBy: row.acknowledgedBy,
+      acknowledgedVia: row.acknowledgedVia === "app" || row.acknowledgedVia === "sms" || row.acknowledgedVia === "call" ? row.acknowledgedVia : null,
+      round: row.callRound,
+      index: row.callIndex,
+      callingUserId: row.callingUserId,
+      callControlId: row.callControlId,
+      texted: row.texted,
+    });
+    const state: StagedState = {
+      eventId: row.eventId,
+      barnId: row.barnId,
+      cameraId: row.cameraId,
+      cameraName: row.cameraName,
+      barnName: row.barnName,
+      type: row.type,
+      test: row.test,
+      message: row.message,
+      step: row.step,
+      acknowledged: false,
+      smsRound: row.smsRound,
+      timer: null,
+      nextFireAt: row.nextFireAt,
+      startedAt: row.startedAt,
+    };
+    staged.set(row.eventId, state);
+    const wait = row.nextFireAt ? Math.max(0, Date.parse(row.nextFireAt) - Date.now()) : 0;
+    schedule(state, wait, () => resumeWork(state));
+  }
 }
 
 export type OwnerTestChannel = "push" | "sms" | "call";

@@ -1,9 +1,17 @@
 /**
  * Per-camera Barn Watch monitoring, schedule/zone gating, and training feedback.
- * Runtime state is in memory. Persistence tables are in an unapplied migration.
+ * Memory is the live cache. Saved rows load from Postgres on startup and on read.
  */
 import { randomUUID } from "node:crypto";
-import { barnWatchAudience } from "./barnWatch";
+import { barnWatchAudience, cameraForBarn, camerasForBarn } from "./barnWatch";
+import {
+  forgetBarnWatchSettingsMemory,
+  loadMonitoringRows,
+  insertMonitoringDefault,
+  persistMonitoringRow,
+  resetBarnWatchSettingsStore,
+  writeSettingsAudit,
+} from "./barnWatchSettingsStore";
 
 export const MONITOR_MODES = ["watch", "foaling", "security", "vet_alert"] as const;
 export type MonitorMode = (typeof MONITOR_MODES)[number];
@@ -39,7 +47,7 @@ export type CameraMonitoring = {
 };
 
 const SEVERITY_RANK = { info: 0, warning: 1, warn: 1, critical: 2 } as const;
-const FOALINGSTALL1_CAPS = { up_down: "warning", down_long: "warning" } as const;
+const FOALINGSTALL1_CAPS = { up_down: "warning" } as const;
 
 export type TrainingClip = {
   id: string;
@@ -55,6 +63,8 @@ export type TrainingClip = {
 
 const monitoring = new Map<string, CameraMonitoring>();
 const clips = new Map<string, TrainingClip>();
+let hydrated = false;
+let hydrateWait: Promise<void> | null = null;
 
 function key(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
@@ -63,20 +73,47 @@ function key(barnId: string, cameraId: string) {
 export function resetBarnWatchMonitor() {
   monitoring.clear();
   clips.clear();
+  hydrated = false;
+  hydrateWait = null;
+  resetBarnWatchSettingsStore();
 }
 
-export function defaultMonitoring(cameraId?: string): CameraMonitoring {
+export function forgetBarnWatchMonitorMemory() {
+  monitoring.clear();
+  clips.clear();
+  hydrated = false;
+  hydrateWait = null;
+  forgetBarnWatchSettingsMemory();
+}
+
+export function isFoalingStallCamera(cameraId?: string, cameraName?: string) {
+  const id = (cameraId ?? "").trim().toLowerCase();
+  const name = (cameraName ?? "").trim().toLowerCase();
+  return /foaling[\s_-]*stall/.test(id) || /foaling[\s_-]*stall/.test(name);
+}
+
+function configuredMode(value: unknown): MonitorMode | null {
+  return MONITOR_MODES.includes(value as MonitorMode) ? (value as MonitorMode) : null;
+}
+
+export function defaultMonitoring(cameraId?: string, cameraName?: string, mode?: MonitorMode): CameraMonitoring {
+  const resolved = mode ?? (isFoalingStallCamera(cameraId, cameraName) ? "foaling" : "watch");
   return {
-    mode: "watch",
+    mode: resolved,
     sensitivity: "med",
     threshold: SENSITIVITY_THRESHOLD.med,
     timezone: "America/Denver",
     schedule: "always",
     zones: [],
     recipients: null,
-    watchdogEnabled: false,
+    watchdogEnabled: resolved === "foaling",
     severityOverrides: cameraId === "foalingstall1" ? { ...FOALINGSTALL1_CAPS } : {},
   };
+}
+
+function defaultMonitoringForCamera(barnId: string, cameraId: string): CameraMonitoring {
+  const camera = cameraForBarn(barnId, cameraId);
+  return defaultMonitoring(cameraId, camera?.name, configuredMode(camera?.mode) ?? undefined);
 }
 
 export function watchdogOn(barnId: string, cameraId: string) {
@@ -85,15 +122,25 @@ export function watchdogOn(barnId: string, cameraId: string) {
   return config.mode === "foaling" && config.watchdogEnabled !== false;
 }
 
+function withoutStall1DownLongCap(
+  cameraId: string,
+  overrides: Record<string, "info" | "warning" | "critical"> | undefined,
+) {
+  const next = { ...(overrides ?? {}) };
+  if (cameraId === "foalingstall1") delete next.down_long;
+  return next;
+}
+
 export function getMonitoring(barnId: string, cameraId: string): CameraMonitoring {
   const stored = monitoring.get(key(barnId, cameraId));
   if (stored) {
-    if (cameraId === "foalingstall1" && !Object.keys(stored.severityOverrides ?? {}).length) {
+    const severityOverrides = withoutStall1DownLongCap(cameraId, stored.severityOverrides);
+    if (cameraId === "foalingstall1" && !Object.keys(severityOverrides).length) {
       return { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS } };
     }
-    return stored;
+    return { ...stored, severityOverrides };
   }
-  return defaultMonitoring(cameraId);
+  return defaultMonitoringForCamera(barnId, cameraId);
 }
 
 export function applySeverityOverride(barnId: string, cameraId: string, type: string, severity: string) {
@@ -157,7 +204,12 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     else return null;
   }
   const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
-  const threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
+  let threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
+  if (row.threshold !== undefined) {
+    const nextThreshold = Number(row.threshold);
+    if (!Number.isFinite(nextThreshold) || nextThreshold < THRESHOLD_MIN || nextThreshold > THRESHOLD_MAX) return null;
+    threshold = nextThreshold;
+  }
   let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
   if (row.watchdogEnabled !== undefined) {
     if (typeof row.watchdogEnabled !== "boolean") return null;
@@ -178,9 +230,129 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
   return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides };
 }
 
+function monitoringForSave(cameraId: string, next: CameraMonitoring): CameraMonitoring {
+  return { ...next, severityOverrides: withoutStall1DownLongCap(cameraId, next.severityOverrides) };
+}
+
 export function setMonitoring(barnId: string, cameraId: string, next: CameraMonitoring) {
   monitoring.set(key(barnId, cameraId), next);
   return next;
+}
+
+function monitoringFromRow(row: Record<string, unknown>, cameraId: string): CameraMonitoring | null {
+  const schedule = row.schedule === "always" || row.schedule == null ? "always" : row.schedule;
+  const parsed = parseMonitoring({
+    mode: row.mode,
+    sensitivity: row.sensitivity,
+    threshold: row.threshold == null ? undefined : Number(row.threshold),
+    timezone: row.timezone,
+    schedule,
+    zones: Array.isArray(row.zones) ? row.zones : [],
+    recipients: row.recipients === undefined ? null : row.recipients,
+    watchdogEnabled: typeof row.watchdog_enabled === "boolean" ? row.watchdog_enabled : undefined,
+    severityOverrides: row.severity_overrides && typeof row.severity_overrides === "object" ? row.severity_overrides : undefined,
+  }, defaultMonitoring(cameraId));
+  return parsed;
+}
+
+function configuredBarnIds() {
+  const ids = new Set<string>();
+  try {
+    const parsed = JSON.parse(process.env.BARN_CAMERAS_JSON || "{}") as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const barnId of Object.keys(parsed)) ids.add(barnId);
+    }
+  } catch {
+    // Ignore a bad camera list. Saved rows still load.
+  }
+  const { addedCamerasForBarn } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+  for (const barnId of ids) {
+    for (const camera of addedCamerasForBarn(barnId)) ids.add(camera.barnId);
+  }
+  return [...ids];
+}
+
+async function persistMissingCameraDefaults() {
+  for (const barnId of configuredBarnIds()) {
+    for (const camera of camerasForBarn(barnId)) {
+      if (monitoring.has(key(barnId, camera.id))) continue;
+      const next = monitoringForSave(camera.id, defaultMonitoringForCamera(barnId, camera.id));
+      const saved = await insertMonitoringDefault(barnId, camera.id, next);
+      if (saved.row && !saved.inserted) {
+        const parsed = monitoringFromRow(saved.row, camera.id);
+        if (parsed) monitoring.set(key(barnId, camera.id), monitoringForSave(camera.id, parsed));
+        continue;
+      }
+      monitoring.set(key(barnId, camera.id), next);
+      if (!saved.inserted) continue;
+      await writeSettingsAudit({
+        barnId,
+        cameraId: camera.id,
+        actorUserId: null,
+        source: "default",
+        oldValue: null,
+        newValue: next,
+      });
+    }
+  }
+}
+
+export function barnWatchMonitorLoaded() {
+  return hydrated;
+}
+
+export async function hydrateBarnWatchMonitor() {
+  if (hydrated) return;
+  if (hydrateWait) {
+    await hydrateWait;
+    return;
+  }
+  hydrateWait = (async () => {
+    try {
+      const rows = await loadMonitoringRows();
+      for (const row of rows) {
+        const barnId = String(row.stable_id ?? "");
+        const cameraId = String(row.camera_id ?? "");
+        if (!barnId || !cameraId) continue;
+        const parsed = monitoringFromRow(row, cameraId);
+        if (parsed) monitoring.set(key(barnId, cameraId), monitoringForSave(cameraId, parsed));
+      }
+      await persistMissingCameraDefaults();
+      hydrated = true;
+    } catch (error) {
+      console.error("[barn-watch] monitoring load failed; saved modes were left unchanged and seeding was skipped", error instanceof Error ? error.message : error);
+    }
+  })();
+  try {
+    await hydrateWait;
+  } finally {
+    hydrateWait = null;
+  }
+}
+
+export async function saveMonitoring(
+  barnId: string,
+  cameraId: string,
+  next: CameraMonitoring,
+  audit?: { actorUserId: string | null; source: string },
+) {
+  await hydrateBarnWatchMonitor();
+  if (!hydrated) return null;
+  const previous = monitoring.has(key(barnId, cameraId)) ? getMonitoring(barnId, cameraId) : null;
+  const saved = monitoringForSave(cameraId, next);
+  setMonitoring(barnId, cameraId, saved);
+  await persistMonitoringRow(barnId, cameraId, saved, audit?.actorUserId ?? null);
+  if (audit) {
+    await writeSettingsAudit({
+      barnId,
+      cameraId,
+      actorUserId: audit.actorUserId,
+      source: audit.source,
+      oldValue: previous,
+      newValue: saved,
+    });
+  }
+  return saved;
 }
 
 function minutes(value: string) {
@@ -263,6 +435,24 @@ export function applyFeedback(barnId: string, cameraId: string, label: FeedbackL
   if (label === "false_alarm") threshold = Math.min(THRESHOLD_MAX, Number((threshold + THRESHOLD_STEP).toFixed(2)));
   if (label === "real" || label === "missed") threshold = Math.max(THRESHOLD_MIN, Number((threshold - THRESHOLD_STEP).toFixed(2)));
   return setMonitoring(barnId, cameraId, { ...current, threshold });
+}
+
+export async function saveFeedback(barnId: string, cameraId: string, label: FeedbackLabel, actorUserId: string | null) {
+  await hydrateBarnWatchMonitor();
+  if (!hydrated) return null;
+  const previous = getMonitoring(barnId, cameraId);
+  const next = monitoringForSave(cameraId, applyFeedback(barnId, cameraId, label));
+  setMonitoring(barnId, cameraId, next);
+  await persistMonitoringRow(barnId, cameraId, next, actorUserId);
+  await writeSettingsAudit({
+    barnId,
+    cameraId,
+    actorUserId,
+    source: "feedback",
+    oldValue: previous,
+    newValue: next,
+  });
+  return next;
 }
 
 export function storeClip(input: Omit<TrainingClip, "id" | "createdAt" | "label" | "note"> & { label?: FeedbackLabel | null; note?: string | null }) {
