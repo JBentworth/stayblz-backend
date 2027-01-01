@@ -567,6 +567,8 @@ const MIGRATIONS = [
   "202701090005_barn_watch_ingest.sql",
   // Dead-man heartbeats, camera watch state, last events, and outage dedupe.
   "202701090009_barn_watch_deadman.sql",
+  // Cross-worker heartbeats, merged alerts, and redundancy notices.
+  "202701090011_barn_watch_workers.sql",
   // Not applied to production. Community horse-name search index. Search works without it.
   "202701090006_community_search_name_idx.sql",
   // Not applied to production. Public horse and nomination read indexes. Reads work without them.
