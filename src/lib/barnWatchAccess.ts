@@ -1,0 +1,598 @@
+/**
+ * Barn Watch sharing: invites, accepted viewers, alert prefs, and on-call order.
+ * Reads and writes go to Postgres when migration 202701090008 is applied.
+ * A short cache sits in front of those reads. Until the tables exist, process memory
+ * is used so a deploy before apply does not 500; a restart then still loses that state.
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { supabase } from "./supabase";
+import { lookupAvatars } from "./avatarLookup";
+import { siteOrigin } from "./site";
+
+export const BARN_WATCH_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CACHE_MS = 5_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type BarnWatchInviteStatus = "pending" | "accepted" | "declined" | "revoked" | "expired";
+
+export type BarnWatchInvite = {
+  id: string;
+  barnId: string;
+  token: string;
+  tokenHash: string;
+  email: string | null;
+  phone: string | null;
+  name: string | null;
+  invitedUserId: string | null;
+  invitedBy: string;
+  createdAt: string;
+  acceptedAt: string | null;
+  acceptedUserId: string | null;
+  declinedAt: string | null;
+  declinedUserId: string | null;
+  revokedAt: string | null;
+  expiresAt: string;
+  lastSentChannel: string | null;
+  lastSentStatus: string | null;
+  lastSentAt: string | null;
+};
+
+export type BarnWatchAlertPrefs = {
+  inApp: boolean;
+  push: boolean;
+  sms: boolean;
+  email: boolean;
+  call: boolean;
+};
+
+export type BarnWatchViewerRow = {
+  barnId: string;
+  userId: string;
+  role: "viewer";
+  addedBy: string | null;
+  createdAt: string;
+  sourceInviteId: string | null;
+};
+
+type CacheSlot<T> = { at: number; value: T };
+
+const memoryInvites = new Map<string, BarnWatchInvite>();
+const memoryViewers = new Map<string, Map<string, BarnWatchViewerRow>>();
+const memoryPrefs = new Map<string, BarnWatchAlertPrefs>();
+const memoryOnCall = new Map<string, string[]>();
+
+const inviteCache = new Map<string, CacheSlot<BarnWatchInvite[]>>();
+const viewerCache = new Map<string, CacheSlot<BarnWatchViewerRow[]>>();
+const prefsCache = new Map<string, CacheSlot<BarnWatchAlertPrefs>>();
+const onCallCache = new Map<string, CacheSlot<string[]>>();
+
+let tablesReady: boolean | null = null;
+let tablesCheckedAt = 0;
+
+export function defaultAlertPrefs(): BarnWatchAlertPrefs {
+  return { inApp: true, push: true, sms: true, email: true, call: true };
+}
+
+export function hashInviteToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export function inviteLink(token: string) {
+  return `${siteOrigin()}/barn-watch/invite/${token}`;
+}
+
+export function memberInvitePath(inviteId: string) {
+  return `/barn-watch/invite/member/${inviteId}`;
+}
+
+function prefsKey(barnId: string, userId: string) {
+  return `${barnId}:${userId}`;
+}
+
+function fresh<T>(slot: CacheSlot<T> | undefined): T | null {
+  if (!slot) return null;
+  if (Date.now() - slot.at > CACHE_MS) return null;
+  return slot.value;
+}
+
+function dropBarnCache(barnId: string) {
+  inviteCache.delete(barnId);
+  viewerCache.delete(barnId);
+  onCallCache.delete(barnId);
+  for (const key of [...prefsCache.keys()]) {
+    if (key.startsWith(`${barnId}:`)) prefsCache.delete(key);
+  }
+}
+
+export function resetBarnWatchAccessMemory() {
+  memoryInvites.clear();
+  memoryViewers.clear();
+  memoryPrefs.clear();
+  memoryOnCall.clear();
+  inviteCache.clear();
+  viewerCache.clear();
+  prefsCache.clear();
+  onCallCache.clear();
+  tablesReady = null;
+  tablesCheckedAt = 0;
+}
+
+export async function resetBarnWatchAccess() {
+  resetBarnWatchAccessMemory();
+  if (!(await barnWatchAccessTablesReady())) return;
+  await supabase.from("barn_watch_on_call").delete().neq("barn_id", "00000000-0000-0000-0000-000000000000");
+  await supabase.from("barn_watch_alert_prefs").delete().neq("barn_id", "00000000-0000-0000-0000-000000000000");
+  await supabase.from("barn_watch_viewers").delete().neq("barn_id", "00000000-0000-0000-0000-000000000000");
+  await supabase.from("barn_watch_invites").delete().neq("barn_id", "00000000-0000-0000-0000-000000000000");
+  resetBarnWatchAccessMemory();
+  tablesReady = true;
+}
+
+export async function barnWatchAccessTablesReady() {
+  if (tablesReady === true) return true;
+  if (tablesReady === false && Date.now() - tablesCheckedAt < 15_000) return false;
+  const probe = await supabase.from("barn_watch_invites").select("id").limit(1);
+  tablesCheckedAt = Date.now();
+  if (probe.error) {
+    if (schemaMissing(probe.error)) {
+      tablesReady = false;
+      warnOnce("barn-watch-access", "[barn-watch] sharing tables missing (migration 202701090008 not applied); using process memory");
+      return false;
+    }
+    throw probe.error;
+  }
+  tablesReady = true;
+  return true;
+}
+
+function inviteFromRow(row: Record<string, unknown>, token = ""): BarnWatchInvite {
+  return {
+    id: String(row.id),
+    barnId: String(row.barn_id),
+    token,
+    tokenHash: String(row.token_hash ?? ""),
+    email: typeof row.email === "string" ? row.email : null,
+    phone: typeof row.phone === "string" ? row.phone : null,
+    name: typeof row.name === "string" ? row.name : null,
+    invitedUserId: row.invited_user_id ? String(row.invited_user_id) : null,
+    invitedBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    acceptedAt: row.accepted_at ? String(row.accepted_at) : null,
+    acceptedUserId: row.accepted_by ? String(row.accepted_by) : null,
+    declinedAt: row.declined_at ? String(row.declined_at) : null,
+    declinedUserId: row.declined_by ? String(row.declined_by) : null,
+    revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+    expiresAt: String(row.expires_at),
+    lastSentChannel: typeof row.last_sent_channel === "string" ? row.last_sent_channel : null,
+    lastSentStatus: typeof row.last_sent_status === "string" ? row.last_sent_status : null,
+    lastSentAt: row.last_sent_at ? String(row.last_sent_at) : null,
+  };
+}
+
+function inviteToRow(invite: BarnWatchInvite) {
+  return {
+    id: invite.id,
+    barn_id: invite.barnId,
+    token_hash: invite.tokenHash,
+    name: invite.name,
+    email: invite.email,
+    phone: invite.phone,
+    invited_user_id: invite.invitedUserId,
+    created_by: invite.invitedBy,
+    created_at: invite.createdAt,
+    expires_at: invite.expiresAt,
+    accepted_at: invite.acceptedAt,
+    accepted_by: invite.acceptedUserId,
+    declined_at: invite.declinedAt,
+    declined_by: invite.declinedUserId,
+    revoked_at: invite.revokedAt,
+    last_sent_channel: invite.lastSentChannel,
+    last_sent_status: invite.lastSentStatus,
+    last_sent_at: invite.lastSentAt,
+  };
+}
+
+export function watchInviteStatus(invite: BarnWatchInvite, now = Date.now()): BarnWatchInviteStatus {
+  if (invite.revokedAt) return "revoked";
+  if (invite.acceptedAt) return "accepted";
+  if (invite.declinedAt) return "declined";
+  if (Date.parse(invite.expiresAt) <= now) return "expired";
+  return "pending";
+}
+
+async function loadInvites(barnId: string) {
+  const cached = fresh(inviteCache.get(barnId));
+  if (cached) return cached.map((row) => ({ ...row }));
+  if (!(await barnWatchAccessTablesReady())) {
+    return [...memoryInvites.values()].filter((invite) => invite.barnId === barnId).map((row) => ({ ...row }));
+  }
+  const { data, error } = await supabase.from("barn_watch_invites").select("*").eq("barn_id", barnId);
+  if (error) throw error;
+  const rows = (data ?? []).map((row) => inviteFromRow(row as Record<string, unknown>));
+  inviteCache.set(barnId, { at: Date.now(), value: rows });
+  return rows.map((row) => ({ ...row }));
+}
+
+async function saveInvite(invite: BarnWatchInvite) {
+  dropBarnCache(invite.barnId);
+  if (!(await barnWatchAccessTablesReady())) {
+    memoryInvites.set(invite.tokenHash, { ...invite, token: "" });
+    return invite;
+  }
+  const { error } = await supabase.from("barn_watch_invites").upsert(inviteToRow(invite), { onConflict: "id" });
+  if (error) throw error;
+  return invite;
+}
+
+export async function createWatchInvite(input: {
+  barnId: string;
+  invitedBy: string;
+  email?: string | null;
+  phone?: string | null;
+  name?: string | null;
+  invitedUserId?: string | null;
+}) {
+  const token = randomBytes(24).toString("hex");
+  const invite: BarnWatchInvite = {
+    id: randomUUID(),
+    barnId: input.barnId,
+    token,
+    tokenHash: hashInviteToken(token),
+    email: input.email ?? null,
+    phone: input.phone ?? null,
+    name: input.name ?? null,
+    invitedUserId: input.invitedUserId ?? null,
+    invitedBy: input.invitedBy,
+    createdAt: new Date().toISOString(),
+    acceptedAt: null,
+    acceptedUserId: null,
+    declinedAt: null,
+    declinedUserId: null,
+    revokedAt: null,
+    expiresAt: new Date(Date.now() + BARN_WATCH_INVITE_TTL_MS).toISOString(),
+    lastSentChannel: null,
+    lastSentStatus: null,
+    lastSentAt: null,
+  };
+  await saveInvite(invite);
+  return invite;
+}
+
+export async function markInviteSent(invite: BarnWatchInvite, channel: string, status: string) {
+  invite.lastSentChannel = channel;
+  invite.lastSentStatus = status;
+  invite.lastSentAt = new Date().toISOString();
+  await saveInvite({ ...invite, token: "" });
+  return invite;
+}
+
+export async function rotateInviteToken(invite: BarnWatchInvite) {
+  const token = randomBytes(24).toString("hex");
+  const previousHash = invite.tokenHash;
+  invite.token = token;
+  invite.tokenHash = hashInviteToken(token);
+  dropBarnCache(invite.barnId);
+  if (!(await barnWatchAccessTablesReady())) {
+    memoryInvites.delete(previousHash);
+    memoryInvites.set(invite.tokenHash, { ...invite, token: "" });
+    return invite;
+  }
+  const { error } = await supabase.from("barn_watch_invites").update({ token_hash: invite.tokenHash }).eq("id", invite.id);
+  if (error) throw error;
+  return invite;
+}
+
+export async function listWatchInvites(barnId: string) {
+  return loadInvites(barnId);
+}
+
+export async function watchInviteByToken(token: string) {
+  if (!token) return null;
+  const tokenHash = hashInviteToken(token);
+  if (!(await barnWatchAccessTablesReady())) {
+    const invite = memoryInvites.get(tokenHash);
+    return invite ? { ...invite, token } : null;
+  }
+  const { data, error } = await supabase.from("barn_watch_invites").select("*").eq("token_hash", tokenHash).maybeSingle();
+  if (error) throw error;
+  return data ? inviteFromRow(data as Record<string, unknown>, token) : null;
+}
+
+export async function watchInviteById(barnId: string, inviteId: string) {
+  const rows = await loadInvites(barnId);
+  return rows.find((invite) => invite.id === inviteId) ?? null;
+}
+
+export async function watchInviteByIdOnly(inviteId: string) {
+  if (!UUID.test(inviteId)) return null;
+  if (!(await barnWatchAccessTablesReady())) {
+    return [...memoryInvites.values()].find((invite) => invite.id === inviteId) ?? null;
+  }
+  const { data, error } = await supabase.from("barn_watch_invites").select("*").eq("id", inviteId).maybeSingle();
+  if (error) throw error;
+  return data ? inviteFromRow(data as Record<string, unknown>) : null;
+}
+
+export async function pendingInvitesForUser(userId: string) {
+  if (!(await barnWatchAccessTablesReady())) {
+    return [...memoryInvites.values()].filter(
+      (invite) => invite.invitedUserId === userId && watchInviteStatus(invite) === "pending",
+    );
+  }
+  const { data, error } = await supabase
+    .from("barn_watch_invites")
+    .select("*")
+    .eq("invited_user_id", userId)
+    .is("accepted_at", null)
+    .is("declined_at", null)
+    .is("revoked_at", null);
+  if (error) throw error;
+  return (data ?? [])
+    .map((row) => inviteFromRow(row as Record<string, unknown>))
+    .filter((invite) => watchInviteStatus(invite) === "pending");
+}
+
+async function loadViewers(barnId: string) {
+  const cached = fresh(viewerCache.get(barnId));
+  if (cached) return cached.map((row) => ({ ...row }));
+  if (!(await barnWatchAccessTablesReady())) {
+    const rows = [...(memoryViewers.get(barnId)?.values() ?? [])];
+    viewerCache.set(barnId, { at: Date.now(), value: rows });
+    return rows.map((row) => ({ ...row }));
+  }
+  const { data, error } = await supabase.from("barn_watch_viewers").select("*").eq("barn_id", barnId);
+  if (error) throw error;
+  const rows: BarnWatchViewerRow[] = (data ?? []).map((row) => ({
+    barnId: String(row.barn_id),
+    userId: String(row.user_id),
+    role: "viewer" as const,
+    addedBy: row.added_by ? String(row.added_by) : null,
+    createdAt: String(row.created_at),
+    sourceInviteId: row.source_invite_id ? String(row.source_invite_id) : null,
+  }));
+  viewerCache.set(barnId, { at: Date.now(), value: rows });
+  return rows.map((row) => ({ ...row }));
+}
+
+export async function barnWatchGrantedViewerRows(barnId: string) {
+  return loadViewers(barnId);
+}
+
+export async function barnWatchGrantedViewerIds(barnId: string) {
+  return new Set((await loadViewers(barnId)).map((row) => row.userId));
+}
+
+export async function grantBarnWatchViewer(
+  barnId: string,
+  userId: string,
+  addedBy: string | null = null,
+  sourceInviteId: string | null = null,
+) {
+  dropBarnCache(barnId);
+  const row: BarnWatchViewerRow = {
+    barnId,
+    userId,
+    role: "viewer",
+    addedBy,
+    createdAt: new Date().toISOString(),
+    sourceInviteId,
+  };
+  if (!(await barnWatchAccessTablesReady())) {
+    const set = memoryViewers.get(barnId) ?? new Map<string, BarnWatchViewerRow>();
+    if (!set.has(userId)) set.set(userId, row);
+    memoryViewers.set(barnId, set);
+    return;
+  }
+  const { error } = await supabase.from("barn_watch_viewers").upsert({
+    barn_id: barnId,
+    user_id: userId,
+    role: "viewer",
+    added_by: addedBy,
+    source_invite_id: sourceInviteId,
+  }, { onConflict: "barn_id,user_id" });
+  if (error) throw error;
+}
+
+export async function revokeBarnWatchViewer(barnId: string, userId: string) {
+  dropBarnCache(barnId);
+  if (!(await barnWatchAccessTablesReady())) {
+    memoryViewers.get(barnId)?.delete(userId);
+    return;
+  }
+  const { error } = await supabase.from("barn_watch_viewers").delete().eq("barn_id", barnId).eq("user_id", userId);
+  if (error) throw error;
+}
+
+export async function acceptWatchInvite(token: string, userId: string) {
+  const invite = await watchInviteByToken(token);
+  return acceptInviteRecord(invite, userId);
+}
+
+export async function acceptWatchInviteById(inviteId: string, userId: string) {
+  const invite = await watchInviteByIdOnly(inviteId);
+  return acceptInviteRecord(invite, userId);
+}
+
+async function acceptInviteRecord(invite: BarnWatchInvite | null, userId: string) {
+  if (!invite || invite.revokedAt || invite.declinedAt) return null;
+  if (watchInviteStatus(invite) === "expired") return null;
+  if (invite.invitedUserId && invite.invitedUserId !== userId) return "wrong_user" as const;
+  if (invite.acceptedUserId && invite.acceptedUserId !== userId) return "taken" as const;
+  invite.acceptedAt = invite.acceptedAt ?? new Date().toISOString();
+  invite.acceptedUserId = userId;
+  await saveInvite({ ...invite, token: "" });
+  await grantBarnWatchViewer(invite.barnId, userId, invite.invitedBy, invite.id);
+  return invite;
+}
+
+export async function declineWatchInvite(inviteId: string, userId: string) {
+  const invite = await watchInviteByIdOnly(inviteId);
+  if (!invite || invite.revokedAt) return null;
+  if (watchInviteStatus(invite) !== "pending") return null;
+  if (invite.invitedUserId && invite.invitedUserId !== userId) return "wrong_user" as const;
+  invite.declinedAt = new Date().toISOString();
+  invite.declinedUserId = userId;
+  await saveInvite({ ...invite, token: "" });
+  return invite;
+}
+
+export async function revokeWatchInvite(barnId: string, inviteId: string) {
+  const invite = await watchInviteById(barnId, inviteId);
+  if (!invite || invite.revokedAt) return null;
+  invite.revokedAt = new Date().toISOString();
+  await saveInvite({ ...invite, token: "" });
+  if (invite.acceptedUserId) await revokeBarnWatchViewer(barnId, invite.acceptedUserId);
+  return invite;
+}
+
+export async function getAlertPrefs(barnId: string, userId: string): Promise<BarnWatchAlertPrefs> {
+  const key = prefsKey(barnId, userId);
+  const cached = fresh(prefsCache.get(key));
+  if (cached) return { ...cached };
+  if (!(await barnWatchAccessTablesReady())) {
+    return { ...(memoryPrefs.get(key) ?? defaultAlertPrefs()) };
+  }
+  const { data, error } = await supabase
+    .from("barn_watch_alert_prefs")
+    .select("in_app,push,sms,email,call")
+    .eq("barn_id", barnId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  const prefs = data
+    ? {
+        inApp: data.in_app !== false,
+        push: data.push !== false,
+        sms: data.sms !== false,
+        email: data.email !== false,
+        call: data.call !== false,
+      }
+    : defaultAlertPrefs();
+  prefsCache.set(key, { at: Date.now(), value: prefs });
+  return { ...prefs };
+}
+
+export async function setAlertPrefs(barnId: string, userId: string, next: BarnWatchAlertPrefs) {
+  const key = prefsKey(barnId, userId);
+  prefsCache.delete(key);
+  if (!(await barnWatchAccessTablesReady())) {
+    memoryPrefs.set(key, next);
+    return next;
+  }
+  const { error } = await supabase.from("barn_watch_alert_prefs").upsert({
+    barn_id: barnId,
+    user_id: userId,
+    in_app: next.inApp,
+    push: next.push,
+    sms: next.sms,
+    email: next.email,
+    call: next.call,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "barn_id,user_id" });
+  if (error) throw error;
+  prefsCache.set(key, { at: Date.now(), value: next });
+  return next;
+}
+
+export function parseAlertPrefs(body: unknown, current = defaultAlertPrefs()): BarnWatchAlertPrefs | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const row = body as Record<string, unknown>;
+  const read = (key: keyof BarnWatchAlertPrefs) => {
+    if (row[key] === undefined) return current[key];
+    return typeof row[key] === "boolean" ? row[key] : null;
+  };
+  const inApp = read("inApp");
+  const push = read("push");
+  const sms = read("sms");
+  const email = read("email");
+  const call = read("call");
+  if (inApp === null || push === null || sms === null || email === null || call === null) return null;
+  return { inApp, push, sms, email, call };
+}
+
+export async function getOnCallList(barnId: string) {
+  const cached = fresh(onCallCache.get(barnId));
+  if (cached) return cached.slice();
+  if (!(await barnWatchAccessTablesReady())) {
+    return (memoryOnCall.get(barnId) ?? []).slice();
+  }
+  const { data, error } = await supabase
+    .from("barn_watch_on_call")
+    .select("user_id,position")
+    .eq("barn_id", barnId)
+    .order("position", { ascending: true });
+  if (error) throw error;
+  const ids = (data ?? []).map((row) => String(row.user_id));
+  onCallCache.set(barnId, { at: Date.now(), value: ids });
+  return ids.slice();
+}
+
+export async function setOnCallList(barnId: string, userIds: string[]) {
+  const clean = [...new Set(userIds.filter((id) => UUID.test(id)))];
+  onCallCache.delete(barnId);
+  if (!(await barnWatchAccessTablesReady())) {
+    memoryOnCall.set(barnId, clean);
+    return clean;
+  }
+  const { error: clearError } = await supabase.from("barn_watch_on_call").delete().eq("barn_id", barnId);
+  if (clearError) throw clearError;
+  if (clean.length) {
+    const { error } = await supabase.from("barn_watch_on_call").insert(
+      clean.map((userId, position) => ({ barn_id: barnId, user_id: userId, position })),
+    );
+    if (error) throw error;
+  }
+  onCallCache.set(barnId, { at: Date.now(), value: clean });
+  return clean;
+}
+
+function displayName(row: { first_name?: string | null; last_name?: string | null; email?: string | null } | null) {
+  const name = `${row?.first_name ?? ""} ${row?.last_name ?? ""}`.trim();
+  return name || "Stayblz member";
+}
+
+export async function searchBarnWatchMembers(viewerId: string, query: string) {
+  const q = query.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (q.replace(/\\/g, "").length < 2) return [];
+  const like = `%${q.replace(/[%_]/g, "")}%`;
+  const { data, error } = await supabase
+    .from("accounts")
+    .select("id,first_name,last_name,status")
+    .eq("status", "active")
+    .or(`first_name.ilike.${like},last_name.ilike.${like}`)
+    .limit(20);
+  if (error) throw error;
+  const rows = (data ?? []).filter((row) => String(row.id) !== viewerId);
+  const ids = rows.map((row) => String(row.id));
+  const avatars = ids.length ? await lookupAvatars(ids) : {};
+  const stables = ids.length
+    ? await supabase.from("member_stables").select("owner_id,name").in("owner_id", ids)
+    : { data: [], error: null };
+  const stableByOwner = new Map<string, string>();
+  for (const row of stables.data ?? []) {
+    if (!stableByOwner.has(String(row.owner_id)) && typeof row.name === "string") {
+      stableByOwner.set(String(row.owner_id), row.name);
+    }
+  }
+  return rows.slice(0, 12).map((row) => {
+    const id = String(row.id);
+    const version = avatars[id];
+    return {
+      id,
+      displayName: displayName(row),
+      avatar: version ? `/api/avatars/${id}/${version}` : null,
+      stableName: stableByOwner.get(id) ?? null,
+    };
+  });
+}
+
+export async function accountPublic(userId: string) {
+  const { data } = await supabase.from("accounts").select("id,first_name,last_name,email,status").eq("id", userId).maybeSingle();
+  if (!data) return { id: userId, displayName: "Stayblz member", email: null as string | null };
+  return {
+    id: userId,
+    displayName: displayName(data),
+    email: typeof data.email === "string" ? data.email : null,
+  };
+}

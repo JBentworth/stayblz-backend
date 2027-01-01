@@ -34,8 +34,8 @@ let ownerToken, managerToken, memberToken;
 const tokens = [];
 const providerCalls = [];
 
-function resetAll() {
-  barnWatch.resetBarnWatchState();
+async function resetAll() {
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
@@ -47,9 +47,9 @@ function resetAll() {
   barnWatchFeedback.resetBarnWatchFeedback();
 }
 
-function camerasJson(map) {
+async function camerasJson(map) {
   process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
-  resetAll();
+  await resetAll();
 }
 
 before(async () => {
@@ -91,7 +91,7 @@ after(async () => {
   delete process.env.BARN_WATCH_SELF_TEST_TOKEN;
   barnWatchEscalation.useBarnWatchEscalationFetch(null);
   barnWatchCalls.useBarnWatchCallFetch(null);
-  resetAll();
+  await resetAll();
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
@@ -149,7 +149,7 @@ function stubProviders() {
 
 test("device auth rejects a bad key", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const badBeat = await call("/api/barn-watch/device/heartbeat", {
     method: "POST",
@@ -169,7 +169,7 @@ test("device auth rejects a bad key", async () => {
 
 test("each event type ingests", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const types = [
     ["restless", "info"],
@@ -197,7 +197,7 @@ test("critical down_long fans out to push, sms, and call for on-call recipients 
   process.env.TELNYX_FROM_NUMBER = "+15555550999";
   process.env.TELNYX_CONNECTION_ID = "conn-test";
   process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
   await enableDefaultOnPrefs();
@@ -218,7 +218,7 @@ test("critical down_long fans out to push, sms, and call for on-call recipients 
 
 test("user opt-out is respected", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await enableDefaultOnPrefs();
   await call(`/api/barns/${barnId}/watch-alerts/me`, {
@@ -238,7 +238,7 @@ test("user opt-out is respected", async () => {
 
 test("event retries dedupe and dead-man cooldown keeps one outage alert", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
   barnWatchWatchdog.expireBarnWatchStartupGrace();
@@ -270,7 +270,7 @@ test("event retries dedupe and dead-man cooldown keeps one outage alert", async 
 
 test("dead-man fires for a configured foaling camera even when monitoring memory is still the default watch mode", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
+  await camerasJson({ [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   assert.equal(barnWatchMonitor.getMonitoring(barnId, "foalingstall1").mode, "foaling");
   const armedAt = Date.now();
@@ -285,7 +285,7 @@ test("dead-man fires for a configured foaling camera even when monitoring memory
 
 test("a watch-mode camera that is sending heartbeats is covered by the dead-man switch", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "paddock-1", name: "Paddock" }] });
+  await camerasJson({ [barnId]: [{ id: "paddock-1", name: "Paddock" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   assert.equal(barnWatchMonitor.getMonitoring(barnId, "paddock-1").mode, "watch");
   barnWatchWatchdog.expireBarnWatchStartupGrace();
@@ -300,7 +300,7 @@ test("a watch-mode camera that is sending heartbeats is covered by the dead-man 
 
 test("dead-man fires on a stale heartbeat and on no_video, then sends watching restored", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await armFoaling();
   barnWatchWatchdog.expireBarnWatchStartupGrace();
@@ -325,7 +325,7 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
   const notices = (await db.query("select body from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows;
   assert.equal(notices.some((row) => /watching restored/i.test(row.body)), true);
 
-  resetAll();
+  await resetAll();
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.BARN_CAMERAS_JSON = JSON.stringify({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -349,7 +349,7 @@ test("dead-man fires on a stale heartbeat and on no_video, then sends watching r
 
 test("self-test runs the dry-run pipeline and never sends", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: "https://example.test/stall-1.m3u8" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: "https://example.test/stall-1.m3u8" }] });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   stubProviders();
   const ran = await call("/api/barn-watch/self-test", {
@@ -373,7 +373,8 @@ test("self-test runs the dry-run pipeline and never sends", async () => {
 });
 
 test("invites and viewers survive a simulated restart when persistence is merged", async (t) => {
-  const persisted = typeof barnWatch.hydrateBarnWatchAccess === "function"
+  const persisted = typeof barnWatch.resetBarnWatchAccessMemory === "function"
+    || typeof barnWatch.hydrateBarnWatchAccess === "function"
     || typeof barnWatch.reloadBarnWatchAccess === "function"
     || Boolean(barnWatch.barnWatchAccessTablesReady);
   if (!persisted) {
@@ -381,10 +382,11 @@ test("invites and viewers survive a simulated restart when persistence is merged
     return;
   }
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
-  const invite = barnWatch.createWatchInvite({ barnId, invitedBy: owner, email: "viewer-reg@example.test", phone: null, name: "Viewer" });
-  barnWatch.resetBarnWatchState();
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  const invite = await barnWatch.createWatchInvite({ barnId, invitedBy: owner, email: "viewer-reg@example.test", phone: null, name: "Viewer" });
+  if (typeof barnWatch.resetBarnWatchAccessMemory === "function") barnWatch.resetBarnWatchAccessMemory();
+  else await barnWatch.resetBarnWatchState();
   if (typeof barnWatch.hydrateBarnWatchAccess === "function") await barnWatch.hydrateBarnWatchAccess();
   if (typeof barnWatch.reloadBarnWatchAccess === "function") await barnWatch.reloadBarnWatchAccess();
-  assert.equal(Boolean(barnWatch.watchInviteByToken(invite.token)), true);
+  assert.equal(Boolean(await barnWatch.watchInviteByToken(invite.token)), true);
 });

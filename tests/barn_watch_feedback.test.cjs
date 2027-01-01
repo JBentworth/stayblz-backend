@@ -35,8 +35,8 @@ let database, db, server, origin, barnId;
 let ownerToken, managerToken, memberToken, strangerToken;
 const tokens = [];
 
-function resetAll() {
-  barnWatch.resetBarnWatchState();
+async function resetAll() {
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
@@ -47,9 +47,9 @@ function resetAll() {
   barnWatchFeedback.resetBarnWatchFeedback();
 }
 
-function camerasJson(map) {
+async function camerasJson(map) {
   process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
-  resetAll();
+  await resetAll();
 }
 
 before(async () => {
@@ -84,7 +84,7 @@ after(async () => {
   delete process.env.FEATURE_BARN_WATCH;
   delete process.env.BARN_CAMERAS_JSON;
   delete process.env.BARN_WATCH_DEVICE_KEYS_JSON;
-  resetAll();
+  await resetAll();
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
@@ -136,7 +136,7 @@ test("window helpers bucket America/Denver morning chores", () => {
 
 test("alert history includes local time fields, severity, and an authorized snapshot", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -165,7 +165,7 @@ test("alert history includes local time fields, severity, and an authorized snap
 
 test("false alarm reasons persist and only chores restless marks desensitize a window", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -249,7 +249,7 @@ test("false alarm reasons persist and only chores restless marks desensitize a w
 
 test("critical and safety types are never suppressed by false-alarm feedback", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -287,7 +287,7 @@ test("critical and safety types are never suppressed by false-alarm feedback", a
 
 test("missed marks raise restless sensitivity within bounds and never change safety types", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -319,7 +319,7 @@ test("missed marks raise restless sensitivity within bounds and never change saf
 
 test("owner can read learned lines and reset training; manager cannot", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });

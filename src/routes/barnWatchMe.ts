@@ -5,7 +5,9 @@
 import { Router, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
-import { barnWatchOn } from "../lib/barnWatch";
+import { barnWatchOn, pendingInvitesForUser, watchInviteStatus } from "../lib/barnWatch";
+import { peekAccount } from "../lib/accounts";
+import { supabase } from "../lib/supabase";
 import {
   barnWatchVapid,
   parsePushSubscription,
@@ -20,7 +22,7 @@ function hidden(res: Response) {
 }
 
 router.use((req, res, next) => {
-  if (req.path !== "/push-subscriptions") {
+  if (req.path !== "/push-subscriptions" && req.path !== "/barn-watch/invites") {
     next();
     return;
   }
@@ -60,6 +62,32 @@ router.delete(
     }
     const removed = removeBarnWatchPush((req as AuthenticatedRequest).user.id, endpoint);
     res.json({ ok: true, removed });
+  }),
+);
+
+router.get(
+  "/barn-watch/invites",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const userId = (req as AuthenticatedRequest).user.id;
+    const invites = await pendingInvitesForUser(userId);
+    const rows = [];
+    for (const invite of invites) {
+      const { data } = await supabase.from("member_stables").select("name").eq("id", invite.barnId).maybeSingle();
+      const inviter = await peekAccount(invite.invitedBy);
+      rows.push({
+        id: invite.id,
+        barnId: invite.barnId,
+        barnName: typeof data?.name === "string" && data.name.trim() ? data.name.trim() : "the barn",
+        inviterName: inviter ? `${inviter.first_name} ${inviter.last_name}`.trim() || "A barn owner" : "A barn owner",
+        status: watchInviteStatus(invite),
+        createdAt: invite.createdAt,
+        expiresAt: invite.expiresAt,
+        acceptPath: `/api/barns/watch-invites/id/${invite.id}/accept`,
+        declinePath: `/api/barns/watch-invites/id/${invite.id}/decline`,
+      });
+    }
+    res.json({ invites: rows });
   }),
 );
 
