@@ -276,6 +276,18 @@ test("pending escalation timers and attempts resume after a simulated restart", 
     body: { mode: "foaling" },
   });
 
+  barnWatchWatchdog.expireBarnWatchStartupGrace();
+  await call("/api/barn-watch/device/heartbeat", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: {
+      type: "heartbeat",
+      camera: "foalingstall1",
+      ts: new Date(Date.now() - 6 * 60 * 1000).toISOString(),
+      video_ok: false,
+      status: "no_video",
+    },
+  });
   const posted = await call("/api/barn-watch/device/events", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },

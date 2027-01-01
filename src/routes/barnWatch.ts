@@ -765,6 +765,8 @@ router.get(
     if (!(await requireBarnMember(req, res, barnId))) return;
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchFeedback(barnId);
+    const { sweepBarnWatchStaleAlerts } = await import("../lib/barnWatchStaleAlerts.js");
+    await sweepBarnWatchStaleAlerts(barnId);
     const activeOnly = String(req.query.active ?? "") === "1";
     const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
       ...event,
@@ -1280,6 +1282,9 @@ router.get(
       return;
     }
     if (!(await requireOwner(req, res, barnId))) return;
+    await hydrateBarnWatchFeedback(barnId);
+    const { sweepBarnWatchStaleAlerts } = await import("../lib/barnWatchStaleAlerts.js");
+    await sweepBarnWatchStaleAlerts(barnId);
     res.json(barnWatchHealth(barnId));
   }),
 );
@@ -1381,6 +1386,7 @@ router.get(
           hasSnapshot: camera.hasSnapshot,
           status: cameraStatus(camera, ok),
           isTest: camera.isTest,
+          misconfigured: camera.misconfigured,
           playbackPath: playbackPath(barnId, camera.id),
           mainPlaybackPath: camera.hasMain ? playbackPath(barnId, camera.id, "main") : null,
           snapshotPath: camera.hasSnapshot ? snapshotPath(barnId, camera.id) : null,
@@ -1471,6 +1477,12 @@ router.post(
     storeBarnWatchEvent(saved);
     await persistEventRecord(saved, null);
     const camera = cameraForBarn(barnId, cameraId);
+    const { considerWatcherOfflineEvent, isWatcherOfflineType } = await import("../lib/barnWatchOfflineGuard.js");
+    if (isWatcherOfflineType(saved.type)) {
+      const guarded = await considerWatcherOfflineEvent(saved);
+      res.status(202).json({ accepted: true, eventId: saved.id, severity: saved.severity ?? gated.severity, blip: guarded.blip, confirming: guarded.confirming, debounced: guarded.debounced });
+      return;
+    }
     await fanOutBarnWatchEvent(saved, camera?.name ?? cameraId).catch(() => undefined);
     res.status(202).json({ accepted: true, eventId: saved.id, severity: gated.severity });
   }),
@@ -1882,6 +1894,24 @@ barnWatchDevice.post(
             await acknowledgeStagedEvent(noVideoId, "app", null);
           }
         }
+      }
+      const { considerWatcherOfflineEvent, isWatcherOfflineType } = await import("../lib/barnWatchOfflineGuard.js");
+      if (isWatcherOfflineType(parsed.event.type)) {
+        const guarded = await considerWatcherOfflineEvent(stored.event);
+        if (guarded.escalate && parsed.event.type === "no_video" && stored.event.severity === "critical") {
+          rememberNoVideo(auth.barnId, parsed.event.camera, stored.event.id);
+        }
+        results.push({
+          eventId: stored.event.id,
+          duplicate: false,
+          camera: parsed.event.camera,
+          type: parsed.event.type,
+          severity: stored.event.severity,
+          blip: guarded.blip,
+          confirming: guarded.confirming,
+          debounced: guarded.debounced,
+        });
+        continue;
       }
       if (parsed.event.type === "no_video" && stored.event.severity === "critical") {
         rememberNoVideo(auth.barnId, parsed.event.camera, stored.event.id);

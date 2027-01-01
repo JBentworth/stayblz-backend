@@ -226,7 +226,9 @@ export function startEscalation(input: {
   if (state.staged) return state;
   if (!highSeverity(input.type)) return state;
   state.timer = setTimeout(() => {
-    void escalate(input.eventId);
+    void escalate(input.eventId).catch((error) => {
+      if (process.env.NODE_ENV !== "test") console.error("[barn-watch] call escalate failed", error instanceof Error ? error.message : "");
+    });
   }, escalationSeconds() * 1000);
   if (typeof state.timer.unref === "function") state.timer.unref();
   return state;
@@ -350,7 +352,9 @@ export async function escalate(eventId: string) {
   const placed = await placeCall(state, next.userId, next.phone);
   if (!placed) {
     state.timer = setTimeout(() => {
-      void escalate(eventId);
+      void escalate(eventId).catch((error) => {
+        if (process.env.NODE_ENV !== "test") console.error("[barn-watch] call escalate failed", error instanceof Error ? error.message : "");
+      });
     }, 1_000);
     if (typeof state.timer.unref === "function") state.timer.unref();
   }

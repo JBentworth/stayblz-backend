@@ -201,15 +201,16 @@ test("membership is enforced for camera list and playback", async () => {
   assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: adminToken })).status, 200);
 });
 
-test("missing upstream or test-stream flag uses the public test HLS", async () => {
+test("missing upstream is misconfigured and never substitutes the test stream", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   const missing = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
   assert.equal(missing.status, 200);
-  assert.equal(missing.data[0].isTest, true);
-  assert.equal(["test", "offline"].includes(missing.data[0].status), true);
+  assert.equal(missing.data[0].isTest, false);
+  assert.equal(missing.data[0].misconfigured, true);
+  assert.equal(missing.data[0].status, "misconfigured");
   assert.equal(JSON.stringify(missing.data).includes("test-streams.mux.dev"), false);
 
   process.env.BARN_WATCH_TEST_STREAM = "1";

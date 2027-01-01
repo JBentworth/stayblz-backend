@@ -126,6 +126,32 @@ function logAttempt(input: Omit<AlertAttempt, "id" | "createdAt" | "updatedAt">)
   return row;
 }
 
+async function attemptsForRecovery(barnId: string, eventId: string) {
+  const memory = attemptsForEvent(barnId, eventId);
+  if (memory.length) return memory;
+  const stored = await supabase
+    .from("barn_watch_alert_attempts")
+    .select("id,event_id,stable_id,channel,recipient_user_id,provider_id,status,created_at,updated_at")
+    .eq("stable_id", barnId)
+    .eq("event_id", eventId);
+  if (stored.error || !stored.data) return memory;
+  return stored.data.map((row) => ({
+    id: String(row.id),
+    eventId: String(row.event_id),
+    barnId: String(row.stable_id),
+    channel: row.channel as AlertAttempt["channel"],
+    recipientUserId: row.recipient_user_id ? String(row.recipient_user_id) : null,
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    status: String(row.status),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }));
+}
+
+function notifiedBySmsOrCall(rows: AlertAttempt[]) {
+  return rows.some((row) => (row.channel === "sms" && row.status === "sent") || (row.channel === "call" && (row.status === "placed" || row.status === "sent")));
+}
+
 function storedFrom(state: StagedState): StoredEscalation {
   const call = snapshotCallEscalation(state.eventId);
   const event = eventById(state.eventId);
@@ -216,11 +242,21 @@ async function onCallAudience(barnId: string) {
   return kept;
 }
 
+function runSafe(label: string, work: () => void | Promise<void>) {
+  void Promise.resolve()
+    .then(work)
+    .catch((error) => {
+      if (process.env.NODE_ENV !== "test") {
+        console.error("[barn-watch]", label, error instanceof Error ? error.message : "");
+      }
+    });
+}
+
 function schedule(state: StagedState, ms: number, work: () => void) {
   if (state.timer) clearTimeout(state.timer);
   state.nextFireAt = new Date(Date.now() + Math.max(0, ms)).toISOString();
   persistState(state);
-  state.timer = setTimeout(work, ms);
+  state.timer = setTimeout(() => runSafe("escalation timer failed", work), ms);
   if (typeof state.timer.unref === "function") state.timer.unref();
 }
 
@@ -784,7 +820,7 @@ export function isBarnWatchAckText(text: string) {
   return word === "SEEN" || word === "1" || word === "SEEN IT";
 }
 
-export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string) {
+export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string, eventId?: string | null) {
   const barn = await barnName(barnId);
   const audience = await alertAudience(barnId);
   const message = `Barn Watch watching restored for ${cameraName} at ${barn}.`;
@@ -809,6 +845,25 @@ export async function notifyCameraBackOnline(barnId: string, cameraId: string, c
         kind: "alert",
       });
     }
+  }
+  if (!eventId) return;
+  const rows = await attemptsForRecovery(barnId, eventId);
+  if (!notifiedBySmsOrCall(rows)) return;
+  const recovery = `Barn Watch is watching ${cameraName} again.`;
+  const notified = new Set(rows.filter((row) => row.channel === "sms" || row.channel === "call").map((row) => row.recipientUserId).filter((id): id is string => Boolean(id)));
+  for (const userId of notified) {
+    if (!(await barnWatchIsCurrentMember(userId, barnId))) continue;
+    const phone = await phoneFor(userId);
+    if (!phone) continue;
+    const sent = await sendTelnyxSms(phone, recovery);
+    logAttempt({
+      eventId,
+      barnId,
+      channel: "sms",
+      recipientUserId: userId,
+      providerId: sent.id,
+      status: sent.sent ? "recovery_sent" : sent.status,
+    });
   }
 }
 
