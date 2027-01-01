@@ -547,6 +547,7 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(overview.data.balance.gross, paid.data.payment.amount);
   assert.equal(overview.data.balance.fees, paid.data.payment.fee);
   assert.equal(overview.data.balance.available, paid.data.payment.amount - paid.data.payment.fee, "payout delay is 0 in these tests");
+  assert.equal(overview.data.invoices.paid30, paid.data.payment.netCents, "paid30 is the barn net, matching Payouts");
   assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='fee_income'"), paid.data.payment.fee);
 });
 

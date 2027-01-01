@@ -155,6 +155,13 @@ type PaymentRow = {
 
 const n = (value: unknown) => (Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0);
 
+/** Last-30-day barn net after processing and the Stayblz fee, matching Payouts. */
+export function paid30NetCents(payments: PaymentRow[], fromDay: string): number {
+  return (Array.isArray(payments) ? payments : [])
+    .filter((payment) => payment.status === "succeeded" && String(payment.createdAt ?? "").slice(0, 10) >= fromDay)
+    .reduce((sum, payment) => sum + paymentBreakdown(payment).remaining, 0);
+}
+
 export function paymentBreakdown(payment: PaymentRow): FeeBreakdown {
   const amount = n(payment.amount);
   const fee = n(payment.fee);
