@@ -5,6 +5,7 @@ import type { PayResult } from "./engine";
 import { shortDay } from "../appTime";
 import { deliverInvoiceReceipt } from "../invoiceEmail";
 import { availabilityNotice, presentStableBalance } from "./payoutBalance";
+import { forgetClaimGameStatus } from "../claimGameStatusCache";
 
 /**
  * What happens after a payment, refund, dispute or payout changes state, whoever noticed first: the API call, the
@@ -73,6 +74,7 @@ export async function afterFailure(invoiceId: string, code: string | null, auto:
     { p_invoice: invoiceId, p_code: code ?? "declined" },
   );
   if (r.skipped || !r.invoice?.accountId) return;
+  forgetClaimGameStatus(r.invoice.accountId);
   const inv = r.invoice;
   const when = r.nextAttemptAt ? shortDay(r.nextAttemptAt) : null;
   // A bank check can't happen while nobody is there: say so, the person can pay it themselves.

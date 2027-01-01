@@ -8,6 +8,7 @@ import { clearBillingSettingsCache, refundPayment } from "../lib/billing/engine"
 import { runBillingSweep } from "../lib/billing/schedule";
 import * as input from "../lib/billing/input";
 import { configuredHipAiFreeLookups, hipAiPrices, setConfiguredHipAiFreeLookups, setHipAiPrices } from "../lib/hipAiPaywall";
+import { forgetClaimGameStatus } from "../lib/claimGameStatusCache";
 
 /**
  * Billing administration (admin and up; changing fees, the paywall switch or the mode needs superadmin).
@@ -232,7 +233,10 @@ router.post(
   handle(async (req, res) => {
     if (!input.isUuid(req.params.id)) throw new BillingError(404, "subscription_not_found", "That plan wasn't found.");
     const now = input.bool(req.body?.now, false);
-    res.json(await rpc(supabase, "billing_sub_cancel", { p_sub: req.params.id, p_account: null, p_now: now, p_actor: me(req).id, p_reason: "admin" }));
+    const canceled = await rpc<{ subscription?: { id?: string } }>(supabase, "billing_sub_cancel", { p_sub: req.params.id, p_account: null, p_now: now, p_actor: me(req).id, p_reason: "admin" });
+    const { data: sub } = await supabase.from("billing_subscriptions").select("account_id").eq("id", req.params.id).maybeSingle();
+    forgetClaimGameStatus(sub?.account_id as string | undefined);
+    res.json(canceled);
   }),
 );
 
@@ -243,6 +247,8 @@ router.post(
     if (!input.isUuid(req.params.id)) throw new BillingError(404, "subscription_not_found", "That plan wasn't found.");
     await rpc(supabase, "billing_test_advance", { p_sub: req.params.id, p_actor: me(req).id });
     const report = await runBillingSweep();
+    const { data: sub } = await supabase.from("billing_subscriptions").select("account_id").eq("id", req.params.id).maybeSingle();
+    forgetClaimGameStatus(sub?.account_id as string | undefined);
     res.json({ report, subscription: await rpc(supabase, "billing_sub_one", { p_sub: req.params.id }) });
   }),
 );

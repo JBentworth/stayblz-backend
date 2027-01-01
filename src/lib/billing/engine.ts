@@ -6,6 +6,7 @@ import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
 import { currentInvoiceDue, invoiceEditReady } from "./invoiceEdit";
 import { clearPayoutBalanceCache, presentStableBalance, requireProcessorAvailable } from "./payoutBalance";
+import { forgetClaimGameStatus } from "../claimGameStatusCache";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -383,6 +384,7 @@ export async function finishPayment(paymentId: string, outcome: PaymentOutcome):
   });
   if (outcome.status === "requires_action" && result.payment.status === "pending")
     result.action = { type: "confirm", paymentId, clientSecret: outcome.clientSecret };
+  forgetClaimGameStatus(result.invoice?.accountId);
   return withPayFees(result);
 }
 
@@ -587,6 +589,7 @@ export async function subscribe(opts: { accountId: string; planId: string; metho
     action = paid.action;
   }
   const subscription = await subscriptionJson(String(made.subscription.id));
+  forgetClaimGameStatus(opts.accountId);
   return { subscription, payment, ...(action ? { action } : {}) };
 }
 

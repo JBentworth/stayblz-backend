@@ -1,3 +1,9 @@
+# Claim Game paid-mode subscription
+
+Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824`. While `CLAIM_GAME_FREE` is unset or not `off`, Claim Game stays free for signed-in members. With `CLAIM_GAME_FREE=off`, a regular member needs consent and an active recognized subscription (`claim_game_pro`, family `claim_game`, feature `claim_game`, or existing Stayblz Pro). A saved card alone does not unlock. Status-read timeouts fail closed. `/api/claim-game/status` reports `planId`, `subscriptionStatus`, `catalogAmountCents`, `catalogAmountMatches`, and `purchasable`. No migration and no catalog seed. This change does not set `CLAIM_GAME_FREE=off`.
+
+To roll back, redeploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Leave `CLAIM_GAME_FREE` unset to keep the free beta. Rollback SHA: `26a6cffd231d45396592c7fb96d3d6f79783c824`.
+
 # Backend QA SB-033 through SB-094
 
 Pre-merge `main` is `28b818ff`. Nomination counts, race-watch records, history starts, Stayblz Data meetings, deadline dedupe, status freshness, breed, racing age, briefing records, and payment amount labels are on `cursor/qa-backend-sb033-094-5353`. Migration `migrations/202701090007_qa_read_indexes.sql` is additive and is not applied by deploy. Pair: `migrations/202701090007_qa_read_indexes.down.sql`. The apply request is a separate PR and needs Jason's OK. To roll back the API, redeploy `28b818ff`. Run the down file only after this API is no longer deployed.

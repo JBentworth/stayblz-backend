@@ -11,6 +11,7 @@ import { AUTOPAY_MANDATE_VERSION, listUserBillingConsents, recordUserBillingCons
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
 import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
+import { forgetClaimGameStatus } from "../lib/claimGameStatusCache";
 import { clientFacingInvoice } from "../lib/invoiceEmail";
 import ownerAnnaRoutes from "./ownerAnna";
 import { attachLinkedClientBills } from "../lib/ownerAnna";
@@ -283,14 +284,18 @@ router.post(
 router.post(
   "/subscriptions/:id/cancel",
   handle(async (req, res) => {
-    res.json(await rpc(supabase, "billing_sub_cancel", { p_sub: id(req), p_account: me(req).id, p_now: false, p_actor: me(req).id, p_reason: "requested" }));
+    const canceled = await rpc(supabase, "billing_sub_cancel", { p_sub: id(req), p_account: me(req).id, p_now: false, p_actor: me(req).id, p_reason: "requested" });
+    forgetClaimGameStatus(me(req).id);
+    res.json(canceled);
   }),
 );
 
 router.post(
   "/subscriptions/:id/resume",
   handle(async (req, res) => {
-    res.json(await rpc(supabase, "billing_sub_resume", { p_sub: id(req), p_account: me(req).id, p_actor: me(req).id }));
+    const resumed = await rpc(supabase, "billing_sub_resume", { p_sub: id(req), p_account: me(req).id, p_actor: me(req).id });
+    forgetClaimGameStatus(me(req).id);
+    res.json(resumed);
   }),
 );
 
@@ -301,7 +306,9 @@ router.post(
     const plan = typeof b.planId === "string" && /^[a-z][a-z0-9_]{1,39}$/.test(b.planId) ? b.planId : null;
     const method = input.isUuid(b.methodId) ? b.methodId : null;
     if (!plan && !method) throw new BillingError(400, "invalid_input", "Choose a plan or a card.");
-    res.json(await rpc(supabase, "billing_sub_change", { p_sub: id(req), p_account: me(req).id, p_plan: plan, p_method: method, p_actor: me(req).id }));
+    const changed = await rpc(supabase, "billing_sub_change", { p_sub: id(req), p_account: me(req).id, p_plan: plan, p_method: method, p_actor: me(req).id });
+    forgetClaimGameStatus(me(req).id);
+    res.json(changed);
   }),
 );
 
