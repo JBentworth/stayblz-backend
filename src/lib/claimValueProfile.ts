@@ -23,6 +23,8 @@ export function claimValueForScore(value: ClaimValueProfile): ClaimValueProfile 
 import { claimingFromText } from "./raceMoney";
 import { horseKey } from "./formFavIndex";
 import { startStillUpcoming, warmPostedResults, type BoardEntry } from "./claimGame";
+import { freshCacheEnabled } from "./freshCache";
+import { entriesAheadStartsFor } from "./entriesAheadCards";
 
 /**
  * A horse profile reads the Claim Game value that was saved on import.
@@ -331,7 +333,60 @@ export async function storedClaimRow(horseName: string): Promise<Row | null> {
   return loaded.rows[0];
 }
 
+const CLAIM_VALUE_TTL_MS = 30_000;
+const claimValueCache = new Map<string, { at: number; value: ClaimValueProfile | null }>();
+const uuidNameCache = new Map<string, { at: number; name: string | null }>();
+
+function claimValueCacheKey(input: {
+  horseId?: string | null;
+  entryId?: string | null;
+  horseName?: string | null;
+  raceDate?: string | null;
+  trackName?: string | null;
+}) {
+  return [
+    input.horseId ?? "",
+    input.entryId ?? "",
+    (input.horseName ?? "").trim().toLowerCase(),
+    input.raceDate ?? "",
+    input.trackName ?? "",
+  ].join("|");
+}
+
+export function clearClaimValueProfileCache() {
+  claimValueCache.clear();
+  uuidNameCache.clear();
+}
+
+async function uuidHorseName(horseId: string): Promise<string | null> {
+  if (freshCacheEnabled()) {
+    const hit = uuidNameCache.get(horseId);
+    if (hit && Date.now() - hit.at < CLAIM_VALUE_TTL_MS) return hit.name;
+  }
+  const card = await publicHorse(horseId, null);
+  const name = card?.name || null;
+  if (freshCacheEnabled()) uuidNameCache.set(horseId, { at: Date.now(), name });
+  return name;
+}
+
 export async function loadClaimValueProfile(input: {
+  horseId?: string | null;
+  entryId?: string | null;
+  horseName?: string | null;
+  raceDate?: string | null;
+  trackName?: string | null;
+}): Promise<ClaimValueProfile | null> {
+  const cacheKey = claimValueCacheKey(input);
+  if (freshCacheEnabled()) {
+    const hit = claimValueCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < CLAIM_VALUE_TTL_MS) return hit.value;
+  }
+  const value = await loadClaimValueProfileUncached(input);
+  if (freshCacheEnabled()) claimValueCache.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
+async function loadClaimValueProfileUncached(input: {
   horseId?: string | null;
   entryId?: string | null;
   horseName?: string | null;
@@ -341,8 +396,7 @@ export async function loadClaimValueProfile(input: {
   let name = input.horseName?.trim() || null;
   if (!name && input.horseId) name = publicHorseName(input.horseId);
   if (!name && input.horseId && isUuid(input.horseId)) {
-    const card = await publicHorse(input.horseId, null);
-    name = card?.name || null;
+    name = await uuidHorseName(input.horseId);
   }
   let seed: Row | null = null;
   if (input.entryId && isUuid(input.entryId)) {
@@ -399,7 +453,7 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
             .from("formfav_cards")
             .select("track,claiming,race_class,race_name,conditions,start_time,slug,race_date,race_number")
             .in("race_date", dates)
-            .limit(400)
+            .limit(80)
         : { data: [] as Array<Record<string, unknown>> };
       const cardByRace = new Map(
         ((cards.data ?? []) as Array<Record<string, unknown>>).map((card) => [
@@ -426,28 +480,16 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
     // Live cards are optional. The saved profile still answers.
   }
   try {
-    const ahead = await supabase.from("entries_ahead_cards").select("race_date,track_slug,track_name,races").gte("race_date", today).limit(400);
-    if (!ahead.error) {
-      const want = horseName.trim().toLowerCase();
-      for (const card of ahead.data ?? []) {
-        const races = Array.isArray(card.races) ? card.races : [];
-        for (const race of races) {
-          if (!race || typeof race !== "object") continue;
-          const row = race as { number?: unknown; startTime?: unknown; claimingPrice?: unknown; runners?: unknown };
-          const runners = Array.isArray(row.runners) ? row.runners : [];
-          const hit = runners.find((runner) => runner && typeof runner === "object" && String((runner as { name?: unknown }).name ?? "").trim().toLowerCase() === want && (runner as { scratched?: unknown }).scratched !== true);
-          if (!hit) continue;
-          const price = Number((hit as { claimingPrice?: unknown }).claimingPrice ?? row.claimingPrice);
-          found.push({
-            raceDate: String(card.race_date ?? "").slice(0, 10),
-            trackName: String(card.track_name ?? card.track_slug ?? ""),
-            raceNumber: Number.isInteger(Number(row.number)) ? Number(row.number) : null,
-            claimingPrice: Number.isFinite(price) && price > 0 ? price : null,
-            postTime: typeof row.startTime === "string" ? row.startTime : null,
-            trackSlug: String(card.track_slug ?? ""),
-          });
-        }
-      }
+    const starts = await entriesAheadStartsFor(horseName);
+    for (const start of starts) {
+      found.push({
+        raceDate: start.raceDate,
+        trackName: start.trackName,
+        raceNumber: start.raceNumber,
+        claimingPrice: start.claimingPrice,
+        postTime: start.postTime,
+        trackSlug: start.trackSlug,
+      });
     }
   } catch {
     // Entries ahead is optional.

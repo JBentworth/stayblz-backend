@@ -56,8 +56,10 @@ function start<T>(key: string, load: () => Promise<T>): Promise<T> {
   if (running) return running;
   const work = load().then(
     (value) => {
-      // A write may have dropped this key while the load was in flight. Do not put the older answer back.
-      if (inflight.get(key) === work) keep(key, value);
+      // A write may have dropped this key while the load was in flight. Keep the finished
+      // answer unless a newer load already replaced this one.
+      const current = inflight.get(key);
+      if (current === work || current === undefined) keep(key, value);
       return value;
     },
     (error) => {
@@ -109,6 +111,17 @@ function refresh<T>(key: string, opts: FreshOptions, load: () => Promise<T>) {
 export function remember<T>(key: string, opts: FreshOptions, load: () => Promise<T>): Promise<T> {
   if (process.env.NODE_ENV === "test" && process.env.FRESH_CACHE !== "on") return load();
   return fresh(key, opts, load);
+}
+
+/** Last stored value for this key, including a stale one. Tests skip this unless FRESH_CACHE=on. */
+export function peekFresh<T>(key: string): T | undefined {
+  if (process.env.NODE_ENV === "test" && process.env.FRESH_CACHE !== "on") return undefined;
+  const slot = slots.get(key) as Slot<T> | undefined;
+  return slot?.value;
+}
+
+export function freshCacheEnabled() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
 }
 
 /** Wait for this load and store it. Warm-up uses this so one sale finishes before the next starts. */
