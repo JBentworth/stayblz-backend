@@ -85,6 +85,7 @@ export function featureFlags() {
     communityHorseProfile1223: communityHorseProfile1223Flag(),
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
+    annaPricing: annaPricingOn(),
     barnRacingBooks: barnRacingBooksOn(),
     barnWatch: barnWatchOn(),
     barnWatchCalls: barnWatchCallsOn(),
@@ -182,6 +183,11 @@ export function quickbooksImportOn() {
 /** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
 export function barnAssistantOn() {
   return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Anna pricing and the barn approval gate stay on hold otherwise. */
+export function annaPricingOn() {
+  return (process.env.FEATURE_ANNA_PRICING ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Claim handoff and later racing books stay hidden otherwise. */
