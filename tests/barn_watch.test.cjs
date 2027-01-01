@@ -18,6 +18,7 @@ const barnWatchCalls = require("../dist/lib/barnWatchCalls");
 const barnWatchCache = require("../dist/lib/barnWatchCache");
 const barnWatchMonitor = require("../dist/lib/barnWatchMonitor");
 const barnWatchDevices = require("../dist/lib/barnWatchDevices");
+const barnWatchMares = require("../dist/lib/barnWatchMares");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 const alertSms = require("../dist/lib/alertSms");
 const { generateKeyPairSync, sign } = require("node:crypto");
@@ -41,6 +42,7 @@ function camerasJson(map) {
   barnWatchCache.resetBarnWatchCache();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
+  barnWatchMares.resetBarnWatchMares();
   barnWatchFeedback.resetBarnWatchFeedback();
 }
 

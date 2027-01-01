@@ -573,6 +573,8 @@ const MIGRATIONS = [
   "202701090007_qa_read_indexes.sql",
   // Not applied to production. Barn Watch alert feedback, training reset, and event snapshots.
   "202701090010_barn_watch_feedback.sql",
+  // Not applied to production. Barn Watch per-camera mare assignment linked to the foaling list.
+  "202701090012_barn_watch_mares.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

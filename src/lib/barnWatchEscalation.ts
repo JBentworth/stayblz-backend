@@ -31,6 +31,7 @@ import {
 } from "./barnWatchCalls";
 import { barnWatchVapid, sendBarnWatchPush } from "./barnWatchPush";
 import { startsEscalation, isWarnOnly } from "./barnWatchIngest";
+import { cameraProducesFoalingAlerts, foalingAlertCopy, isFoalingAlertType, mareWatchView } from "./barnWatchMares";
 
 export type AlertAttempt = {
   id: string;
@@ -377,20 +378,31 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
   const barn = await barnName(event.barnId);
   const camera = cameraName || cameraForBarn(event.barnId, event.cameraId)?.name || event.cameraId;
   const testPrefix = event.test ? `TEST: Barn Watch daily check for ${barn}. Reply SEEN` : "";
+  if (!event.test && isFoalingAlertType(event.type) && !(await cameraProducesFoalingAlerts(event.barnId, event.cameraId))) {
+    return { handled: true, escalated: false, skipped: true, message: "Camera is not in Foaling mode." };
+  }
+  const mareMessage = event.test ? "" : await foalingAlertCopy(event.barnId, event.cameraId, camera, event.type, (event as { details?: unknown }).details);
   const message = event.test
     ? testPrefix
+    : mareMessage
+      || (event.type === "foal_watch_offline"
+        ? `Foal watch offline at ${barn}, camera ${camera}.`
+        : `${barn} camera ${camera} reported ${event.type}.`);
+  event.title = event.test
+    ? testPrefix
     : event.type === "foal_watch_offline"
-      ? (event.title || `Barn Watch has stopped watching ${camera}`)
-      : `${barn} camera ${camera} reported ${event.type}.`;
-  event.title = event.test ? testPrefix : event.title;
+      ? event.title || `Barn Watch has stopped watching ${camera}`
+      : mareMessage || event.title;
   const severity = String(event.severity ?? "");
+  const mare = event.test ? null : await mareWatchView(event.barnId, event.cameraId, camera);
+  const callOnWarning = Boolean(mare?.callOnWarning);
   if (event.type === "video_restored") {
     return { handled: true, escalated: false, message };
   }
   if (!startsEscalation(event.type, severity) && severity === "info") {
     return { handled: true, escalated: false, logged: true, message };
   }
-  if (!startsEscalation(event.type, severity) && (severity === "warn" || severity === "warning" || isWarnOnly(severity, event.type))) {
+  if (!callOnWarning && !startsEscalation(event.type, severity) && (severity === "warn" || severity === "warning" || isWarnOnly(severity, event.type))) {
     await notifyStep1(event, camera, barn, message);
     return { handled: true, escalated: false, warned: true, message };
   }
@@ -422,7 +434,7 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
       ? `${message}. Press 1 to acknowledge.`
       : event.type === "foal_watch_offline"
         ? `${event.title || `Barn Watch has stopped watching ${camera}`}. Press 1 to acknowledge.`
-        : `Barn Watch alert at ${barn}, camera ${camera}. Press 1 to acknowledge.`,
+        : `${message} Press 1 to acknowledge.`,
   });
   schedule(state, escalationSeconds() * 1000, () => {
     void advanceFromStep1(event.id);
@@ -624,6 +636,7 @@ export async function notifyCameraBackOnline(barnId: string, cameraId: string, c
 
 export function stagedSpeakPayload(state: { barnName: string; cameraName: string; test?: boolean; message?: string }) {
   if (state.test) return `${state.message || `TEST: Barn Watch daily check for ${state.barnName}. Reply SEEN`}. Press 1 to acknowledge.`;
+  if (state.message) return `${state.message} Press 1 to acknowledge.`;
   return `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`;
 }
 

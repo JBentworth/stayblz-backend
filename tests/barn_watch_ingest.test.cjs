@@ -21,6 +21,7 @@ const barnWatchIngest = require("../dist/lib/barnWatchIngest");
 const barnWatchEscalation = require("../dist/lib/barnWatchEscalation");
 const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
+const barnWatchMares = require("../dist/lib/barnWatchMares");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
@@ -41,6 +42,7 @@ function resetAll() {
   barnWatchEscalation.resetBarnWatchEscalation();
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
+  barnWatchMares.resetBarnWatchMares();
   barnWatchFeedback.resetBarnWatchFeedback();
 }
 
@@ -347,6 +349,7 @@ test("warn events notify in-app and info events stay logged", async () => {
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
   const before = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [owner])).rows.length;
   const info = await call("/api/barn-watch/device/events", {
     method: "POST",

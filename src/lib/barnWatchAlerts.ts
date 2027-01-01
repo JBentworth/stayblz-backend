@@ -18,6 +18,7 @@ import {
 } from "./barnWatch";
 import { highSeverity, rememberTextedPhone, startEscalation } from "./barnWatchCalls";
 import { recipientsFor } from "./barnWatchMonitor";
+import { cameraProducesFoalingAlerts, foalingAlertCopy, isFoalingAlertType } from "./barnWatchMares";
 
 export type BarnWatchFanout = {
   skipped: boolean;
@@ -54,8 +55,12 @@ export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: st
   const barn = await barnName(event.barnId);
   const when = event.at;
   const link = `${liveViewPath(event.barnId, event.cameraId)}&event=${encodeURIComponent(event.id)}`;
-  const title = `${cameraName}: ${event.type}`;
-  const body = `${barn} camera ${cameraName} reported ${event.type} at ${when}.`;
+  if (isFoalingAlertType(event.type) && !(await cameraProducesFoalingAlerts(event.barnId, event.cameraId))) {
+    return { ...result, skipped: true, reason: "not_foaling_mode" };
+  }
+  const mareBody = await foalingAlertCopy(event.barnId, event.cameraId, cameraName, event.type, (event as { details?: unknown }).details);
+  const title = mareBody.replace(/\.$/, "");
+  const body = mareBody || `${barn} camera ${cameraName} reported ${event.type} at ${when}.`;
   const absolute = `${siteOrigin()}${link}`;
   if (highSeverity(event.type)) {
     startEscalation({

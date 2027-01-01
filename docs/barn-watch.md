@@ -111,7 +111,17 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides}`.
 
-`GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.
+`GET /api/barn-watch/device/config?barnId=` device key. `cameras` is the foaling watcher list: only cameras in Foaling mode (or still on a post-foaling watch). Each foaling camera includes `mareName`, `pregnancyId`, `dueDate`, `coverDate`, `gestationDay`, `daysUntilDue`, `posture` (`normal` | `watch_closely` | `high_alert` | `post_foaling`), raised `sensitivity`/`threshold`, and `callOnWarning`. `allCameras` is the full barn list with modes and device secrets. Cameras not in Foaling mode must not produce foaling alerts.
+
+`GET /api/barns/:barnId/watch-foaling` viewer auth. Mares on foal watch, sorted by due date, plus each camera's mode and mare summary. Dates come from the existing foaling list (`repro_pregnancies`).
+
+`GET /api/barns/:barnId/watch-mares/picker` owner or manager. Foaling-list mares first, then the barn's other horses.
+
+`PUT /api/barns/:barnId/cameras/:cameraId/mare` `{memberHorseId?, pregnancyId?, mareName?, stallionName?, coverDate?, dueDate?, clear?}`. Links the camera to that foaling-list pregnancy when one exists. A free-text name is allowed if the mare is not in Stayblz yet.
+
+`POST /api/barns/:barnId/cameras/:cameraId/foal-signs` logs waxing, bagging up, udder, tailhead, milk calcium, and milk pH onto the mare card and the pregnancy watch log. Signs only raise posture.
+
+`POST /api/barns/:barnId/cameras/:cameraId/foaled` writes the existing foaling record (`repro_foaling_records`) and can keep a 36-hour post-foaling watch.
 
 `POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', reason?, note?}`. False alarm `reason` is `chores`, `person`, `animal`, `lighting`, or `other`. Feedback is stored with event id, camera, reason, user, and time. It does not mute any alert.
 
@@ -124,6 +134,8 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 `POST /api/barns/:barnId/cameras/:id/clips?eventId=` device key, raw body, 8 MB cap. `GET /api/barns/:barnId/training-clips` owner only. Clips are kept 30 days.
 
 Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` with a down file. Deploy does not apply them. Until then the API keeps monitoring, thresholds, and clips in memory.
+
+Mare assignment is in `migrations/202701090012_barn_watch_mares.sql` with a down file. The apply request is `db/apply-requests/202701090012_barn_watch_mares.apply`. Until that file is applied, assignments stay in process memory.
 
 `POST /api/barns/:barnId/watch-devices/pairing-code` owner → `{code, expiresAt}`. The code is 6 characters and lasts 15 minutes.
 
