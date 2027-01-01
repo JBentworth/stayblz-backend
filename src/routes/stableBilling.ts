@@ -7,7 +7,7 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
 import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
-import { addPaymentPayoutFields, mergeOverviewBalance, paymentBreakdown, paymentDetail, payoutDetail, presentPayoutsPage, presentStableBalance } from "../lib/billing/payoutBalance";
+import { addPaymentPayoutFields, mergeOverviewBalance, paid30NetCents, paymentDetail, payoutDetail, presentPayoutsPage, presentStableBalance } from "../lib/billing/payoutBalance";
 import { MERCHANT_TERMS_VERSION, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { consentRequestMeta } from "../lib/paidFeatures";
@@ -137,19 +137,18 @@ router.get(
     }
     const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>) } : null;
     if (invoices) {
+      const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
       try {
-        const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
         const payments = await rpc<Array<Record<string, unknown>>>(supabase, "billing_stable_payments", {
           p_stable: st(req).id,
           p_limit: 5000,
           p_from: from,
           p_to: null,
         });
-        invoices.paid30 = (Array.isArray(payments) ? payments : [])
-          .filter((payment) => payment.status === "succeeded")
-          .reduce((sum, payment) => sum + paymentBreakdown(payment as never).remaining, 0);
+        invoices.paid30 = paid30NetCents(Array.isArray(payments) ? (payments as never) : [], from);
       } catch {
-        /* Keep the invoice-paid total if the payment list cannot be read. */
+        const recent = Array.isArray(data.recentPayments) ? (data.recentPayments as never[]) : [];
+        invoices.paid30 = paid30NetCents(recent, from);
       }
     }
     res.json({ ...data, invoices: invoices ?? data.invoices, balance, role: st(req).role, stableName: name });
