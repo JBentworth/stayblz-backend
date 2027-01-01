@@ -268,8 +268,26 @@ function inviteFields(body: unknown) {
   };
 }
 
+function presentInvite(row: {
+  id: string | null;
+  userId: string | null;
+  status: string;
+  inviteUrl: string;
+  pendingSignup: boolean;
+  sent: { email: boolean; sms: boolean };
+}) {
+  return {
+    id: row.id,
+    userId: row.userId,
+    status: row.status,
+    inviteUrl: row.inviteUrl,
+    pendingSignup: row.pendingSignup,
+    sent: row.sent,
+  };
+}
+
 export async function inviteMember(userId: string, groupId: string, body: unknown) {
-  const { group } = await requireMember(groupId, userId);
+  const { group } = await requireOwner(groupId, userId);
   const input = inviteFields(body);
   const phone = input.phone ? normalizePhoneE164(input.phone) : input.query && /^[+\d\s().-]+$/.test(input.query) ? normalizePhoneE164(input.query) : null;
   if (input.phone && !phone) throw new WatchGroupError(400, "invalid_phone", "Enter a valid phone number.");
@@ -309,16 +327,14 @@ export async function inviteMember(userId: string, groupId: string, body: unknow
         });
         smsSent = !!sent.sent;
       }
-      return {
+      return presentInvite({
         id: null,
-        email: null,
-        phone,
         userId: null,
         status: "pending",
         inviteUrl,
         pendingSignup: true,
         sent: { email: false, sms: smsSent },
-      };
+      });
     }
     ({ data, error } = await supabase
       .from("horse_watch_group_invites")
@@ -369,16 +385,14 @@ export async function inviteMember(userId: string, groupId: string, body: unknow
     });
     smsSent = !!sent.sent;
   }
-  return {
+  return presentInvite({
     id: data.id,
-    email: data.email,
-    phone: phone,
     userId: data.user_id,
     status: data.status,
     inviteUrl,
     pendingSignup: !account,
     sent: { email: emailSent, sms: smsSent },
-  };
+  });
 }
 
 export async function revokeInvite(userId: string, groupId: string, inviteId: string) {
@@ -452,9 +466,9 @@ export async function removeMember(userId: string, groupId: string, memberId: st
   const { group } = await requireOwner(groupId, userId);
   if (!isUuid(memberId)) throw new WatchGroupError(400, "invalid_member", "Choose a member.");
   if (memberId === group.owner_id) throw new WatchGroupError(400, "owner_stays", "The owner cannot be removed.");
+  await removeGroupChatMember(group, memberId);
   const { error } = await supabase.from("horse_watch_group_members").delete().eq("group_id", group.id).eq("user_id", memberId);
   if (error) throw error;
-  void removeGroupChatMember(group, memberId);
   return { ok: true };
 }
 
@@ -463,9 +477,9 @@ export async function leaveGroup(userId: string, groupId: string) {
   if (member.role === "owner" || group.owner_id === userId) {
     throw new WatchGroupError(400, "owner_cannot_leave", "The owner can delete the group instead of leaving.");
   }
+  await removeGroupChatMember(group, userId);
   const { error } = await supabase.from("horse_watch_group_members").delete().eq("group_id", group.id).eq("user_id", userId);
   if (error) throw error;
-  void removeGroupChatMember(group, userId);
   return { ok: true };
 }
 
@@ -594,10 +608,8 @@ export async function getGroup(userId: string, groupId: string, sort = "priority
     })),
     pendingInvites: (invites ?? []).map((row: any) => ({
       id: row.id,
-      email: row.email,
-      phone: row.phone ?? null,
       userId: row.user_id,
-      name: row.user_id ? names.get(row.user_id) ?? "A Stayblz member" : row.email || row.phone || "Invite",
+      name: row.user_id ? names.get(row.user_id) ?? "A Stayblz member" : "Invite",
       inviteUrl: `${siteOrigin()}/watch-groups/join/${row.token}`,
       createdAt: row.created_at,
     })),

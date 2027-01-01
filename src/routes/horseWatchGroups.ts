@@ -8,6 +8,7 @@ import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import {
   WatchGroupError,
@@ -32,7 +33,7 @@ import {
   schemaPendingBody,
   updateHorse,
 } from "../lib/horseWatchGroups";
-import { simulateEntry } from "../lib/horseWatchAlerts";
+import { simulateEntry, watchEntrySimulationAllowed } from "../lib/horseWatchAlerts";
 import { supabase } from "../lib/supabase";
 import { horseWatchGroupsOn } from "../lib/features";
 
@@ -63,6 +64,12 @@ const previewLimit = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
+});
+
+const inviteLimit = authLimit("watch-group-invite", 20, 10 * 60_000, (req) => {
+  const userId = (req as Partial<AuthenticatedRequest>).user?.id;
+  const groupId = String(req.params.id ?? "");
+  return userId && groupId ? `${userId}:${groupId}` : null;
 });
 
 export const publicWatchGroupRoutes = Router();
@@ -157,6 +164,7 @@ router.delete(
 
 router.post(
   "/:id/invite",
+  inviteLimit,
   asyncRoute(async (req, res) => {
     if (!featureGate(res)) return;
     try {
@@ -293,6 +301,10 @@ router.post(
   "/:id/horses/:horseId/simulate-entry",
   asyncRoute(async (req, res) => {
     if (!featureGate(res)) return;
+    if (!watchEntrySimulationAllowed(me(req).role)) {
+      res.status(403).json({ error: "Simulated entries are not available.", code: "simulate_disabled" });
+      return;
+    }
     try {
       const groupId = String(req.params.id);
       const horseId = String(req.params.horseId);

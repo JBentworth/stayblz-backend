@@ -1,6 +1,6 @@
 # Horse watch groups
 
-Private shared lists for pinhooking and claiming. A member creates a group, invites Stayblz members by search, or invites by email or phone, and shares `/watch-groups/join/:token`. Invites go out only when the owner presses Send. Pending invites can be revoked. Members add horses from search or `/h/…`, set a target claim price, leave threaded comments, and talk in a Stayblz Chat group linked to the watch group. Opening that chat never sends a message.
+Private shared lists for pinhooking and claiming. A member creates a group. Only the owner invites Stayblz members by search, email, or phone, and shares `/watch-groups/join/:token`. Invites go out only when the owner presses Send. Pending invites can be revoked. Invite links stay valid until the owner rotates or revokes them. Members add horses from search or `/h/…`, set a target claim price, leave threaded comments, and talk in a Stayblz Chat group linked to the watch group. That chat holds at most 30 people. Opening that chat never sends a message.
 
 ## Reads
 

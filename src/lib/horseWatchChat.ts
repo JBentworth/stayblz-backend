@@ -6,6 +6,10 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 
 type GroupRef = { id: string; name: string; owner_id: string };
+type ConversationRow = { id: string; title: string; created_by: string; member_ids?: string[]; kind: string };
+
+const memoryLinks = new Map<string, string>();
+const opening = new Map<string, Promise<{ conversationId: string; title: string } | null>>();
 
 function clipTitle(name: string) {
   const title = name.replace(/\s+/g, " ").trim().slice(0, 120);
@@ -33,13 +37,15 @@ async function memberIds(groupId: string) {
 async function storedConversationId(groupId: string) {
   const { data, error } = await supabase.from("horse_watch_groups").select("conversation_id").eq("id", groupId).maybeSingle();
   if (error) {
-    if (schemaMissing(error)) return null;
+    if (schemaMissing(error)) return memoryLinks.get(groupId) ?? null;
     throw error;
   }
-  return typeof data?.conversation_id === "string" ? data.conversation_id : null;
+  if (typeof data?.conversation_id === "string" && data.conversation_id) return data.conversation_id;
+  return memoryLinks.get(groupId) ?? null;
 }
 
 async function saveConversationId(groupId: string, conversationId: string) {
+  memoryLinks.set(groupId, conversationId);
   const { error } = await supabase.from("horse_watch_groups").update({ conversation_id: conversationId }).eq("id", groupId);
   if (error && !schemaMissing(error)) throw error;
 }
@@ -54,32 +60,13 @@ async function loadConversation(id: string) {
     if (schemaMissing(error)) return null;
     throw error;
   }
-  return data;
+  return data as ConversationRow | null;
 }
 
-async function findByGroup(group: GroupRef, members: string[]) {
+async function findLinkedConversation(group: GroupRef) {
   const stored = await storedConversationId(group.id);
-  if (stored) {
-    const row = await loadConversation(stored);
-    if (row) return row;
-  }
-  const { data, error } = await supabase
-    .from("personal_conversations")
-    .select("id,title,created_by,member_ids,kind")
-    .eq("created_by", group.owner_id)
-    .eq("kind", "group")
-    .eq("title", clipTitle(group.name))
-    .limit(20);
-  if (error) {
-    if (schemaMissing(error)) return null;
-    throw error;
-  }
-  const wanted = new Set(members);
-  const match = (data ?? []).find((row: { member_ids?: string[] }) => {
-    const ids = Array.isArray(row.member_ids) ? row.member_ids : [];
-    return ids.includes(group.owner_id) && ids.every((id) => wanted.has(id));
-  });
-  return match ?? null;
+  if (!stored) return null;
+  return loadConversation(stored);
 }
 
 async function addMissingMembers(conversation: { id: string; member_ids?: string[]; created_by: string }, members: string[], actorName: string) {
@@ -97,29 +84,34 @@ async function addMissingMembers(conversation: { id: string; member_ids?: string
   if (error) throw error;
 }
 
-export async function ensureGroupChat(group: GroupRef, actorId: string) {
+async function createDedicatedChat(group: GroupRef, members: string[], names: Record<string, string>) {
+  const ids = members.slice(0, 30);
+  const { data, error } = await supabase
+    .from("personal_conversations")
+    .insert({
+      title: clipTitle(group.name),
+      created_by: group.owner_id,
+      member_ids: ids,
+      member_names: Object.fromEntries(ids.map((id) => [id, names[id] ?? "A Stayblz member"])),
+      kind: "group",
+    })
+    .select("id,title,created_by,member_ids,kind")
+    .single();
+  if (error || !data) {
+    if (schemaMissing(error)) return null;
+    throw error ?? new Error("chat_create_failed");
+  }
+  return data as ConversationRow;
+}
+
+async function ensureGroupChatUnlocked(group: GroupRef, actorId: string) {
   const members = await memberIds(group.id);
   if (!members.includes(actorId)) return null;
   const names = await namesFor([group.owner_id, actorId, ...members]);
-  let conversation = await findByGroup(group, members);
+  let conversation = await findLinkedConversation(group);
   if (!conversation) {
-    const ids = members.slice(0, 30);
-    const { data, error } = await supabase
-      .from("personal_conversations")
-      .insert({
-        title: clipTitle(group.name),
-        created_by: group.owner_id,
-        member_ids: ids,
-        member_names: Object.fromEntries(ids.map((id) => [id, names[id] ?? "A Stayblz member"])),
-        kind: "group",
-      })
-      .select("id,title,created_by,member_ids,kind")
-      .single();
-    if (error || !data) {
-      if (schemaMissing(error)) return null;
-      throw error ?? new Error("chat_create_failed");
-    }
-    conversation = data;
+    conversation = await createDedicatedChat(group, members, names);
+    if (!conversation) return null;
   } else {
     await addMissingMembers(conversation, members, names[group.owner_id] ?? "A Stayblz member");
     conversation = (await loadConversation(conversation.id)) ?? conversation;
@@ -129,6 +121,16 @@ export async function ensureGroupChat(group: GroupRef, actorId: string) {
     await supabase.from("personal_conversations").update({ title: clipTitle(group.name) }).eq("id", conversation.id);
   }
   return { conversationId: conversation.id as string, title: clipTitle(group.name) };
+}
+
+export async function ensureGroupChat(group: GroupRef, actorId: string) {
+  const pending = opening.get(group.id);
+  if (pending) return pending;
+  const work = ensureGroupChatUnlocked(group, actorId).finally(() => {
+    opening.delete(group.id);
+  });
+  opening.set(group.id, work);
+  return work;
 }
 
 export async function syncGroupChatMember(group: GroupRef, userId: string) {
@@ -144,13 +146,18 @@ export async function syncGroupChatMember(group: GroupRef, userId: string) {
   }
 }
 
+function chatRemoveAlreadyGone(error: { message?: string } | null) {
+  const message = String(error?.message ?? "");
+  return /invalid_participants|not_found/.test(message);
+}
+
 export async function removeGroupChatMember(group: GroupRef, userId: string) {
+  if (userId === group.owner_id) return;
   try {
-    const members = await memberIds(group.id);
-    const conversation = await findByGroup(group, [...members, userId]);
-    if (!conversation || userId === group.owner_id) return;
+    const conversation = await findLinkedConversation(group);
+    if (!conversation) return;
     const names = await namesFor([group.owner_id]);
-    await supabase.rpc("chat_remove_member", {
+    const { error } = await supabase.rpc("chat_remove_member", {
       p_kind: "personal",
       p_user: group.owner_id,
       p_stable: null,
@@ -158,7 +165,9 @@ export async function removeGroupChatMember(group: GroupRef, userId: string) {
       p_display: names[group.owner_id] ?? "A Stayblz member",
       p_target: userId,
     });
+    if (error && !chatRemoveAlreadyGone(error)) throw error;
   } catch (error) {
-    console.warn("[watch-groups] chat remove skipped", error instanceof Error ? error.message : "");
+    console.warn("[watch-groups] chat remove failed", error instanceof Error ? error.message : String((error as { message?: string })?.message ?? ""));
+    throw error;
   }
 }
