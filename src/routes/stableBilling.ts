@@ -47,6 +47,22 @@ import { textInvoice, SmsError } from "../lib/smsDelivery";
 import { expectedUpdatedAt, invoiceEditReady, invoiceEditState, requireInvoiceEditConfirm, schemaPendingEdit } from "../lib/billing/invoiceEdit";
 import { isGeneratedBoardCharge } from "../lib/reproFoalingBilling";
 import { schemaMissing } from "../lib/schemaGap";
+import { agingReport } from "../lib/barnAging";
+import {
+  INVOICE_HEAD,
+  PAYMENT_HEAD,
+  agingXlsx,
+  barnName,
+  csvBody,
+  denverToday,
+  exportFileName,
+  invoiceCsvRows,
+  invoicesXlsx,
+  loadInvoiceExport,
+  loadPaymentExport,
+  paymentCsvRows,
+  paymentsXlsx,
+} from "../lib/barnBillingExport";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -1227,46 +1243,42 @@ router.post(
   }),
 );
 
+router.get(
+  "/aging",
+  handle(async (req, res) => {
+    res.json(await agingReport(st(req).id));
+  }),
+);
+
 // For an accountant or QuickBooks: payments (default) or invoices, as CSV.
 router.get(
   "/export.csv",
   handle(async (req, res) => {
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
-    let head: string[];
-    let rows: unknown[][];
-    if (req.query.kind === "invoices") {
-      const list = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: null, p_limit: 200, p_before: null });
-      head = ["Invoice", "Status", "Client", "Client email", "Issued", "Due", "Total", "Paid", "Refunded", "Balance"];
-      rows = list
-        .filter((i) => i.status !== "draft")
-        .filter((i) => (!from || String(i.issuedAt ?? "").slice(0, 10) >= from) && (!to || String(i.issuedAt ?? "").slice(0, 10) <= to))
-        .map((i) => [i.number, i.status, i.billTo?.name, i.billTo?.email, String(i.issuedAt ?? "").slice(0, 10), i.dueOn, input.dollars(i.total), input.dollars(i.paid), input.dollars(Number(i.refunded ?? 0)), input.dollars(Math.max(0, i.total - i.paid))]);
-    } else {
-      const list = await rpc<{ createdAt: string; invoiceNumber: string; client: string; clientEmail: string; channel: string; method: { brand?: string; last4?: string; bankName?: string }; offlineKind: string | null; reference: string; amount: number; fee: number; net: number; refunded: number; status: string; test: boolean }[]>(
-        supabase,
-        "billing_stable_payments",
-        { p_stable: st(req).id, p_limit: 5000, p_from: from, p_to: to },
-      );
-      head = ["Date", "Invoice", "Client", "Client email", "Paid by", "Reference", "Amount", "Stayblz fee", "Net", "Refunded", "Status", "Test"];
-      rows = list.map((p) => [
-        p.createdAt.slice(0, 10),
-        p.invoiceNumber,
-        p.client,
-        p.clientEmail,
-        p.channel === "offline" ? (p.offlineKind ?? "offline") : `${p.channel}${p.method.last4 ? ` ${p.method.brand || p.method.bankName || ""} •${p.method.last4}` : ""}`,
-        p.reference,
-        input.dollars(p.amount),
-        input.dollars(p.fee),
-        input.dollars(p.net),
-        input.dollars(p.refunded),
-        p.status,
-        p.test ? "yes" : "no",
-      ]);
-    }
+    const invoices = req.query.kind === "invoices";
+    const head = invoices ? INVOICE_HEAD : PAYMENT_HEAD;
+    const rows = invoices
+      ? invoiceCsvRows(await loadInvoiceExport(st(req).id, from, to))
+      : paymentCsvRows(await loadPaymentExport(st(req).id, from, to));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="stayblz-${req.query.kind === "invoices" ? "invoices" : "payments"}.csv"`);
-    res.send([head.join(","), ...rows.map((r) => r.map(input.csvCell).join(","))].join("\r\n") + "\r\n");
+    res.setHeader("Content-Disposition", `attachment; filename="stayblz-${invoices ? "invoices" : "payments"}.csv"`);
+    res.send(csvBody(head, rows));
+  }),
+);
+
+router.get(
+  "/export.xlsx",
+  handle(async (req, res) => {
+    const from = input.date(req.query.from, { label: "From" });
+    const to = input.date(req.query.to, { label: "To" });
+    const kind = req.query.kind === "invoices" || req.query.kind === "aging" ? req.query.kind : "payments";
+    const file =
+      kind === "aging" ? await agingXlsx(st(req).id) : kind === "invoices" ? await invoicesXlsx(st(req).id, from, to) : await paymentsXlsx(st(req).id, from, to);
+    const name = exportFileName(await barnName(st(req).id), kind, denverToday(), "xlsx");
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
+    res.send(file);
   }),
 );
 

@@ -8,6 +8,7 @@ import { accountsBalance, createLinkToken, exchangePublicToken, PlaidError, remo
 import { verifyPlaidWebhook } from "../lib/plaidWebhook";
 import { applySyncPage, dollarsToCents, drainSync, readSyncTxn, type StoredTxn, type SyncPage } from "../lib/bankSync";
 import { BANK_CATEGORIES, categorize, isCategory, matchInvoice, summarize, transactionsCsv, type LedgerRow, type OpenInvoice } from "../lib/bankCategories";
+import { bankXlsx, barnName, denverToday, exportFileName } from "../lib/barnBillingExport";
 import { payInvoice } from "../lib/billing/engine";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
@@ -258,6 +259,17 @@ router.get("/export.csv", asyncRoute(async (req, res) => {
   const rows = (await ledger(stableOf(req).id)).filter((row) => row.bookedOn >= from && row.bookedOn <= to && !row.removed);
   res.set("content-type", "text/csv; charset=utf-8");
   res.send(transactionsCsv(rows));
+}));
+
+router.get("/export.xlsx", asyncRoute(async (req, res) => {
+  const from = day(req.query.from);
+  const to = day(req.query.to);
+  if (!from || !to) return res.status(400).json({ error: "Choose a date range.", code: "invalid" });
+  const rows = (await ledger(stableOf(req).id)).filter((row) => row.bookedOn >= from && row.bookedOn <= to && !row.removed);
+  const name = exportFileName(await barnName(stableOf(req).id), "bank", denverToday(), "xlsx");
+  res.set("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.set("content-disposition", `attachment; filename="${name}"`);
+  res.send(bankXlsx(rows));
 }));
 
 export default router;
