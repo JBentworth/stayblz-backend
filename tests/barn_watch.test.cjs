@@ -18,6 +18,7 @@ const barnWatchCalls = require("../dist/lib/barnWatchCalls");
 const barnWatchCache = require("../dist/lib/barnWatchCache");
 const barnWatchMonitor = require("../dist/lib/barnWatchMonitor");
 const barnWatchDevices = require("../dist/lib/barnWatchDevices");
+const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
 const alertSms = require("../dist/lib/alertSms");
 const { generateKeyPairSync, sign } = require("node:crypto");
 
@@ -40,6 +41,7 @@ function camerasJson(map) {
   barnWatchCache.resetBarnWatchCache();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
+  barnWatchFeedback.resetBarnWatchFeedback();
 }
 
 function sleep(ms) {
@@ -759,10 +761,13 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
   const feedback = await call(`/api/barns/${barnId}/watch-events/${accepted.data.eventId}/feedback`, {
     method: "POST",
     token: ownerToken,
-    body: { label: "false_alarm", note: "blanket" },
+    body: { label: "false_alarm", reason: "other", note: "blanket" },
   });
   assert.equal(feedback.status, 200, JSON.stringify(feedback.data));
-  assert.equal(feedback.data.threshold > before, true);
+  assert.equal(feedback.data.label, "false_alarm");
+  assert.equal(feedback.data.reason, "other");
+  const after = (await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: ownerToken })).data.threshold;
+  assert.equal(after, before);
 
   const upload = await fetch(origin + `/api/barns/${barnId}/cameras/stall-1/clips?eventId=${accepted.data.eventId}`, {
     method: "POST",
