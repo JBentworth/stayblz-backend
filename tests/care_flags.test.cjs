@@ -100,6 +100,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     communityHorseProfile1223: "off",
     guestAch: false,
     barnAssistant: false,
+    annaPricing: false,
     barnRacingBooks: false,
     barnWatch: false,
     barnWatchCalls: false,

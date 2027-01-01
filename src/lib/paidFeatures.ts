@@ -3,6 +3,7 @@ import { supabase } from "./supabase";
 import { visitorAddress } from "./clientAddress";
 import { BillingError } from "./billing/errors";
 import { hasActivePaymentMethod, requirePaymentMethodOnFile } from "./billing/engine";
+import { annaPricingOn } from "./features";
 
 /** The wording a person approved. A price change uses a new version, so the old row stays as the record. */
 export const PAID_FEATURE_TERMS_VERSION = "2026-12-17";
@@ -100,13 +101,14 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   ];
 }
 
-/** Anna prices Jason approved. Every figure still comes from env, with these defaults. */
+/** Anna prices. Every figure still comes from env, with these defaults. Pricing stays on hold unless FEATURE_ANNA_PRICING is exactly on. */
 export function barnAssistantOffer() {
   const monthly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
   const yearly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_YEARLY", 49000);
   const founding = centsFrom("BARN_ASSISTANT_FOUNDING_PRICE_CENTS_MONTHLY", 2900);
   const foundingMonths = centsFrom("BARN_ASSISTANT_FOUNDING_MONTHS", 3);
   const plus = centsFrom("BARN_ASSISTANT_PLUS_PRICE_CENTS_MONTHLY", 7900);
+  const pricingOn = annaPricingOn();
   return {
     monthlyCents: monthly,
     yearlyCents: yearly,
@@ -117,7 +119,8 @@ export function barnAssistantOffer() {
     yearlySummary: `${usd(yearly)} per year per barn`,
     foundingSummary: `${usd(founding)} per month for ${foundingMonths} months`,
     plusSummary: `${usd(plus)} per month per barn`,
-    approved: true,
+    approved: pricingOn,
+    pricingHeld: !pricingOn,
   };
 }
 
@@ -216,6 +219,9 @@ export async function acceptPaidFeatureConsent(input: {
   const key = typeof input.body.featureKey === "string" ? input.body.featureKey : "";
   const feature = paidFeature(key);
   if (!feature) throw new BillingError(400, "invalid_feature", "That feature isn't a Stayblz paid feature.");
+  if (feature.featureKey === "barn_assistant" && !annaPricingOn()) {
+    throw new BillingError(409, "anna_pricing_held", "Anna pricing is on hold.");
+  }
   if (input.body.termsVersion !== feature.termsVersion) {
     throw new BillingError(400, "terms_changed", "Review the current Stayblz price and approve it again.");
   }
@@ -270,6 +276,7 @@ export async function requirePaidFeatureConsent(
   stableId: string | null,
 ) {
   if (user.role === "admin" || user.role === "superadmin") return;
+  if (featureKey === "barn_assistant" && !annaPricingOn()) return;
   const feature = paidFeature(featureKey);
   if (!feature) throw new BillingError(400, "invalid_feature", "That feature isn't a Stayblz paid feature.");
   try {

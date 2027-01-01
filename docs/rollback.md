@@ -1,6 +1,6 @@
 # Barn Watch mare assignment
 
-Pre-merge `main` is `2ca35d14fc20caf1e2c73b758b78d60a7255dfee` after #607. Barn Watch cameras can be linked to a mare on the existing foaling list. Device config `cameras` returns only Foaling-mode cameras with mare names and due-date posture. Migration `migrations/202701090012_barn_watch_mares.sql` is additive. Pair: `migrations/202701090012_barn_watch_mares.down.sql`. To roll back the API, redeploy `2ca35d14fc20caf1e2c73b758b78d60a7255dfee`. Run the down file only after this API is no longer deployed.
+Pre-merge `main` is `30bc2dda17d0617a99a2dd031fd4381e39ca0970` after #614. Barn Watch cameras can be linked to a mare on the existing foaling list. Device config `cameras` returns only Foaling-mode cameras with mare names and due-date posture. Migration `migrations/202701090012_barn_watch_mares.sql` is additive. Pair: `migrations/202701090012_barn_watch_mares.down.sql`. To roll back the API, redeploy `30bc2dda17d0617a99a2dd031fd4381e39ca0970`. Run the down file only after this API is no longer deployed.
 
 # Barn Watch alert feedback
 
