@@ -1,5 +1,6 @@
--- LOCAL until applied by hand. Deploy does not apply this file.
 -- SB-040: community search matches owner_horses.name with ILIKE '%q%'.
+-- Applied on merge by db/apply-requests/202701090006_community_search_name_idx.apply.
+-- The apply runner wraps this file in a transaction, so the index is not created concurrently.
 -- Search still answers without this index. The test database has no pg_trgm,
 -- so the index is created only when that extension exists. Safe to re-run. Removes no data.
 
