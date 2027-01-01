@@ -17,6 +17,7 @@ import {
   BARN_WATCH_SEGMENT_TIMEOUT_MS,
   acceptWatchInvite,
   barnWatchAccess,
+  barnWatchMemberAccess,
   barnWatchIsOwner,
   barnWatchCanConfigure,
   barnWatchUserHasAccess,
@@ -28,6 +29,7 @@ import {
   contentTypeFor,
   createWatchInvite,
   deviceKeyMatches,
+  barnIdForDeviceKey,
   getAlertPrefs,
   inviteLink,
   isAllowedTarget,
@@ -65,7 +67,6 @@ import {
   createPairingCode,
   deviceCameraSecrets,
   deviceForKey,
-  heartbeat,
   listDevices,
   listDiscovered,
   pairDevice,
@@ -91,6 +92,32 @@ import {
   handleBarnWatchCallEvent,
   verifyBarnWatchCallWebhook,
 } from "../lib/barnWatchCalls";
+import {
+  parseDeviceEvent,
+  parseDeviceEventBatch,
+  recordDeviceHeartbeat,
+  storeDeviceEvent,
+} from "../lib/barnWatchIngest";
+import {
+  acknowledgeStagedEvent,
+  attemptsForEvent,
+  handleBarnWatchAlert,
+} from "../lib/barnWatchEscalation";
+import {
+  fireTestAlert,
+  getTestSchedule,
+  markTestAcked,
+  parseTestSchedule,
+  resolveOfflineForCamera,
+  setTestSchedule,
+  testRunFor,
+} from "../lib/barnWatchWatchdog";
+import {
+  barnWatchVapid,
+  parsePushSubscription,
+  removeBarnWatchPush,
+  saveBarnWatchPush,
+} from "../lib/barnWatchPush";
 import express from "express";
 
 const router = Router();
@@ -218,6 +245,20 @@ async function loadUser(userId: string): Promise<User | null> {
 async function requireBarnAccess(req: Request, res: Response, barnId: string) {
   const user = (req as AuthenticatedRequest).user;
   const access = await barnWatchAccess(user, barnId);
+  if (access === "unavailable") {
+    fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+    return false;
+  }
+  if (access !== "ok") {
+    fail(res, 403, "You do not have access to this barn's cameras.", "barn_watch_forbidden");
+    return false;
+  }
+  return true;
+}
+
+async function requireBarnMember(req: Request, res: Response, barnId: string) {
+  const user = (req as AuthenticatedRequest).user;
+  const access = await barnWatchMemberAccess(user, barnId);
   if (access === "unavailable") {
     fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
     return false;
@@ -444,18 +485,21 @@ router.get(
       hidden(res);
       return;
     }
-    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!(await requireBarnMember(req, res, barnId))) return;
     const activeOnly = String(req.query.active ?? "") === "1";
     const listed = barnWatchEventsForBarn(barnId)
-      .filter((event) => (activeOnly ? !event.acknowledgedAt : true))
+      .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt : true))
       .map((event) => ({
         id: event.id,
         cameraId: event.cameraId,
         cameraName: cameraForBarn(barnId, event.cameraId)?.name ?? event.cameraId,
         type: event.type,
-        severity: eventSeverity(event.type),
+        severity: eventSeverity(event.type, event.severity),
         createdAt: event.receivedAt,
+        test: Boolean(event.test),
+        ...(event.title ? { title: event.title } : {}),
         ...(event.acknowledgedBy ? { acknowledgedBy: event.acknowledgedBy } : {}),
+        ...(event.resolvedAt ? { resolvedAt: event.resolvedAt } : {}),
       }));
     res.json(listed);
   }),
@@ -471,18 +515,102 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!(await requireBarnMember(req, res, barnId))) return;
     const event = barnWatchEventById(eventId);
     if (!event || event.barnId !== barnId) {
       hidden(res);
       return;
     }
-    const state = await acknowledgeBarnWatchEvent(eventId, "app", (req as AuthenticatedRequest).user.id);
+    const userId = (req as AuthenticatedRequest).user.id;
+    const state = await acknowledgeStagedEvent(eventId, "app", userId);
+    markTestAcked(eventId, userId);
     res.json({
       acknowledged: true,
       eventId,
       via: state?.acknowledgedVia ?? "app",
-      already: Boolean(state && state.acknowledged && state.acknowledgedBy !== (req as AuthenticatedRequest).user.id),
+      already: Boolean(state && state.acknowledged && state.acknowledgedBy !== userId),
+    });
+  }),
+);
+
+router.get(
+  "/:barnId/watch-events/:eventId/attempts",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const eventId = String(req.params.eventId ?? "");
+    if (!isUuid(barnId) || !isUuid(eventId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    const event = barnWatchEventById(eventId);
+    if (!event || event.barnId !== barnId) {
+      hidden(res);
+      return;
+    }
+    const run = testRunFor(eventId);
+    res.json({
+      eventId,
+      test: Boolean(event.test),
+      acknowledgedBy: event.acknowledgedBy,
+      acknowledgedAt: event.acknowledgedAt,
+      testAcked: run?.acked ?? null,
+      testAckedBy: run?.ackedBy ?? null,
+      attempts: attemptsForEvent(barnId, eventId),
+    });
+  }),
+);
+
+router.get(
+  "/:barnId/watch-test-schedule",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    res.json(getTestSchedule(barnId));
+  }),
+);
+
+router.put(
+  "/:barnId/watch-test-schedule",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    const parsed = parseTestSchedule(req.body, getTestSchedule(barnId));
+    if (!parsed) {
+      fail(res, 400, "Send enabled, time HH:MM, and a timezone.", "barn_watch_test_schedule_invalid");
+      return;
+    }
+    res.json(setTestSchedule(barnId, parsed));
+  }),
+);
+
+router.post(
+  "/:barnId/watch-test-alert",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    const fired = await fireTestAlert(barnId);
+    res.status(201).json({
+      eventId: fired.event.id,
+      test: true,
+      title: fired.title,
+      acked: fired.run.acked,
     });
   }),
 );
@@ -1074,17 +1202,109 @@ barnWatchDevice.post(
   }),
 );
 
+const deviceEventLimit = authLimit("barn-watch-device-events", 60, 60_000, (req) => {
+  const sent = String(req.get("X-Barn-Watch-Device-Key") ?? "").trim()
+    || String(req.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  return sent || "anon";
+});
+const deviceBeatLimit = authLimit("barn-watch-device-heartbeat", 180, 60_000, (req) => {
+  const sent = String(req.get("X-Barn-Watch-Device-Key") ?? "").trim()
+    || String(req.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  return sent || "anon";
+});
+const deviceEventsJson = express.json({ limit: "1mb" });
+
 barnWatchDevice.post(
   "/device/heartbeat",
+  deviceBeatLimit,
   asyncRoute(async (req, res) => {
     const sent = String(req.get("X-Barn-Watch-Device-Key") ?? "").trim()
       || String(req.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-    const device = heartbeat(sent);
-    if (!device) {
+    const recorded = recordDeviceHeartbeat(sent, req.body);
+    if (!recorded.ok) {
+      if (recorded.status === 404) {
+        hidden(res);
+        return;
+      }
+      fail(res, recorded.status, recorded.error, recorded.code);
+      return;
+    }
+    res.json({
+      ok: true,
+      online: true,
+      barnId: recorded.barnId,
+      deviceId: recorded.deviceId,
+      camera: recorded.camera
+        ? {
+            id: recorded.camera.cameraId,
+            lastSeen: recorded.camera.lastSeen,
+            videoOk: recorded.camera.videoOk,
+            lastFrameAgeS: recorded.camera.lastFrameAgeS,
+          }
+        : null,
+    });
+  }),
+);
+
+barnWatchDevice.post(
+  "/device/events",
+  deviceEventLimit,
+  deviceEventsJson,
+  asyncRoute(async (req, res) => {
+    const sent = String(req.get("X-Barn-Watch-Device-Key") ?? "").trim()
+      || String(req.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+    const barnId = barnIdForDeviceKey(sent);
+    if (!barnId) {
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
-    res.json({ ok: true, online: true, barnId: device.barnId, deviceId: device.id });
+    const auth = { barnId, sent };
+    const batch = parseDeviceEventBatch(req.body);
+    if (!batch.length || batch.length > 50) {
+      fail(res, 400, "Send one event or a batch of up to 50.", "barn_watch_event_invalid");
+      return;
+    }
+    const results = [];
+    for (const item of batch) {
+      const parsed = parseDeviceEvent(item);
+      if (!parsed.ok) {
+        fail(res, 400, parsed.error, "barn_watch_event_invalid");
+        return;
+      }
+      if (!cameraForBarn(auth.barnId, parsed.event.camera)) {
+        hidden(res);
+        return;
+      }
+      const stored = storeDeviceEvent({
+        barnId: auth.barnId,
+        cameraId: parsed.event.camera,
+        ts: parsed.event.ts,
+        type: parsed.event.type,
+        severity: parsed.event.severity,
+        details: parsed.event.details,
+        snapshotJpeg: parsed.event.snapshotJpeg,
+        snapshotUrl: parsed.event.snapshotUrl,
+      });
+      if (stored.duplicate) {
+        results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
+        continue;
+      }
+      if (parsed.event.type === "video_restored") {
+        await resolveOfflineForCamera(auth.barnId, parsed.event.camera);
+      }
+      const camera = cameraForBarn(auth.barnId, parsed.event.camera);
+      await handleBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera).catch(() => undefined);
+      results.push({
+        eventId: stored.event.id,
+        duplicate: false,
+        camera: parsed.event.camera,
+        type: parsed.event.type,
+        severity: parsed.event.severity,
+      });
+    }
+    const duplicate = results.length === 1 && results[0].duplicate;
+    res.status(200).json(results.length === 1 ? results[0] : { results, duplicate: results.every((row) => row.duplicate) });
+    if (duplicate) return;
   }),
 );
 

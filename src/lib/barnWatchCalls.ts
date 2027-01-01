@@ -23,6 +23,9 @@ export type EscalationState = {
   callControlId: string | null;
   texted: Map<string, string>;
   timer: ReturnType<typeof setTimeout> | null;
+  staged?: boolean;
+  test?: boolean;
+  speak?: string;
 };
 
 const escalations = new Map<string, EscalationState>();
@@ -107,6 +110,8 @@ export function startEscalation(input: {
   cameraName: string;
   barnName: string;
   type: string;
+  test?: boolean;
+  speak?: string;
 }) {
   const existing = escalations.get(input.eventId);
   if (existing) return existing;
@@ -121,8 +126,12 @@ export function startEscalation(input: {
     callControlId: null,
     texted: new Map(),
     timer: null,
+    staged: input.type === "watch" || input.type === "staged",
+    test: Boolean(input.test),
+    speak: input.speak,
   };
   escalations.set(input.eventId, state);
+  if (state.staged) return state;
   if (!highSeverity(input.type)) return state;
   state.timer = setTimeout(() => {
     void escalate(input.eventId);
@@ -137,8 +146,17 @@ export async function acknowledgeBarnWatchEvent(
   userId: string | null,
 ) {
   markBarnWatchEventAcked(eventId, userId);
+  const { stagedEscalation } = require("./barnWatchEscalation") as typeof import("./barnWatchEscalation");
+  const stagedState = stagedEscalation(eventId);
+  if (stagedState && !stagedState.acknowledged) {
+    stagedState.acknowledged = true;
+    if (stagedState.timer) {
+      clearTimeout(stagedState.timer);
+      stagedState.timer = null;
+    }
+  }
   const state = escalations.get(eventId);
-  if (!state) return null;
+  if (!state) return stagedState ? ({ acknowledged: true, acknowledgedBy: userId, acknowledgedVia: via } as EscalationState) : null;
   if (state.acknowledged) return state;
   state.acknowledged = true;
   state.acknowledgedBy = userId;
@@ -155,7 +173,21 @@ export async function acknowledgeBarnWatchEvent(
   return state;
 }
 
-export async function acknowledgeByPhone(phone: string, via: "sms" | "call") {
+export async function acknowledgeByPhone(phone: string, via: "sms" | "call", text?: string) {
+  if (via === "sms" && text != null && text !== "") {
+    const { isBarnWatchAckText, acknowledgeStagedEvent } = require("./barnWatchEscalation") as typeof import("./barnWatchEscalation");
+    if (!isBarnWatchAckText(text)) return null;
+    const normalizedEarly = normalizePhoneE164(phone);
+    if (!normalizedEarly) return null;
+    for (const state of escalations.values()) {
+      if (state.acknowledged) continue;
+      const userId = state.texted.get(normalizedEarly) ?? (state.callingUserId && (await phoneFor(state.callingUserId)) === normalizedEarly ? state.callingUserId : null);
+      if (userId) {
+        await acknowledgeStagedEvent(state.eventId, "sms", userId);
+        return acknowledgeBarnWatchEvent(state.eventId, via, userId);
+      }
+    }
+  }
   const normalized = normalizePhoneE164(phone);
   if (!normalized) return null;
   for (const state of escalations.values()) {
@@ -179,7 +211,7 @@ async function nextCallee(state: EscalationState) {
       const userId = list[state.index++];
       if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
       const prefs = getAlertPrefs(state.barnId, userId);
-      if (!prefs.call) continue;
+      if (!state.staged && !prefs.call) continue;
       const phone = await phoneFor(userId);
       if (!phone) continue;
       return { userId, phone };
@@ -244,7 +276,10 @@ export async function handleBarnWatchCallEvent(type: string, payload: Record<str
 
   if (type === "call.answered" && callControlId) {
     await telnyx(`/calls/${encodeURIComponent(callControlId)}/actions/gather_using_speak`, {
-      payload: `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`,
+      payload: state.speak
+        || (state.test
+          ? `TEST: Barn Watch daily check for ${state.barnName}. Reply SEEN. Press 1 to acknowledge.`
+          : `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`),
       voice: "female",
       language: "en-US",
       minimum_digits: 1,

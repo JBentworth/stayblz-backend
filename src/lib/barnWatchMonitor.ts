@@ -34,6 +34,7 @@ export type CameraMonitoring = {
   schedule: "always" | { windows: MonitorWindow[] };
   zones: MonitorZone[];
   recipients: string[] | null;
+  watchdogEnabled: boolean;
 };
 
 export type TrainingClip = {
@@ -69,7 +70,14 @@ export function defaultMonitoring(): CameraMonitoring {
     schedule: "always",
     zones: [],
     recipients: null,
+    watchdogEnabled: false,
   };
+}
+
+export function watchdogOn(barnId: string, cameraId: string) {
+  const config = getMonitoring(barnId, cameraId);
+  if (config.watchdogEnabled) return true;
+  return config.mode === "foaling" && config.watchdogEnabled !== false;
 }
 
 export function getMonitoring(barnId: string, cameraId: string): CameraMonitoring {
@@ -129,7 +137,14 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
   }
   const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
   const threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
-  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients };
+  let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
+  if (row.watchdogEnabled !== undefined) {
+    if (typeof row.watchdogEnabled !== "boolean") return null;
+    watchdogEnabled = row.watchdogEnabled;
+  } else if (row.mode !== undefined) {
+    watchdogEnabled = mode === "foaling" ? true : current.watchdogEnabled;
+  }
+  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled };
 }
 
 export function setMonitoring(barnId: string, cameraId: string, next: CameraMonitoring) {
@@ -288,6 +303,7 @@ export function deviceConfigFor(barnId: string, cameras: { id: string; name: str
         timezone: config.timezone,
         zones: config.zones,
         eventTypes: MODE_EVENT_TYPES[config.mode],
+        watchdogEnabled: watchdogOn(barnId, camera.id),
       };
     }),
   };

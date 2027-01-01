@@ -1,0 +1,471 @@
+/**
+ * Staged Barn Watch escalation: in-app/push, then SMS, then Telnyx calls, then SMS repeats.
+ * Reuses #579 call webhook, on-call lists, and ack. Attempts stay in memory until migrated.
+ */
+import { randomUUID } from "node:crypto";
+import { supabase } from "./supabase";
+import { sendNotice } from "./notify";
+import { normalizePhoneE164 } from "./sms";
+import { siteOrigin } from "./site";
+import {
+  barnWatchIsCurrentMember,
+  barnWatchMemberIds,
+  barnWatchViewerIds,
+  cameraForBarn,
+  getAlertPrefs,
+  getOnCallList,
+  liveViewPath,
+  markBarnWatchEventAcked,
+  type BarnWatchEvent,
+} from "./barnWatch";
+import {
+  acknowledgeBarnWatchEvent,
+  barnWatchEscalation,
+  callRounds,
+  callsConfigured,
+  escalationSeconds,
+  rememberTextedPhone,
+  startEscalation,
+  useBarnWatchCallFetch,
+} from "./barnWatchCalls";
+import { barnWatchVapid, sendBarnWatchPush } from "./barnWatchPush";
+import { startsEscalation, isWarnOnly } from "./barnWatchIngest";
+
+export type AlertAttempt = {
+  id: string;
+  eventId: string;
+  barnId: string;
+  channel: "in_app" | "push" | "sms" | "call";
+  recipientUserId: string | null;
+  providerId: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type StagedState = {
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  cameraName: string;
+  barnName: string;
+  type: string;
+  test: boolean;
+  message: string;
+  step: 1 | 2 | 3 | 4;
+  acknowledged: boolean;
+  smsRound: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const attempts: AlertAttempt[] = [];
+const staged = new Map<string, StagedState>();
+const ATTEMPT_CAP = 5000;
+let telnyxFetch: typeof fetch = globalThis.fetch.bind(globalThis);
+
+export function useBarnWatchEscalationFetch(next: typeof fetch | null) {
+  telnyxFetch = next ?? globalThis.fetch.bind(globalThis);
+  useBarnWatchCallFetch(next);
+}
+
+export function resetBarnWatchEscalation() {
+  for (const state of staged.values()) {
+    if (state.timer) clearTimeout(state.timer);
+  }
+  staged.clear();
+  attempts.length = 0;
+}
+
+export function attemptsForEvent(barnId: string, eventId: string) {
+  return attempts.filter((row) => row.barnId === barnId && row.eventId === eventId);
+}
+
+export function stagedEscalation(eventId: string) {
+  return staged.get(eventId) ?? null;
+}
+
+function logAttempt(input: Omit<AlertAttempt, "id" | "createdAt" | "updatedAt">) {
+  const now = new Date().toISOString();
+  const row: AlertAttempt = { id: randomUUID(), createdAt: now, updatedAt: now, ...input };
+  attempts.push(row);
+  if (attempts.length > ATTEMPT_CAP) attempts.splice(0, attempts.length - ATTEMPT_CAP);
+  return row;
+}
+
+export function smsRepeatSeconds() {
+  const raw = Number(process.env.BARN_WATCH_SMS_REPEAT_SECONDS ?? 180);
+  return Number.isFinite(raw) && raw >= 1 ? raw : 180;
+}
+
+export function telnyxSmsConfigured() {
+  return !!(process.env.TELNYX_API_KEY ?? "").trim()
+    && !!(process.env.TELNYX_FROM_NUMBER ?? "").trim()
+    && !!(process.env.TELNYX_MESSAGING_PROFILE_ID ?? "").trim();
+}
+
+async function barnName(barnId: string) {
+  const { data } = await supabase.from("member_stables").select("name").eq("id", barnId).maybeSingle();
+  return typeof data?.name === "string" && data.name.trim() ? data.name.trim() : "the barn";
+}
+
+async function phoneFor(userId: string) {
+  const full = await supabase.from("accounts").select("phone_e164,sms_opt_out_at,status").eq("id", userId).maybeSingle();
+  if (full.error || !full.data || full.data.status !== "active" || full.data.sms_opt_out_at) return null;
+  return normalizePhoneE164(full.data.phone_e164 ?? "");
+}
+
+async function alertAudience(barnId: string) {
+  const ids = new Set<string>(await barnWatchMemberIds(barnId));
+  for (const id of await barnWatchViewerIds(barnId)) ids.add(id);
+  const kept: string[] = [];
+  for (const id of ids) {
+    if (await barnWatchIsCurrentMember(id, barnId)) kept.push(id);
+  }
+  return kept;
+}
+
+async function onCallAudience(barnId: string) {
+  const listed = getOnCallList(barnId);
+  const source = listed.length ? listed : await barnWatchMemberIds(barnId);
+  const kept: string[] = [];
+  for (const id of source) {
+    if (await barnWatchIsCurrentMember(id, barnId)) kept.push(id);
+  }
+  return kept;
+}
+
+function schedule(state: StagedState, ms: number, work: () => void) {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(work, ms);
+  if (typeof state.timer.unref === "function") state.timer.unref();
+}
+
+async function sendTelnyxSms(to: string, text: string) {
+  if (!telnyxSmsConfigured()) return { sent: false, id: null as string | null, status: "provider not configured" };
+  try {
+    const response = await telnyxFetch("https://api.telnyx.com/v2/messages", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${(process.env.TELNYX_API_KEY ?? "").trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        to,
+        from: normalizePhoneE164(process.env.TELNYX_FROM_NUMBER ?? "") ?? process.env.TELNYX_FROM_NUMBER,
+        text: text.slice(0, 320),
+        messaging_profile_id: (process.env.TELNYX_MESSAGING_PROFILE_ID ?? "").trim(),
+      }),
+    });
+    const payload = (await response.json().catch(() => null)) as { data?: { id?: string } } | null;
+    if (!response.ok) return { sent: false, id: payload?.data?.id ?? null, status: "failed" };
+    return { sent: true, id: payload?.data?.id ?? null, status: "sent" };
+  } catch {
+    return { sent: false, id: null, status: "failed" };
+  }
+}
+
+async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: string, message: string) {
+  const audience = await alertAudience(event.barnId);
+  const link = `${liveViewPath(event.barnId, event.cameraId)}&event=${encodeURIComponent(event.id)}`;
+  const vapid = barnWatchVapid();
+  for (const userId of audience) {
+    const prefs = getAlertPrefs(event.barnId, userId);
+    if (!prefs.inApp) {
+      logAttempt({
+        eventId: event.id,
+        barnId: event.barnId,
+        channel: "in_app",
+        recipientUserId: userId,
+        providerId: null,
+        status: "alerts_off",
+      });
+      continue;
+    }
+    const saved = await sendNotice({
+      kind: "reproduction",
+      to: [userId],
+      actor: null,
+      title: event.title || `${cameraName}: ${event.type}`,
+      body: `${message} Open the live view.`,
+      link,
+      ref: `barn-watch:${event.barnId}:${event.id}:${userId}`,
+      push: false,
+    });
+    logAttempt({
+      eventId: event.id,
+      barnId: event.barnId,
+      channel: "in_app",
+      recipientUserId: userId,
+      providerId: null,
+      status: saved.saved ? "sent" : "skipped",
+    });
+    if (!vapid) {
+      logAttempt({
+        eventId: event.id,
+        barnId: event.barnId,
+        channel: "push",
+        recipientUserId: userId,
+        providerId: null,
+        status: "provider not configured",
+      });
+      continue;
+    }
+    const pushed = await sendBarnWatchPush(userId, {
+      title: event.title || `${cameraName}: ${event.type}`,
+      body: message,
+      tag: `barn-watch-${event.id}`,
+      url: link,
+      eventId: event.id,
+      barnId: event.barnId,
+      ackPath: `/api/barns/${event.barnId}/watch-events/${event.id}/ack`,
+      kind: "alert",
+    });
+    logAttempt({
+      eventId: event.id,
+      barnId: event.barnId,
+      channel: "push",
+      recipientUserId: userId,
+      providerId: null,
+      status: pushed.sent ? "sent" : pushed.devices ? "failed" : "no_subscription",
+    });
+  }
+  return { vapid: Boolean(vapid), barn };
+}
+
+async function sendSmsStep(state: StagedState) {
+  if (state.acknowledged) return;
+  const people = await onCallAudience(state.barnId);
+  for (const userId of people) {
+    const phone = await phoneFor(userId);
+    if (!phone) {
+      logAttempt({
+        eventId: state.eventId,
+        barnId: state.barnId,
+        channel: "sms",
+        recipientUserId: userId,
+        providerId: null,
+        status: "no_phone",
+      });
+      continue;
+    }
+    const sent = await sendTelnyxSms(phone, `${state.message} Reply SEEN or 1.`);
+    rememberTextedPhone(state.eventId, phone, userId);
+    logAttempt({
+      eventId: state.eventId,
+      barnId: state.barnId,
+      channel: "sms",
+      recipientUserId: userId,
+      providerId: sent.id,
+      status: sent.status,
+    });
+  }
+}
+
+async function startCalls(state: StagedState) {
+  if (state.acknowledged) return;
+  if (!callsConfigured()) {
+    const people = await onCallAudience(state.barnId);
+    for (const userId of people) {
+      logAttempt({
+        eventId: state.eventId,
+        barnId: state.barnId,
+        channel: "call",
+        recipientUserId: userId,
+        providerId: null,
+        status: "provider not configured",
+      });
+    }
+    state.step = 4;
+    schedule(state, smsRepeatSeconds() * 1000, () => {
+      void repeatSms(state.eventId);
+    });
+    return;
+  }
+  const existing = barnWatchEscalation(state.eventId);
+  if (!existing) {
+    startEscalation({
+      eventId: state.eventId,
+      barnId: state.barnId,
+      cameraId: state.cameraId,
+      cameraName: state.cameraName,
+      barnName: state.barnName,
+      type: "foaling",
+    });
+  }
+  const { escalate } = await import("./barnWatchCalls.js");
+  await escalate(state.eventId);
+  const callState = barnWatchEscalation(state.eventId);
+  if (callState?.callControlId) {
+    logAttempt({
+      eventId: state.eventId,
+      barnId: state.barnId,
+      channel: "call",
+      recipientUserId: callState.callingUserId,
+      providerId: callState.callControlId,
+      status: "placed",
+    });
+  }
+  schedule(state, Math.max(5, escalationSeconds()) * 1000, () => {
+    void afterCallWindow(state.eventId);
+  });
+}
+
+async function afterCallWindow(eventId: string) {
+  const state = staged.get(eventId);
+  if (!state || state.acknowledged) return;
+  const callState = barnWatchEscalation(eventId);
+  if (callState && !callState.acknowledged && callState.round <= callRounds() && callState.callControlId) {
+    schedule(state, Math.max(5, escalationSeconds()) * 1000, () => {
+      void afterCallWindow(eventId);
+    });
+    return;
+  }
+  if (callState && !callState.acknowledged && callState.round <= callRounds()) {
+    const { escalate } = await import("./barnWatchCalls.js");
+    await escalate(eventId);
+    schedule(state, Math.max(5, escalationSeconds()) * 1000, () => {
+      void afterCallWindow(eventId);
+    });
+    return;
+  }
+  state.step = 4;
+  schedule(state, smsRepeatSeconds() * 1000, () => {
+    void repeatSms(eventId);
+  });
+}
+
+async function repeatSms(eventId: string) {
+  const state = staged.get(eventId);
+  if (!state || state.acknowledged) return;
+  state.smsRound += 1;
+  await sendSmsStep(state);
+  schedule(state, smsRepeatSeconds() * 1000, () => {
+    void repeatSms(eventId);
+  });
+}
+
+async function advanceFromStep1(eventId: string) {
+  const state = staged.get(eventId);
+  if (!state || state.acknowledged) return;
+  state.step = 2;
+  await sendSmsStep(state);
+  schedule(state, escalationSeconds() * 1000, () => {
+    void advanceFromStep2(eventId);
+  });
+}
+
+async function advanceFromStep2(eventId: string) {
+  const state = staged.get(eventId);
+  if (!state || state.acknowledged) return;
+  state.step = 3;
+  await startCalls(state);
+}
+
+export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  const barn = await barnName(event.barnId);
+  const camera = cameraName || cameraForBarn(event.barnId, event.cameraId)?.name || event.cameraId;
+  const testPrefix = event.test ? `TEST: Barn Watch daily check for ${barn}. Reply SEEN` : "";
+  const message = event.test
+    ? testPrefix
+    : event.type === "foal_watch_offline"
+      ? `Foal watch offline at ${barn}, camera ${camera}.`
+      : `${barn} camera ${camera} reported ${event.type}.`;
+  event.title = event.test ? testPrefix : event.title;
+  const severity = String(event.severity ?? "");
+  if (event.type === "video_restored") {
+    return { handled: true, escalated: false, message };
+  }
+  if (!startsEscalation(event.type, severity) && severity === "info") {
+    return { handled: true, escalated: false, logged: true, message };
+  }
+  if (!startsEscalation(event.type, severity) && (severity === "warn" || isWarnOnly(severity, event.type))) {
+    await notifyStep1(event, camera, barn, message);
+    return { handled: true, escalated: false, warned: true, message };
+  }
+  await notifyStep1(event, camera, barn, message);
+  const state: StagedState = {
+    eventId: event.id,
+    barnId: event.barnId,
+    cameraId: event.cameraId,
+    cameraName: camera,
+    barnName: barn,
+    type: event.type,
+    test: Boolean(event.test),
+    message,
+    step: 1,
+    acknowledged: false,
+    smsRound: 0,
+    timer: null,
+  };
+  staged.set(event.id, state);
+  startEscalation({
+    eventId: event.id,
+    barnId: event.barnId,
+    cameraId: event.cameraId,
+    cameraName: camera,
+    barnName: barn,
+    type: "watch",
+    test: Boolean(event.test),
+    speak: event.test
+      ? `${message}. Press 1 to acknowledge.`
+      : event.type === "foal_watch_offline"
+        ? `Foal watch offline at ${barn}, camera ${camera}. Press 1 to acknowledge.`
+        : `Barn Watch alert at ${barn}, camera ${camera}. Press 1 to acknowledge.`,
+  });
+  schedule(state, escalationSeconds() * 1000, () => {
+    void advanceFromStep1(event.id);
+  });
+  return { handled: true, escalated: true, message };
+}
+
+export async function acknowledgeStagedEvent(eventId: string, via: "app" | "sms" | "call", userId: string | null) {
+  const state = staged.get(eventId);
+  if (state && !state.acknowledged) {
+    state.acknowledged = true;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+  return acknowledgeBarnWatchEvent(eventId, via, userId);
+}
+
+export function isBarnWatchAckText(text: string) {
+  const word = text.trim().toUpperCase().replace(/[^A-Z0-9 ]/g, "");
+  return word === "SEEN" || word === "1" || word === "SEEN IT";
+}
+
+export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string) {
+  const barn = await barnName(barnId);
+  const audience = await alertAudience(barnId);
+  const message = `${cameraName} at ${barn} is back online.`;
+  for (const userId of audience) {
+    if (!getAlertPrefs(barnId, userId).inApp) continue;
+    await sendNotice({
+      kind: "reproduction",
+      to: [userId],
+      actor: null,
+      title: `${cameraName} is back online`,
+      body: message,
+      link: liveViewPath(barnId, cameraId),
+      ref: `barn-watch-online:${barnId}:${cameraId}:${Date.now()}:${userId}`,
+      push: false,
+    });
+    if (barnWatchVapid()) {
+      await sendBarnWatchPush(userId, {
+        title: `${cameraName} is back online`,
+        body: message,
+        tag: `barn-watch-online-${barnId}-${cameraId}`,
+        url: liveViewPath(barnId, cameraId),
+        kind: "alert",
+      });
+    }
+  }
+}
+
+export function stagedSpeakPayload(state: { barnName: string; cameraName: string; test?: boolean; message?: string }) {
+  if (state.test) return `${state.message || `TEST: Barn Watch daily check for ${state.barnName}. Reply SEEN`}. Press 1 to acknowledge.`;
+  return `Foaling alert at ${state.barnName}, camera ${state.cameraName}. Press 1 to acknowledge.`;
+}
+
+export { siteOrigin };

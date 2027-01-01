@@ -104,6 +104,7 @@ import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
 import barnWatchRoutes, { barnWatchDevice, barnWatchPublic } from "./routes/barnWatch";
+import barnWatchMeRoutes from "./routes/barnWatchMe";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -215,6 +216,7 @@ app.use((req, res, next) => {
   if (req.path === "/api/sms/webhook") return next();
   if (req.path === "/api/barns/watch-calls/webhook") return next();
   if (req.method === "POST" && /^\/api\/barns\/[^/]+\/cameras\/[^/]+\/clips$/.test(req.path)) return next();
+  if (req.method === "POST" && req.path === "/api/barn-watch/device/events") return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
   if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
@@ -397,6 +399,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/me", barnWatchMeRoutes);
 app.use("/api/me", accountDeletionRoutes);
 app.use("/api", contentReportRoutes);
 app.use("/api", appleIapRoutes);

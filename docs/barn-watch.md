@@ -62,10 +62,12 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | `BARN_WATCH_TOKEN_SECRET` | HMAC secret for 10-minute playback tokens. Falls back to `SUPABASE_SECRET_KEY`. |
 | `BARN_WATCH_DEVICE_KEYS_JSON` | Map of barn id to the camera-device key |
 | `BARN_WATCH_VIEWERS_JSON` | Map of barn id to viewer account ids or emails |
-| `ESCALATION_SECONDS` | Seconds to wait for an acknowledgement before calling. Default 120. |
+| `ESCALATION_SECONDS` | Seconds to wait for an acknowledgement before the next step. Default 120. |
 | `BARN_WATCH_CALL_ROUNDS` | How many times to walk the on-call list. Default 3. |
-| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_CONNECTION_ID`, `TELNYX_PUBLIC_KEY` | Voice calls and webhook signatures |
-| `FEATURE_SMS` | Texts send only when this is exactly `on` |
+| `BARN_WATCH_SMS_REPEAT_SECONDS` | After call rounds, SMS repeats this often until acked. Default 180. |
+| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_CONNECTION_ID`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_PUBLIC_KEY` | Voice calls, SMS escalation, and webhook signatures. Missing Telnyx settings log `provider not configured` and do not crash. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push for Barn Watch. Falls back to `PUSH_VAPID_PUBLIC_KEY` / `PUSH_VAPID_PRIVATE_KEY`. Missing keys skip push and keep the SMS timer. |
+| `FEATURE_SMS` | Legacy foaling texts send only when this is exactly `on` |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | Invite and alert email |
 
 Voice webhook: `POST /api/barns/watch-calls/webhook`. SMS replies that acknowledge a foaling alert can arrive on the existing `POST /api/sms/webhook`.
@@ -120,11 +122,37 @@ Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` wit
 
 `POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode, username?, password?}`. Credentials are encrypted at rest, sent only in device config, and never returned to browsers.
 
-`POST /api/barn-watch/device/heartbeat` device key.
+`POST /api/barn-watch/device/heartbeat` device key. Empty body still marks the paired device online. Camera body:
 
-Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Deploy does not apply them.
+```json
+{"type":"heartbeat","camera":"foalingstall1","ts":"2027-01-01T08:00:00.000Z","video_ok":true,"last_frame_age_s":1.2}
+```
 
-Foaling events text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
+Stores `last_seen`, `video_ok`, and `last_frame_age_s` per camera. The device key maps to exactly one barn. A camera from another barn is rejected.
+
+`POST /api/barn-watch/device/events` device key. One event or a batch array. Rate-limited per device. Idempotent on `(barn, camera, ts, type)`: a retry returns `200` with `duplicate: true`.
+
+```json
+{"ts":"2027-01-01T08:01:00.000Z","camera":"foalingstall1","type":"down_long","severity":"critical","details":{"seconds":180},"snapshot":"<base64 jpeg or https URL>"}
+```
+
+Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Snapshot JPEG is capped at 256 KB. `down_long` and `critical` start escalation. `warn` notifies in-app and push. `info` is logged. `video_restored` auto-resolves an open offline alert.
+
+`GET /api/barns/:barnId/watch-events/:id/attempts` owner only. Lists channel, recipient user id, provider id, status, and timestamps.
+
+`GET/PUT /api/barns/:barnId/watch-test-schedule` owner only. `{enabled, time:"HH:MM", timezone}`. Default `20:00` `America/Denver`, disabled. Supreme Q can get a disabled default row. The daily test does not run until the owner turns it on.
+
+`POST /api/barns/:barnId/watch-test-alert` owner only. Sends the same chain marked `TEST: Barn Watch daily check for <barn name>. Reply SEEN`.
+
+`POST /api/me/push-subscriptions` `{endpoint, keys:{p256dh, auth}}`. `DELETE /api/me/push-subscriptions` `{endpoint}`.
+
+Dead-man: every 30 seconds, one process. If a foaling or watchdog-enabled camera has no heartbeat for 3 minutes, or `video_ok=false`, Stayblz opens one `Foal watch offline` alert and escalates it. Heartbeats with `video_ok=true` auto-resolve it and notify that the camera is back online.
+
+Critical chain: step 1 in-app and push to current barn members with alerts on; after `ESCALATION_SECONDS`, SMS the on-call list; then Telnyx calls in on-call order (put Jason first for Supreme Q). Press 1, reply `SEEN` or `1`, or tap Seen it. Any current member ack stops everyone. After `BARN_WATCH_CALL_ROUNDS`, SMS repeats until acked.
+
+Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. Deploy does not apply them. Until they are applied, the API keeps this state in process memory. A restart loses heartbeats, dedupe keys, attempts, push subscriptions, open offline alerts, and test-schedule rows.
+
+Foaling events on the original camera route still text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
 
 ## Scaling
 
