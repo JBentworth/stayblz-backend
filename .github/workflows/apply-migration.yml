@@ -1,0 +1,223 @@
+# Applies one migration from migrations/ on the API server.
+# Manual: Actions → "Apply migration" → Run workflow.
+# Or merge a new file under db/apply-requests/ to main. Only newly added request
+# files from that push are applied.
+#
+# Reads DATABASE_URL from the server .env and does not print it.
+# Refuses unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
+# Uploads the runner to the deploy user's home directory, not /tmp.
+# Does not reload the API. Adding this workflow does not apply a migration.
+name: Apply migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      migration:
+        description: "Migration filename, for example 202701090003_barn_watch_monitoring.sql"
+        type: string
+        required: true
+      direction:
+        description: apply runs the SQL file. rollback runs its .down.sql.
+        type: choice
+        required: true
+        default: apply
+        options:
+          - apply
+          - rollback
+      confirm:
+        description: "Type apply <filename> or rollback <filename>."
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - db/apply-requests/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apply-migration-db
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Choose the migrations to run
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          INPUT_MIGRATION: ${{ inputs.migration }}
+          INPUT_DIRECTION: ${{ inputs.direction }}
+          INPUT_CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -eu
+          node <<'NODE'
+          const fs = require("fs");
+          const { execFileSync } = require("child_process");
+          const { migrationName, readRequest, assertPair } = require("./scripts/apply-migration-sql.cjs");
+          const event = process.env.EVENT_NAME;
+          const jobs = [];
+          if (event === "workflow_dispatch") {
+            const migration = migrationName(process.env.INPUT_MIGRATION || "");
+            const direction = process.env.INPUT_DIRECTION || "";
+            const confirm = (process.env.INPUT_CONFIRM || "").trim();
+            if (direction !== "apply" && direction !== "rollback") throw new Error("direction must be apply or rollback.");
+            if (confirm !== direction + " " + migration) throw new Error("confirm must be exactly: " + direction + " " + migration);
+            assertPair("migrations", migration);
+            jobs.push({ migration, direction });
+          } else if (event === "push") {
+            const before = process.env.BEFORE || "";
+            if (!/^[0-9a-f]{40}$/.test(before) || /^0+$/.test(before)) throw new Error("This push has no previous commit to compare.");
+            const added = execFileSync("git", ["diff", "--name-only", "--diff-filter=A", before, "HEAD", "--", "db/apply-requests"], { encoding: "utf8" })
+              .split(/\n/).map((line) => line.trim()).filter(Boolean);
+            for (const file of added) {
+              if (!/^db\/apply-requests\/[0-9]{12}_[a-z0-9_]+\.apply$/.test(file)) {
+                throw new Error("Unexpected apply request path: " + file);
+              }
+              const request = readRequest(fs.readFileSync(file, "utf8"));
+              const migration = migrationName(file.slice("db/apply-requests/".length).replace(/\.apply$/, ".sql"));
+              assertPair("migrations", migration);
+              jobs.push({ migration, direction: request.direction, approvedBy: request.approvedBy });
+            }
+          } else {
+            throw new Error("Apply migration runs only from workflow_dispatch or a push to main.");
+          }
+          fs.writeFileSync("plan.json", JSON.stringify(jobs));
+          if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "count=" + jobs.length + "\n");
+          console.log(jobs.length ? "Migrations to run: " + jobs.map((job) => job.direction + " " + job.migration).join(", ") : "No newly added apply requests.");
+          NODE
+
+      - name: Pack the SQL runner
+        if: steps.plan.outputs.count != '0'
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/apply-migration-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage/migrations"
+          cp scripts/apply-migration-sql.cjs "$stage/apply-migration-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp plan.json "$stage/plan.json"
+          node -e '
+            const fs = require("fs");
+            const stage = process.argv[1];
+            const jobs = JSON.parse(fs.readFileSync("plan.json", "utf8"));
+            for (const job of jobs) {
+              const down = job.migration.replace(/\.sql$/, ".down.sql");
+              fs.copyFileSync("migrations/" + job.migration, stage + "/migrations/" + job.migration);
+              fs.copyFileSync("migrations/" + down, stage + "/migrations/" + down);
+            }
+          ' "$stage"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          tar -czf "$RUNNER_TEMP/apply-migration-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        if: steps.plan.outputs.count != '0'
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-apply-migration-sql-${{ github.run_id }}.tgz
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/apply-migration-sql.tgz" \
+            "$USER_NAME@$HOST:$REMOTE_TGZ"
+          rm -f "$key"
+
+      - name: Apply the requested migrations
+        if: steps.plan.outputs.count != '0'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            archive="$HOME/stayblz-apply-migration-sql-${{ github.run_id }}.tgz"
+            work=$(mktemp -d "$HOME/stayblz-apply-migration-sql.XXXXXX")
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            supabase_url=$(read_env SUPABASE_URL)
+            case "$supabase_url" in
+              *sxeienenawvnysnrtgyd*) echo "Supabase project: sxeienenawvnysnrtgyd" ;;
+              *)
+                echo "SUPABASE_URL is not the production project sxeienenawvnysnrtgyd. This workflow does not apply migrations elsewhere."
+                unset supabase_url
+                exit 1
+                ;;
+            esac
+            unset supabase_url
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            node -e '
+              const { execFileSync } = require("child_process");
+              const jobs = JSON.parse(require("fs").readFileSync(process.argv[1] + "/plan.json", "utf8"));
+              for (const job of jobs) {
+                console.log("== " + job.direction + " " + job.migration);
+                execFileSync("node", [process.argv[1] + "/apply-migration-sql.cjs", job.direction, job.migration, process.argv[1] + "/migrations"], { stdio: "inherit", env: process.env });
+              }
+            ' "$work"
+            unset DATABASE_URL
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          {
+            echo "## Apply migration"
+            if [ -f plan.json ]; then
+              node -e 'const jobs=require("./plan.json"); if(!jobs.length) console.log("No newly added apply requests."); for (const job of jobs) console.log("- " + job.direction + " `" + job.migration + "`" + (job.approvedBy ? " approved by " + job.approvedBy : ""));'
+            else
+              echo "The migration plan was not written."
+            fi
+            echo "The SQL result is in the Apply the requested migrations step. DATABASE_URL is not printed."
+          } >> "$GITHUB_STEP_SUMMARY"

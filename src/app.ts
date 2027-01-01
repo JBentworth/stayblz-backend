@@ -103,6 +103,7 @@ import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
 import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/reproClientShares";
+import barnWatchRoutes, { barnWatchDevice, barnWatchPublic } from "./routes/barnWatch";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -212,6 +213,8 @@ app.use((req, res, next) => {
   if (req.path === "/api/nominations/mail/postgrid") return next();
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
+  if (req.path === "/api/barns/watch-calls/webhook") return next();
+  if (req.method === "POST" && /^\/api\/barns\/[^/]+\/cameras\/[^/]+\/clips$/.test(req.path)) return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
   if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
@@ -379,7 +382,7 @@ async function catalogCoverageHealth() {
   return catalogCoverageBySale();
 }
 
-const LONG_REQUEST = /\/(alerts|updates|stream|live)(\/|$|\?)/;
+const LONG_REQUEST = /\/(alerts|updates|stream|live|hls)(\/|$|\?)/;
 app.use("/api", (req, res, next) => {
   if (LONG_REQUEST.test(req.path) || req.path.startsWith("/paddock/")) return next();
   const timer = setTimeout(() => {
@@ -436,6 +439,7 @@ app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public/client-invites", clientInviteRoutes);
+app.use("/api/public/barn-watch", barnWatchPublic);
 app.use("/api/public/handoffs", publicHandoffRoutes);
 app.use("/api/horse-handoffs", horseHandoffRoutes);
 app.use("/api/public/watch-groups", publicWatchGroupRoutes);
@@ -446,6 +450,8 @@ app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
 app.use("/api/workspaces", workspaceRoutes);
+app.use("/api/barns", barnWatchRoutes);
+app.use("/api/barn-watch", barnWatchDevice);
 app.use("/api/feed", memberFeed);
 app.use("/api/messages", personalMessages);
 app.use("/api/team-messages", memberMessages);
