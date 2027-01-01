@@ -235,7 +235,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     scripted = {
       json: {
         title: "Papered Mare update",
-        body: `${"Papered Mare is an 8-year-old Thoroughbred mare by Real Sire out of Real Dam on Stayblz. "} ${"x".repeat(2400)}`,
+        body: `${`Papered Mare is a ${new Date().getFullYear() - 2018}-year-old Thoroughbred mare by Real Sire out of Real Dam on Stayblz. `} ${"x".repeat(2400)}`,
         highlights: ["On file"],
         notChecked: [],
       },
