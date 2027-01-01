@@ -482,13 +482,14 @@ router.post(
   }),
 );
 
-const REFRESH_GRACE_MS = 25_000;
+const REFRESH_GRACE_MS = 60_000;
 const REFRESH_GRACE_MAX = 500;
+const REFRESH_REUSE_RETRY_MS = 75;
 type RotatedRefresh = { at: number; user: ProviderUser; session: Session };
 type RefreshAttempt =
   | { kind: "ok"; user: ProviderUser; session: Session }
   | { kind: "unavailable" }
-  | { kind: "signed_out" };
+  | { kind: "signed_out"; alreadyUsed?: boolean };
 const refreshGrace = new Map<string, RotatedRefresh>();
 const refreshInflight = new Map<string, Promise<RefreshAttempt>>();
 
@@ -539,14 +540,47 @@ export function clearRefreshGraceCache() {
  */
 export const REFRESH_WAIT_MS = 5_000;
 
+function refreshErrorCode(error: unknown) {
+  if (!error || typeof error !== "object") return "";
+  const failure = error as { code?: unknown; message?: unknown };
+  return typeof failure.code === "string" ? failure.code : "";
+}
+
+function refreshErrorStatus(error: unknown) {
+  if (!error || typeof error !== "object") return 0;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : 0;
+}
+
+/** A just-rotated token is single-use. The provider names that race; it is not a dead session. */
+export function refreshTokenAlreadyUsed(error: unknown) {
+  const code = refreshErrorCode(error).toLowerCase();
+  const message =
+    error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string"
+      ? (error as { message: string }).message.toLowerCase()
+      : "";
+  return (
+    code === "refresh_token_already_used" ||
+    message.includes("refresh_token_already_used") ||
+    message.includes("already used")
+  );
+}
+
+function refreshRateLimited(error: unknown) {
+  const code = refreshErrorCode(error);
+  return refreshErrorStatus(error) === 429 || code === "over_request_rate_limit";
+}
+
 async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt> {
   const existing = refreshInflight.get(refreshTokenKey(refreshToken));
   const rotation = existing ?? (async (): Promise<RefreshAttempt> => {
     const { data, error } = await identity
       .client()
       .auth.refreshSession({ refresh_token: refreshToken });
-    if (providerUnavailable(error)) return { kind: "unavailable" };
-    if (error || !data.session || !data.user?.email_confirmed_at) return { kind: "signed_out" };
+    if (providerUnavailable(error) || refreshRateLimited(error)) return { kind: "unavailable" };
+    if (error || !data.session || !data.user?.email_confirmed_at) {
+      return { kind: "signed_out", alreadyUsed: refreshTokenAlreadyUsed(error) };
+    }
     rememberRefresh(refreshToken, data.user, data.session);
     return { kind: "ok", user: data.user, session: data.session };
   })().catch((): RefreshAttempt => ({ kind: "unavailable" }));
@@ -572,10 +606,14 @@ async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt>
 /**
  * Renews the sign-in pass from the refresh cookie. Sends the error answer itself (503, 403 suspended) and returns
  * null then; returns "signed_out" when there is nothing to renew, so each caller words that its own way.
- * A refresh token that was just rotated is reused for about 25 seconds so a retry after a 502 or timeout
- * does not clear the new session.
+ * A refresh token that was just rotated is reused for about 60 seconds so a retry after a 502 or timeout
+ * does not clear the new session. After a pm2 reload the in-memory grace is empty, so a reuse race
+ * answers 401 without clearing cookies: a parallel response may already have set the new session.
  */
-async function renewSession(req: Request, res: Response): Promise<User | "signed_out" | null> {
+async function renewSession(
+  req: Request,
+  res: Response,
+): Promise<User | "signed_out" | "refresh_reused" | null> {
   const refreshToken = cookie(req, "stayblz_refresh");
   if (!refreshToken) return "signed_out";
   try {
@@ -584,7 +622,7 @@ async function renewSession(req: Request, res: Response): Promise<User | "signed
       return await startSession(res, remembered.user, remembered.session, persistentSession(req));
     }
     // rotateRefreshToken shares one provider call per refresh token and answers within REFRESH_WAIT_MS.
-    const attempt = await rotateRefreshToken(refreshToken);
+    let attempt = await rotateRefreshToken(refreshToken);
     if (attempt.kind === "unavailable") {
       res.status(503).json({
         error: "Session renewal is unavailable. Try again shortly.",
@@ -595,6 +633,28 @@ async function renewSession(req: Request, res: Response): Promise<User | "signed
       const raced = rememberedRefresh(refreshToken);
       if (raced) {
         return await startSession(res, raced.user, raced.session, persistentSession(req));
+      }
+      if (attempt.alreadyUsed) {
+        await new Promise((resolve) => setTimeout(resolve, REFRESH_REUSE_RETRY_MS));
+        const late = rememberedRefresh(refreshToken);
+        if (late) {
+          return await startSession(res, late.user, late.session, persistentSession(req));
+        }
+        attempt = await rotateRefreshToken(refreshToken);
+        if (attempt.kind === "unavailable") {
+          res.status(503).json({
+            error: "Session renewal is unavailable. Try again shortly.",
+          });
+          return null;
+        }
+        if (attempt.kind === "ok") {
+          return await startSession(res, attempt.user, attempt.session, persistentSession(req));
+        }
+        const retried = rememberedRefresh(refreshToken);
+        if (retried) {
+          return await startSession(res, retried.user, retried.session, persistentSession(req));
+        }
+        return "refresh_reused";
       }
       clearSession(res);
       return "signed_out";
@@ -614,7 +674,7 @@ router.post(
   asyncRoute(async (req, res) => {
     const hadPass = !!cookie(req, "stayblz_refresh");
     const user = await renewSession(req, res);
-    if (user === "signed_out")
+    if (user === "signed_out" || user === "refresh_reused")
       res.status(401).json({
         error: hadPass ? "Your session expired. Please log in again." : "Sign in to continue.",
       });
@@ -673,7 +733,9 @@ router.post(
     const user = await renewSession(req, res);
     if (res.headersSent) return;
     timed();
-    if (user === "signed_out") {
+    if (user === "refresh_reused") {
+      res.json({ user: null });
+    } else if (user === "signed_out") {
       if (accessToken(req)) clearSession(res);
       res.json({ user: null });
     } else if (user) res.json({ user, passSeconds: PASS_SECONDS });

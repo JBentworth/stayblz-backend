@@ -236,6 +236,17 @@ jobs:
             else
               echo "WARNING: no passwordless sudo, so nginx proxy_read_timeout was not checked."
             fi
+            RELOAD_CONF=/etc/nginx/conf.d/stayblz-reload-retry.conf
+            RELOAD_BODY=$'proxy_next_upstream error timeout http_502;\nproxy_next_upstream_tries 5;\nproxy_next_upstream_timeout 8s;'
+            if sudo -n true 2>/dev/null; then
+              if [ "$(cat "$RELOAD_CONF" 2>/dev/null)" != "$RELOAD_BODY" ]; then
+                printf '%s\n' "$RELOAD_BODY" | sudo tee "$RELOAD_CONF" >/dev/null || true
+                if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
+                else sudo rm -f "$RELOAD_CONF"; echo "WARNING: nginx rejected the reload retry settings"; fi
+              fi
+            else
+              echo "WARNING: no passwordless sudo, so nginx reload retries were not checked."
+            fi
             UPLOADS_CONF=/etc/nginx/conf.d/stayblz-uploads.conf
             if sudo -n true 2>/dev/null; then
               if [ "$(cat "$UPLOADS_CONF" 2>/dev/null)" != "client_max_body_size 110m;" ]; then

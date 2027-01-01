@@ -16,6 +16,7 @@ import { stableAlerts } from "../lib/stableAlerts";
 import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { remember, dropFreshPrefix } from "../lib/freshCache";
 import { forgetStableMembership } from "../middleware/stable";
+import { readActiveStableCookie, writeActiveStableCookie } from "../lib/activeStable";
 
 const WORKSPACE_READ = { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 2_500 };
 function dropWorkspaceReads(stableId: string) {
@@ -37,23 +38,52 @@ router.get(
   asyncRoute(async (req, res) => {
     const user = (req as AuthenticatedRequest).user;
     try {
-      res.json(await rememberUser(user.id, "workspaces", async () => {
+      const stables = await rememberUser(user.id, "workspaces", async () => {
         const { data, error } = await supabase
           .from("stable_memberships")
           .select("stable_id,role,member_stables(id,name)")
           .eq("user_id", user.id)
           .order("stable_id");
         if (error) throw error;
-        return {
-          stables: (data ?? [])
-            .filter((r: any) => r.member_stables)
-            .map((r: any) => ({
-              id: r.stable_id,
-              name: r.member_stables.name,
-              role: r.role,
-            })),
-        };
-      }));
+        return (data ?? [])
+          .filter((r: any) => r.member_stables)
+          .map((r: any) => ({
+            id: r.stable_id,
+            name: r.member_stables.name,
+            role: r.role,
+          }));
+      });
+      const remembered = readActiveStableCookie(req);
+      const activeStableId = remembered && stables.some((stable) => stable.id === remembered) ? remembered : null;
+      res.json({ stables, activeStableId });
+    } catch {
+      return failure(res);
+    }
+  }),
+);
+router.post(
+  "/active",
+  asyncRoute(async (req, res) => {
+    const user = (req as AuthenticatedRequest).user;
+    const stableId = typeof req.body?.stableId === "string" ? req.body.stableId : "";
+    if (!isUuid(stableId)) {
+      res.status(400).json({ error: "Choose a stable you belong to.", code: "stable_required" });
+      return;
+    }
+    try {
+      const { data, error } = await supabase
+        .from("stable_memberships")
+        .select("role")
+        .eq("stable_id", stableId)
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data || !["owner", "manager", "member"].includes(data.role)) {
+        res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
+        return;
+      }
+      writeActiveStableCookie(res, stableId);
+      res.json({ activeStableId: stableId });
     } catch {
       return failure(res);
     }

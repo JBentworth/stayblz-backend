@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { supabase } from "../lib/supabase";
+import { readActiveStableCookie } from "../lib/activeStable";
 import type { AuthenticatedRequest } from "./auth";
 
 const MEMBERSHIP_TTL_MS = 15_000;
@@ -94,7 +95,8 @@ export async function requireStable(
   }
   const headerId = req.get("X-Stayblz-Stable");
   const queryId = typeof req.query.stable === "string" ? req.query.stable : "";
-  const id = isUuid(headerId) ? headerId : isUuid(queryId) ? queryId : "";
+  const cookieId = readActiveStableCookie(req);
+  const id = isUuid(headerId) ? headerId : isUuid(queryId) ? queryId : cookieId ?? "";
   if (!isUuid(id)) {
     if (req.originalUrl.includes("/feature-consents")) {
       (req as StableRequest).stable = { id: "", role: "member", displayName: user.displayName };

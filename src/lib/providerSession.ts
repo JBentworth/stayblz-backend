@@ -25,6 +25,20 @@ function banned(user: ProviderUser | null | undefined) {
   return Number.isFinite(time) && time > Date.now();
 }
 
+function logProviderFailure(
+  step: "generateLink" | "verifyOtp",
+  error: { code?: string; message?: string; status?: number } | null | undefined,
+) {
+  if (process.env.NODE_ENV === "test") return;
+  const raw = typeof error?.message === "string" ? error.message : "";
+  const message = raw.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]").slice(0, 180);
+  console.error("[auth] provider session", step, {
+    status: error?.status ?? null,
+    code: error?.code ?? null,
+    message: message || null,
+  });
+}
+
 function flowFrom(error: { code?: string; message?: string; status?: number } | null | undefined) {
   const code = error?.code ?? "";
   if (code === "user_banned") return new AuthFlowError("suspended");
@@ -112,7 +126,10 @@ export const providerSession = {
   async open(email: string, expectedUserId: string): Promise<{ user: ProviderUser; session: Session }> {
     if (!email || !expectedUserId) throw new AuthFlowError("unavailable");
     const link = await supabase.auth.admin.generateLink({ type: "magiclink", email });
-    if (link.error || !link.data?.properties?.hashed_token || !link.data.user) throw flowFrom(link.error);
+    if (link.error || !link.data?.properties?.hashed_token || !link.data.user) {
+      logProviderFailure("generateLink", link.error);
+      throw flowFrom(link.error);
+    }
     if (banned(link.data.user)) throw new AuthFlowError("suspended");
     if (link.data.user.id !== expectedUserId) throw new AuthFlowError("unavailable");
     const verified = await identity.client().auth.verifyOtp({
@@ -120,6 +137,7 @@ export const providerSession = {
       type: "magiclink",
     });
     if (verified.error || !verified.data.session || !verified.data.user?.email_confirmed_at) {
+      logProviderFailure("verifyOtp", verified.error);
       throw flowFrom(verified.error);
     }
     if (verified.data.user.id !== expectedUserId) {

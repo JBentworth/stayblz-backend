@@ -146,3 +146,88 @@ test("a genuine invalid refresh token still signs out and clears the session", a
     restore();
   }
 });
+
+test("after a reload, a reused refresh token is retried once and does not clear cookies", async () => {
+  let calls = 0;
+  const restore = mockClient({
+    refreshSession: async () => {
+      calls += 1;
+      if (calls === 1) return { data: { user: member, session: rotated }, error: null };
+      return {
+        data: {},
+        error: { message: "Invalid Refresh Token: Already Used", status: 400, code: "refresh_token_already_used" },
+      };
+    },
+  });
+  try {
+    const first = await refresh("old-refresh-token");
+    assert.equal(first.status, 200);
+    clearRefreshGraceCache();
+    const reused = await refresh("old-refresh-token");
+    assert.equal(reused.status, 401);
+    assert.equal((await reused.json()).error, "Your session expired. Please log in again.");
+    assert.equal(cleared(reused), false, "reuse race cleared the session cookies");
+    assert.equal(calls, 3, "reuse race should rotate once, then retry once after the grace miss");
+  } finally {
+    restore();
+  }
+});
+
+test("a reuse race on /session leaves cookies in place", async () => {
+  const originalUser = identity.user;
+  identity.user = async () => ({ data: { user: null }, error: { status: 401, message: "invalid JWT" } });
+  const restore = mockClient({
+    refreshSession: async () => ({
+      data: {},
+      error: { code: "refresh_token_already_used", message: "Already Used", status: 400 },
+    }),
+  });
+  try {
+    const response = await fetch(origin + "/api/auth/session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: "stayblz_refresh=old-refresh-token; stayblz_access=aaa.bbb.ccc",
+      },
+      body: "{}",
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).user, null);
+    assert.equal(cleared(response), false, "/session cleared cookies on a reuse race");
+  } finally {
+    identity.user = originalUser;
+    restore();
+  }
+});
+
+test("a provider timeout or 5xx refresh keeps the session cookies", async () => {
+  const restore = mockClient({
+    refreshSession: async () => ({
+      data: {},
+      error: { message: "fetch failed", name: "AuthRetryableFetchError" },
+    }),
+  });
+  try {
+    const response = await refresh("old-refresh-token");
+    assert.equal(response.status, 503);
+    assert.equal(cleared(response), false);
+  } finally {
+    restore();
+  }
+});
+
+test("a refresh rate limit keeps the session cookies", async () => {
+  const restore = mockClient({
+    refreshSession: async () => ({
+      data: {},
+      error: { message: "Too many requests", status: 429, code: "over_request_rate_limit" },
+    }),
+  });
+  try {
+    const response = await refresh("old-refresh-token");
+    assert.equal(response.status, 503);
+    assert.equal(cleared(response), false);
+  } finally {
+    restore();
+  }
+});

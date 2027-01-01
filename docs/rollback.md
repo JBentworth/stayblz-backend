@@ -1,3 +1,9 @@
+# Refresh reuse after pm2 reload
+
+Pre-merge `main` is `26a6cffd231d45396592c7fb96d3d6f79783c824` after #606. A refresh token that was already rotated answers 401 without `clearSession` when the provider says it was already used. A provider timeout or 5xx keeps the cookies. The in-memory grace lasts 60 seconds. pm2 waits until the API is ready, and nginx retries a refused connect during the fork-mode swap. The last chosen barn is kept in the `stayblz_active_stable` cookie. No migration on this change. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `26a6cffd231d45396592c7fb96d3d6f79783c824`. Rollback SHA: `26a6cffd231d45396592c7fb96d3d6f79783c824`.
+
 # Backend QA SB-033 through SB-094
 
 Pre-merge `main` is `28b818ff`. Nomination counts, race-watch records, history starts, Stayblz Data meetings, deadline dedupe, status freshness, breed, racing age, briefing records, and payment amount labels are on `cursor/qa-backend-sb033-094-5353`. Migration `migrations/202701090007_qa_read_indexes.sql` is additive and is not applied by deploy. Pair: `migrations/202701090007_qa_read_indexes.down.sql`. The apply request is a separate PR and needs Jason's OK. To roll back the API, redeploy `28b818ff`. Run the down file only after this API is no longer deployed.
