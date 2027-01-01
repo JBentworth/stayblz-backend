@@ -1,21 +1,34 @@
 /**
  * Barn Watch dead-man switch and daily test alerts. Runs every 30s in the single
- * pm2 fork. Runtime state is in memory until the additive migration is applied.
+ * pm2 fork. Heartbeat, outage, and reminder state is persisted so a restart
+ * does not forget a watcher that has already gone silent.
  */
 import { supabase } from "./supabase";
 import { barnWatchOn, cameraForBarn, camerasForBarn } from "./barnWatch";
 import { watchdogOn } from "./barnWatchMonitor";
 import {
+  CAMERA_UNHEALTHY_MS,
   HEARTBEAT_STALE_MS,
+  OUTAGE_REMINDER_MS,
   cameraHeartbeat,
+  cameraStatusUnhealthy,
   deviceLastSeenMs,
+  hydrateBarnWatchIngest,
   seenCameraHeartbeats,
   storeDeviceEvent,
 } from "./barnWatchIngest";
 import { handleBarnWatchAlert, notifyCameraBackOnline, acknowledgeStagedEvent } from "./barnWatchEscalation";
 import { barnWatchEventById, barnWatchEventsForBarn, markBarnWatchEventAcked } from "./barnWatch";
+import {
+  armedAtMs,
+  hydrateBarnWatchHeartbeatStore,
+  outageFor,
+  persistOutage,
+  rememberArmed,
+} from "./barnWatchHeartbeatStore";
 
 export const WATCHDOG_TICK_MS = 30_000;
+export const STARTUP_GRACE_MS = 5 * 60 * 1000;
 
 export type TestSchedule = {
   enabled: boolean;
@@ -39,6 +52,8 @@ const openOffline = new Map<string, string>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
 let supremeSeeded = false;
+let hydrated = false;
+let processStartedAt = Date.now();
 
 export function resetBarnWatchWatchdog() {
   schedules.clear();
@@ -46,6 +61,8 @@ export function resetBarnWatchWatchdog() {
   testRuns.clear();
   openOffline.clear();
   supremeSeeded = false;
+  hydrated = false;
+  processStartedAt = Date.now();
   if (timer) {
     clearInterval(timer);
     timer = null;
@@ -131,78 +148,194 @@ async function seedSupremeQ() {
   }
 }
 
-function cameraIsStale(barnId: string, cameraId: string, now: number) {
+function cameraUnhealthy(barnId: string, cameraId: string) {
   const beat = cameraHeartbeat(barnId, cameraId);
   if (!beat) return false;
-  if (!beat.videoOk) return true;
-  if (now - beat.lastSeenMs >= HEARTBEAT_STALE_MS) return true;
+  return cameraStatusUnhealthy(beat.videoOk, beat.status, beat.producerOk);
+}
+
+function cameraHeartbeatStale(barnId: string, cameraId: string, now: number) {
+  const beat = cameraHeartbeat(barnId, cameraId);
+  if (beat && now - beat.lastSeenMs > HEARTBEAT_STALE_MS) return true;
   const deviceSeen = deviceLastSeenMs(barnId);
-  if (deviceSeen && now - deviceSeen >= HEARTBEAT_STALE_MS) return true;
+  if (deviceSeen && now - deviceSeen > HEARTBEAT_STALE_MS) return true;
+  if (!beat && !deviceSeen) {
+    const armed = armedAtMs(barnId);
+    return Boolean(armed && now - armed > HEARTBEAT_STALE_MS);
+  }
   return false;
+}
+
+function cameraUnhealthyTooLong(barnId: string, cameraId: string, now: number) {
+  const beat = cameraHeartbeat(barnId, cameraId);
+  if (!beat || !cameraUnhealthy(barnId, cameraId)) return false;
+  const since = beat.unhealthySinceMs ?? beat.lastSeenMs;
+  return now - since > CAMERA_UNHEALTHY_MS;
+}
+
+function cameraIsStale(barnId: string, cameraId: string, now: number) {
+  return cameraHeartbeatStale(barnId, cameraId, now) || cameraUnhealthyTooLong(barnId, cameraId, now);
 }
 
 function cameraIsHealthy(barnId: string, cameraId: string, now: number) {
   const beat = cameraHeartbeat(barnId, cameraId);
-  if (!beat || !beat.videoOk) return false;
-  if (now - beat.lastSeenMs >= HEARTBEAT_STALE_MS) return false;
+  if (!beat || cameraUnhealthy(barnId, cameraId)) return false;
+  if (now - beat.lastSeenMs > HEARTBEAT_STALE_MS) return false;
   const deviceSeen = deviceLastSeenMs(barnId);
-  if (deviceSeen && now - deviceSeen >= HEARTBEAT_STALE_MS) return false;
+  if (deviceSeen && now - deviceSeen > HEARTBEAT_STALE_MS) return false;
   return true;
 }
 
-async function openOfflineAlert(barnId: string, cameraId: string) {
-  const key = offlineKey(barnId, cameraId);
-  const existingId = openOffline.get(key);
-  if (existingId) {
-    const existing = barnWatchEventById(existingId);
-    if (existing && !existing.resolvedAt && !existing.acknowledgedAt) return existing;
-  }
+function foalingCamera(camera: { id: string; name: string }) {
+  return /foaling/i.test(camera.id) || /foaling/i.test(camera.name);
+}
+
+function cameraWatched(barnId: string, camera: { id: string; name: string }) {
+  if (watchdogOn(barnId, camera.id)) return true;
+  // Monitoring defaults to watch and lives in memory, so a restart turns the
+  // #588 dead-man off. Configured foaling cameras stay watched while Barn Watch is on.
+  if (foalingCamera(camera)) return true;
+  // The droplet can keep watching a camera the app still shows as watch mode.
+  return Boolean(cameraHeartbeat(barnId, camera.id));
+}
+
+function inStartupGrace(now: number) {
+  return now - processStartedAt < STARTUP_GRACE_MS;
+}
+
+function missingHeartbeatDuringGrace(barnId: string, cameraId: string | null, now: number) {
+  if (!inStartupGrace(now)) return false;
+  if (deviceLastSeenMs(barnId)) return false;
+  if (cameraId && cameraHeartbeat(barnId, cameraId)) return false;
+  return true;
+}
+
+function outageTitle(barnId: string, cameraId: string) {
+  if (cameraId === "barn") return "Barn Watch has stopped watching the barn";
   const camera = cameraForBarn(barnId, cameraId);
+  return `Barn Watch has stopped watching ${camera?.name ?? cameraId}`;
+}
+
+async function openOfflineAlert(barnId: string, cameraId: string, reason: string, now: number) {
+  const key = offlineKey(barnId, cameraId);
+  const existing = outageFor(barnId, cameraId);
+  const existingId = existing?.eventId ?? openOffline.get(key);
+  if (existingId) {
+    const event = barnWatchEventById(existingId);
+    if (existing && now - existing.lastAlertAtMs < OUTAGE_REMINDER_MS) {
+      if (event && !event.resolvedAt) return event;
+    } else if (existing && now - existing.lastAlertAtMs >= OUTAGE_REMINDER_MS) {
+      const camera = cameraForBarn(barnId, cameraId);
+      const reminder = storeDeviceEvent({
+        barnId,
+        cameraId: cameraId === "barn" ? (camerasForBarn(barnId)[0]?.id ?? "barn") : cameraId,
+        ts: new Date(now).toISOString(),
+        type: "foal_watch_offline",
+        severity: "critical",
+        details: { reason, reminder: true },
+        snapshotJpeg: null,
+        snapshotUrl: null,
+        title: outageTitle(barnId, cameraId),
+      });
+      reminder.event.title = outageTitle(barnId, cameraId);
+      await persistOutage({
+        ...existing,
+        lastAlertAt: new Date(now).toISOString(),
+        lastAlertAtMs: now,
+        eventId: reminder.event.id,
+      });
+      openOffline.set(key, reminder.event.id);
+      await handleBarnWatchAlert(reminder.event, camera?.name ?? cameraId);
+      return reminder.event;
+    } else if (event && !event.resolvedAt && !event.acknowledgedAt) {
+      return event;
+    }
+  }
+  const camera = cameraForBarn(barnId, cameraId === "barn" ? (camerasForBarn(barnId)[0]?.id ?? cameraId) : cameraId);
   const stored = storeDeviceEvent({
     barnId,
-    cameraId,
-    ts: new Date().toISOString(),
+    cameraId: camera?.id ?? cameraId,
+    ts: new Date(now).toISOString(),
     type: "foal_watch_offline",
     severity: "critical",
-    details: { reason: "dead_man" },
+    details: { reason: "dead_man", cause: reason },
     snapshotJpeg: null,
     snapshotUrl: null,
-    title: "Foal watch offline",
+    title: outageTitle(barnId, cameraId),
   });
-  stored.event.title = "Foal watch offline";
+  stored.event.title = outageTitle(barnId, cameraId);
   openOffline.set(key, stored.event.id);
-  await handleBarnWatchAlert(stored.event, camera?.name ?? cameraId);
+  await persistOutage({
+    barnId,
+    targetId: cameraId,
+    reason,
+    openedAt: new Date(now).toISOString(),
+    lastAlertAt: new Date(now).toISOString(),
+    lastAlertAtMs: now,
+    eventId: stored.event.id,
+    resolvedAt: null,
+  });
+  await handleBarnWatchAlert(stored.event, cameraId === "barn" ? "the barn" : (camera?.name ?? cameraId));
   return stored.event;
 }
 
 async function resolveOfflineAlert(barnId: string, cameraId: string) {
   const key = offlineKey(barnId, cameraId);
-  const eventId = openOffline.get(key);
-  if (!eventId) return null;
-  const event = barnWatchEventById(eventId);
+  const stored = outageFor(barnId, cameraId);
+  const eventId = stored?.eventId ?? openOffline.get(key);
+  if (!eventId && !stored) return null;
+  const event = eventId ? barnWatchEventById(eventId) : null;
   openOffline.delete(key);
-  if (!event) return null;
-  event.resolvedAt = new Date().toISOString();
-  markBarnWatchEventAcked(eventId, null);
-  await acknowledgeStagedEvent(eventId, "app", null);
-  const camera = cameraForBarn(barnId, cameraId);
-  await notifyCameraBackOnline(barnId, cameraId, camera?.name ?? cameraId);
+  if (stored) {
+    await persistOutage({ ...stored, resolvedAt: new Date().toISOString() });
+  }
+  if (event) {
+    event.resolvedAt = new Date().toISOString();
+    markBarnWatchEventAcked(eventId!, null);
+    await acknowledgeStagedEvent(eventId!, "app", null);
+  }
+  const camera = cameraForBarn(barnId, cameraId === "barn" ? (camerasForBarn(barnId)[0]?.id ?? cameraId) : cameraId);
+  await notifyCameraBackOnline(barnId, camera?.id ?? cameraId, cameraId === "barn" ? "the barn" : (camera?.name ?? cameraId));
   return event;
 }
 
 export async function resolveOfflineForCamera(barnId: string, cameraId: string) {
-  return resolveOfflineAlert(barnId, cameraId);
+  const camera = await resolveOfflineAlert(barnId, cameraId);
+  if (outageFor(barnId, "barn") && cameraIsHealthy(barnId, cameraId, Date.now())) {
+    await resolveOfflineAlert(barnId, "barn");
+  }
+  return camera;
 }
 
 export function openOfflineEventId(barnId: string, cameraId: string) {
-  return openOffline.get(offlineKey(barnId, cameraId)) ?? null;
+  return outageFor(barnId, cameraId)?.eventId ?? openOffline.get(offlineKey(barnId, cameraId)) ?? null;
+}
+
+function configuredBarnIds() {
+  const ids = new Set<string>();
+  try {
+    const parsed = JSON.parse(process.env.BARN_CAMERAS_JSON || "{}") as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const id of Object.keys(parsed)) ids.add(id);
+    }
+  } catch {
+    // A bad camera map is ignored; other barns still scan.
+  }
+  return ids;
 }
 
 async function barnIdsToScan() {
-  const ids = new Set<string>();
+  const ids = configuredBarnIds();
   for (const beat of seenCameraHeartbeats()) ids.add(beat.barnId);
   for (const barnId of schedules.keys()) ids.add(barnId);
   return [...ids];
+}
+
+async function ensureHydrated() {
+  if (hydrated) return;
+  hydrated = true;
+  await hydrateBarnWatchHeartbeatStore();
+  await hydrateBarnWatchIngest();
 }
 
 export async function fireTestAlert(barnId: string) {
@@ -272,17 +405,35 @@ export async function recordTestAlert(barnId: string) {
 
 export async function tickBarnWatchWatchdog(now = Date.now()) {
   if (!barnWatchOn()) return { offline: 0, resolved: 0, tests: 0 };
+  await ensureHydrated();
   await seedSupremeQ();
   let offline = 0;
   let resolved = 0;
   let tests = 0;
   const at = new Date(now);
   for (const barnId of await barnIdsToScan()) {
-    for (const camera of camerasForBarn(barnId)) {
-      if (!watchdogOn(barnId, camera.id)) continue;
+    const watched = camerasForBarn(barnId).filter((camera) => cameraWatched(barnId, camera));
+    if (watched.length) await rememberArmed(barnId, armedAtMs(barnId) || now);
+    const deviceSeen = deviceLastSeenMs(barnId);
+    const barnStale = watched.length > 0 && !missingHeartbeatDuringGrace(barnId, null, now) && (
+      (deviceSeen > 0 && now - deviceSeen > HEARTBEAT_STALE_MS)
+      || (deviceSeen === 0 && armedAtMs(barnId) > 0 && now - armedAtMs(barnId) > HEARTBEAT_STALE_MS)
+    );
+    if (barnStale) {
+      const before = openOfflineEventId(barnId, "barn");
+      const opened = await openOfflineAlert(barnId, "barn", "heartbeat_stale", now);
+      if (!before && opened) offline += 1;
+    } else if (!barnStale && openOfflineEventId(barnId, "barn") && deviceSeen && now - deviceSeen <= HEARTBEAT_STALE_MS) {
+      await resolveOfflineAlert(barnId, "barn");
+      resolved += 1;
+    }
+    for (const camera of watched) {
+      if (barnStale) continue;
+      if (missingHeartbeatDuringGrace(barnId, camera.id, now)) continue;
       if (cameraIsStale(barnId, camera.id, now)) {
         const before = openOfflineEventId(barnId, camera.id);
-        await openOfflineAlert(barnId, camera.id);
+        const reason = cameraUnhealthyTooLong(barnId, camera.id, now) ? "no_video" : "heartbeat_stale";
+        await openOfflineAlert(barnId, camera.id, reason, now);
         if (!before) offline += 1;
       } else if (cameraIsHealthy(barnId, camera.id, now) && openOfflineEventId(barnId, camera.id)) {
         await resolveOfflineAlert(barnId, camera.id);
@@ -320,9 +471,12 @@ export function startBarnWatchWatchdog() {
   };
   timer = setInterval(run, WATCHDOG_TICK_MS);
   if (typeof timer.unref === "function") timer.unref();
+  void ensureHydrated();
   return true;
 }
 
 export function activeOfflineAlerts(barnId: string) {
   return barnWatchEventsForBarn(barnId).filter((event) => event.type === "foal_watch_offline" && !event.resolvedAt);
 }
+
+export { HEARTBEAT_STALE_MS, CAMERA_UNHEALTHY_MS, OUTAGE_REMINDER_MS };
