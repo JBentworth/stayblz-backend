@@ -1112,8 +1112,8 @@ router.get(
       }
     }
     if (quality === "main") noteMainWatch(barnId, cameraId);
-    const search = new URL(req.originalUrl, "http://barn-watch.local").searchParams;
-    const target = resolveProxyTarget(camera, splat, search);
+    const requestUrl = new URL(req.originalUrl, "http://barn-watch.local");
+    const target = resolveProxyTarget(camera, splat, requestUrl.searchParams, requestUrl.search);
     if (!target) {
       hidden(res);
       return;
