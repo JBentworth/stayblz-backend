@@ -1238,6 +1238,32 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
 }
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
+  // Cover horse lookup and the stored-fact fallback together so the sheet cannot sit on "Loading" past 3s.
+  const budgetMs = BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS;
+  try {
+    return await Promise.race([
+      raceBriefingWork(user, body),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("briefing_timeout")), budgetMs);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof Error && error.message === "briefing_timeout") {
+      return {
+        status: 504,
+        body: {
+          error: "The race briefing took too long. Try again.",
+          code: "briefing_timeout",
+          fallback: true,
+        },
+      };
+    }
+    throw error;
+  }
+}
+
+async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
   const horseGiven = (body.horseName ?? body.horse) != null && String(body.horseName ?? body.horse).trim() !== "";
   const horseName = horseGiven ? text(body.horseName ?? body.horse, 80) : null;
   const trackName = text(body.trackName ?? body.track, 80);

@@ -16,8 +16,9 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const formFav = require("../dist/lib/formFav");
+const archive = require("../dist/lib/formFavArchive");
 const horses = require("../dist/lib/communityHorses");
-const { BRIEFING_TOTAL_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
+const { BRIEFING_TOTAL_TIMEOUT_MS, BRIEFING_FALLBACK_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
 
 const member = "a1111111-1111-4111-8111-111111111111";
 const other = "b2222222-2222-4222-8222-222222222222";
@@ -205,8 +206,66 @@ test("SB-040: community search times out with JSON and caches a repeated query",
   }
 });
 
+test("SB-085: an existing same-day Belmont sheet refreshes instead of keeping the Dec 30 copy", async () => {
+  const previousSaved = process.env.FORMFAV_SAVED;
+  const previousCache = process.env.FRESH_CACHE;
+  process.env.FORMFAV_SAVED = "on";
+  process.env.FRESH_CACHE = "on";
+  const today = formFav.racingDayNy();
+  const staleAt = "2026-12-30T21:31:00.000Z";
+  const params = { date: today, track: "belmont-park", race: "4", race_code: "gallops", country: "us", timezone: "America/New_York" };
+  const staleBody = {
+    date: today,
+    track: "Belmont Park",
+    raceNumber: 4,
+    raceName: "Stale",
+    numberOfRunners: 1,
+    runners: [{ number: 1, name: "Stale Horse", jockey: "J. Old", trainer: "T. Old", scratched: false }],
+  };
+  const fields = archive.classify("/form", params);
+  await db.query("delete from formfav_archive where race_date=$1::date", [today]);
+  await db.query(
+    `insert into formfav_archive (endpoint, request_params, response, status_code, fetched_at, entity_type, entity_key, race_date, sha256)
+     values ('/form', $1::jsonb, $2::jsonb, 200, $3::timestamptz, $4, $5, $6::date, $7)`,
+    [JSON.stringify(params), JSON.stringify(staleBody), staleAt, fields.entityType, fields.entityKey, today, archive.archiveHash("/form", params, staleBody)],
+  );
+  formFav.clearFormFavReadCache();
+  const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  formFav.setFormFavFetch(async () => reply(503, { detail: "down" }));
+  const path = `/api/stayblz-data/formfav/race?date=${today}&track=belmont-park&race=4&race_code=gallops&country=us&timezone=America/New_York`;
+  const stale = await call(member, path);
+  assert.equal(stale.status, 200, JSON.stringify(stale.data));
+  assert.deepEqual(stale.data.form.runners.map((runner) => runner.name), ["Stale Horse"]);
+  assert.equal(stale.data.savedAt, staleAt);
+
+  formFav.setFormFavFetch(async (url) => {
+    const target = new URL(url);
+    if (target.pathname.endsWith("/form")) {
+      return reply(200, {
+        date: today,
+        track: "Belmont Park",
+        raceNumber: 4,
+        raceName: "Live",
+        numberOfRunners: 1,
+        runners: [{ number: 1, name: "Live Horse", jockey: "J. Live", trainer: "T. Live", scratched: false }],
+      });
+    }
+    return reply(404, { detail: "missing" });
+  });
+  const live = await call(member, path);
+  assert.equal(live.status, 200, JSON.stringify(live.data));
+  assert.deepEqual(live.data.form.runners.map((runner) => runner.name), ["Live Horse"]);
+  assert.notEqual(live.data.savedAt, staleAt);
+  formFav.setFormFavFetch(null);
+  formFav.clearFormFavReadCache();
+  if (previousSaved === undefined) delete process.env.FORMFAV_SAVED;
+  else process.env.FORMFAV_SAVED = previousSaved;
+  if (previousCache === undefined) delete process.env.FRESH_CACHE;
+  else process.env.FRESH_CACHE = previousCache;
+});
+
 test("SB-043: race briefing timeout is under 3s and a cached race answers immediately", async () => {
-  assert.ok(BRIEFING_TOTAL_TIMEOUT_MS < 3000);
+  assert.ok(BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS < 3000);
   const started = Date.now();
   const first = await call(member, "/api/ai/race-briefing", {
     method: "POST",
@@ -220,6 +279,39 @@ test("SB-043: race briefing timeout is under 3s and a cached race answers immedi
     });
     assert.equal(again.status, 200, JSON.stringify(again.data));
     assert.ok(Date.now() - started < 3000);
+  }
+});
+
+test("SB-043: a hung race briefing answers within 3s instead of leaving the sheet loading", async () => {
+  const originalFrom = supabase.from;
+  const hanging = () => {
+    const api = {
+      select: () => api,
+      eq: () => api,
+      in: () => api,
+      order: () => api,
+      limit: () => api,
+      gte: () => api,
+      lt: () => api,
+      then: () => new Promise(() => undefined),
+    };
+    return api;
+  };
+  supabase.from = (table) => {
+    if (/formfav|racing_|stayblz_ai|entries_ahead/.test(String(table))) return hanging();
+    return originalFrom(table);
+  };
+  try {
+    const started = Date.now();
+    const answer = await call(member, "/api/ai/race-briefing", {
+      method: "POST",
+      body: { trackName: "Belmont Park", raceDate: "2027-01-01", raceNumber: 4, mode: "pre_race" },
+    });
+    assert.ok(Date.now() - started < 3000, "briefing stayed loading");
+    assert.ok([200, 402, 403, 504].includes(answer.status), JSON.stringify(answer.data));
+    if (answer.status === 504) assert.equal(answer.data.code, "briefing_timeout");
+  } finally {
+    supabase.from = originalFrom;
   }
 });
 

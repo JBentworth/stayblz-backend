@@ -1528,6 +1528,17 @@ export function prewarmMeetingRaces(input: RaceWhere) {
   });
 }
 
+/** A today or tomorrow sheet whose saved copy is older than the form refresh window must not be served from the per-race cache. */
+function cachedRaceNeedsRefresh(w: RaceWhere, value: unknown, now = Date.now()) {
+  if (!value || typeof value !== "object") return false;
+  const savedAt = (value as { savedAt?: unknown }).savedAt;
+  if (typeof savedAt !== "string") return false;
+  const savedMs = Date.parse(savedAt);
+  if (!Number.isFinite(savedMs) || now - savedMs <= FORM_REFRESH_MS) return false;
+  const today = nyDay(now);
+  return w.date === today || w.date === shiftDay(today, 1);
+}
+
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
 export async function race(input: RaceWhere) {
   const w = { ...input, timezone: formFavTimezone(input.timezone) };
@@ -1535,6 +1546,8 @@ export async function race(input: RaceWhere) {
   const key = raceAnswerKey(w);
   const hit = raceAnswer.get(key);
   const age = hit ? Date.now() - hit.at : Infinity;
+  // The short cache can otherwise keep serving a Dec 30 sheet after the stored card is due to refresh.
+  if (hit && cachedRaceNeedsRefresh(w, hit.value)) return startRaceLoad(w, key);
   if (hit && age < RACE_ANSWER_MS) return hit.value;
   if (hit && age < RACE_STALE_MS) {
     void startRaceLoad(w, key).catch(() => undefined);
