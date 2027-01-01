@@ -12,6 +12,9 @@
  * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
  * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
  * Background jobs share a quarter of the cap so live reads, billing, and nominations keep headroom.
+ * Barn Watch alert work uses a priority lane: two slots stay reserved from background jobs, the
+ * lane itself is capped (6 of 16), and a tagged call waits up to 8 seconds before DatabaseBusyError.
+ * When Barn Watch and other waiters are both queued, freed slots alternate. The global cap stays 16.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -22,7 +25,11 @@ type Fetch = typeof globalThis.fetch;
 const deadlines = new AsyncLocalStorage<number>();
 const httpRequests = new AsyncLocalStorage<boolean>();
 const backgroundJobs = new AsyncLocalStorage<boolean>();
+const barnWatchJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
+const BARN_WATCH_QUEUE_MS = 8_000;
+const BARN_WATCH_RESERVED_SLOTS = 2;
+const BARN_WATCH_LANE_CAP = 6;
 const SLOW_MS = 2_000;
 
 let liveHttp = 0;
@@ -56,13 +63,39 @@ export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
   return httpRequests.run(true, work);
 }
 
+/** Barn Watch ingest, escalation, watchdog, acknowledgement, and notification sends. */
+export function runAsBarnWatch<T>(work: () => Promise<T>): Promise<T> {
+  return barnWatchJobs.run(true, work);
+}
+
+export function liveHttpRequest() {
+  return !!httpRequests.getStore();
+}
+
+export function barnWatchTagged() {
+  return !!barnWatchJobs.getStore();
+}
+
+function reservedSlots(max: number) {
+  if (max <= 0) return 0;
+  return Math.min(BARN_WATCH_RESERVED_SLOTS, Math.max(0, max - 1));
+}
+
+function barnWatchLaneCap(max: number) {
+  if (max <= 0) return 0;
+  return Math.min(BARN_WATCH_LANE_CAP, max);
+}
+
 function backgroundLimit(max: number) {
   if (max <= 0) return 0;
   if (process.env.NODE_ENV === "test") return max;
-  if (httpRequests.getStore()) return max;
+  if (httpRequests.getStore() && !barnWatchJobs.getStore()) return max;
+  if (barnWatchJobs.getStore()) return max;
   // Background and unscoped jobs share a quarter of the pool so live reads,
   // billing, and nominations keep headroom on the single API process.
-  return Math.max(2, Math.floor(max / 4));
+  // Two slots stay reserved so Barn Watch can still write while background is full.
+  const shared = Math.max(2, Math.floor(max / 4));
+  return Math.min(shared, Math.max(0, max - reservedSlots(max)));
 }
 
 export class DatabaseBusyError extends Error {
@@ -87,29 +120,64 @@ function limit() {
 }
 
 let active = 0;
-const waiters: Array<{ go: () => void; http: boolean }> = [];
+let barnWatchActive = 0;
+let lastGranted: "barnWatch" | "other" | null = null;
+const waiters: Array<{ go: () => void; http: boolean; barnWatch: boolean }> = [];
+
+function barnWatchCanTake(globalMax: number) {
+  return active < globalMax && barnWatchActive < barnWatchLaneCap(globalMax);
+}
 
 function takeWaiter() {
-  const httpIndex = waiters.findIndex((waiter) => waiter.http);
+  const globalMax = limit();
+  const barnIndex = barnWatchCanTake(globalMax) ? waiters.findIndex((waiter) => waiter.barnWatch) : -1;
+  const otherIndex = waiters.findIndex((waiter) => !waiter.barnWatch && (waiter.http || backgroundLimit(globalMax) > active));
+  const httpIndex = waiters.findIndex((waiter) => waiter.http && !waiter.barnWatch);
+  const fallbackOther = otherIndex >= 0 ? otherIndex : waiters.findIndex((waiter) => !waiter.barnWatch);
+  if (barnIndex >= 0 && fallbackOther >= 0) {
+    const pickBarn = lastGranted !== "barnWatch";
+    return waiters.splice(pickBarn ? barnIndex : fallbackOther, 1)[0];
+  }
+  if (barnIndex >= 0) return waiters.splice(barnIndex, 1)[0];
   if (httpIndex >= 0) return waiters.splice(httpIndex, 1)[0];
-  return waiters.shift();
+  if (fallbackOther >= 0) return waiters.splice(fallbackOther, 1)[0];
+  return undefined;
+}
+
+function grant(barnWatch: boolean) {
+  active += 1;
+  if (barnWatch) barnWatchActive += 1;
+  lastGranted = barnWatch ? "barnWatch" : "other";
 }
 
 function acquire(): Promise<void> {
-  const max = backgroundLimit(limit());
-  if (max <= 0) return Promise.resolve();
+  const globalMax = limit();
+  if (globalMax <= 0) return Promise.resolve();
+  const barnWatch = !!barnWatchJobs.getStore();
   const http = !!httpRequests.getStore();
-  const httpQueued = waiters.some((waiter) => waiter.http);
-  if (active < max && (http || !httpQueued)) {
-    active += 1;
+  const barnWatchQueued = waiters.some((waiter) => waiter.barnWatch);
+  const httpQueued = waiters.some((waiter) => waiter.http && !waiter.barnWatch);
+  const otherQueued = waiters.some((waiter) => !waiter.barnWatch);
+  let canTake = false;
+  if (barnWatch) {
+    canTake = barnWatchCanTake(globalMax) && !(otherQueued && lastGranted === "barnWatch");
+  } else if (http) {
+    canTake = active < globalMax && !(barnWatchQueued && lastGranted !== "barnWatch" && barnWatchCanTake(globalMax));
+  } else {
+    const max = backgroundLimit(globalMax);
+    canTake = active < max && !barnWatchQueued && !httpQueued;
+  }
+  if (canTake) {
+    grant(barnWatch);
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
     const waiter = {
       http,
+      barnWatch,
       go: () => {
         clearTimeout(timer);
-        active += 1;
+        grant(barnWatch);
         resolve();
       },
     };
@@ -117,14 +185,16 @@ function acquire(): Promise<void> {
       const index = waiters.indexOf(waiter);
       if (index >= 0) waiters.splice(index, 1);
       reject(new DatabaseBusyError());
-    }, QUEUE_MS);
+    }, barnWatch ? BARN_WATCH_QUEUE_MS : QUEUE_MS);
     waiters.push(waiter);
   });
 }
 
 function release() {
   if (limit() <= 0) return;
+  const barnWatch = !!barnWatchJobs.getStore();
   active = Math.max(0, active - 1);
+  if (barnWatch) barnWatchActive = Math.max(0, barnWatchActive - 1);
   const next = takeWaiter();
   if (next) next.go();
 }
@@ -195,5 +265,7 @@ export function databaseFetch(base: Fetch): Fetch {
 /** Tests. */
 export function resetDatabaseGate() {
   active = 0;
+  barnWatchActive = 0;
+  lastGranted = null;
   waiters.length = 0;
 }

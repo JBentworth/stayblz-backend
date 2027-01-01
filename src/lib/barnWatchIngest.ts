@@ -12,6 +12,7 @@ import {
   storeBarnWatchEvent,
   type BarnWatchEvent,
 } from "./barnWatch";
+import { runAsBarnWatch } from "./dbGate";
 import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
 import { applySeverityOverride } from "./barnWatchMonitor";
 import {
@@ -166,6 +167,10 @@ export async function hydrateBarnWatchDeviceDedupe() {
 }
 
 export async function hydrateBarnWatchIngest() {
+  return runAsBarnWatch(() => hydrateBarnWatchIngestInner());
+}
+
+async function hydrateBarnWatchIngestInner() {
   await hydrateBarnWatchHeartbeatStore();
   for (const row of cameraWatchRows()) {
     cameraBeats.set(cameraKey(row.barnId, row.cameraId), {
@@ -369,6 +374,10 @@ async function saveCameraBeat(beat: CameraHeartbeat) {
 }
 
 export async function recordDeviceHeartbeat(sent: string, body: unknown) {
+  return runAsBarnWatch(() => recordDeviceHeartbeatInner(sent, body));
+}
+
+async function recordDeviceHeartbeatInner(sent: string, body: unknown) {
   const barnId = barnIdForDeviceKey(sent);
   if (!barnId) return { ok: false as const, status: 401, error: "This barn camera device is not authorized.", code: "barn_watch_device_unauthorized" };
   const paired = pairedHeartbeat(sent, barnId);
@@ -423,6 +432,10 @@ export async function recordDeviceHeartbeat(sent: string, body: unknown) {
 }
 
 export async function noteBarnWatchEventDelivered(barnId: string, cameraId: string, type: string, at = new Date().toISOString()) {
+  return runAsBarnWatch(() => noteBarnWatchEventDeliveredInner(barnId, cameraId, type, at));
+}
+
+async function noteBarnWatchEventDeliveredInner(barnId: string, cameraId: string, type: string, at = new Date().toISOString()) {
   const previous = cameraWatchFor(barnId, cameraId);
   if (previous) {
     await persistCameraWatch({ ...previous, lastEventAt: at, lastEventType: type });

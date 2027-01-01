@@ -4,6 +4,7 @@
  * does not forget a watcher that has already gone silent.
  */
 import { supabase } from "./supabase";
+import { runAsBarnWatch } from "./dbGate";
 import { barnWatchOn, cameraForBarn, camerasForBarn } from "./barnWatch";
 import { hydrateBarnWatchMonitor, watchdogOn } from "./barnWatchMonitor";
 import { hydrateBarnWatchEscalations } from "./barnWatchEscalation";
@@ -431,6 +432,10 @@ export async function recordTestAlert(barnId: string) {
 }
 
 export async function tickBarnWatchWatchdog(now = Date.now()) {
+  return runAsBarnWatch(() => tickBarnWatchWatchdogInner(now));
+}
+
+async function tickBarnWatchWatchdogInner(now = Date.now()) {
   if (!barnWatchOn()) return { offline: 0, resolved: 0, tests: 0 };
   await ensureHydrated();
   await seedSupremeQ();

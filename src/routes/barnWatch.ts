@@ -10,6 +10,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
+import { runAsBarnWatch } from "../lib/dbGate";
 import { normalizePhoneE164 } from "../lib/sms";
 import type { User } from "../types";
 import {
@@ -792,6 +793,7 @@ router.post(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await runAsBarnWatch(async () => {
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchEscalations();
     const event = barnWatchEventById(eventId);
@@ -807,6 +809,7 @@ router.post(
       eventId,
       via: state?.acknowledgedVia ?? "app",
       already: Boolean(state && state.acknowledged && state.acknowledgedBy !== userId),
+    });
     });
   }),
 );
@@ -1863,6 +1866,7 @@ barnWatchDevice.post(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
+    await runAsBarnWatch(async () => {
     const auth = { barnId, sent };
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
@@ -1973,6 +1977,7 @@ barnWatchDevice.post(
     const deliveryFailed = results.some((row) => row.deliveryOk === false);
     res.status(deliveryFailed ? 503 : 200).json(results.length === 1 ? results[0] : { results, duplicate: results.every((row) => row.duplicate) });
     if (duplicate) return;
+    });
   }),
 );
 

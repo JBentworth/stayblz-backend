@@ -7,6 +7,7 @@
 import webpush from "web-push";
 import { isPushEndpoint } from "./push";
 import { supabase } from "./supabase";
+import { runAsBarnWatch } from "./dbGate";
 
 export type BarnWatchPushSub = {
   userId: string;
@@ -142,6 +143,10 @@ async function forgetGoneSubscription(target: BarnWatchPushSub) {
 }
 
 export async function sendBarnWatchPush(userId: string, payload: Record<string, unknown>) {
+  return runAsBarnWatch(() => sendBarnWatchPushInner(userId, payload));
+}
+
+async function sendBarnWatchPushInner(userId: string, payload: Record<string, unknown>) {
   if (!barnWatchVapid()) return { sent: 0, skipped: true, reason: "vapid_missing" as const };
   const targets = await barnWatchPushTargets(userId);
   let sent = 0;

@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
+import { runAsBarnWatch } from "./dbGate";
 import { sendNotice } from "./notify";
 import { normalizePhoneE164 } from "./sms";
 import { siteOrigin } from "./site";
@@ -338,7 +339,9 @@ function schedule(state: StagedState, ms: number, work: () => void) {
   persistState(state);
   state.timer = setTimeout(() => {
     state.timer = null;
-    work();
+    void runAsBarnWatch(async () => {
+      work();
+    });
   }, ms);
   if (typeof state.timer.unref === "function") state.timer.unref();
 }
@@ -899,6 +902,10 @@ export async function cancelCameraEscalationsForWatchMode(barnId: string, camera
 }
 
 export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  return runAsBarnWatch(() => handleBarnWatchAlertInner(event, cameraName));
+}
+
+async function handleBarnWatchAlertInner(event: BarnWatchEvent, cameraName: string) {
   await hydrateBarnWatchMonitor();
   if (!event.test && !isBarnWideWatchEvent(event) && !cameraAutomaticAlertsAllowed(event.barnId, event.cameraId)) {
     event.suppressedReason = "watch_mode";
@@ -979,6 +986,10 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
 }
 
 export async function acknowledgeStagedEvent(eventId: string, via: "app" | "sms" | "call", userId: string | null) {
+  return runAsBarnWatch(() => acknowledgeStagedEventInner(eventId, via, userId));
+}
+
+async function acknowledgeStagedEventInner(eventId: string, via: "app" | "sms" | "call", userId: string | null) {
   const state = staged.get(eventId);
   if (state && !state.acknowledged) {
     state.acknowledged = true;
@@ -1018,6 +1029,10 @@ function resumeWorkAfterModeCheck(state: StagedState) {
 }
 
 export async function hydrateBarnWatchEscalations() {
+  return runAsBarnWatch(() => hydrateBarnWatchEscalationsInner());
+}
+
+async function hydrateBarnWatchEscalationsInner() {
   if (escalationsHydrated) return;
   const { hydrateBarnWatchEventLog } = require("./barnWatch") as typeof import("./barnWatch");
   await hydrateBarnWatchEventLog();
@@ -1127,6 +1142,16 @@ export function parseOwnerTestChannels(raw: unknown): OwnerTestChannel[] | null 
 }
 
 export async function deliverOwnerChannelTest(input: {
+  event: BarnWatchEvent;
+  cameraName: string;
+  barnName: string;
+  userId: string;
+  channels: OwnerTestChannel[];
+}) {
+  return runAsBarnWatch(() => deliverOwnerChannelTestInner(input));
+}
+
+async function deliverOwnerChannelTestInner(input: {
   event: BarnWatchEvent;
   cameraName: string;
   barnName: string;
@@ -1250,6 +1275,10 @@ export function isBarnWatchAckText(text: string) {
 }
 
 export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string) {
+  return runAsBarnWatch(() => notifyCameraBackOnlineInner(barnId, cameraId, cameraName));
+}
+
+async function notifyCameraBackOnlineInner(barnId: string, cameraId: string, cameraName: string) {
   await hydrateBarnWatchMonitor();
   if (cameraName !== "the barn" && !cameraAutomaticAlertsAllowed(barnId, cameraId)) return;
   const barn = await barnName(barnId);

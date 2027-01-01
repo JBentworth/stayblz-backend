@@ -46,6 +46,15 @@ export type HorsePublicLookupResult = {
 type LiveAnswer = { text: string; citations: Citation[]; grounded: boolean; provider: "gemini" | "xai" };
 
 let fetcher: HorsePublicLookupFetch | null = null;
+let sawPaymentRequired: string | null = null;
+
+export function lastLookupPaymentRequired() {
+  return sawPaymentRequired;
+}
+
+function notePaymentRequired(reason: string) {
+  if (reason === "gemini_http_402" || reason === "xai_http_402") sawPaymentRequired = reason;
+}
 const inflight = new Map<string, Promise<HorsePublicLookupResult>>();
 const minuteHits = new Map<string, number[]>();
 const dayHits = { day: "", global: 0, backfill: 0, users: new Map<string, number>(), usd: 0 };
@@ -75,6 +84,7 @@ export function resetHorsePublicLookupForTests() {
   peakCalls = 0;
   geminiOpenUntil = 0;
   geminiCircuit = null;
+  sawPaymentRequired = null;
 }
 
 export function geminiCooloffMs() {
@@ -416,18 +426,18 @@ async function geminiResearch(prompt: string): Promise<LiveAnswer | { error: str
   return { text, citations, grounded: true, provider: "gemini" };
 }
 
-async function geminiExtract(prompt: string): Promise<string | null> {
-  if (!geminiKey()) return null;
+async function geminiExtract(prompt: string): Promise<{ text: string | null; status: number }> {
+  if (!geminiKey()) return { text: null, status: 0 };
   let answer = await callGemini(geminiModel(), prompt, false, false);
   if (answer.status === 404 && !explicitGeminiModel()) answer = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, false, false);
-  return answer.body ? geminiTexts(answer.body) : null;
+  return { text: answer.body ? geminiTexts(answer.body) : null, status: answer.status };
 }
 
-async function xaiExtract(prompt: string): Promise<string | null> {
-  if (process.env.NODE_ENV === "test" && !fetcher) return null;
-  if (!webSearchEnabled()) return null;
+async function xaiExtract(prompt: string): Promise<{ text: string | null; status: number }> {
+  if (process.env.NODE_ENV === "test" && !fetcher) return { text: null, status: 0 };
+  if (!webSearchEnabled()) return { text: null, status: 0 };
   const connection = aiConnection();
-  if (!connection) return null;
+  if (!connection) return { text: null, status: 0 };
   try {
     const response = await withProviderSlot(() => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
@@ -435,24 +445,39 @@ async function xaiExtract(prompt: string): Promise<string | null> {
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt }),
     })));
-    if (!response.ok) return null;
+    if (!response.ok) return { text: null, status: response.status };
     const body = (await response.json()) as Record<string, unknown>;
-    return xaiOutputText(body) || null;
+    return { text: xaiOutputText(body) || null, status: response.status };
   } catch {
-    return null;
+    return { text: null, status: 0 };
   }
 }
 
 async function extractFacts(query: HorseLookupQuery, notes: string, citations: Citation[]) {
+  let payment: string | null = null;
   const first = await geminiExtract(extractPrompt(query, notes, citations));
-  const parsedFirst = first ? parseLookupJson(first, citations) : null;
-  if (parsedFirst) return parsedFirst;
+  if (first.status === 402) {
+    payment = "gemini_http_402";
+    notePaymentRequired(payment);
+  }
+  const parsedFirst = first.text ? parseLookupJson(first.text, citations) : null;
+  if (parsedFirst && !payment) return { facts: parsedFirst, payment };
   const strict = extractPrompt(query, notes, citations, true);
   const second = await geminiExtract(strict);
-  const parsedSecond = second ? parseLookupJson(second, citations) : null;
-  if (parsedSecond) return parsedSecond;
+  if (second.status === 402) {
+    payment = "gemini_http_402";
+    notePaymentRequired(payment);
+  }
+  const parsedSecond = second.text ? parseLookupJson(second.text, citations) : null;
+  if (parsedSecond && !payment) return { facts: parsedSecond, payment };
   const xai = await xaiExtract(strict);
-  return xai ? parseLookupJson(xai, citations) : parseLookupJson(notes, citations);
+  if (xai.status === 402) {
+    payment = "xai_http_402";
+    notePaymentRequired(payment);
+  }
+  const parsedXai = xai.text ? parseLookupJson(xai.text, citations) : null;
+  const facts = parsedFirst ?? parsedSecond ?? parsedXai ?? parseLookupJson(notes, citations);
+  return { facts, payment: facts ? null : payment };
 }
 
 async function xaiResearch(prompt: string): Promise<LiveAnswer | { error: string }> {
@@ -514,6 +539,11 @@ async function researchTopic(query: HorseLookupQuery, topic: "career" | "sales" 
   const xai = await xaiResearch(prompt);
   if (!("error" in xai)) return xai;
   console.warn("[horse-public-lookup] topic failed", JSON.stringify({ topic, gemini: gemini.error, xai: xai.error }));
+  if (gemini.error === "gemini_http_402" || xai.error === "xai_http_402") {
+    const reason = xai.error === "xai_http_402" ? "xai_http_402" : "gemini_http_402";
+    notePaymentRequired(reason);
+    return { error: reason };
+  }
   if (gemini.error === "timeout" || xai.error === "timeout") return { error: "timeout" };
   if (/^gemini_http_(429|402|403)$/.test(gemini.error)) return { error: xai.error === "xai_off" || xai.error === "xai_key_missing" ? gemini.error : xai.error };
   if (gemini.error === "empty_research" || gemini.error === "no_grounding") return { error: xai.error };
@@ -638,6 +668,7 @@ export async function lookupHorsePublic(
       return cached;
     }
   }
+  sawPaymentRequired = null;
   const pending = inflight.get(key);
   if (pending) return pending;
   if (trigger !== "backfill" && !takeUserMinute(options.userId ?? null)) return fail("user_minute_cap");
@@ -667,11 +698,15 @@ export async function lookupHorsePublic(
           if (!citations.some((row) => row.url === citation.url)) citations.push(citation);
         }
       }
+      const paymentRequired = errors.find((reason) => reason === "xai_http_402" || reason === "gemini_http_402");
+      if (paymentRequired) return fail(paymentRequired);
       if (!notes.length) {
         const reason = errors.includes("timeout") ? "timeout" : errors[0] || "lookup_failed";
         return fail(reason);
       }
-      const parsed = await extractFacts({ ...query, name }, notes.join("\n\n"), citations);
+      const extracted = await extractFacts({ ...query, name }, notes.join("\n\n"), citations);
+      if (extracted.payment) return fail(extracted.payment);
+      const parsed = extracted.facts;
       if (!parsed) return fail("json_parse_failed");
       const facts = mergeGrounding(parsed, citations);
       const matched = identityMatches({ ...query, name }, facts);

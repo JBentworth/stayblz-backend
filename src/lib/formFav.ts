@@ -18,7 +18,7 @@ import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS 
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
-import { liveHttpCount, runAsBackground } from "./dbGate";
+import { liveHttpCount, liveHttpRequest, runAsBackground, DatabaseBusyError } from "./dbGate";
 import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
@@ -115,6 +115,7 @@ let fetcher: Fetcher | null = null;
 /** For tests: stand in for FormFav. */
 export function setFormFavFetch(fn: Fetcher | null) {
   fetcher = fn;
+  resetBackgroundFormFavPause();
   keyAnswer = null;
   probeSettled = false;
   raceProbe = null;
@@ -257,6 +258,24 @@ function outageReason(status: number): FormFavFailureReason {
 }
 
 const meetingsSavedHint = new AsyncLocalStorage<Map<string, SavedBody>>();
+const BACKGROUND_BUSY_PAUSE_MS = 60_000;
+let backgroundBusyUntil = 0;
+
+export function pauseBackgroundFormFav(ms = BACKGROUND_BUSY_PAUSE_MS) {
+  backgroundBusyUntil = Date.now() + Math.max(0, ms);
+}
+
+export function backgroundFormFavPaused() {
+  return Date.now() < backgroundBusyUntil;
+}
+
+export function resetBackgroundFormFavPause() {
+  backgroundBusyUntil = 0;
+}
+
+function backgroundFormFavLookup() {
+  return !liveHttpRequest();
+}
 
 type SavedLookup = (url: string) => Promise<SavedBody | null>;
 let savedLookup: SavedLookup | null = null;
@@ -300,7 +319,13 @@ async function savedBody(url: string): Promise<SavedBody | null> {
     return await withBusyBackoff(async () => lookup(url), 2);
   } catch (error) {
     console.error(`[formfav] saved copy lookup failed${isDatabaseBusy(error) ? "" : ", retrying"}: ${safeLookupDetail(error)}`);
-    if (isDatabaseBusy(error)) throw error instanceof SavedLookupError ? error : new SavedLookupError();
+    if (isDatabaseBusy(error)) {
+      if (backgroundFormFavLookup()) {
+        pauseBackgroundFormFav();
+        throw error instanceof DatabaseBusyError ? error : new DatabaseBusyError();
+      }
+      throw error instanceof SavedLookupError ? error : new SavedLookupError();
+    }
     try {
       return await lookup(url);
     } catch (retryError) {
@@ -506,6 +531,7 @@ async function savedOrLookupFailure(url: string): Promise<{ saved: SavedBody | n
 }
 
 async function fetchUrlOnce(url: string): Promise<any> {
+  if (backgroundFormFavLookup() && backgroundFormFavPaused()) throw new DatabaseBusyError();
   const key = formFavKey();
   const paused = Date.now() < quotaUntil;
   if (!key || paused) {
@@ -572,9 +598,22 @@ async function fetchUrlOnce(url: string): Promise<any> {
   throw new FormFavError(503, reason);
 }
 
+function liveBusyJoin(error: unknown) {
+  return liveHttpRequest() && (error instanceof DatabaseBusyError || isDatabaseBusy(error));
+}
+
+async function joinShared<T>(running: Promise<T>, retry: () => Promise<T>): Promise<T> {
+  try {
+    return await running;
+  } catch (error) {
+    if (liveBusyJoin(error)) return retry();
+    throw error;
+  }
+}
+
 async function fetchUrl(url: string): Promise<any> {
   const running = fetchInflight.get(url);
-  if (running) return running;
+  if (running) return joinShared(running, () => fetchUrl(url));
   const job = fetchUrlOnce(url);
   fetchInflight.set(url, job);
   try {
@@ -599,7 +638,7 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
   const hit = cache.get(url);
   if (hit && Date.now() < hit.until) return hit.value as T;
   const running = inflight.get(url);
-  if (running) return running as Promise<T>;
+  if (running) return joinShared(running as Promise<T>, () => call(path, params, ttl, shape));
   const job = (async () => {
     const body = await fetchUrl(url);
     const value = marked(url, shape(body));
@@ -1024,10 +1063,10 @@ async function loadMeetings(q: MeetingsQuery, refresh: boolean) {
   return meetingsSavedHint.run(savedRange, () => finishMeetings(q, jobs, own, catalogFirst, ahead, refresh));
 }
 
-function startMeetingsLoad(q: MeetingsQuery, refresh: boolean) {
+function startMeetingsLoad(q: MeetingsQuery, refresh: boolean): Promise<Awaited<ReturnType<typeof loadMeetings>>> {
   const key = `${meetingsAnswerKey(q)}|${refresh ? "refresh" : "read"}`;
   const running = meetingsLoad.get(key);
-  if (running) return running as ReturnType<typeof loadMeetings>;
+  if (running) return joinShared(running as ReturnType<typeof loadMeetings>, () => startMeetingsLoad(q, refresh));
   const job = loadMeetings(q, refresh).finally(() => {
     if (meetingsLoad.get(key) === job) meetingsLoad.delete(key);
   });
@@ -1500,9 +1539,9 @@ function rememberRace(key: string, value: unknown) {
   while (raceAnswer.size > RACE_ANSWER_MAX) raceAnswer.delete(raceAnswer.keys().next().value as string);
 }
 
-function startRaceLoad(w: RaceWhere, key: string) {
+function startRaceLoad(w: RaceWhere, key: string): Promise<unknown> {
   const running = raceInflight.get(key);
-  if (running) return running;
+  if (running) return joinShared(running, () => startRaceLoad(w, key));
   const job = raceUncached(w).then((value) => {
     rememberRace(key, value);
     return value;

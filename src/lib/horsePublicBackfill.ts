@@ -13,6 +13,35 @@ let timer: NodeJS.Timeout | null = null;
 let retryTimer: NodeJS.Timeout | null = null;
 let running = false;
 let retrying = false;
+const BACKFILL_PAYMENT_PAUSE_MS = 60 * 60 * 1000;
+let backfillPausedUntil = 0;
+let backfillPauseLogged = false;
+
+export function isLookupPaymentRequired(reason: string | null | undefined) {
+  return reason === "xai_http_402" || reason === "gemini_http_402";
+}
+
+export function backfillLookupsPaused() {
+  if (backfillPausedUntil && Date.now() >= backfillPausedUntil) {
+    backfillPausedUntil = 0;
+    backfillPauseLogged = false;
+  }
+  return Date.now() < backfillPausedUntil;
+}
+
+export function pauseBackfillLookups(reason: string) {
+  backfillPausedUntil = Date.now() + BACKFILL_PAYMENT_PAUSE_MS;
+  if (!backfillPauseLogged) {
+    console.warn(`[horse-public-lookup] backfill paused for 1 hour after ${reason}`);
+    backfillPauseLogged = true;
+  }
+}
+
+export function resetBackfillPauseForTests() {
+  if (process.env.NODE_ENV !== "test") return;
+  backfillPausedUntil = 0;
+  backfillPauseLogged = false;
+}
 
 const OWNER_COLUMNS = "id,name,sire,dam,dam_sire,foaled_year,sex,color,breed,status,created_at";
 const RACING_COLUMNS = "id,name,sire,dam,dam_sire,foaled_year,sex,color,breed,updated_at";
@@ -78,6 +107,7 @@ async function loadJobs() {
 
 export async function backfillOwnerHorses(limit = 25) {
   if (!horsePublicLookupV2On()) return { skipped: "flag_off", queued: 0, racingQueued: 0 };
+  if (backfillLookupsPaused()) return { skipped: "payment_required", queued: 0, racingQueued: 0 };
   const { data, error } = await supabase
     .from("owner_horses")
     .select(OWNER_COLUMNS)
@@ -91,6 +121,7 @@ export async function backfillOwnerHorses(limit = 25) {
   const missing = horsesNeedingLookup(data ?? [], jobs.owner);
   let queued = 0;
   for (const horse of missing) {
+    if (backfillLookupsPaused()) break;
     await enqueueHorseLookup(horse, jobs.owner.get(horse.id)?.status === "error" ? "retry" : "backfill", { wait: true });
     queued += 1;
     if (queued >= limit) break;
@@ -113,6 +144,7 @@ async function backfillRacingHorses(limit: number, existing: Map<string, JobRow>
   }
   let queued = 0;
   for (const horse of data ?? []) {
+    if (backfillLookupsPaused()) break;
     if (!horseEligibleForBackfill(horse)) continue;
     if (!jobNeedsLookup(existing.get(horse.id) ?? null)) continue;
     await enqueueHorseLookup(horse, existing.get(horse.id)?.status === "error" ? "retry" : "backfill", { wait: true, kind: "racing" });
@@ -124,10 +156,12 @@ async function backfillRacingHorses(limit: number, existing: Map<string, JobRow>
 
 export async function retryErroredLookupJobs(limit = 10) {
   if (!horsePublicLookupV2On()) return { skipped: "flag_off", retried: 0, errorJobs: 0 };
+  if (backfillLookupsPaused()) return { skipped: "payment_required", retried: 0, errorJobs: 0 };
   const jobs = await loadJobs();
   const dueOwner = [...jobs.owner.entries()].filter(([, job]) => job.status === "error" && jobNeedsLookup(job)).slice(0, limit);
   let retried = 0;
   for (const [horseId] of dueOwner) {
+    if (backfillLookupsPaused()) break;
     const horse = await supabase.from("owner_horses").select(OWNER_COLUMNS).eq("id", horseId).maybeSingle();
     if (!horse.data || !horseEligibleForBackfill(horse.data)) continue;
     await enqueueHorseLookup(horse.data, "retry", { wait: true });
@@ -136,6 +170,7 @@ export async function retryErroredLookupJobs(limit = 10) {
   const remain = Math.max(0, limit - retried);
   const dueRacing = [...jobs.racing.entries()].filter(([, job]) => job.status === "error" && jobNeedsLookup(job)).slice(0, remain);
   for (const [horseId] of dueRacing) {
+    if (backfillLookupsPaused()) break;
     const horse = await supabase.from("racing_horses").select(RACING_COLUMNS).eq("id", horseId).maybeSingle();
     if (!horse.data || !horseEligibleForBackfill(horse.data)) continue;
     await enqueueHorseLookup(horse.data, "retry", { wait: true, kind: "racing" });

@@ -5,7 +5,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
-import { barnWatchEventById, barnWatchEventsForBarn, cameraForBarn, camerasForBarn, storeBarnWatchEvent, type BarnWatchEvent } from "./barnWatch";
+import { barnWatchEventById, barnWatchEvents, barnWatchEventsForBarn, cameraForBarn, camerasForBarn, storeBarnWatchEvent, type BarnWatchEvent } from "./barnWatch";
+import { runAsBarnWatch } from "./dbGate";
 import { snapshotForEvent } from "./barnWatchIngest";
 import { getMonitoring } from "./barnWatchMonitor";
 
@@ -64,7 +65,10 @@ export type CameraTuning = {
 
 const feedbackRows: StoredFeedback[] = [];
 const resetAt = new Map<string, { at: string; by: string }>();
-const snapshots = new Map<string, { barnId: string; cameraId: string; jpeg: Buffer }>();
+const snapshots = new Map<string, { barnId: string; cameraId: string; jpeg: Buffer; at: number }>();
+const DEFAULT_FEEDBACK_SNAPSHOT_MAX = 500;
+const DEFAULT_FEEDBACK_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
+const FEEDBACK_SNAPSHOT_TTL_MS = 6 * 60 * 60 * 1000;
 const hydratedBarns = new Set<string>();
 let testClear: Promise<void> | null = null;
 
@@ -112,8 +116,45 @@ export function snapshotPathForEvent(barnId: string, eventId: string) {
   return `/api/barns/${barnId}/watch-events/${eventId}/snapshot.jpg`;
 }
 
+export function barnWatchFeedbackSnapshotMax() {
+  const raw = Number(process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_FEEDBACK_SNAPSHOT_MAX;
+}
+
+export function barnWatchFeedbackSnapshotMaxBytes() {
+  const raw = Number(process.env.BARN_WATCH_FEEDBACK_SNAPSHOT_MAX_BYTES);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_FEEDBACK_SNAPSHOT_MAX_BYTES;
+}
+
+export function barnWatchFeedbackSnapshotBytes() {
+  let bytes = 0;
+  for (const row of snapshots.values()) bytes += row.jpeg.length;
+  return bytes;
+}
+
+export function barnWatchFeedbackSnapshotSize() {
+  return snapshots.size;
+}
+
+export function pruneBarnWatchFeedbackSnapshots(now = Date.now()) {
+  const live = new Set(barnWatchEvents().map((event) => event.id));
+  for (const [eventId, row] of snapshots) {
+    if (now - row.at >= FEEDBACK_SNAPSHOT_TTL_MS || !live.has(eventId) || !barnWatchEventById(eventId)) {
+      snapshots.delete(eventId);
+    }
+  }
+  const maxCount = barnWatchFeedbackSnapshotMax();
+  const maxBytes = barnWatchFeedbackSnapshotMaxBytes();
+  while (snapshots.size > maxCount || (snapshots.size > 0 && barnWatchFeedbackSnapshotBytes() > maxBytes)) {
+    const oldest = snapshots.keys().next().value;
+    if (!oldest) break;
+    snapshots.delete(oldest);
+  }
+}
+
 export function rememberEventSnapshot(eventId: string, barnId: string, cameraId: string, jpeg: Buffer) {
-  snapshots.set(eventId, { barnId, cameraId, jpeg });
+  snapshots.set(eventId, { barnId, cameraId, jpeg, at: Date.now() });
+  pruneBarnWatchFeedbackSnapshots();
 }
 
 export function cameraTimezone(barnId: string, cameraId: string) {
@@ -349,6 +390,10 @@ async function persistReset(barnId: string, cameraId: string, at: string, userId
 }
 
 export async function persistEventRecord(event: BarnWatchEvent, jpeg: Buffer | null, clientEventId?: string | null) {
+  return runAsBarnWatch(() => persistEventRecordInner(event, jpeg, clientEventId));
+}
+
+async function persistEventRecordInner(event: BarnWatchEvent, jpeg: Buffer | null, clientEventId?: string | null) {
   if (testClear) await testClear;
   if (jpeg) rememberEventSnapshot(event.id, event.barnId, event.cameraId, jpeg);
   const snapshotWrite = jpeg
@@ -418,6 +463,7 @@ function decodeJpeg(value: unknown): Buffer | null {
 }
 
 export async function loadEventSnapshot(barnId: string, eventId: string) {
+  pruneBarnWatchFeedbackSnapshots();
   const memory = snapshots.get(eventId) ?? null;
   if (memory && memory.barnId === barnId) return memory.jpeg;
   const ingest = snapshotForEvent(eventId);
@@ -603,6 +649,7 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
 }
 
 export function listedWatchEvents(barnId: string, activeOnly: boolean) {
+  pruneBarnWatchFeedbackSnapshots();
   return barnWatchEventsForBarn(barnId)
     .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt && !event.suppressedReason : true))
     .map((event) => publicWatchEvent(barnId, event));
