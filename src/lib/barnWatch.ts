@@ -60,6 +60,7 @@ export type BarnWatchEvent = {
   test?: boolean;
   resolvedAt?: string | null;
   title?: string;
+  snapshot?: string | null;
 };
 
 type ProbeCache = { at: number; ok: boolean };

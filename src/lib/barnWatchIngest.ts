@@ -317,8 +317,13 @@ export function storeDeviceEvent(input: {
     resolvedAt: null,
     title: input.title,
   };
+  const { applyRestlessPolicy, rememberEventSnapshot } = require("./barnWatchFeedback") as typeof import("./barnWatchFeedback");
+  applyRestlessPolicy(event);
   storeBarnWatchEvent(event);
-  if (input.snapshotJpeg) snapshots.set(event.id, input.snapshotJpeg);
+  if (input.snapshotJpeg) {
+    snapshots.set(event.id, input.snapshotJpeg);
+    rememberEventSnapshot(event.id, input.snapshotJpeg, input.barnId, input.cameraId);
+  }
   if (input.clientEventId) dedupe.set(clientKey(input.barnId, input.clientEventId), event);
   dedupe.set(fallbackKey(input.barnId, input.cameraId, input.ts, input.type), event);
   if (dedupe.size > EVENT_CAP) {
