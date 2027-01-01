@@ -380,7 +380,7 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
   const message = event.test
     ? testPrefix
     : event.type === "foal_watch_offline"
-      ? `Foal watch offline at ${barn}, camera ${camera}.`
+      ? (event.title || `Barn Watch has stopped watching ${camera}`)
       : `${barn} camera ${camera} reported ${event.type}.`;
   event.title = event.test ? testPrefix : event.title;
   const severity = String(event.severity ?? "");
@@ -421,7 +421,7 @@ export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: st
     speak: event.test
       ? `${message}. Press 1 to acknowledge.`
       : event.type === "foal_watch_offline"
-        ? `Foal watch offline at ${barn}, camera ${camera}. Press 1 to acknowledge.`
+        ? `${event.title || `Barn Watch has stopped watching ${camera}`}. Press 1 to acknowledge.`
         : `Barn Watch alert at ${barn}, camera ${camera}. Press 1 to acknowledge.`,
   });
   schedule(state, escalationSeconds() * 1000, () => {
@@ -597,14 +597,14 @@ export function isBarnWatchAckText(text: string) {
 export async function notifyCameraBackOnline(barnId: string, cameraId: string, cameraName: string) {
   const barn = await barnName(barnId);
   const audience = await alertAudience(barnId);
-  const message = `${cameraName} at ${barn} is back online.`;
+  const message = `Barn Watch watching restored for ${cameraName} at ${barn}.`;
   for (const userId of audience) {
     if (!getAlertPrefs(barnId, userId).inApp) continue;
     await sendNotice({
       kind: "reproduction",
       to: [userId],
       actor: null,
-      title: `${cameraName} is back online`,
+      title: `Barn Watch watching restored for ${cameraName}`,
       body: message,
       link: liveViewPath(barnId, cameraId),
       ref: `barn-watch-online:${barnId}:${cameraId}:${Date.now()}:${userId}`,
@@ -612,7 +612,7 @@ export async function notifyCameraBackOnline(barnId: string, cameraId: string, c
     });
     if (barnWatchVapid()) {
       await sendBarnWatchPush(userId, {
-        title: `${cameraName} is back online`,
+        title: `Barn Watch watching restored for ${cameraName}`,
         body: message,
         tag: `barn-watch-online-${barnId}-${cameraId}`,
         url: liveViewPath(barnId, cameraId),

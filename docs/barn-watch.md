@@ -157,11 +157,15 @@ Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_
 
 `POST /api/me/push-subscriptions` `{endpoint, keys:{p256dh, auth}}`. `DELETE /api/me/push-subscriptions` `{endpoint}`.
 
-Dead-man: every 30 seconds, one process. If a foaling or watchdog-enabled camera has no heartbeat for 3 minutes, or `video_ok=false`, Stayblz opens one `Foal watch offline` alert and escalates it. Heartbeats with `video_ok=true` auto-resolve it and notify that the camera is back online.
+`GET /api/barns/:barnId/watch-health` owner only. Last heartbeat age, per-camera state, and the last event delivered.
+
+`POST /api/barn-watch/self-test` device key or `BARN_WATCH_SELF_TEST_TOKEN`. Runs the alert pipeline in dry-run and never sends SMS, calls, or push.
+
+Dead-man: every 30 seconds, one process. The #588 switch already ran on this timer, but it ignored a camera that had never sent a heartbeat and only watched cameras whose in-memory monitoring mode was foaling. Monitoring defaults to watch and is lost on restart, so a silent watcher did not alert. Heartbeats now persist per barn device and per camera, including a multi-camera `cameras` array or map. Configured foaling cameras stay watched even when monitoring memory is the default, and any camera that is sending heartbeats is watched too. A 5-minute startup grace skips missing-heartbeat alarms after a process start so a pm2 reload cannot false-alarm. If there is no heartbeat for more than 5 minutes, or a foaling camera reports `no_video` or unhealthy for more than 5 minutes, Stayblz opens one CRITICAL `Barn Watch has stopped watching <camera/barn>` alert and escalates it on the same push, SMS, and call path as a foaling alert. One alert per outage, a reminder every 30 minutes, and a `watching restored` info message on recovery.
 
 Critical chain: step 1 in-app and push to current barn members with alerts on; after `ESCALATION_SECONDS`, SMS the on-call list; then Telnyx calls in on-call order (put Jason first for Supreme Q). Press 1, reply `SEEN` or `1`, or tap Seen it. Any current member ack stops everyone. After `BARN_WATCH_CALL_ROUNDS`, SMS repeats until acked.
 
-Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. The apply request is `db/apply-requests/202701090005_barn_watch_ingest.apply`. Merging that request to main runs Apply migration. Until the migration is applied, the API keeps this state in process memory. A restart loses heartbeats, dedupe keys, attempts, push subscriptions, open offline alerts, and test-schedule rows.
+Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. Dead-man heartbeats, camera watch state, last events, and outage dedupe are in `migrations/202701090009_barn_watch_deadman.sql` with a down file and apply request `db/apply-requests/202701090009_barn_watch_deadman.apply`. Until those tables exist, the API keeps this state in process memory.
 
 Foaling events on the original camera route still text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
 

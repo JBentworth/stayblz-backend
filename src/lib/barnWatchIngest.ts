@@ -12,8 +12,20 @@ import {
 } from "./barnWatch";
 import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
 import { applySeverityOverride } from "./barnWatchMonitor";
+import {
+  cameraWatchFor,
+  cameraWatchRows,
+  deviceHeartbeatRows,
+  hydrateBarnWatchHeartbeatStore,
+  persistCameraWatch,
+  persistDeviceHeartbeat,
+  persistLastEvent,
+  latestDeviceHeartbeatMs,
+} from "./barnWatchHeartbeatStore";
 
-export const HEARTBEAT_STALE_MS = 3 * 60 * 1000;
+export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
+export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
+export const OUTAGE_REMINDER_MS = 30 * 60 * 1000;
 export const SNAPSHOT_MAX_BYTES = 512 * 1024;
 export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored"] as const;
 export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
@@ -35,6 +47,9 @@ export type CameraHeartbeat = {
   producerStatus: string | null;
   pendingEvents: number | null;
   uptimeS: number | null;
+  status: string | null;
+  unhealthySince: string | null;
+  unhealthySinceMs: number | null;
   extra: Record<string, unknown>;
 };
 
@@ -72,6 +87,39 @@ export function resetBarnWatchIngest() {
   dedupe.clear();
   snapshots.clear();
   openNoVideo.clear();
+  const { resetBarnWatchHeartbeatStore } = require("./barnWatchHeartbeatStore") as typeof import("./barnWatchHeartbeatStore");
+  resetBarnWatchHeartbeatStore();
+}
+
+export async function hydrateBarnWatchIngest() {
+  await hydrateBarnWatchHeartbeatStore();
+  for (const row of cameraWatchRows()) {
+    cameraBeats.set(cameraKey(row.barnId, row.cameraId), {
+      barnId: row.barnId,
+      cameraId: row.cameraId,
+      lastSeen: row.lastSeen,
+      lastSeenMs: row.lastSeenMs,
+      videoOk: row.videoOk,
+      lastFrameAgeS: row.lastFrameAgeS,
+      fpsSampled: null,
+      cpu: null,
+      mem: null,
+      producerOk: null,
+      producerStatus: null,
+      pendingEvents: null,
+      uptimeS: null,
+      status: row.status,
+      unhealthySince: row.unhealthySince,
+      unhealthySinceMs: row.unhealthySinceMs,
+      extra: row.extra,
+    });
+  }
+  for (const row of deviceHeartbeatRows()) {
+    const current = deviceBeats.get(row.barnId);
+    if (!current || row.lastSeenMs > current.lastSeenMs) {
+      deviceBeats.set(row.barnId, { barnId: row.barnId, lastSeenMs: row.lastSeenMs });
+    }
+  }
 }
 
 export function cameraHeartbeat(barnId: string, cameraId: string) {
@@ -95,6 +143,8 @@ export function publicCameraHeartbeat(beat: CameraHeartbeat) {
     producerStatus: beat.producerStatus,
     pendingEvents: beat.pendingEvents,
     uptimeS: beat.uptimeS,
+    status: beat.status,
+    unhealthySince: beat.unhealthySince,
   };
 }
 
@@ -103,7 +153,7 @@ export function seenCameraHeartbeats() {
 }
 
 export function deviceLastSeenMs(barnId: string) {
-  return deviceBeats.get(barnId)?.lastSeenMs ?? 0;
+  return deviceBeats.get(barnId)?.lastSeenMs || latestDeviceHeartbeatMs(barnId) || 0;
 }
 
 export function snapshotForEvent(eventId: string) {
@@ -144,7 +194,7 @@ function numOrNull(value: unknown) {
 function extraFields(row: Record<string, unknown>) {
   const extra: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
-    if (["type", "camera", "ts", "video_ok", "last_frame_age_s"].includes(key)) continue;
+    if (["type", "camera", "id", "ts", "video_ok", "last_frame_age_s", "status", "cameras"].includes(key)) continue;
     extra[key] = value;
   }
   return extra;
@@ -158,54 +208,156 @@ export function normalizeSeverity(value: unknown): DeviceSeverity | null {
   return null;
 }
 
-export function recordDeviceHeartbeat(sent: string, body: unknown) {
+const UNHEALTHY_STATUS = new Set(["no_video", "unhealthy", "down", "offline", "error", "lost"]);
+
+export function cameraStatusUnhealthy(videoOk: boolean, status: string | null, producerOk: boolean | null) {
+  if (!videoOk) return true;
+  if (producerOk === false) return true;
+  if (status && UNHEALTHY_STATUS.has(status.trim().toLowerCase())) return true;
+  return false;
+}
+
+function cameraIdFrom(row: Record<string, unknown>) {
+  if (typeof row.camera === "string" && row.camera.trim()) return row.camera.trim();
+  if (typeof row.id === "string" && row.id.trim()) return row.id.trim();
+  if (typeof row.cameraId === "string" && row.cameraId.trim()) return row.cameraId.trim();
+  return "";
+}
+
+function listedCameras(body: Record<string, unknown>): Record<string, unknown>[] {
+  const raw = body.cameras;
+  if (Array.isArray(raw)) return raw.filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return Object.entries(raw as Record<string, unknown>).map(([id, value]) => {
+      if (value && typeof value === "object" && !Array.isArray(value)) return { id, ...(value as Record<string, unknown>) };
+      return { id, video_ok: value !== false && value !== "no_video" && value !== "unhealthy" };
+    });
+  }
+  return [];
+}
+
+function buildCameraBeat(barnId: string, cameraId: string, row: Record<string, unknown>, now: number) {
+  const status = typeof row.status === "string" ? row.status.trim().slice(0, 40) : null;
+  const producerOk = typeof row.producer_ok === "boolean" ? row.producer_ok : null;
+  const videoOk = row.video_ok !== false && !cameraStatusUnhealthy(true, status, producerOk);
+  const age = row.last_frame_age_s == null || row.last_frame_age_s === "" ? null : Number(row.last_frame_age_s);
+  if (age != null && (!Number.isFinite(age) || age < 0 || age > 86_400)) {
+    return { ok: false as const, status: 400, error: "last_frame_age_s is invalid.", code: "barn_watch_heartbeat_invalid" };
+  }
+  const ts = parseTs(row.ts);
+  const lastSeenMs = Date.parse(ts) || now;
+  const previous = cameraBeats.get(cameraKey(barnId, cameraId)) ?? cameraWatchFor(barnId, cameraId);
+  const unhealthy = cameraStatusUnhealthy(videoOk, status, producerOk);
+  const unhealthySinceMs = unhealthy
+    ? (previous?.unhealthySinceMs ?? lastSeenMs)
+    : null;
+  const beat: CameraHeartbeat = {
+    barnId,
+    cameraId,
+    lastSeen: ts,
+    lastSeenMs,
+    videoOk,
+    lastFrameAgeS: age,
+    fpsSampled: numOrNull(row.fps_sampled),
+    cpu: numOrNull(row.cpu),
+    mem: numOrNull(row.mem),
+    producerOk,
+    producerStatus: typeof row.producer_status === "string" ? row.producer_status.slice(0, 120) : null,
+    pendingEvents: numOrNull(row.pending_events),
+    uptimeS: numOrNull(row.uptime_s),
+    status,
+    unhealthySince: unhealthySinceMs ? new Date(unhealthySinceMs).toISOString() : null,
+    unhealthySinceMs,
+    extra: extraFields(row),
+  };
+  return { ok: true as const, beat };
+}
+
+async function saveCameraBeat(beat: CameraHeartbeat) {
+  cameraBeats.set(cameraKey(beat.barnId, beat.cameraId), beat);
+  const previous = cameraWatchFor(beat.barnId, beat.cameraId);
+  await persistCameraWatch({
+    barnId: beat.barnId,
+    cameraId: beat.cameraId,
+    lastSeen: beat.lastSeen,
+    lastSeenMs: beat.lastSeenMs,
+    videoOk: beat.videoOk,
+    status: beat.status,
+    unhealthySince: beat.unhealthySince,
+    unhealthySinceMs: beat.unhealthySinceMs,
+    lastFrameAgeS: beat.lastFrameAgeS,
+    lastEventAt: previous?.lastEventAt ?? null,
+    lastEventType: previous?.lastEventType ?? null,
+    extra: beat.extra,
+  });
+}
+
+export async function recordDeviceHeartbeat(sent: string, body: unknown) {
   const barnId = barnIdForDeviceKey(sent);
   if (!barnId) return { ok: false as const, status: 401, error: "This barn camera device is not authorized.", code: "barn_watch_device_unauthorized" };
   const paired = pairedHeartbeat(sent, barnId);
   const now = Date.now();
+  const deviceId = paired?.id ?? "env";
   deviceBeats.set(barnId, { barnId, lastSeenMs: now });
+  await persistDeviceHeartbeat({
+    barnId,
+    deviceId,
+    lastSeen: new Date(now).toISOString(),
+    lastSeenMs: now,
+    extra: body && typeof body === "object" && !Array.isArray(body) ? extraFields(body as Record<string, unknown>) : {},
+  });
   if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body as object).length === 0) {
     return {
       ok: true as const,
       barnId,
       deviceId: paired?.id ?? null,
       camera: null as CameraHeartbeat | null,
+      cameras: [] as CameraHeartbeat[],
     };
   }
   const row = body as Record<string, unknown>;
   if (row.type != null && row.type !== "heartbeat") {
     return { ok: false as const, status: 400, error: "Heartbeat type must be heartbeat.", code: "barn_watch_heartbeat_invalid" };
   }
+  const multi = listedCameras(row);
+  if (multi.length) {
+    const cameras: CameraHeartbeat[] = [];
+    for (const item of multi) {
+      const cameraId = cameraIdFrom(item);
+      if (!isBarnWatchCameraId(cameraId) || !cameraForBarn(barnId, cameraId)) {
+        return { ok: false as const, status: 404, error: "That camera is not in this barn.", code: "barn_watch_camera_forbidden" };
+      }
+      const built = buildCameraBeat(barnId, cameraId, { ...item, ts: item.ts ?? row.ts }, now);
+      if (!built.ok) return built;
+      await saveCameraBeat(built.beat);
+      cameras.push(built.beat);
+    }
+    return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: cameras[0] ?? null, cameras };
+  }
   if (row.camera == null || row.camera === "") {
-    return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: null as CameraHeartbeat | null };
+    return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: null as CameraHeartbeat | null, cameras: [] as CameraHeartbeat[] };
   }
   if (!isBarnWatchCameraId(row.camera) || !cameraForBarn(barnId, row.camera)) {
     return { ok: false as const, status: 404, error: "That camera is not in this barn.", code: "barn_watch_camera_forbidden" };
   }
-  const videoOk = row.video_ok !== false;
-  const age = row.last_frame_age_s == null || row.last_frame_age_s === "" ? null : Number(row.last_frame_age_s);
-  if (age != null && (!Number.isFinite(age) || age < 0 || age > 86_400)) {
-    return { ok: false as const, status: 400, error: "last_frame_age_s is invalid.", code: "barn_watch_heartbeat_invalid" };
+  const built = buildCameraBeat(barnId, row.camera, row, now);
+  if (!built.ok) return built;
+  await saveCameraBeat(built.beat);
+  return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: built.beat, cameras: [built.beat] };
+}
+
+export async function noteBarnWatchEventDelivered(barnId: string, cameraId: string, type: string, at = new Date().toISOString()) {
+  const previous = cameraWatchFor(barnId, cameraId);
+  if (previous) {
+    await persistCameraWatch({ ...previous, lastEventAt: at, lastEventType: type });
   }
-  const ts = parseTs(row.ts);
-  const beat: CameraHeartbeat = {
+  await persistLastEvent({
     barnId,
-    cameraId: row.camera,
-    lastSeen: ts,
-    lastSeenMs: Date.parse(ts) || now,
-    videoOk,
-    lastFrameAgeS: age,
-    fpsSampled: numOrNull(row.fps_sampled),
-    cpu: numOrNull(row.cpu),
-    mem: numOrNull(row.mem),
-    producerOk: typeof row.producer_ok === "boolean" ? row.producer_ok : null,
-    producerStatus: typeof row.producer_status === "string" ? row.producer_status.slice(0, 120) : null,
-    pendingEvents: numOrNull(row.pending_events),
-    uptimeS: numOrNull(row.uptime_s),
-    extra: extraFields(row),
-  };
-  cameraBeats.set(cameraKey(barnId, row.camera), beat);
-  return { ok: true as const, barnId, deviceId: paired?.id ?? null, camera: beat };
+    cameraId,
+    eventType: type,
+    deliveredAt: at,
+    deliveredAtMs: Date.parse(at) || Date.now(),
+  });
 }
 
 function decodeSnapshot(value: unknown): { ok: true; jpeg: Buffer | null; ref: string | null } | { ok: false; status: number; error: string } {
@@ -325,6 +477,7 @@ export function storeDeviceEvent(input: {
     const first = dedupe.keys().next().value;
     if (first) dedupe.delete(first);
   }
+  void noteBarnWatchEventDelivered(input.barnId, input.cameraId, input.type, event.receivedAt);
   return { event, duplicate: false };
 }
 
