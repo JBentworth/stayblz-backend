@@ -9,6 +9,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 process.env.FEATURE_CATALOG_LOOKUP = 'on';
+process.env.FEATURE_BARN_WATCH = 'on';
 process.env.SUPABASE_URL = 'http://127.0.0.1:1';
 process.env.SUPABASE_SECRET_KEY = 'test-only-placeholder';
 process.env.NODE_ENV = 'test';
@@ -68,6 +69,10 @@ const PUBLIC_ROUTES = [
   'POST /api/auth/session', // start-up "who am I": {user: null} for visitors, renews an expired pass; nothing private
   'GET /api/auth/google/config', // public Google client id only, never the secret. 404 while FEATURE_GOOGLE_SIGNIN is not exactly on.
   'POST /api/auth/google', // Google ID token or auth code. 404 while the flag is off. Does not accept a password.
+  'GET /api/auth/apple/config', // public Apple client id only. 404 while FEATURE_APPLE_SIGNIN is not exactly on.
+  'POST /api/auth/apple', // Apple identity token. 404 while the flag is off. Does not accept a password.
+  'GET /api/iap/products', // public App Store product ids and titles. 404 while FEATURE_APPLE_IAP is not exactly on.
+  'POST /api/iap/notifications', // App Store Server Notifications V2. Signed payload only; grants nothing without a matching purchase.
   'GET /api/auth/passkeys/config', // relying party id and origin only. 404 while FEATURE_PASSKEYS is not exactly on.
   'POST /api/auth/passkeys/login/options', // WebAuthn challenge. No account list. 404 while the flag is off.
   'POST /api/auth/passkeys/login/verify', // device signature check, then the same session cookies as password sign-in.
@@ -107,10 +112,23 @@ const PUBLIC_ROUTES = [
   'GET /api/public/marketplace/listings/:id', // one active listing: public horse facts, catalog pedigree/race/videos/badges, photos, description, seller display name. No email, phone, billing, documents, or account id.
   'GET /api/public/marketplace/photos/:file',
   'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Human browsers get a 302 to the listing. Missing or inactive listings are 404.
+  'GET /api/share/pay/:token', // Open Graph HTML for a pay link. Barn name only. Human browsers get a 302 to /pay/:token.
   // A care invite preview: horse name, breed and the sender's first name. The token is the permission.
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.
   'GET /api/public/client-invites/:token',
+  // Horse handoff claim link: the recipient opens it from a text or email before signing in.
+  'GET /api/public/handoffs/:token',
+  'GET /api/public/handoffs/:token/horses/:horseId/photo',
+  // Member invite preview for /join?ref=<member id>: display name, role label, up to 4 member-visible horses; { valid: false } otherwise.
+  'GET /api/public/invite-preview',
+  // Horse watch group invite preview: group name and inviter first name only. The token is the permission.
+  'GET /api/public/watch-groups/:token',
+  // A barn-issued reproduction report. The unguessable share token is the permission. Revoked or expired tokens 404.
+  'GET /api/reproduction/share/:token',
+  'GET /api/reproduction/share/:token/media/:mediaId',
+  // A barn-issued Foaling Tracker link. The unguessable share token is the permission. Revoked tokens 404.
+  'GET /api/reproduction/shared-foaling-tracker/token/:token',
   // A community post the author marked shareable (or already set to public). Private posts are 404.
   'GET /api/public/posts/:id',
   'GET /api/public/posts/:id/avatar',
@@ -149,6 +167,7 @@ const PUBLIC_ROUTES = [
   'GET /api/updates/:slug',
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
+  'GET /api/pay/:token/preview', // Invoice card fields for a pay-link preview. The token is the permission. Read-only.
   'POST /api/pay/:token/pay',
   'POST /api/pay/:token/quote', // card fee quote on a pay link; the token is the permission.
   'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.
@@ -183,6 +202,8 @@ const PUBLIC_ROUTES = [
   'POST /api/alerts/unsubscribe',
   // Telnyx engagement-alert webhook. The Ed25519 signature is the permission. Hidden in production until TELNYX_PUBLIC_KEY is set.
   'POST /api/alerts/sms/inbound',
+  'GET /api/public/barn-watch/invites/:token', // watch-invite preview: barn name, inviter name, and status only. The unguessable token is the permission. 404 while FEATURE_BARN_WATCH is off.
+  'POST /api/barn-watch/device/pair', // barn-box pairing: the 15-minute code is the permission. Rate-limited. Returns a device key once.
 ];
 
 /** Lists every route in the app as "METHOD /path" (Express 4 router stack). */

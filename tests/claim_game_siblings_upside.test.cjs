@@ -353,4 +353,9 @@ test("board filter stakes_sibling keeps only claiming horses with a verified not
   assert.equal(pick.notableSiblings[0].name, "Art Star");
   assert.equal(typeof pick.raceUpsideScore, "number");
   assert.ok(pick.upsideSummary);
+  assert.equal(pick.siblingsAvailable, true);
+  assert.match(pick.siblingsNote, /notable sibling/);
+  const family = (pick.scoreBreakdown.factors || []).find((factor) => factor.key === "female_family");
+  assert.ok(family);
+  assert.match(String(family.note || family.displayValue || ""), /notable sibling/);
 });

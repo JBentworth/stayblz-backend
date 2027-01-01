@@ -13,19 +13,20 @@ import {
 import { withoutSelfParent } from "./parentage";
 import { bumpPeople } from "./chatLive";
 import { groupedPushes, pushSaved, type SavedRacingAlert } from "./racingAlerts";
+import { schemaMissing } from "./schemaGap";
 import type { Target } from "./push";
 
 /**
  * Keeps race-data-linked horses up to date and tells their followers what happened (migration
  * 202611240001_virtual_racing_horses.sql). Runs after every A–Z index refresh (about every 30 minutes while the server
- * is awake; startFormFavSync in index.ts), and once for a horse right after it's linked (syncLinkedHorse).
+ * is awake, and after each 3-minute race-day poll; startFormFavSync in index.ts), and once for a horse right after it's linked (syncLinkedHorse).
  *
  * For each linked horse found in the index (last 30 days … next 2 days, US/Canada):
  *   - details: trainer from the latest start; sex, foaling year, sire and dam from a race card when the horse has a
  *     new entry (one cached FormFav call); breed from the code. Only values race data has are written.
  *   - log: every final result becomes a race row once (formfav_ref), or completes a hand-written row of that day.
  *   - alerts: entered (first time an entry is seen), jockey/driver or trainer change on an entry, scratched or race
- *     abandoned (from yesterday on), result (final, last 2 days). The SQL picks who hears about it, skips events from
+ *     abandoned (from yesterday on), result (final, last 5 days, including `results_archive_races`). The SQL picks who hears about it, skips events from
  *     before the horse was linked and never saves the same alert twice, so restarts and catch-ups are safe.
  * Never throws (a failing step is counted and the rest goes on).
  */
@@ -82,6 +83,73 @@ function when(s: Start, withPost = false) {
 }
 const rider = (code: string) => (code === "harness" ? "Driver" : "Jockey");
 const raceTime = (s: Start) => (s.startTime && !Number.isNaN(Date.parse(s.startTime)) ? new Date(s.startTime).toISOString() : `${s.date}T23:59:00Z`);
+
+function archiveFinish(row: Record<string, unknown>) {
+  const n = Number(row.finish ?? row.position);
+  return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+/**
+ * Finish alerts from Stayblz's own results archive. Uses the same `|result` ref as the FormFav
+ * index path so `formfav_notify` / `chat_alerts` never save the same horse twice.
+ */
+async function archiveResultEvents(linked: Linked[], since: string, seenRefs: Set<string>): Promise<Event[]> {
+  const byHorse = new Map<string, Linked[]>();
+  for (const link of linked) {
+    const key = `${link.code}|${fold(link.name)}`;
+    const list = byHorse.get(key) ?? [];
+    list.push(link);
+    byHorse.set(key, list);
+  }
+  const { data, error } = await supabase
+    .from("results_archive_races")
+    .select("race_date,track_slug,track_name,code,race_number,starters,finishing_order,off_time")
+    .gte("race_date", since)
+    .limit(2000);
+  if (error) {
+    if (schemaMissing(error)) return [];
+    throw error;
+  }
+  const events: Event[] = [];
+  for (const row of Array.isArray(data) ? data : []) {
+    const date = typeof row.race_date === "string" ? row.race_date.slice(0, 10) : "";
+    const code = row.code === "harness" || row.code === "gallops" ? row.code : null;
+    const slug = typeof row.track_slug === "string" ? row.track_slug : "";
+    const raceNumber = typeof row.race_number === "number" ? row.race_number : Number(row.race_number);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !code || !slug || !Number.isInteger(raceNumber)) continue;
+    const order = Array.isArray(row.finishing_order) ? row.finishing_order : [];
+    const fieldSize = typeof row.starters === "number" && row.starters > 0 ? row.starters : order.length || null;
+    const track = typeof row.track_name === "string" && row.track_name ? row.track_name : slug;
+    const at =
+      typeof row.off_time === "string" && !Number.isNaN(Date.parse(row.off_time))
+        ? new Date(row.off_time).toISOString()
+        : `${date}T23:59:00Z`;
+    for (const item of order) {
+      const runner = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+      const name = typeof runner.name === "string" ? runner.name : typeof runner.horse === "string" ? runner.horse : "";
+      const position = archiveFinish(runner);
+      if (!name || position == null) continue;
+      const matches = byHorse.get(`${code}|${fold(name)}`) ?? [];
+      for (const link of matches) {
+        const ref = refFor(`${code}|${date}|${slug}|${raceNumber}|${fold(link.name)}|result`);
+        if (seenRefs.has(ref)) continue;
+        seenRefs.add(ref);
+        events.push({
+          key: link.key,
+          ref,
+          kind: "race_result",
+          horse: link.name,
+          title: position === 1 ? `${link.name} won` : `${link.name} finished ${ordinal(position)}`,
+          body: [`Race ${raceNumber}`, track, dayFormat.format(new Date(`${date}T12:00:00Z`)), fieldSize ? `${fieldSize} ran` : null]
+            .filter(Boolean)
+            .join(" · "),
+          at,
+        });
+      }
+    }
+  }
+  return events;
+}
 
 // ── what race data says about a horse ────────────────────────────────────────────────────────────────────────────────
 export function runsOf(h: Horse) {
@@ -212,7 +280,7 @@ async function runSync(): Promise<SyncResult> {
 
   const today = idx.indexToday();
   const yesterday = shift(today, -1);
-  const twoDaysAgo = shift(today, -2);
+  const fiveDaysAgo = shift(today, -5);
   const groups = new Map<string, { horse: Horse; links: Linked[] }>();
   for (const l of linked) {
     const g = groups.get(l.key);
@@ -310,7 +378,7 @@ async function runSync(): Promise<SyncResult> {
         at: raceTime(s),
       });
     }
-    for (const s of horse.history.filter((x) => isFinal(x) && x.date >= twoDaysAgo)) {
+    for (const s of horse.history.filter((x) => isFinal(x) && x.date >= fiveDaysAgo)) {
       events.push({
         key,
         ref: refFor(`${base(s)}|result`),
@@ -331,6 +399,13 @@ async function runSync(): Promise<SyncResult> {
         result.failed++;
       }
     }
+  }
+
+  const seenRefs = new Set(events.map((event) => event.ref));
+  try {
+    events.push(...(await archiveResultEvents(linked, fiveDaysAgo, seenRefs)));
+  } catch {
+    result.failed++;
   }
 
   result.events = events.length;

@@ -110,11 +110,11 @@ class Query {
     return this;
   }
   maybeSingle() {
-    this.one = true;
+    this.one = "maybe";
     return this;
   }
   single() {
-    this.one = true;
+    this.one = "single";
     return this;
   }
   insert(data) {
@@ -237,6 +237,20 @@ class Query {
             ])
           ).rows[0];
         }
+      if (this.one === "maybe" && rows.length > 1) {
+        return {
+          data: null,
+          error: { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned" },
+          count: rows.length,
+        };
+      }
+      if (this.one === "single" && rows.length !== 1) {
+        return {
+          data: null,
+          error: { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned" },
+          count: rows.length,
+        };
+      }
       return {
         data: this.one ? (rows[0] ?? null) : rows,
         error: null,
@@ -470,10 +484,89 @@ const MIGRATIONS = [
   "202612300005_challenge_breeds.sql",
   // Not applied to production. Uncapped waves, stallion swap, slot transfer, and activity ticker.
   "202612300006_challenge_waves_swaps_activity.sql",
+  // Not applied to production. My Targets status for a watched horse with no value-report row.
+  "202612300007_claim_game_watch_status.sql",
+  // Not applied to production. 10-minute pre-race personal and community alerts.
+  "202612300008_pre_race_alerts.sql",
+  // Already applied in Supabase. Verified exact-horse photos for Claim Game picks and public profiles.
+  "202612300009_horse_verified_photos.sql",
+  // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
+  "202612310001_reproduction.sql",
+  // Not applied to production. Hybrid in-house/outsourced fields and ICSI session tracking.
+  "202612310006_reproduction_hybrid.sql",
+  // Not applied to production. Foaling alert recipients and daily Stayblz Chat DM summaries.
+  "202612310010_repro_alert_recipients.sql",
+  // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
+  "202612310002_chunk4_read_speed.sql",
+  // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
+  "202612310003_barn_office_read_indexes.sql",
+  // Not applied to production. Challenge, Virtual Stayblz, and Team tasks read speed.
+  "202612310004_challenge_racing_tasks_speed.sql",
+  // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
+  "202612310005_remaining_routes_speed.sql",
+  // Not applied to production. Challenge drawn signatures up to a 1 MB Retina PNG.
+  "202612310007_challenge_drawn_signature_size.sql",
+  // Not applied to production. Saved registry signature and filing email/papers columns.
+  "202612310008_registry_account_signature.sql",
+  // Not applied to production. Corrects or nulls unverified unclaimed stallion stud fees.
+  "202612310009_stallion_stud_fee_accuracy.sql",
+  // Not applied to production. Catalog recent hip-index and catalog-search hip indexes.
+  "202701010001_session_avatar_catalog_reads.sql",
+  // Not applied to production. Foaling day-rate boarding stays and billing_charges link.
+  "202701010002_repro_boarding_stays.sql",
+  // Not applied to production. SB-079 Barn Office Clients list and client detail read indexes.
+  "202701010004_sb079_billing_clients_indexes.sql",
+  // Not applied to production. Client Foaling Tracker shares, scoped to one client's mares.
+  "202612310011_repro_client_foaling_shares.sql",
+  // Not applied to production. Multi-horse handoffs to trainers and breeding farms.
+  "202701010005_horse_handoffs.sql",
+  // Not applied to production. Short pay-link tokens; existing 64-character links keep working.
+  "202701010006_short_pay_links.sql",
+  // Not applied to production. Per-barn invoice link preview message.
+  "202701010007_pay_preview_message.sql",
+  // Not applied to production. Lets owners and managers edit an open unpaid invoice.
+  "202701060001_billing_invoice_edit.sql",
+  // Not applied to production. Jameson product-feedback channels and captured items.
+  "202701070001_jameson_feedback.sql",
+  // Not applied to production. Stayblz pool texting add-on and sticky client routes.
+  "202701070002_sms_self_serve_numbers.sql",
+  // Not applied to production. Signed-in account deletion. The routes answer 503 until this is applied.
+  "202701050001_account_deletion.sql",
+  "202701070003_horse_public_lookup.sql",
+  "202701070004_horse_web_lookup_billing.sql",
+  "202701070005_keeneland_catalog_loader.sql",
+  "202701070006_shanghai_tariff_seed.sql",
+  "202701070007_horse_lookup_jobs_racing.sql",
+  // Not applied to production. Content reports, Sign in with Apple, and Apple in-app purchases.
+  "202701080001_app_store_readiness.sql",
+  // Not applied to production. Soft-delete columns for duplicate pregnancy cleanup.
+  "202701080002_pregnancy_soft_delete.sql",
+  // Not applied to production. Paper kinds on care records, so owner papers share Records storage.
+  "202701080003_care_record_paper_kinds.sql",
+  // Not applied to production. A pregnancy can close as checked open and stay in history.
+  "202701080004_pregnancy_checked_open.sql",
+  // Not applied to production. Barn purse ledger.
+  "202701080005_barn_purse_ledger.sql",
+  // Not applied to production. Purse credits stored on a confirmed start.
+  "202701080006_barn_purse_credits.sql",
+  // Not applied to production. Race-day owner recaps and start costs.
+  "202701080007_barn_race_recap.sql",
+  // Not applied to production. Vet and farrier owner-approval threshold.
+  "202701080008_barn_care_approval.sql",
+  // Not applied to production. A barn can send a draft before payment settings are saved.
+  "202701080009_invoice_send_without_payments.sql",
+  // Not applied to production. Private shared horse watch groups and claiming alerts.
+  "202701090001_horse_watch_groups.sql",
+  // Not applied to production. Charge-type split rules and dated owner-share changes.
+  "202701090002_barn_split_rules.sql",
+  // Not applied to production. Barn Watch monitoring, feedback, and clip metadata.
+  "202701090003_barn_watch_monitoring.sql",
+  // Not applied to production. Barn Watch device pairing and discovered cameras.
+  "202701090004_barn_watch_devices.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
-async function installDatabase(supabase) {
+async function installDatabase(supabase, options = {}) {
   db = new PGlite();
   columnTypes.clear();
   await db.exec(
@@ -482,14 +575,17 @@ async function installDatabase(supabase) {
       // Stand-in for Supabase Storage's bucket list (202611150001_community.sql adds its bucket unconditionally).
       "create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);",
   );
-  for (const file of MIGRATIONS)
+  const skip = new Set(options.skip ?? []);
+  for (const file of MIGRATIONS) {
+    if (skip.has(file)) continue;
     await db.exec(fs.readFileSync("migrations/" + file, "utf8"));
+  }
   const originalFrom = supabase.from;
   const originalRpc = supabase.rpc;
   supabase.from = (table) => new Query(table);
   supabase.rpc = async (name, args) => {
     try {
-      const values = Object.values(args).map(param);
+      const values = Object.values(args ?? {}).map(param);
       const { rows } = await db.query(
         `select * from public.${identifier(name)}(${values.map((_, i) => "$" + (i + 1))})`,
         values,

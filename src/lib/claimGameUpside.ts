@@ -30,7 +30,7 @@ export type UpsideRunner = Partial<StakesSiblingFacts> & {
   purse?: number | null;
   raceConditions?: string | null;
   classDrop?: boolean;
-  ownBlackType?: boolean;
+  ownBlackType?: boolean | null;
   ownBlackTypeText?: string | null;
   damBlackType?: boolean;
   damBlackTypeText?: string | null;

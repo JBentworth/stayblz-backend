@@ -8,6 +8,7 @@ import { ensureCareerHistory } from "./sportingLifeHistory";
 import { loadHorsePageDetail } from "./horsePageDetail";
 import { warmPublicHorseProfile } from "./publicHorseProfile";
 import { horsePageHistory1223On } from "./features";
+import { yieldLoop } from "./yieldLoop";
 
 const PASS_MS = 10 * 60_000;
 const HORSE_CAP = 24;
@@ -54,14 +55,17 @@ async function claimTargets(targets: Map<string, Target>) {
 
 async function prefetchOne(target: Target) {
   const key = horseKey(target.name, target.code);
+  await yieldLoop();
   await ensureCareerHistory({
     horseKey: key,
     horseName: target.name,
     hints: { name: target.name },
     waitMs: 20_000,
   }).catch(() => null);
+  await yieldLoop();
   if (horsePageHistory1223On()) {
     await loadHorsePageDetail(target.code, target.name, 8_000).catch(() => null);
+    await yieldLoop();
   }
   await warmPublicHorseProfile(target.code, target.name, { name: target.name }).catch(() => null);
 }
@@ -83,9 +87,15 @@ export function startHorseCareerPrefetch() {
   if (process.env.NODE_ENV === "test") return false;
   if ((process.env.HORSE_CAREER_PREFETCH ?? "on").trim().toLowerCase() === "off") return false;
   const run = () => {
-    void prefetchHorseCareers().catch((error) => {
-      console.warn("[horse-career] prefetch failed", error instanceof Error ? error.message : error);
-    });
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) =>
+        enqueueWarmJob("horse-career", () =>
+          prefetchHorseCareers().then(() => undefined).catch((error) => {
+            console.warn("[horse-career] prefetch failed", error instanceof Error ? error.message : error);
+          }),
+        ),
+      )
+      .catch(() => undefined);
   };
   setTimeout(run, 15_000).unref?.();
   setInterval(run, PASS_MS).unref?.();

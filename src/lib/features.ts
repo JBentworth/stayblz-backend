@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { googleConfigured } from "./googleAuth";
+import { appleSignInConfigured } from "./appleAuth";
 
 /**
  * One switch per care-network feature. Unset means on.
@@ -23,6 +24,7 @@ export const FEATURE_ENV = {
   catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
+  reproduction: "FEATURE_REPRODUCTION",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -54,6 +56,7 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    reproduction: featureOn("reproduction"),
     nominationsCalendar: nominationsOn(),
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),
@@ -66,9 +69,11 @@ export function featureFlags() {
     aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
     sms: smsOn(),
+    smsSelfServeNumbers: smsSelfServeNumbersOn(),
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
+    claimGameValuationV2: claimGameValuationV2On(),
     entriesAhead: entriesAheadOn(),
     resultsArchive: resultsArchiveOn(),
     hipAnalysisGemini: hipAnalysisGeminiOn(),
@@ -80,8 +85,93 @@ export function featureFlags() {
     communityHorseProfile1223: communityHorseProfile1223Flag(),
     guestAch: guestAchOn(),
     barnAssistant: barnAssistantOn(),
+    barnRacingBooks: barnRacingBooksOn(),
+    barnWatch: barnWatchOn(),
+    barnWatchCalls: barnWatchCallsOn(),
     quickbooksImport: quickbooksImportOn(),
+    stakesUpcomingPast: stakesUpcomingPastOn(),
+    jameson: jamesonOn(),
+    accountDeletion: accountDeletionOn(),
+    reports: reportsOn(),
+    appleSignIn: appleSignInOn() && appleSignInConfigured(),
+    appleIap: appleIapOn(),
+    horsePublicLookupV2: horsePublicLookupV2On(),
+    horseCareerSummary: horseCareerSummaryOn(),
+    pregnancyDelete: pregnancyDeleteOn(),
+    catalogBreedingStatus: catalogBreedingStatusOn(),
+    pregnancyCheckedOpen: pregnancyCheckedOpenOn(),
+    horseWatchGroups: horseWatchGroupsOn(),
   };
+}
+
+/** Unset means on. Set FEATURE_HORSE_WATCH_GROUPS to off, false, 0, or no to hide shared horse groups. */
+export function horseWatchGroupsOn() {
+  const raw = (process.env.FEATURE_HORSE_WATCH_GROUPS ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/** Off unless the value is exactly "on". Checked-open stays hidden otherwise. */
+export function pregnancyCheckedOpenOn() {
+  return (process.env.FEATURE_PREGNANCY_CHECKED_OPEN ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Catalog breeding facts stay hidden otherwise. */
+export function catalogBreedingStatusOn() {
+  return (process.env.FEATURE_CATALOG_BREEDING_STATUS ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless the value is exactly "on". Pregnancy delete and restore stay hidden otherwise. */
+export function pregnancyDeleteOn() {
+  return (process.env.FEATURE_PREGNANCY_DELETE ?? "").trim() === "on";
+}
+
+/** Unset means on. Set FEATURE_JAMESON to off, false, 0, or no to hide Jameson. */
+export function jamesonOn() {
+  const raw = (process.env.FEATURE_JAMESON ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+/** Off unless the value is exactly "on". Signed-in account deletion stays hidden otherwise. */
+export function accountDeletionOn() {
+  return (process.env.FEATURE_ACCOUNT_DELETION ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Content reports stay hidden otherwise. */
+export function reportsOn() {
+  return (process.env.FEATURE_REPORTS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Sign in with Apple stays hidden otherwise. */
+export function appleSignInOn() {
+  return (process.env.FEATURE_APPLE_SIGNIN ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Apple in-app purchases stay hidden otherwise. */
+export function appleIapOn() {
+  return (process.env.FEATURE_APPLE_IAP ?? "").trim() === "on";
+}
+
+/**
+ * On unless the value is exactly "off". The owner ordered this live without a flag flip.
+ * Unset, empty, "OFF", and every other value stay on. Set FEATURE_HORSE_PUBLIC_LOOKUP_V2=off to restore the earlier lookup.
+ */
+export function horsePublicLookupV2On() {
+  return (process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 ?? "").trim() !== "off";
+}
+
+/**
+ * On unless the value is exactly "off". Career summaries replace a blank 0 on the horse page.
+ * Set FEATURE_HORSE_CAREER_SUMMARY=off to restore the earlier stats.
+ */
+export function horseCareerSummaryOn() {
+  return (process.env.FEATURE_HORSE_CAREER_SUMMARY ?? "").trim() !== "off";
+}
+
+/** Off unless the value is exactly "on". Upcoming/past stakes buckets stay hidden otherwise. */
+export function stakesUpcomingPastOn() {
+  return (process.env.FEATURE_STAKES_UPCOMING_PAST ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
@@ -92,6 +182,21 @@ export function quickbooksImportOn() {
 /** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
 export function barnAssistantOn() {
   return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Claim handoff and later racing books stay hidden otherwise. */
+export function barnRacingBooksOn() {
+  return (process.env.FEATURE_BARN_RACING_BOOKS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Live barn cameras stay hidden otherwise. */
+export function barnWatchOn() {
+  return (process.env.FEATURE_BARN_WATCH ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Foaling voice calls stay hidden otherwise. */
+export function barnWatchCallsOn() {
+  return (process.env.FEATURE_BARN_WATCH_CALLS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
@@ -142,6 +247,11 @@ export function hipAnalysisGeminiOn() {
 /** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
 export function claimGameTrackTrainersOn() {
   return (process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Claim Game keeps the legacy commercial estimate and Stayblz Score otherwise. */
+export function claimGameValuationV2On() {
+  return (process.env.FEATURE_CLAIM_GAME_VALUATION_V2 ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Later entries stay on FormFav's own window otherwise. */
@@ -232,6 +342,11 @@ export function bankLinkOn() {
 /** Off unless the value is exactly "on". Texting stays hidden otherwise. */
 export function smsOn() {
   return (process.env.FEATURE_SMS ?? "").trim() === "on";
+}
+
+/** Off unless both texting and self-serve numbers are exactly "on". */
+export function smsSelfServeNumbersOn() {
+  return smsOn() && (process.env.FEATURE_SMS_SELF_SERVE_NUMBERS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Google sign-in stays hidden otherwise. */

@@ -5,13 +5,14 @@ import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
 import { parseBreedFilter } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
-import { loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
+import { loadMySlots, loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
 import { loadChallengeActivity } from "../lib/challenge/activity";
 import { swapStallionOnSlot, transferStallionSlot } from "../lib/challenge/slotOps";
 import { updateChallengeAdminConfig } from "../lib/challenge/adminConfig";
 import { parseMaresBred } from "../lib/challenge/waves";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
 import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
+import { challengeReadKey, dropChallengeReads, rememberChallengeRead } from "../lib/challenge/readCache";
 import { loadHorseChallengeProfile, resolveHorseChallengeQuarter } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
@@ -24,11 +25,12 @@ import {
   submitOwnershipVerification,
 } from "../lib/challenge/verification";
 import { visitorAddress } from "../lib/clientAddress";
-import { createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
+import { CHALLENGE_ESIGN_JSON_LIMIT, createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
 import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../lib/challenge/w9";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
+const esignJson = express.json({ limit: CHALLENGE_ESIGN_JSON_LIMIT });
 
 function queryFlag(value: unknown) {
   if (typeof value !== "string") return false;
@@ -56,7 +58,12 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadPoolSummary(quarter, period, breed));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("pool-summary", { quarter, period, breed }), () =>
+        loadPoolSummary(quarter, period, breed),
+      );
+      res.set("Server-Timing", `challenge-pool;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -76,7 +83,11 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadLeaderboard(quarter, division, period, breed));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("leaderboard", { quarter, period, division, breed }), () =>
+          loadLeaderboard(quarter, division, period, breed),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -88,7 +99,10 @@ router.get(
   "/config",
   asyncRoute(async (_req, res) => {
     try {
-      res.json(await loadPublicFeeConfig());
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig());
+      res.set("Server-Timing", `challenge-config;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -117,7 +131,10 @@ router.get(
     try {
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
-      res.json(await loadMyBarn(user.id, quarter));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("my-barn", { userId: user.id, quarter }), () => loadMyBarn(user.id, quarter));
+      res.set("Server-Timing", `challenge-barn;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -154,6 +171,20 @@ router.get(
 );
 
 router.get(
+  "/my-slots",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await loadMySlots(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
   "/slots",
   asyncRoute(async (req, res) => {
     try {
@@ -162,7 +193,10 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadSlotScarcity(breed));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("slots", { breed }), () => loadSlotScarcity(breed));
+      res.set("Server-Timing", `challenge-slots;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -196,7 +230,13 @@ router.get(
   "/activity",
   asyncRoute(async (req, res) => {
     try {
-      res.json(await loadChallengeActivity(req.query.breed));
+      const started = Date.now();
+      const body = await rememberChallengeRead(
+        challengeReadKey("activity", { breed: typeof req.query.breed === "string" ? req.query.breed : undefined }),
+        () => loadChallengeActivity(req.query.breed),
+      );
+      res.set("Server-Timing", `challenge-activity;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       const err = error as { status?: number; code?: string; message?: string };
       if (err.status === 400) {
@@ -217,7 +257,12 @@ router.get(
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
-      res.json(await loadPayoutLedger(user.id, quarter, horseId));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId }), () =>
+        loadPayoutLedger(user.id, quarter, horseId),
+      );
+      res.set("Server-Timing", `challenge-ledger;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -285,6 +330,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -304,6 +350,7 @@ function requestMeta(req: AuthenticatedRequest) {
 router.post(
   "/signatures",
   requireAuth,
+  esignJson,
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
@@ -337,6 +384,7 @@ router.get(
 router.post(
   "/w9",
   requireAuth,
+  esignJson,
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
@@ -394,6 +442,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -413,6 +462,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -432,6 +482,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -451,6 +502,7 @@ router.patch(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -470,6 +522,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.status(result.waitlisted ? 202 : 201).json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -489,6 +542,7 @@ router.post(
       res.status(400).json({ error: "Invalid webhook." });
       return;
     }
+    dropChallengeReads();
     res.json({ received: true });
   }),
 );
@@ -503,7 +557,9 @@ router.post(
       const source = req.body?.source;
       const period = typeof req.body?.period === "string" ? req.body.period : undefined;
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
-      res.json(await syncChallengeNight({ raceDate, source, period, quarter }));
+      const synced = await syncChallengeNight({ raceDate, source, period, quarter });
+      dropChallengeReads();
+      res.json(synced);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -523,6 +579,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;

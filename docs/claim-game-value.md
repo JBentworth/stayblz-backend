@@ -97,7 +97,7 @@ Every board entry and weekly pick now also returns:
 | Field | Meaning |
 | --- | --- |
 | `hasStakesSibling` | True when a stored first-dam sibling, catalog produce name, or stored `family.siblings` name is a stakes winner, graded stakes runner, high career earner (`$100,000+`), or high seller (`$75,000+`). The claiming horse is never counted as its own sibling. |
-| `notableSiblings` | Top 1–3 of those siblings. Each item has `name`, `relation` (`full-sibling`, `half-sibling`, or `sibling`), `stakesWinner`, `gradedStakes`, `stakesNote`, `earningsUsd`, `salePriceUsd`, `saleLabel`, and `summary`. Picks keep a missing fact as `null`. The board omits an empty sibling fact so a 60-horse page stays lean. |
+| `notableSiblings` | Top 1–3 of those siblings. Picks include `name`, `relation` (`full-sibling`, `half-sibling`, or `sibling`), `stakesWinner`, `gradedStakes`, `stakesNote`, `earningsUsd`, `salePriceUsd`, `saleLabel`, and `summary`, with a missing fact as `null`. The board keeps `name`, `relation`, `stakesWinner`, `gradedStakes`, and `summary` so a 60-horse page stays lean. |
 | `stakesSiblingSummary` | One-line callout from the top sibling, such as `Half-sibling to Art Star (G1W, $4.2M)`, or `null`. |
 | `raceUpsideScore` | 0–100 keep-and-run score from earnings vs. tag, win/ITM record, class drop, own black type, and an active claiming profile. |
 | `auctionUpsideScore` | 0–100 flip / broodmare score from filly/mare value, own and first-dam black type, notable siblings, sale vs. tag, and stored sire or damsire quality. |
@@ -105,7 +105,7 @@ Every board entry and weekly pick now also returns:
 | `upsideStrategyLabel` | `Race Upside`, `Auction Flip`, `Dual Upside (Race + Flip)`, or `Value Watch`. |
 | `upsideSummary` | One sentence that quotes the stored facts behind that strategy. |
 
-Sibling matching and both upside scores read stored rows only. They do not scrape a live catalog or race page on the board or picks request. `pickScore` adds 4, 6, or 8 for a notable sibling, below own black type (`+25`) and a full earnings multiple (`+30`).
+Sibling matching and both upside scores read stored rows only. They do not scrape a live catalog or race page on the board or picks request. `pickScore` adds 4, 6, or 8 for a notable sibling, below own black type (`+25`) and a full earnings multiple (`+30`). After that stored check, the Stayblz Score female-family factor uses the notable-sibling count, and picks report `siblingsAvailable` plus `siblingsNote`.
 
 ### Entry fields added for a value horse
 
@@ -199,7 +199,7 @@ Sibling matching and both upside scores read stored rows only. They do not scrap
 
 ## Acting on a horse
 
-`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key.
+`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key, including a key whose `|` is still `%7C`. A watched horse with no value-report row stores status on that member's watchlist. The route does not invent a value entry.
 
 ```json
 { "status": "shortlisted", "managerNotes": "Claim if the price holds." }
@@ -208,6 +208,59 @@ Sibling matching and both upside scores read stored rows only. They do not scrap
 `status` is `new`, `shortlisted`, `watching`, `claimed`, or `dismissed`. `targeting` is stored as `shortlisted`. `passed` is stored as `dismissed`. The row is this member's. Another member still sees `new` until they choose. The caller must already be unlocked (consent and a card, Pro, or complimentary access).
 
 Watch & Alert is the existing watchlist. The board accepts the website's names as well as the older ones: `track` or `trackName`, `notes` or `scoutNotes`, `stallionCrossNote` or `crossNote`, `postTimeAlert` or `alertBeforePost`. Sending `entryId` as the value row id attaches the watch to that horse. Each watchlist item returns `entryId`, `postTimeAlert`, and `alertBeforePost`. `PATCH` with `alertBeforePost` updates the alert and leaves the horse on My Targets. `PATCH` with `postTimeAlert: false`, `watch: false`, or `DELETE` removes it. `DELETE` accepts the watch id, the value-entry id, or the horse key.
+
+My Targets also answers at `GET`/`POST /api/claim-game/targets` and `PATCH`/`DELETE /api/claim-game/targets/:id`. Those routes use the same saved rows as `/watchlist`. `GET /api/claim-game/targets` returns `{ items, targets }` with the same array. `GET /api/claim-game/watchlist` still returns `{ items }`. Each row keeps the saved watch fields and adds the card snapshot:
+
+```json
+{
+  "id": "watch-uuid",
+  "horseKey": "value-filly|2026-12-27|los-alamitos",
+  "horseName": "Value Filly",
+  "raceDate": "2026-12-27",
+  "trackName": "Los Alamitos",
+  "raceNumber": 4,
+  "claimingPrice": 16000,
+  "claimingLabel": "CLAIM FOR $16,000",
+  "sire": "Real Stallion",
+  "dam": "Real Dam",
+  "damSire": "Real Damsire",
+  "pedigree": "Real Stallion × Real Dam, by Real Damsire",
+  "sex": "filly",
+  "age": 4,
+  "sexLabel": "Filly",
+  "sexAgeLabel": "Filly — 4yo",
+  "record": "11 sts: 3-5-3",
+  "recordLine": "11 sts: 3-5-3",
+  "earningsUsd": 96000,
+  "earningsToTag": 6,
+  "salesHistory": { "salesPq": "KEESEP 24 $90K", "catalogSales": null, "maxSalePriceUsd": 90000 },
+  "salesHistoryText": "KEESEP 24 $90K",
+  "salePriceUsd": 90000,
+  "trainer": "Value Trainer",
+  "jockey": null,
+  "postTime": "1:40 PM MT",
+  "postTimeLocal": null,
+  "pickScore": 72,
+  "valueScore": 88,
+  "whyPills": ["Earned 6× tag", "Black-type placed", "Black-type dam"],
+  "whySummary": "Value Filly has earned $96,000 against a $16,000 tag (6× the tag).",
+  "ownBlackType": true,
+  "damBlackType": true,
+  "ownBlackTypeText": "At 3: 3rd Mike Lee S",
+  "damBlackTypeText": "Dam stakes winner",
+  "firstDamText": "Dam stakes winner",
+  "stayblzProfileUrl": "/h/value-filly",
+  "profilePath": "/h/value-filly",
+  "equibaseUrl": "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=99",
+  "formfavCode": "gallops",
+  "alertBeforePost": true,
+  "postTimeAlert": true,
+  "notes": null,
+  "entry": {}
+}
+```
+
+`stayblzProfileUrl` is a Stayblz path. A stored report URL such as `https://stayblz-app.com/h/value-filly?promptFollow=1` becomes `/h/value-filly`. A stored `/p/:id` path is kept. When no stored Stayblz link exists, the path is the `/h/ff_…` id computed from the horse name, FormFav code, and trainer. Older saved rows hydrate on read from stored value, FormFav, and runner facts. `POST` fills blank sire, dam, dam sire, claiming price, and Equibase from that snapshot. The nested `entry` object repeats the same card fields.
 
 Track in Virtual Stayblz uses `horseName` and `formfavCode` when the report's Stayblz link included them. This route does not create the Virtual Stayblz horse.
 

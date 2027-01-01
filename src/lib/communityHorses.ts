@@ -6,6 +6,16 @@ import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 import { publicNote } from "./publicNotes";
 import { getHorse, horseKey } from "./formFavIndex";
+import { horseCareerSummaryOn, horsePublicLookupV2On } from "./features";
+import {
+  applySummaryToStats,
+  enqueueHorseLookup,
+  horsePageExtras,
+  loadCareerSummaries,
+  mergeCareerStarts,
+  needsPublicFill,
+  summaryView,
+} from "./horseCareerStore";
 const POINTED_NOMINATIONS = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 
 /**
@@ -23,7 +33,7 @@ export const HORSE_COLUMNS =
 export const LIST_COLUMNS =
   "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,state_bred,in_foal_to,cover_date,status,trainer,location,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
 
-export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
+export type Stats = { starts: number | null; wins: number | null; places: number | null; shows: number | null; earnings_cents: number | null; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
 
 export type HorseRole = "lead" | "coowner";
@@ -108,11 +118,11 @@ export function horseView(
     coverImageId: h.cover_image_id,
     imageCount: opts.imageCount,
     stats: {
-      starts: num(s.starts),
-      wins: num(s.wins),
-      places: num(s.places),
-      shows: num(s.shows),
-      earningsCents: opts.showEarnings || opts.mine ? num(s.earnings_cents) : null,
+      starts: horseCareerSummaryOn() && s.starts == null ? null : num(s.starts),
+      wins: horseCareerSummaryOn() && s.wins == null ? null : num(s.wins),
+      places: horseCareerSummaryOn() && s.places == null ? null : num(s.places),
+      shows: horseCareerSummaryOn() && s.shows == null ? null : num(s.shows),
+      earningsCents: opts.showEarnings || opts.mine ? (horseCareerSummaryOn() && s.earnings_cents == null ? null : num(s.earnings_cents)) : null,
       lastRace: s.last_race,
     },
     mine: opts.mine,
@@ -161,20 +171,51 @@ export const imageView = (i: any) => ({
 
 export type OwnerContext = { level: "members" | "followers" | "private"; showEarnings: boolean; follows: boolean; headline: string };
 
+/** Signed-in members can see this inventory. The stored value is `members`; `public` is accepted as the same setting. */
+export const PUBLIC_INVENTORY_VISIBILITY = "members" as const;
+
+export function inventoryLevel(value: unknown): OwnerContext["level"] {
+  if (value === "public" || value === "members") return "members";
+  if (value === "followers" || value === "private") return value;
+  return PUBLIC_INVENTORY_VISIBILITY;
+}
+
+/** Whether this viewer may see the member's horse list at the inventory setting. */
+export function canSeeMemberHorses(viewer: string, owner: string, ctx: OwnerContext) {
+  if (viewer === owner) return true;
+  return ctx.level === "members" || (ctx.level === "followers" && ctx.follows);
+}
+
 export async function ownerContext(viewer: string, owner: string): Promise<OwnerContext> {
-  const [profile, follow] = await Promise.all([
-    supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", owner).maybeSingle(),
-    viewer === owner
-      ? Promise.resolve({ data: null, error: null })
-      : supabase.from("community_follows").select("follower_id").eq("follower_id", viewer).eq("followee_id", owner).maybeSingle(),
+  const contexts = await ownerContexts(viewer, [owner]);
+  return contexts.get(owner) ?? { level: "members", showEarnings: true, follows: viewer === owner, headline: "" };
+}
+
+/** Visibility settings for several owners in two queries, instead of one pair per owner. */
+export async function ownerContexts(viewer: string, owners: string[]): Promise<Map<string, OwnerContext>> {
+  const map = new Map<string, OwnerContext>();
+  const unique = [...new Set(owners.filter(Boolean))];
+  if (!unique.length) return map;
+  const others = unique.filter((owner) => owner !== viewer);
+  const [profiles, follows] = await Promise.all([
+    supabase.from("community_profiles").select("user_id,inventory_visibility,show_earnings,headline").in("user_id", unique),
+    others.length
+      ? supabase.from("community_follows").select("followee_id").eq("follower_id", viewer).in("followee_id", others)
+      : Promise.resolve({ data: [] as { followee_id: string }[], error: null }),
   ]);
-  if (profile.error || follow.error) throw profile.error ?? follow.error;
-  return {
-    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
-    showEarnings: profile.data?.show_earnings ?? true,
-    follows: !!follow.data,
-    headline: profile.data?.headline ?? "",
-  };
+  if (profiles.error || follows.error) throw profiles.error ?? follows.error;
+  const profileByOwner = new Map((profiles.data ?? []).map((row) => [row.user_id as string, row]));
+  const following = new Set((follows.data ?? []).map((row) => row.followee_id as string));
+  for (const owner of unique) {
+    const profile = profileByOwner.get(owner);
+    map.set(owner, {
+      level: inventoryLevel(profile?.inventory_visibility),
+      showEarnings: profile?.show_earnings ?? true,
+      follows: following.has(owner),
+      headline: profile?.headline ?? "",
+    });
+  }
+  return map;
 }
 
 export function canSeeHorse(viewer: string, horse: { owner_id: string; visibility: string }, ctx: OwnerContext, coOwner = false) {
@@ -238,9 +279,46 @@ export async function visibleCommunityHorseId(
 export async function loadStats(ids: string[]) {
   const map = new Map<string, Stats>();
   if (!ids.length) return map;
-  const { data, error } = await supabase.from("owner_horse_stats").select("*").in("horse_id", ids);
-  if (error) throw error;
-  for (const row of data ?? []) map.set(row.horse_id, row as Stats);
+  const unique = [...new Set(ids)];
+  const { data, error } = await supabase
+    .from("owner_horse_records")
+    .select("horse_id,finish,earnings_cents,race_date")
+    .in("horse_id", unique)
+    .limit(5000);
+  if (error) {
+    const fallback = await supabase.from("owner_horse_stats").select("*").in("horse_id", unique);
+    if (fallback.error) throw fallback.error;
+    for (const row of fallback.data ?? []) map.set(row.horse_id, row as Stats);
+    return map;
+  }
+  for (const id of unique) {
+    map.set(id, { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null });
+  }
+  for (const row of data ?? []) {
+    const current = map.get(row.horse_id as string);
+    if (!current) continue;
+    current.starts = Number(current.starts ?? 0) + 1;
+    if (row.finish === 1) current.wins = Number(current.wins ?? 0) + 1;
+    if (row.finish === 2) current.places = Number(current.places ?? 0) + 1;
+    if (row.finish === 3) current.shows = Number(current.shows ?? 0) + 1;
+    current.earnings_cents = Number(current.earnings_cents ?? 0) + Number(row.earnings_cents ?? 0);
+    const day = row.race_date ? String(row.race_date).slice(0, 10) : null;
+    if (day && (!current.last_race || day > String(current.last_race))) current.last_race = day;
+  }
+  if (horseCareerSummaryOn()) {
+    const summaries = await loadCareerSummaries(unique);
+    for (const id of unique) {
+      const current = map.get(id)!;
+      map.set(id, applySummaryToStats({
+        starts: Number(current.starts ?? 0),
+        wins: Number(current.wins ?? 0),
+        places: Number(current.places ?? 0),
+        shows: Number(current.shows ?? 0),
+        earnings_cents: Number(current.earnings_cents ?? 0),
+        last_race: current.last_race,
+      }, summaryView(summaries.get(id))));
+    }
+  }
   return map;
 }
 
@@ -263,21 +341,24 @@ const fullName = (a: { first_name?: string | null; last_name?: string | null } |
  */
 export async function horseAccess(horse: { id: string; owner_id: string }, viewer: string): Promise<HorseAccess | null> {
   if (viewer === horse.owner_id) return { role: "lead", level: "owner", canBill: false };
-  const { data: member, error } = await supabase
-    .from("owner_horse_members")
-    .select("status")
-    .eq("horse_id", horse.id)
-    .eq("account_id", viewer)
-    .maybeSingle();
-  if (error) throw error;
-  if (member?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
-  const { data: grant, error: grantError } = await supabase
-    .from("care_providers")
-    .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
-    .eq("horse_id", horse.id)
-    .eq("account_id", viewer)
-    .eq("status", "active")
-    .maybeSingle();
+  const [memberResult, grantResult] = await Promise.all([
+    supabase
+      .from("owner_horse_members")
+      .select("status")
+      .eq("horse_id", horse.id)
+      .eq("account_id", viewer)
+      .maybeSingle(),
+    supabase
+      .from("care_providers")
+      .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
+      .eq("horse_id", horse.id)
+      .eq("account_id", viewer)
+      .eq("status", "active")
+      .maybeSingle(),
+  ]);
+  if (memberResult.error) throw memberResult.error;
+  if (memberResult.data?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
+  const { data: grant, error: grantError } = grantResult;
   if (grantError) throw grantError;
   if (!grant) return null;
   if (!careVisitOpen(grant)) {
@@ -365,10 +446,10 @@ const GRANT_FIELDS = "id,provider_type,access,paper_ids,record_ids,status,last_r
  * Returns null when it doesn't exist, the owner isn't active, or the viewer can't see it. Throws on database errors.
  * The horse row is one round trip. Everything else for that row goes out together.
  */
-export async function loadCommunityHorse(viewer: string, id: string) {
+export async function loadCommunityHorse(viewer: string, id: string): Promise<any> {
   const { data: horse, error } = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", id).maybeSingle();
   if (error) throw error;
-  if (!horse) return null;
+  if (!horse) return loadOwnedVirtualHorse(viewer, id);
   const ownerId = horse.owner_id as string;
   const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap, nominationRows] = await Promise.all([
     supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
@@ -401,7 +482,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (failed) throw failed;
   if (!account.data || account.data.status !== "active") return null;
   const ctx: OwnerContext = {
-    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
+    level: inventoryLevel(profile.data?.inventory_visibility),
     showEarnings: profile.data?.show_earnings ?? true,
     follows: !!follow.data,
     headline: profile.data?.headline ?? "",
@@ -457,8 +538,23 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   // Stored rows are the earnings source. Extra racing-data rows count only when they are a different start.
   const pageStats = statsFromRaces(communityStatRows(raceRows.data ?? [], rows));
   const showEarnings = mine || ctx.showEarnings;
+  let statsForView: Stats = pageStats;
+  if (horseCareerSummaryOn()) {
+    const summaries = await loadCareerSummaries([horse.id]);
+    let summary = summaryView(summaries.get(horse.id));
+    summary = await mergeCareerStarts(horse, summary);
+    statsForView = applySummaryToStats(pageStats, summary);
+  }
+  const extras = await horsePageExtras(horse.id, horse);
+  if (horsePublicLookupV2On()) {
+    void enqueueHorseLookup(horse, "page_view");
+  }
+  if (horsePublicLookupV2On() && needsPublicFill(horse, extras.careerSummary ?? null, extras.identity ? { identity: extras.identity } : undefined)) {
+    if (extras.careerSummary && extras.careerSummary.starts == null) extras.careerSummary = { ...extras.careerSummary, status: "pending" };
+    extras.lookupStatus = "pending";
+  }
   return {
-    ...horseView(horse, pageStats, {
+    ...horseView(horse, statsForView, {
       mine,
       showEarnings,
       imageCount: images.data?.length ?? 0,
@@ -482,6 +578,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       : accepted.map((o) => ({ id: o.id, name: o.name, lead: o.lead, me: false })),
     pendingChanges: mine ? (pending.count ?? 0) : undefined,
     nominationSummary: mine ? nominationSummaryFrom(nominationRows.data ?? []) : undefined,
+    ...extras,
   };
 }
 
@@ -543,4 +640,204 @@ function mergeLinkedRecords(horse: { formfav_name?: string | null; formfav_code?
 function nominationSummaryFrom(rows: Array<{ status?: unknown; race_id?: unknown; id?: unknown }>) {
   const pointed = rows.filter((row) => POINTED_NOMINATIONS.has(String(row.status)));
   return { pointedCount: pointed.length, nominatedCount: pointed.length, nominations: pointed };
+}
+
+const VIRTUAL_OWNED_COLUMNS =
+  "id,user_id,source,community_horse_id,racing_horse_id,name,breed,sex,foaled_year,color,sire,dam,trainer,location,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at";
+
+/**
+ * My horses lists followed Virtual Stable rows with the virtual id, not a community profile id.
+ * The follower can open that id. A linked community horse is returned when this viewer can see it.
+ * Otherwise the followed horse is shown as a follow, not as an owned horse.
+ * Other members cannot open someone else's virtual id.
+ */
+async function loadOwnedVirtualHorse(viewer: string, id: string): Promise<any> {
+  const owned = await supabase.from("virtual_horses").select(VIRTUAL_OWNED_COLUMNS).eq("id", id).eq("user_id", viewer).maybeSingle();
+  if (owned.error) throw owned.error;
+  let row = owned.data;
+  if (!row) {
+    const tracked = await supabase
+      .from("virtual_horses")
+      .select(VIRTUAL_OWNED_COLUMNS)
+      .eq("racing_horse_id", id)
+      .eq("user_id", viewer)
+      .limit(1)
+      .maybeSingle();
+    if (tracked.error) throw tracked.error;
+    row = tracked.data;
+  }
+  if (!row) return null;
+  if (typeof row.community_horse_id === "string" && row.community_horse_id !== id) {
+    const linked = await loadCommunityHorse(viewer, row.community_horse_id);
+    if (linked) return linked;
+  }
+  return virtualHorseProfile(viewer, row);
+}
+
+async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
+  const account = await supabase.from("accounts").select("id,first_name,last_name,status").eq("id", viewer).maybeSingle();
+  if (account.error) throw account.error;
+  if (!account.data || account.data.status !== "active") return null;
+  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
+  const raceName = String(row.formfav_name || row.name || "").trim();
+  const live = code && raceName ? getHorse(raceName, code) : null;
+  const entries = await supabase
+    .from("virtual_horse_entries")
+    .select("id,entry_date,title,track,distance,surface,finish,field_size,formfav_ref,notes")
+    .eq("virtual_horse_id", row.id)
+    .eq("kind", "race")
+    .order("entry_date", { ascending: false })
+    .limit(500);
+  if (entries.error) throw entries.error;
+  const records = (entries.data ?? []).map((entry) => ({
+    id: entry.id,
+    race_date: entry.entry_date,
+    track: entry.track,
+    race_name: entry.title,
+    distance: entry.distance,
+    surface: entry.surface,
+    finish: entry.finish,
+    field_size: entry.field_size,
+    earnings_cents: null,
+    notes: entry.notes,
+    formfav_ref: entry.formfav_ref,
+  }));
+  if (live?.history?.length) {
+    for (const start of live.history) {
+      if (start.scratched) continue;
+      records.push({
+        id: `ff-${start.date}-${start.raceNumber ?? 0}`,
+        race_date: start.date,
+        track: start.track,
+        race_name: start.raceNumber ? `Race ${start.raceNumber}` : "Race",
+        distance: null,
+        surface: null,
+        finish: start.position,
+        field_size: start.fieldSize ?? null,
+        earnings_cents: null,
+        notes: "",
+        formfav_ref: "index",
+      });
+    }
+  }
+  const horse = {
+    id: row.id,
+    owner_id: viewer,
+    name: row.name,
+    breed: row.breed ?? "",
+    sex: row.sex ?? "",
+    foaled_year: row.foaled_year ?? null,
+    color: row.color ?? "",
+    sire: row.sire ?? "",
+    dam: row.dam ?? "",
+    dam_sire: null,
+    state_bred: null,
+    in_foal_to: null,
+    cover_date: null,
+    status: live ? "racing" : "",
+    trainer: row.trainer || live?.trainer || "",
+    location: row.location ?? "",
+    description: "",
+    visibility: "private",
+    cover_image_id: null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    formfav_name: row.formfav_name,
+    formfav_code: row.formfav_code,
+    formfav_key: row.formfav_key,
+    formfav_runner_id: row.formfav_runner_id,
+    formfav_linked_at: row.formfav_linked_at,
+    formfav_synced_at: row.formfav_synced_at,
+    formfav_alerts: false,
+    require_approval: false,
+    owner_share_bps: null,
+    ownership_status: "unverified",
+    ownership_breed: null,
+    ownership_frozen: false,
+    registry: "",
+    registration_number: "",
+    breed_source: null,
+  };
+  let summary = summaryView(undefined, "unknown");
+  summary = await mergeCareerStarts(horse, summary);
+  const stats = applySummaryToStats(
+    {
+      starts: live?.starts ?? records.filter((item) => item.finish).length,
+      wins: live?.wins ?? records.filter((item) => item.finish === 1).length,
+      places: records.filter((item) => item.finish === 2).length,
+      shows: records.filter((item) => item.finish === 3).length,
+      earnings_cents: 0,
+      last_race: records[0]?.race_date ? String(records[0].race_date).slice(0, 10) : null,
+    },
+    summary,
+  );
+  return {
+    ...horseView(horse, stats, { mine: false, showEarnings: true, imageCount: 0, role: null }),
+    images: [],
+    records: records.map((item) => recordView(item, true)),
+    owner: {
+      id: viewer,
+      name: `${account.data.first_name ?? ""} ${account.data.last_name ?? ""}`.trim() || "Stayblz member",
+      headline: "",
+      isFollowing: false,
+      me: false,
+    },
+    owners: [],
+    mine: false,
+    following: true,
+    virtual: true,
+    virtualHorseId: row.id,
+    communityHorseId: row.community_horse_id ?? null,
+    racingHorseId: row.racing_horse_id ?? null,
+    profilePath: code && raceName ? `/h/${encodeURIComponent(`${code}|${raceName}`)}` : `/h/${row.id}`,
+    careerSummary: horseCareerSummaryOn() ? summary : undefined,
+  };
+}
+
+/** Career summary lookup: an owned community horse, or this member's Virtual Stable horse. */
+export async function resolveCareerHorse(viewer: string, id: string) {
+  const owned = await supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", id).maybeSingle();
+  if (owned.error) throw owned.error;
+  if (owned.data) return owned.data;
+  const virtual = await supabase
+    .from("virtual_horses")
+    .select("id,user_id,community_horse_id,name,sire,formfav_name")
+    .eq("id", id)
+    .eq("user_id", viewer)
+    .maybeSingle();
+  if (virtual.error) throw virtual.error;
+  if (virtual.data?.community_horse_id) {
+    const linked = await supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,sire,formfav_name")
+      .eq("id", virtual.data.community_horse_id)
+      .maybeSingle();
+    if (linked.error) throw linked.error;
+    if (linked.data) return linked.data;
+  }
+  if (!virtual.data) {
+    const tracked = await supabase
+      .from("virtual_horses")
+      .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name")
+      .eq("racing_horse_id", id)
+      .eq("user_id", viewer)
+      .limit(1)
+      .maybeSingle();
+    if (tracked.error) throw tracked.error;
+    if (!tracked.data) return null;
+    return {
+      id: tracked.data.community_horse_id || tracked.data.id,
+      owner_id: viewer,
+      name: tracked.data.name,
+      sire: tracked.data.sire,
+      formfav_name: tracked.data.formfav_name,
+    };
+  }
+  return {
+    id: virtual.data.id,
+    owner_id: viewer,
+    name: virtual.data.name,
+    sire: virtual.data.sire,
+    formfav_name: virtual.data.formfav_name,
+  };
 }

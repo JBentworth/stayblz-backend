@@ -7,8 +7,9 @@
 // the one-time token. That page sends the token with its script, so a mail scanner that only fetches the link can't
 // use it up. Never use {{ .ConfirmationURL }}: it confirms on a plain GET.
 //
-// Look (second edition, 2026-12-22; frontend docs/design.md): flat colour, hairlines, one turf-green button, the
-// condensed headline type, and a band of racing-silk colours along the top of the card. Labels are plain words.
+// Look: the Stayblz frosted-glass theme (boss, 2026-12-23; frontend docs/glass-guide.md): soft gradient page, white
+// rounded card with a teal-to-blue line on top, ink crest + "THE RACING LEDGER", teal-to-blue button. The flat v0.42
+// edition (racing-silk band, condensed headlines) was rolled back with the site and must not come back.
 const fs = require("fs");
 const path = require("path");
 
@@ -16,37 +17,36 @@ const path = require("path");
 const LINK_LIFETIME = "1 hour";
 
 const c = {
-  page: "#f4f6f5",
+  page: "#eef2f9",
   card: "#ffffff",
-  ink: "#12181a",
-  text: "#2a3332",
-  muted: "#5b6765",
-  line: "#dde2df",
-  accent: "#0b6b4d",
-  accentDeep: "#08573e",
-  soft: "#eef1ef",
+  ink: "#0b1324",
+  text: "#1e293b",
+  muted: "#5b6b80",
+  line: "#e2e8f0",
+  accent: "#0d9f74",
+  accentText: "#0b7d5c",
+  blue: "#3b6cf6",
+  soft: "#f1f5f9",
 };
-// The same colours as the silks on the log in page (frontend src/design/silkPatterns.ts).
-const silks = ["#c4342b", "#2650a8", "#efbf32", "#1b8a60", "#1b1e20", "#e2762c", "#46b0ab", "#6a479e"];
+// Soft page wash and the teal-to-blue accent, as on the site (frontend components/layout-glass.css). Mail apps that
+// ignore gradients (Outlook on Windows) fall back to the plain bgcolor beside each one.
+const pageWash = "linear-gradient(160deg, #e3f5ee 0%, #eef2f9 46%, #e6ebfb 100%)";
+const accentLine = `linear-gradient(90deg, ${c.accent}, ${c.blue})`;
+// The button is a deeper teal and blue than the page accents so white text stays readable on it.
+const buttonFill = "linear-gradient(135deg, #0b8a66 0%, #2f5fe0 100%)";
 const sans = "'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif";
-// Headlines: Archivo's narrow cut where the reader has it, else the narrow system faces.
-const display = "'Archivo Condensed', 'Archivo Narrow', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif";
 
 const button = (href, label) => `
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 22px;">
-  <tr><td bgcolor="${c.accent}" style="border-radius:8px;background:${c.accent};">
-    <a href="${href}" style="display:inline-block;padding:14px 26px;font:700 16px ${sans};color:#ffffff;text-decoration:none;border-radius:8px;border:1px solid ${c.accentDeep};">${label}</a>
+  <tr><td bgcolor="${c.accentText}" style="border-radius:14px;background-color:${c.accentText};background-image:${buttonFill};box-shadow:0 10px 22px -12px rgba(47,95,224,.55);">
+    <a href="${href}" style="display:inline-block;padding:15px 28px;font:700 16px ${sans};color:#ffffff;text-decoration:none;border-radius:14px;">${label}</a>
   </td></tr>
 </table>`;
 
 /** For mail apps that break buttons: the same link as text. */
 const linkText = (href) => `
-<p style="margin:0 0 6px;font:13px/1.6 ${sans};color:${c.muted};">Button not working? Copy this link into your browser:</p>
-<p style="margin:0 0 22px;padding:10px 12px;background:${c.soft};border:1px solid ${c.line};border-radius:8px;font:12px/1.5 ${sans};color:${c.text};word-break:break-all;">${href}</p>`;
-
-const silkBand = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>${silks
-  .map((s) => `<td bgcolor="${s}" height="6" style="height:6px;line-height:6px;font-size:0;background:${s};">&nbsp;</td>`)
-  .join("")}</tr></table>`;
+<p style="margin:0 0 6px;font:12px/1.6 ${sans};color:${c.muted};">Button not working? Copy this link into your browser:</p>
+<p style="margin:0 0 22px;padding:10px 12px;background:${c.soft};border:1px solid ${c.line};border-radius:12px;font:12px/1.5 'Courier New', monospace;color:${c.text};word-break:break-all;">${href}</p>`;
 
 function layout({ preheader, kicker, title, body, footnote, footer }) {
   return `<!doctype html>
@@ -60,29 +60,32 @@ function layout({ preheader, kicker, title, body, footnote, footer }) {
 <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
 <title>${title}</title>
 </head>
-<body style="margin:0;padding:0;background:${c.page};">
+<body style="margin:0;padding:0;background-color:${c.page};background-image:${pageWash};background-repeat:no-repeat;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${preheader}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${c.page}">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${c.page}" style="background-color:${c.page};background-image:${pageWash};">
 <tr><td align="center" style="padding:32px 14px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:540px;">
-    <tr><td align="left" style="padding:0 2px 16px;">
+    <tr><td align="left" style="padding:0 6px 16px;">
       <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-        <td style="padding-right:10px;vertical-align:middle;"><img src="{{ .SiteURL }}/icons/icon-192.png" width="36" height="36" alt="" style="display:block;border:0;border-radius:8px;"></td>
-        <td style="vertical-align:middle;font:800 18px ${sans};letter-spacing:.04em;color:${c.ink};">STAYBLZ</td>
+        <td style="padding-right:12px;vertical-align:middle;"><img src="{{ .SiteURL }}/icons/icon-192.png" width="38" height="38" alt="" style="display:block;border:0;border-radius:12px;"></td>
+        <td style="vertical-align:middle;">
+          <div style="font:800 17px/1.1 ${sans};letter-spacing:.18em;color:${c.ink};">STAYBLZ</div>
+          <div style="padding-top:3px;font:700 10px/1.2 ${sans};letter-spacing:.2em;text-transform:uppercase;color:${c.muted};">The Racing Ledger</div>
+        </td>
       </tr></table>
     </td></tr>
-    <tr><td style="padding:0;border-radius:12px 12px 0 0;overflow:hidden;">${silkBand}</td></tr>
-    <tr><td bgcolor="${c.card}" style="padding:30px 30px 8px;border:1px solid ${c.line};border-top:0;border-bottom:0;">
-      <p style="margin:0 0 6px;font:700 14px ${sans};color:${c.accent};">${kicker}</p>
-      <h1 style="margin:0 0 14px;font:700 30px/1.15 ${display};color:${c.ink};">${title}</h1>
+    <tr><td bgcolor="${c.accent}" height="4" style="height:4px;line-height:4px;font-size:0;border-radius:20px 20px 0 0;background-color:${c.accent};background-image:${accentLine};">&nbsp;</td></tr>
+    <tr><td bgcolor="${c.card}" style="padding:32px 30px 8px;background-color:${c.card};border:1px solid ${c.line};border-top:0;border-bottom:0;">
+      <p style="margin:0 0 10px;font:700 11px ${sans};letter-spacing:.16em;text-transform:uppercase;color:${c.accentText};">${kicker}</p>
+      <h1 style="margin:0 0 14px;font:800 26px/1.25 ${sans};letter-spacing:-.01em;color:${c.ink};">${title}</h1>
       ${body}
     </td></tr>
-    <tr><td bgcolor="${c.card}" style="padding:0 30px 28px;border:1px solid ${c.line};border-top:0;border-radius:0 0 12px 12px;">
+    <tr><td bgcolor="${c.card}" style="padding:0 30px 28px;background-color:${c.card};border:1px solid ${c.line};border-top:0;border-radius:0 0 20px 20px;box-shadow:0 24px 48px -30px rgba(15,23,42,.35);">
       <p style="margin:0;padding-top:18px;border-top:1px solid ${c.line};font:13px/1.6 ${sans};color:${c.muted};">${footnote}</p>
     </td></tr>
-    <tr><td style="padding:18px 2px;font:12px/1.6 ${sans};color:${c.muted};text-align:left;">
+    <tr><td style="padding:18px 8px;font:12px/1.6 ${sans};color:${c.muted};text-align:center;">
       ${footer}<br>
-      <a href="{{ .SiteURL }}" style="color:${c.muted};">stayblz-app.com</a>
+      <a href="{{ .SiteURL }}" style="color:${c.accentText};">stayblz-app.com</a>
     </td></tr>
   </table>
 </td></tr>
@@ -116,7 +119,7 @@ const templates = {
         small("After that, you can add your racing details to your profile."),
       footnote:
         `<strong>Didn't sign up?</strong> Someone may have typed your email by mistake. ` +
-        `<a href="${notMeUrl}" style="color:${c.ink};font-weight:700;">This wasn't me — remove this sign-up</a>. ` +
+        `<a href="${notMeUrl}" style="color:${c.accentText};font-weight:700;">This wasn't me — remove this sign-up</a>. ` +
         `If you ignore this email, the account stays unverified and can't be used.`,
       footer,
     }),
@@ -203,7 +206,9 @@ for (const [name, { html, text = [] }] of Object.entries(templates)) {
   const all = html + text.join("\n");
   if (!all.includes("/auth/confirm?token_hash={{ .TokenHash }}")) throw new Error(`${name} must link to /auth/confirm`);
   if (/\{\{\s*\.Token\s*\}\}|ConfirmationURL|RedirectTo/.test(all)) throw new Error(`${name} must not show a code or a provider link`);
-  if (/Georgia|#c5a468|#f4f0e6|#0d9f74|#eef2f9|#3b6cf6|uppercase/i.test(html)) throw new Error(`${name} uses a retired look`);
+  // Retired looks: the old serif/gold theme and the flat v0.42 edition (silk band colours, condensed headlines).
+  if (/Georgia|#c5a468|#f4f0e6|#c4342b|#efbf32|#2650a8|Condensed|Arial Narrow/i.test(html)) throw new Error(`${name} uses a retired look`);
+  if (!html.includes(buttonFill) || !html.includes("The Racing Ledger")) throw new Error(`${name} must use the glass look`);
 }
 
 const out = path.join(__dirname, "..", "email-templates");

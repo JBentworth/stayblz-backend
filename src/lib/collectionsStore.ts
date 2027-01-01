@@ -28,6 +28,9 @@ import { rewriteCollections } from "./collectionsAi";
 import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
 import { BillingError } from "./billing/errors";
+import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "./transactionalEmail";
+import { isPayToken, issuePayToken } from "./billing/payToken";
+import { siteOrigin } from "./site";
 
 type Row = Record<string, unknown>;
 
@@ -52,7 +55,7 @@ function invoiceFrom(row: Row): CollectionInvoice {
     dueOn: text(row.due_on) || null,
     source: text(row.source) || null,
     held: row.held === true || text(row.status) === "held",
-    payPath: token ? `/pay/${token}` : null,
+    payPath: isPayToken(token) ? `/pay/${token}` : null,
   };
 }
 
@@ -159,8 +162,45 @@ export async function collectionBoard(stableId: string, now = new Date()) {
     aging: totals.buckets,
     trend: trendLabel(totals.outstanding, prior),
     chase,
+    earlyWarnings: chase.filter((row) => row.risk !== "on_time").map((row) => ({
+      clientId: row.clientId,
+      clientName: row.clientName,
+      risk: row.risk,
+      reason: row.reason,
+      balanceCents: row.balanceCents,
+      days: row.days,
+    })),
     settings: { ...settings, sms: smsAvailable() },
     digest: sentence,
+  };
+}
+
+export async function evidencePack(stableId: string, clientId: string, now = new Date()) {
+  const today = denverToday(now);
+  const invoices = (await loadStableInvoices(stableId)).filter((invoice) => invoice.clientId === clientId);
+  if (!invoices.length) throw new BillingError(404, "not_found", "That client has no invoices in this barn.");
+  const chase = rankClients(invoices, today, historyFrom(invoices, today))[0] ?? null;
+  const payments = await loadPayments(stableId, invoices.map((invoice) => invoice.id));
+  const activity = await activityFor(stableId, clientId);
+  return {
+    clientId,
+    clientName: invoices[0]?.clientName || "Client",
+    generatedAt: now.toISOString(),
+    risk: chase?.risk ?? "on_time",
+    reason: chase?.reason ?? "Open balances are not past due.",
+    balanceCents: invoices.reduce((sum, invoice) => sum + balanceCents(invoice), 0),
+    invoices: invoices.map((invoice) => ({
+      id: invoice.id,
+      number: invoice.number,
+      status: invoice.status,
+      totalCents: invoice.totalCents,
+      paidCents: invoice.paidCents,
+      balanceCents: balanceCents(invoice),
+      dueOn: invoice.dueOn,
+      days: Math.max(0, daysOverdue(invoice.dueOn, today)),
+    })),
+    payments,
+    activity,
   };
 }
 
@@ -270,6 +310,8 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
       clientName: invoice.clientName,
       invoices: [{ number: invoice.number || "Invoice", dueOn: invoice.dueOn, balanceCents: balanceCents(invoice), payPath: invoice.payPath }],
     });
+    // Autopilot still records a chase event. It does not email clients: turning email on here would
+    // start mailing barns that already enabled autopilot while email was only a recorded channel.
     let channel = "email";
     if (smsAvailable()) {
       const phone = await clientPhone(stableId, invoice.clientId);
@@ -311,6 +353,123 @@ async function clientPhone(stableId: string, clientId: string) {
 async function stableOwner(stableId: string) {
   const { data } = await supabase.from("member_stables").select("owner_id").eq("id", stableId).maybeSingle();
   return typeof data?.owner_id === "string" ? data.owner_id : "";
+}
+
+function validEmail(value: unknown) {
+  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 254 ? raw : "";
+}
+
+async function ensureOpenPayTokens(stableId: string, invoices: CollectionInvoice[]) {
+  for (const invoice of invoices) {
+    if (invoice.status !== "open" || invoice.payPath) continue;
+    const token = await issuePayToken();
+    const { data } = await supabase
+      .from("billing_invoices")
+      .update({ pay_token: token, updated_at: new Date().toISOString() })
+      .eq("id", invoice.id)
+      .eq("stable_id", stableId)
+      .eq("status", "open")
+      .is("pay_token", null)
+      .select("pay_token")
+      .maybeSingle();
+    if (isPayToken(data?.pay_token)) {
+      invoice.payPath = `/pay/${data.pay_token}`;
+      continue;
+    }
+    const { data: stored } = await supabase.from("billing_invoices").select("pay_token").eq("id", invoice.id).eq("stable_id", stableId).maybeSingle();
+    if (isPayToken(stored?.pay_token)) invoice.payPath = `/pay/${stored.pay_token}`;
+  }
+}
+
+function withPayLinks(body: string, invoices: CollectionInvoice[]) {
+  const origin = siteOrigin();
+  let text = body;
+  for (const invoice of invoices) {
+    if (!invoice.payPath) continue;
+    const path = invoice.payPath.startsWith("/") ? invoice.payPath : `/${invoice.payPath}`;
+    const url = `${origin}${path}`;
+    if (!text.includes(url) && !text.includes(path)) text += `\nPay ${invoice.number || "invoice"}: ${url}`;
+    else text = text.split(path).join(url);
+  }
+  return text;
+}
+
+const COLLECTION_DOUBLE_SEND_MS = 120_000;
+const collectionInflight = new Set<string>();
+
+export async function sendManualCollectionEmail(input: {
+  stableId: string;
+  actorId: string;
+  clientId: string;
+  body: string;
+}) {
+  const key = `${input.stableId}:${input.clientId}:email`;
+  if (collectionInflight.has(key)) throw new BillingError(409, "send_in_progress", "This email is already being sent. Wait for it to finish.");
+  collectionInflight.add(key);
+  try {
+    const invoices = (await loadStableInvoices(input.stableId)).filter((invoice) => invoice.clientId === input.clientId);
+    if (!invoices.length) throw new BillingError(404, "not_found", "That client is not in this barn.");
+    const open = invoices.filter((invoice) => invoice.status === "open" && balanceCents(invoice) > 0);
+    if (!open.length) throw new BillingError(409, "invoice_not_open", "That client has no open balance to remind.");
+    const { data: client } = await supabase.from("billing_clients").select("id,name,email").eq("id", input.clientId).eq("stable_id", input.stableId).maybeSingle();
+    const { data: billed } = await supabase.from("billing_invoices").select("bill_to").eq("stable_id", input.stableId).eq("client_id", input.clientId).eq("issuer", "stable").limit(8);
+    const invoiceEmail = ((billed ?? []) as { bill_to?: { email?: string } }[]).map((row) => validEmail(row.bill_to?.email)).find(Boolean) || "";
+    const to = validEmail(client?.email) || invoiceEmail;
+    if (!to) throw new BillingError(409, "client_email_missing", "This client has no email address on file.", { delivered: false });
+
+    const since = new Date(Date.now() - COLLECTION_DOUBLE_SEND_MS).toISOString();
+    const { data: recent } = await supabase
+      .from("billing_collection_events")
+      .select("id,created_at,channel,kind")
+      .eq("stable_id", input.stableId)
+      .eq("client_id", input.clientId)
+      .eq("kind", "sent")
+      .eq("channel", "email")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if ((recent ?? []).length) {
+      throw new BillingError(409, "already_sent", "This reminder was just sent. Wait a couple of minutes before sending it again.", { delivered: false });
+    }
+
+    await ensureOpenPayTokens(input.stableId, open);
+    const text = withPayLinks(input.body, open).slice(0, 4000);
+    const subject = `${open[0]?.clientName || "Payment reminder"}: open balance`.slice(0, 160);
+    const html = stayblzEmailHtml({
+      preview: subject,
+      kicker: "Payment reminder",
+      title: "Open balance",
+      bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">${escapeHtml(text).replace(/\n/g, "<br>")}</p>`,
+      buttonLabel: open[0]?.payPath ? "Pay this invoice" : "Open Stayblz",
+      buttonUrl: open[0]?.payPath ? `${siteOrigin()}${open[0].payPath}` : `${siteOrigin()}/billing`,
+      footer: "If you already paid, you can ignore this email. Questions go to the barn that sent this note.",
+    });
+    const sent = await sendTransactionalEmail({ to, subject, text, html });
+    if (!sent.sent) {
+      if (sent.reason === "off" || sent.reason === "test") {
+        throw new BillingError(503, "email_unavailable", "Email isn't set up. The reminder was not sent.", { delivered: false });
+      }
+      throw new BillingError(502, "email_failed", "The reminder email could not be sent.", { delivered: false });
+    }
+    try {
+      await addEvent({
+        stableId: input.stableId,
+        clientId: input.clientId,
+        invoiceId: open[0]?.id ?? null,
+        kind: "sent",
+        channel: "email",
+        amountCents: open.reduce((sum, invoice) => sum + balanceCents(invoice), 0),
+        body: text,
+        actorId: input.actorId,
+      });
+    } catch {
+      console.error("[collections] history was not recorded after the email left");
+    }
+    return { sent: true as const, delivered: true as const, channel: "email" as const, deliveryNote: "Reminder emailed to the client.", sms: smsAvailable() };
+  } finally {
+    collectionInflight.delete(key);
+  }
 }
 
 export async function weeklyDigest(stableId: string, actorId: string) {

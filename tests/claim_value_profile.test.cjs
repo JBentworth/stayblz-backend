@@ -208,6 +208,9 @@ test("a horse profile shows the saved claiming value and does not recompute it",
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
   const first = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(typeof first.data.stayblzScore, "number");
+  assert.equal(first.data.stayblzScore >= 0 && first.data.stayblzScore <= 100, true);
+  assert.equal(first.data.scoreBreakdown.factorsTotalCount, 7);
   assert.equal(first.data.stored, true);
   assert.equal(first.data.horseName, "Value Filly");
   assert.equal(first.data.pedigree, "Army Mule × Party Like Grandma (Desert Party)");
@@ -260,6 +263,8 @@ test("a horse profile shows the saved claiming value and does not recompute it",
   assert.equal(shared.status, 200);
   assert.equal(shared.data.claimValue.pedigree, again.data.pedigree);
   assert.equal(shared.data.sire, "Army Mule");
+  assert.equal(typeof shared.data.stayblzScore, "number");
+  assert.equal(shared.data.scoreBreakdown.factorsTotalCount, 7);
 });
 
 test("claiming-value Stayblz AI uses the saved facts and stays a draft", async () => {

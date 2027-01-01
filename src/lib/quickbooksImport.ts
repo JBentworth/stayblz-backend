@@ -1,14 +1,27 @@
 /**
  * QuickBooks Online OAuth and Barn Office import.
  * Read-only accounting scope. Tokens stay encrypted. Import is idempotent and undoable.
- * Imported invoices stay open and are not sent.
+ * Imported invoices stay open or paid and are not sent.
  */
 import { randomBytes } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { BillingError } from "./billing/errors";
 import { decryptQuickbooksToken, encryptQuickbooksToken, quickbooksCryptoReady } from "./quickbooksCrypto";
-import { categoryForItem, isoDay, parseQuickbooksCsv, parseQuickbooksGrid, parseQuickbooksIif, previewSummary, type QbPreview } from "./quickbooksParse";
+import {
+  categoryForItem,
+  isoDay,
+  normalizeImportName,
+  parseQuickbooksCsv,
+  parseQuickbooksGrid,
+  parseQuickbooksIif,
+  previewSummary,
+  enrichPreview,
+  previewCreatesSomething,
+  STAYBLZ_INVOICE_TEMPLATE_CSV,
+  type QbColumnMapping,
+  type QbPreview,
+} from "./quickbooksParse";
 import { readSpreadsheet } from "./auction/xls";
 import { siteOrigin } from "./site";
 import { denverToday } from "./collectionsMath";
@@ -30,6 +43,22 @@ function missing(error: { code?: string; message?: string } | null) {
 
 export function quickbooksConfigured() {
   return !!(process.env.QUICKBOOKS_CLIENT_ID ?? "").trim() && !!(process.env.QUICKBOOKS_CLIENT_SECRET ?? "").trim() && quickbooksCryptoReady();
+}
+
+export function getQuickbooksStatus() {
+  return { onlineConfigured: quickbooksConfigured() };
+}
+
+export function stayblzInvoiceTemplateCsv() {
+  return STAYBLZ_INVOICE_TEMPLATE_CSV;
+}
+
+function dbMessage(error: { message?: string; code?: string } | null | undefined) {
+  return (error?.message || error?.code || "the database refused the row").slice(0, 240);
+}
+
+function uniqueClash(error: { message?: string; code?: string } | null | undefined) {
+  return error?.code === "23505" || /duplicate|unique|billing_invoices_number/i.test(error?.message ?? "");
 }
 
 function redirectUri() {
@@ -192,25 +221,26 @@ export async function previewFromQuickbooks(stableId: string): Promise<QbPreview
       category: categoryForItem(name),
     });
   }
-  return preview;
+  return enrichPreview(preview);
 }
 
-export function previewFromUpload(filename: string, body: string, bodyBase64?: string) {
+export function previewFromUpload(filename: string, body: string, bodyBase64?: string, mapping?: QbColumnMapping) {
   const lower = filename.toLowerCase();
   if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
     if (!bodyBase64) throw new BillingError(400, "excel_file", "Upload the Excel file again.");
     try {
-      return parseQuickbooksGrid(readSpreadsheet(Buffer.from(bodyBase64, "base64")).rows);
+      return parseQuickbooksGrid(readSpreadsheet(Buffer.from(bodyBase64, "base64")).rows, mapping);
     } catch {
       throw new BillingError(400, "excel_file", "That Excel file couldn't be read. Save it as CSV and upload that.");
     }
   }
   if (lower.endsWith(".iif") || body.startsWith("!CUST") || body.includes("\nCUST\t")) return parseQuickbooksIif(body);
-  return parseQuickbooksCsv(body);
+  return parseQuickbooksCsv(body, mapping);
 }
 
 export async function savePreview(stableId: string, userId: string, source: "qbo" | "desktop", preview: QbPreview) {
-  const summary = { ...preview, sentence: previewSummary(preview) };
+  const ready = enrichPreview(preview);
+  const summary = { ...ready, sentence: previewSummary(ready) };
   const { data, error } = await supabase
     .from("quickbooks_import_batches")
     .insert({ stable_id: stableId, source, status: "preview", summary, created_by: userId })
@@ -220,7 +250,13 @@ export async function savePreview(stableId: string, userId: string, source: "qbo
     if (missing(error)) throw new BillingError(503, "quickbooks_unavailable", "QuickBooks import isn't ready yet.");
     throw error;
   }
-  return { batchId: String(data.id), summary: previewSummary(preview), preview };
+  return {
+    batchId: String(data.id),
+    summary: previewSummary(ready),
+    preview: ready,
+    reconciliation: ready.reconciliation,
+    previewInvoices: ready.previewInvoices,
+  };
 }
 
 export async function applyImport(stableId: string, userId: string, batchId: string, confirmed: boolean) {
@@ -228,19 +264,31 @@ export async function applyImport(stableId: string, userId: string, batchId: str
   const { data: batch } = await supabase.from("quickbooks_import_batches").select("*").eq("id", batchId).eq("stable_id", stableId).maybeSingle();
   if (!batch) throw new BillingError(404, "not_found", "That import wasn't found.");
   if (batch.status === "imported") return { ok: true, alreadyImported: true };
-  const preview = batch.summary as QbPreview;
+  const preview = enrichPreview(batch.summary as QbPreview);
+  if (!previewCreatesSomething(preview)) {
+    throw new BillingError(400, "nothing_to_import", "This upload has nothing to import. Check the skipped rows and try another QuickBooks file.");
+  }
+  const skipped: string[] = [...(preview.skipped ?? [])];
+  const conflicts: string[] = [];
   const clientIds = new Map<string, string>();
+  const horseIds = new Map<string, string>();
+  const { data: barnClients, error: clientReadError } = await supabase.from("billing_clients").select("id,name").eq("stable_id", stableId);
+  if (clientReadError && !missing(clientReadError)) throw clientReadError;
+  for (const row of barnClients ?? []) clientIds.set(normalizeImportName(String(row.name)), String(row.id));
+  const { data: barnHorses, error: horseReadError } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId);
+  if (horseReadError && !missing(horseReadError)) throw horseReadError;
+  for (const row of barnHorses ?? []) {
+    const name = String((row.inventory as { horseName?: string } | null)?.horseName ?? "");
+    if (name) horseIds.set(normalizeImportName(name), String(row.id));
+  }
   for (const client of preview.clients ?? []) {
+    const key = normalizeImportName(client.name);
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "client").eq("external_id", client.externalId).maybeSingle();
     if (existing?.local_id) {
-      clientIds.set(client.name.toLowerCase(), String(existing.local_id));
+      clientIds.set(key, String(existing.local_id));
       continue;
     }
-    const { data: already } = await supabase.from("billing_clients").select("id").eq("stable_id", stableId).ilike("name", client.name).maybeSingle();
-    if (already?.id) {
-      clientIds.set(client.name.toLowerCase(), String(already.id));
-      continue;
-    }
+    if (clientIds.has(key)) continue;
     const inserted = await supabase.from("billing_clients").insert({
       stable_id: stableId,
       name: client.name.slice(0, 120),
@@ -248,46 +296,84 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       phone: (client.phone || "").slice(0, 40),
       created_by: userId,
     }).select("id").single();
-    if (inserted.data?.id) {
-      clientIds.set(client.name.toLowerCase(), String(inserted.data.id));
-      await supabase.from("quickbooks_import_rows").upsert({
-        batch_id: batchId,
-        stable_id: stableId,
-        kind: "client",
-        external_id: client.externalId,
-        local_id: inserted.data.id,
-        payload: client,
-      }, { onConflict: "stable_id,kind,external_id" });
+    if (inserted.error || !inserted.data?.id) {
+      skipped.push(`Client ${client.name} could not be saved: ${dbMessage(inserted.error)}.`);
+      continue;
     }
+    clientIds.set(key, String(inserted.data.id));
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "client",
+      external_id: client.externalId,
+      local_id: inserted.data.id,
+      payload: client,
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Client ${client.name} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
+  }
+  for (const invoice of preview.invoices ?? []) {
+    const key = normalizeImportName(invoice.clientName);
+    if (!key || clientIds.has(key)) continue;
+    const inserted = await supabase.from("billing_clients").insert({
+      stable_id: stableId,
+      name: invoice.clientName.slice(0, 120),
+      email: "",
+      phone: "",
+      created_by: userId,
+    }).select("id").single();
+    if (inserted.error || !inserted.data?.id) {
+      skipped.push(`Client ${invoice.clientName} could not be saved: ${dbMessage(inserted.error)}.`);
+      continue;
+    }
+    clientIds.set(key, String(inserted.data.id));
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "client",
+      external_id: `cust:${key}`,
+      local_id: inserted.data.id,
+      payload: { name: invoice.clientName },
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Client ${invoice.clientName} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
   }
   for (const horse of preview.horses ?? []) {
+    const key = normalizeImportName(horse.name);
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "horse").eq("external_id", horse.externalId).maybeSingle();
-    if (existing?.local_id) continue;
+    if (existing?.local_id) {
+      horseIds.set(key, String(existing.local_id));
+      continue;
+    }
+    if (horseIds.has(key)) continue;
     const inserted = await supabase.from("member_horses").insert({
       stable_id: stableId,
       created_by: userId,
       inventory: { horseName: horse.name },
       tracking: {},
     }).select("id").single();
-    if (inserted.data?.id) {
-      const ownerId = horse.ownerName ? clientIds.get(horse.ownerName.toLowerCase()) : undefined;
-      if (ownerId) {
-        await supabase.from("billing_horse_owners").upsert({
-          horse_id: inserted.data.id,
-          client_id: ownerId,
-          stable_id: stableId,
-          share_bps: 10000,
-        });
-      }
-      await supabase.from("quickbooks_import_rows").upsert({
-        batch_id: batchId,
-        stable_id: stableId,
-        kind: "horse",
-        external_id: horse.externalId,
-        local_id: inserted.data.id,
-        payload: horse,
-      }, { onConflict: "stable_id,kind,external_id" });
+    if (inserted.error || !inserted.data?.id) {
+      skipped.push(`Horse ${horse.name} could not be saved: ${dbMessage(inserted.error)}.`);
+      continue;
     }
+    horseIds.set(key, String(inserted.data.id));
+    const ownerId = horse.ownerName ? clientIds.get(normalizeImportName(horse.ownerName)) : undefined;
+    if (ownerId) {
+      const owned = await supabase.from("billing_horse_owners").upsert({
+        horse_id: inserted.data.id,
+        client_id: ownerId,
+        stable_id: stableId,
+        share_bps: 10000,
+      });
+      if (owned.error) skipped.push(`Horse ${horse.name} was saved, but the owner link could not be stored: ${dbMessage(owned.error)}.`);
+    }
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "horse",
+      external_id: horse.externalId,
+      local_id: inserted.data.id,
+      payload: horse,
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Horse ${horse.name} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
   }
   for (const item of preview.items ?? []) {
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "item").eq("external_id", item.externalId).maybeSingle();
@@ -303,16 +389,19 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       status: "unbilled",
       created_by: userId,
     }).select("id").single();
-    if (inserted.data?.id) {
-      await supabase.from("quickbooks_import_rows").upsert({
-        batch_id: batchId,
-        stable_id: stableId,
-        kind: "item",
-        external_id: item.externalId,
-        local_id: inserted.data.id,
-        payload: item,
-      }, { onConflict: "stable_id,kind,external_id" });
+    if (inserted.error || !inserted.data?.id) {
+      skipped.push(`Item ${item.name} could not be saved: ${dbMessage(inserted.error)}.`);
+      continue;
     }
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "item",
+      external_id: item.externalId,
+      local_id: inserted.data.id,
+      payload: item,
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Item ${item.name} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
   }
   for (const schedule of preview.schedules ?? []) {
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "schedule").eq("external_id", schedule.externalId).maybeSingle();
@@ -328,56 +417,79 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       send_invoices: false,
       active: true,
     }).select("id").single();
-    if (inserted.data?.id) {
-      await supabase.from("quickbooks_import_rows").upsert({
-        batch_id: batchId,
-        stable_id: stableId,
-        kind: "schedule",
-        external_id: schedule.externalId,
-        local_id: inserted.data.id,
-        payload: schedule,
-      }, { onConflict: "stable_id,kind,external_id" });
+    if (inserted.error || !inserted.data?.id) {
+      skipped.push(`Schedule ${schedule.name} could not be saved: ${dbMessage(inserted.error)}.`);
+      continue;
     }
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "schedule",
+      external_id: schedule.externalId,
+      local_id: inserted.data.id,
+      payload: schedule,
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Schedule ${schedule.name} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
   }
   for (const invoice of preview.invoices ?? []) {
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "invoice").eq("external_id", invoice.externalId).maybeSingle();
     if (existing?.local_id) continue;
-    const clientId = clientIds.get(invoice.clientName.toLowerCase()) ?? null;
+    const { data: clash } = await supabase.from("billing_invoices").select("id").eq("stable_id", stableId).eq("number", invoice.number.slice(0, 40)).maybeSingle();
+    if (clash?.id) {
+      conflicts.push(`Invoice ${invoice.number} is already in this barn.`);
+      continue;
+    }
+    const clientId = clientIds.get(normalizeImportName(invoice.clientName)) ?? null;
+    const horseId = invoice.horseName ? horseIds.get(normalizeImportName(invoice.horseName)) ?? null : null;
+    const paid = invoice.status === "paid" || invoice.balanceCents <= 0;
+    const amountPaid = paid ? invoice.totalCents : Math.max(0, invoice.totalCents - invoice.balanceCents);
+    const issuedOn = isoDay(invoice.issuedOn);
+    const memo = [invoice.memo, "Imported from QuickBooks. Not sent."].filter(Boolean).join(" ").slice(0, 1000);
     const inserted = await supabase.from("billing_invoices").insert({
       issuer: "stable",
       stable_id: stableId,
       kind: "stable",
       client_id: clientId,
       bill_to: { name: invoice.clientName },
-      status: "open",
+      status: paid ? "paid" : "open",
       number: invoice.number.slice(0, 40),
       subtotal_cents: invoice.totalCents,
       total_cents: invoice.totalCents,
-      amount_paid_cents: 0,
+      amount_paid_cents: Math.min(amountPaid, invoice.totalCents),
       due_on: isoDay(invoice.dueOn),
-      issued_at: isoDay(invoice.issuedOn) ? `${isoDay(invoice.issuedOn)}T12:00:00.000Z` : null,
-      memo: "Imported from QuickBooks. Not sent.",
+      issued_at: issuedOn ? `${issuedOn}T12:00:00.000Z` : null,
+      paid_at: paid ? (issuedOn ? `${issuedOn}T12:00:00.000Z` : new Date().toISOString()) : null,
+      period_start: invoice.periodStart ? `${invoice.periodStart}T12:00:00.000Z` : null,
+      period_end: invoice.periodEnd ? `${invoice.periodEnd}T12:00:00.000Z` : null,
+      memo,
     }).select("id").single();
-    if (inserted.data?.id) {
-      await supabase.from("billing_invoice_lines").insert({
-        invoice_id: inserted.data.id,
-        position: 0,
-        category: "other",
-        description: "Imported QuickBooks balance",
-        quantity: 1,
-        unit_cents: invoice.totalCents,
-        amount_cents: invoice.totalCents,
-        horse_name: invoice.horseName || "",
-      });
-      await supabase.from("quickbooks_import_rows").upsert({
-        batch_id: batchId,
-        stable_id: stableId,
-        kind: "invoice",
-        external_id: invoice.externalId,
-        local_id: inserted.data.id,
-        payload: invoice,
-      }, { onConflict: "stable_id,kind,external_id" });
+    if (inserted.error || !inserted.data?.id) {
+      const message = `Invoice ${invoice.number} could not be saved: ${dbMessage(inserted.error)}.`;
+      if (uniqueClash(inserted.error)) conflicts.push(message);
+      else skipped.push(message);
+      continue;
     }
+    const line = await supabase.from("billing_invoice_lines").insert({
+      invoice_id: inserted.data.id,
+      position: 0,
+      category: "other",
+      description: "Imported QuickBooks balance",
+      quantity: 1,
+      unit_cents: invoice.totalCents,
+      amount_cents: invoice.totalCents,
+      horse_id: horseId,
+      horse_name: invoice.horseName || "",
+    });
+    if (line.error) skipped.push(`Invoice ${invoice.number} was saved, but its line could not be stored: ${dbMessage(line.error)}.`);
+    const mapped = await supabase.from("quickbooks_import_rows").upsert({
+      batch_id: batchId,
+      stable_id: stableId,
+      kind: "invoice",
+      external_id: invoice.externalId,
+      local_id: inserted.data.id,
+      payload: invoice,
+    }, { onConflict: "stable_id,kind,external_id" });
+    if (mapped.error) skipped.push(`Invoice ${invoice.number} was saved, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
   }
   for (const payment of preview.payments ?? []) {
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "payment").eq("external_id", payment.externalId).maybeSingle();
@@ -387,22 +499,30 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       const { data: invoice } = await supabase.from("billing_invoices").select("id").eq("stable_id", stableId).eq("number", payment.invoiceNumber).maybeSingle();
       invoiceId = invoice?.id ? String(invoice.id) : null;
     }
-    if (!invoiceId) continue;
+    if (!invoiceId) {
+      skipped.push(`Payment for ${payment.clientName} could not be matched to an invoice in this barn.`);
+      continue;
+    }
     const { data: merchant } = await supabase.from("billing_merchants").select("test").eq("stable_id", stableId).maybeSingle();
     const { data: settings } = await supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle();
     const testMode = merchant ? merchant.test === true : settings?.mode !== "live";
     const key = `qb-${payment.externalId}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 120).padEnd(8, "0");
-    const recorded = await payInvoice({
-      invoiceId,
-      payerId: null,
-      actorId: userId,
-      channel: "offline",
-      method: { kind: "offline", offlineKind: "other", reference: "QuickBooks import", amountCents: payment.amountCents },
-      key,
-    });
-    if (recorded.payment?.id) {
-      await supabase.from("billing_payments").update({ test: testMode }).eq("id", recorded.payment.id).eq("stable_id", stableId);
-      await supabase.from("quickbooks_import_rows").upsert({
+    try {
+      const recorded = await payInvoice({
+        invoiceId,
+        payerId: null,
+        actorId: userId,
+        channel: "offline",
+        method: { kind: "offline", offlineKind: "other", reference: "QuickBooks import", amountCents: payment.amountCents },
+        key,
+      });
+      if (!recorded.payment?.id) {
+        skipped.push(`Payment for ${payment.clientName} could not be recorded.`);
+        continue;
+      }
+      const labeled = await supabase.from("billing_payments").update({ test: testMode }).eq("id", recorded.payment.id).eq("stable_id", stableId);
+      if (labeled.error) skipped.push(`Payment for ${payment.clientName} was recorded, but the barn mode could not be stored: ${dbMessage(labeled.error)}.`);
+      const mapped = await supabase.from("quickbooks_import_rows").upsert({
         batch_id: batchId,
         stable_id: stableId,
         kind: "payment",
@@ -410,10 +530,19 @@ export async function applyImport(stableId: string, userId: string, batchId: str
         local_id: recorded.payment.id,
         payload: payment,
       }, { onConflict: "stable_id,kind,external_id" });
+      if (mapped.error) skipped.push(`Payment for ${payment.clientName} was recorded, but the import record could not be stored: ${dbMessage(mapped.error)}.`);
+    } catch (error) {
+      skipped.push(`Payment for ${payment.clientName} could not be recorded: ${error instanceof Error ? error.message : "the billing ledger refused it"}.`);
     }
   }
-  await supabase.from("quickbooks_import_batches").update({ status: "imported", imported_at: new Date().toISOString() }).eq("id", batchId).eq("stable_id", stableId);
-  return { ok: true, alreadyImported: false };
+  const summary = { ...(batch.summary as Record<string, unknown>), skipped, applySkipped: skipped, applyConflicts: conflicts };
+  const finished = await supabase.from("quickbooks_import_batches").update({
+    status: "imported",
+    imported_at: new Date().toISOString(),
+    summary,
+  }).eq("id", batchId).eq("stable_id", stableId);
+  if (finished.error) throw finished.error;
+  return { ok: true, alreadyImported: false, skipped, conflicts };
 }
 
 export async function undoImport(stableId: string, batchId: string, confirmed: boolean) {

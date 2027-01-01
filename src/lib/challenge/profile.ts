@@ -51,7 +51,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
 
   const { data: horse, error: horseError } = await supabase
     .from("owner_horses")
-    .select("id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key")
+    .select("id,name,sex,foaled_year,sire,dam,dam_sire,owner_id,trainer,formfav_key")
     .eq("id", horseId)
     .maybeSingle();
   throwIfMissing(horseError);
@@ -139,6 +139,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
     horseName: horse.name,
     sireName: slot?.stallion_name || horse.sire,
     damName: nomination.dam_name || horse.dam,
+    damSire: horse.dam_sire || null,
     breed: nomination.breed,
     quarter: period?.id ?? quarter,
     division,

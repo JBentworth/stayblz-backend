@@ -4,6 +4,22 @@ import { isUuid } from "../middleware/stable";
 import { publicHorse, publicHorseName } from "./horseShare";
 import { valueFromRow, type ClaimValue } from "./claimGameValue";
 import { utahToday } from "./appTime";
+
+/** Keep the saved entries as stored. Scoring uses the upcoming tag plus career facts carried from an earlier row. */
+export function claimValueForScore(value: ClaimValueProfile): ClaimValueProfile {
+  if (!value.entries.length) return value;
+  const today = utahToday();
+  const upcoming = value.entries.find((entry) => (entry.raceDate ?? "") >= today && entry.claimingPrice != null && entry.claimingPrice > 0) ?? value.entries[0];
+  const career = value.entries.find((entry) => entry.record || entry.earningsUsd != null || entry.ownBlackType.text || entry.salesHistory?.maxSalePriceUsd) ?? upcoming;
+  const merged = {
+    ...career,
+    raceDate: upcoming.raceDate ?? career.raceDate,
+    trackName: upcoming.trackName ?? career.trackName,
+    raceNumber: upcoming.raceNumber ?? career.raceNumber,
+    claimingPrice: upcoming.claimingPrice ?? career.claimingPrice,
+  };
+  return { ...value, entries: [merged] };
+}
 import { claimingFromText } from "./raceMoney";
 import { horseKey } from "./formFavIndex";
 import { startStillUpcoming, warmPostedResults, type BoardEntry } from "./claimGame";
@@ -71,6 +87,18 @@ export interface ClaimValueProfile {
   reportGenerated: string | null;
   entries: ClaimValueStart[];
   notChecked: string[];
+  stayblzScore?: number;
+  overallScore?: number;
+  overallGrade?: string;
+  scoreTrack?: string;
+  dataConfidence?: string;
+  dataCoveragePct?: number;
+  valueTier?: number;
+  valueTierLabel?: string;
+  valueTierPhrase?: string;
+  scoreBreakdown?: unknown;
+  factorsAvailableCount?: number;
+  factorsTotalCount?: number;
 }
 
 export function horseNameKey(name: string) {
@@ -357,30 +385,40 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
       .gte("race_date", today)
       .limit(40);
     if (!entries.error) {
-      for (const row of entries.data ?? []) {
-        if (row.scratched === true) continue;
+      const upcoming = (entries.data ?? []).flatMap((row) => {
+        if (row.scratched === true) return [];
         const raceDate = String(row.race_date ?? "").slice(0, 10);
         const slug = String(row.slug ?? "");
         const raceNumber = Number(row.race_number);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !slug) continue;
-        const card = await supabase
-          .from("formfav_cards")
-          .select("track,claiming,race_class,race_name,conditions,start_time,slug")
-          .eq("race_date", raceDate)
-          .eq("slug", slug)
-          .eq("race_number", raceNumber)
-          .limit(1);
-        const race = card.data?.[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !slug) return [];
+        return [{ raceDate, slug, raceNumber }];
+      });
+      const dates = [...new Set(upcoming.map((row) => row.raceDate))];
+      const cards = dates.length
+        ? await supabase
+            .from("formfav_cards")
+            .select("track,claiming,race_class,race_name,conditions,start_time,slug,race_date,race_number")
+            .in("race_date", dates)
+            .limit(400)
+        : { data: [] as Array<Record<string, unknown>> };
+      const cardByRace = new Map(
+        ((cards.data ?? []) as Array<Record<string, unknown>>).map((card) => [
+          `${String(card.race_date ?? "").slice(0, 10)}|${card.slug}|${card.race_number}`,
+          card,
+        ]),
+      );
+      for (const row of upcoming) {
+        const race = cardByRace.get(`${row.raceDate}|${row.slug}|${row.raceNumber}`);
         const tagged = claimingFromText(race?.claiming, race?.race_class, race?.race_name, race?.conditions)?.price ?? null;
         const digits = String(race?.claiming ?? "").replace(/[^0-9]/g, "");
         const price = tagged ?? (digits ? Number(digits) : null);
         found.push({
-          raceDate,
-          trackName: String(race?.track ?? slug),
-          raceNumber: Number.isInteger(raceNumber) ? raceNumber : null,
+          raceDate: row.raceDate,
+          trackName: String(race?.track ?? row.slug),
+          raceNumber: Number.isInteger(row.raceNumber) ? row.raceNumber : null,
           claimingPrice: price != null && price > 0 ? price : null,
           postTime: typeof race?.start_time === "string" ? race.start_time : null,
-          trackSlug: slug,
+          trackSlug: row.slug,
         });
       }
     }
@@ -414,7 +452,7 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
   } catch {
     // Entries ahead is optional.
   }
-  await warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today));
+  void warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today)).catch(() => undefined);
   const upcoming = found
     .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.raceDate))
     .filter((row) =>

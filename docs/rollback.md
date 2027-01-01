@@ -1,3 +1,613 @@
+# QA audit SB-065/066/068/070/075
+
+Pre-merge `main` is `846125b24aec2e644bfb61cd618d850361e428cf` after #574. Stallions list, Claim Game picks, nomination dates/breed, and status probes are on `cursor/qa-audit-sb065-075-8b5f`. No migration. To roll back, redeploy `846125b24aec2e644bfb61cd618d850361e428cf`.
+
+# Barn split rules
+
+Pre-merge bill check is on `main` after #571. Split rules and dated share changes are on `cursor/barn-split-rules-fd67`. To roll back, revert the squash-merge. If `202701090002_barn_split_rules.sql` was applied, run `migrations/202701090002_barn_split_rules.down.sql`. Actions → "Apply barn split rules migration" applies the up file after deploy.
+
+# Bill check
+
+Pre-merge `main` is `f4ea62f51ace5ddb5f2857014066fa8cfb43f5ab`. The pre-bill check is on `cursor/barn-bill-check-fd67`. No migration. To roll back, revert the squash-merge.
+
+# Owner Anna pay and race recap
+
+Pre-merge `main` is `855f980a0401cf9ae283000bf1a61e16c78f13dc`. Owner Anna pay links and race-recap owner notices are on `cursor/owner-anna-pay-recap-fd67`. No migration. To roll back, revert the squash-merge.
+
+# Horse watch groups
+
+Pre-merge `main` is `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Private shared horse groups stay hidden unless the watch-groups migration is applied. `FEATURE_HORSE_WATCH_GROUPS=off` hides the routes. Migration `migrations/202701090001_horse_watch_groups.sql` is additive. Pair: `migrations/202701090001_horse_watch_groups.down.sql`. Deploy does not apply it. Apply with Actions → "Apply horse watch groups migration". That workflow uploads the SQL runner to the deploy user's home directory. To roll back, redeploy `238b0820a6d2a9d9a5f6d608d798cf01ac96f657`. Run the down file only after this API is no longer deployed.
+
+# Barn collections pack
+
+Pre-merge care approval is on `cursor/barn-care-approval-fd67`. Collections adds early warnings and an evidence pack. To roll back, revert the squash-merge. No migration.
+
+
+# Barn care approval
+
+Pre-merge race recap is on `cursor/barn-race-recap-fd67`. A vet or farrier bill over the threshold waits for approval. To roll back, revert the squash-merge. If `202701080008_barn_care_approval.sql` was applied, run `migrations/202701080008_barn_care_approval.down.sql`. Actions → "Apply barn care approval migration" applies the up file after deploy.
+
+
+# Barn racing books flag
+
+Pre-flag `main` is `7aa5ba3436530044fd94115b09441016dff31130`. Purse ledger migrations are applied. `ops/server-flags.env` sets `FEATURE_BARN_RACING_BOOKS=on`. To hide claim handoff and the purse ledger, set that value to `off` and let Apply server flags run. The migrations stay.
+
+
+# Barn race recap
+
+Pre-merge purse credits are on `cursor/barn-purse-credits-fd67`. Confirming a race recap writes start-cost charges. To roll back, revert the squash-merge. If `202701080007_barn_race_recap.sql` was applied, run `migrations/202701080007_barn_race_recap.down.sql`. Actions → "Apply barn race recap migration" applies the up file after deploy.
+
+# Barn purse credits
+
+Pre-merge purse ledger is on `cursor/barn-purse-ledger-fd67`. Confirming a purse start with credit-the-bill writes partner credits. To roll back, revert the squash-merge. If `202701080006_barn_purse_credits.sql` was applied, run `migrations/202701080006_barn_purse_credits.down.sql`. If `202701080005_barn_purse_ledger.sql` was applied, run `migrations/202701080005_barn_purse_ledger.down.sql` after that. Actions → "Apply barn purse ledger migrations" can apply or roll back.
+
+# Invoice send without payments
+
+Pre-merge `main` is `7cefc39735258ec35246af79c8e96412c0f8359f`. A barn can send a draft before payment settings are saved. To roll back, revert the squash-merge and run `migrations/202701080009_invoice_send_without_payments.down.sql`. Actions → "Apply invoice send without payments migration" applies the up file after deploy.
+
+# Stallion photo-first directory order
+
+Pre-merge `main` is `7cefc39`. Default directory order lists stallions with a photo first. Explicit sorts are unchanged. No migration. To roll this back, deploy `7cefc39`.
+
+# Checked open flag
+
+Pre-flag `main` is `8b790c0f62c37eb65c3b9dc42cd3e4364d6e56ed`. Migration apply run 52905142015 applied `202701080004_pregnancy_checked_open.sql`. `ops/server-flags.env` sets `FEATURE_PREGNANCY_CHECKED_OPEN=on`. To hide checked open, set that value to `off` and let Apply server flags run. The migration stays. The down file runs only when no pregnancy status is `open`.
+
+# Checked open
+
+Pre-merge `main` is `62f799afa0e81d93b4179ef2032a41075a4be1a6`. Recording an Open pregnancy check stays hidden unless `FEATURE_PREGNANCY_CHECKED_OPEN=on`. An Open check then closes the active pregnancy as `open`, keeps that row in history, sets the mare Open, and dismisses her pending pregnancy and foal-watch reminders. Migration `migrations/202701080004_pregnancy_checked_open.sql` adds `open` to the pregnancy status check. Pair: `migrations/202701080004_pregnancy_checked_open.down.sql`. Apply run 52905142015 applied it.
+
+To roll the code back, set `FEATURE_PREGNANCY_CHECKED_OPEN` off and revert the squash-merge, or deploy `62f799afa0e81d93b4179ef2032a41075a4be1a6`. If the migration was applied, run the down file only when no pregnancy status is `open`.
+
+# Catalog produce notes
+
+Pre-merge `main` is `b5803d765a318a8a1edfa75c2222a6e23609e417`. Produce notes decode Fasig entities before stripping tags, so catalog breeding notes stay plain text. To roll back, redeploy `b5803d765a318a8a1edfa75c2222a6e23609e417`. No migration.
+
+# Care record paper kinds
+
+Pre-merge `main` is `80678ee8665b32c9a667a82f3d4ccb54593d9899`. Care records can store registration papers, a bill of sale, and other files. After a squash-merge, git revert `<squash-sha>` removes the routes. Run `migrations/202701080003_care_record_paper_kinds.down.sql` only when no record uses `registration`, `bill_of_sale`, or `other`. Deploy does not apply the migration.
+
+Rollback SHA: `80678ee8665b32c9a667a82f3d4ccb54593d9899`.
+
+# Catalog breeding facts
+
+Pre-merge `main` is `362fd6464474b235a93f49767ba1f3691b672527`. Breeding facts stay hidden unless `FEATURE_CATALOG_BREEDING_STATUS=on`. To roll back, leave the flag off or redeploy `362fd6464474b235a93f49767ba1f3691b672527`. No migration.
+
+# Catalog pages free
+
+Pre-merge `main` is `54214ebbf84331597293395f3451667c649ac045`. Catalog pages open free. `ops/server-flags.env` sets `FEATURE_CATALOG_PAYWALL=off`, and Apply server flags writes that value after deploy. With the flag off, `GET /api/features` reports `catalogPaywall: false`, catalog pages return without Stripe, and the paid checkout code stays behind the flag. No migration.
+
+To roll this back, set `FEATURE_CATALOG_PAYWALL=on` in `ops/server-flags.env` and let Apply server flags run, or redeploy `54214ebbf84331597293395f3451667c649ac045`. Turning the paywall back on would show Unlock again. Rollback SHA: `54214ebbf84331597293395f3451667c649ac045`.
+
+# Pregnancy duplicate guard and soft delete
+
+Pre-merge `main` is `add0e1f7`. `GET /mares/:horseId` no longer 503s when a mare has two active pregnancy rows. `POST /pregnancies` refuses a second active pregnancy for the same mare, stallion name, and conception date. Soft delete and restore stay behind `FEATURE_PREGNANCY_DELETE=on`. After merge, Actions → "Turn on pregnancy delete" sets that flag and reloads pm2. Migration `migrations/202701080002_pregnancy_soft_delete.sql` adds `deleted_at` and `deleted_by`. Pair: `migrations/202701080002_pregnancy_soft_delete.down.sql`. Deploy does not apply it. Dry-run cleanup: `npm run build && node scripts/cleanup-duplicate-pregnancies.cjs`. Do not pass `--apply` until the dry run is reviewed.
+
+To roll this back, turn `FEATURE_PREGNANCY_DELETE` off and revert the squash-merge, or deploy `add0e1f7`. If the migration was applied, run the down file after the previous API is deployed.
+
+# Horse lookup timeout and empty research
+
+Pre-merge `main` is `f5d07dfde4fa467d131d7726def651b2148088b5`. Each Gemini or xAI lookup call times out on its own after it starts, default 90 seconds. A Gemini timeout or a grounded reply with no final text falls through to xAI web search. Grounded Gemini search does not send thinkingConfig. Jobs that failed with timeout, empty research, or HTTP 402 retry with the existing backoff. No migration.
+
+To roll this back, revert the squash-merge, or deploy `f5d07dfde4fa467d131d7726def651b2148088b5`. Rollback SHA: `f5d07dfde4fa467d131d7726def651b2148088b5`.
+
+# Horse lookup throttle, coverage, and error retry
+
+Pre-merge `main` is `fb464a63a5648de4c82d14359c8d5851ed544a9f`. Public lookups run at most 2 provider calls at a time, with a short gap between calls. A Gemini HTTP 429 backs off with jitter, then falls back to xAI web search. Model JSON is repaired, the first balanced object is taken, and extraction retries once with a stricter prompt. Page view and backfill queue owner horses, community horses, and racing horses, including a newer horse that has no job yet. Errored jobs retry on a 5-minute schedule until the lookup is filled or confirmed not found. `/api/status` sets `horseLookup.alert` when any job is still in error, and the API logs `[horse-public-lookup] alert`. A Gemini HTTP 402, or a 403 quota error, opens a 1-hour cool-off and later lookups go straight to xAI web search. `horseLookup.gemini` is `payment_required` or `quota` during that cool-off. Horse pages keep the stored sire name on `sire` and put public sire details on `sireFacts` only when those details exist. Migration `migrations/202701070007_horse_lookup_jobs_racing.sql` lets jobs point at a racing horse. Pair: `migrations/202701070007_horse_lookup_jobs_racing.down.sql`. Deploy does not apply it. Until it is applied, owner and community jobs keep using the earlier table, and racing-horse jobs wait.
+
+To roll this back, revert the squash-merge, or deploy `fb464a63a5648de4c82d14359c8d5851ed544a9f`. If the migration was applied, run the down file after the code rollback. Rollback SHA: `fb464a63a5648de4c82d14359c8d5851ed544a9f`.
+
+# Update server env App Store flags
+
+
+`feature_flags` on Update server env accepts `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP`. Reverting removes those names from the allowlist. Flags already written on the server stay until they are set again.
+
+# Deploy upload path
+
+The production deploy uploads the API build to a unique file in the server home directory instead of `/tmp/stayblz-dist.tgz`. Reverting restores the `/tmp` upload. A leftover `/tmp` file owned by another user can make that upload fail again.
+
+# App Store readiness
+
+Pre-merge work is on `cursor/ios-app-store-ready-8d2d`. Reports, Sign in with Apple, and Apple purchases stay off unless `FEATURE_REPORTS`, `FEATURE_APPLE_SIGNIN`, and `FEATURE_APPLE_IAP` are exactly `on`. Migration `migrations/202701080001_app_store_readiness.sql` adds report, Apple link, and Apple purchase tables. Pair: `migrations/202701080001_app_store_readiness.down.sql`. Deploy does not apply it. Website Stripe checkout is unchanged.
+
+To roll this back, turn the flags off and revert the squash-merge. If the migration was applied, run the down file after the previous API is deployed.
+
+# Jameson feedback backfill
+
+Pre-merge `main` is `e2dc2c850682847ad9f78c9a6530265fa084338b`. On API start, unless `JAMESON_BACKFILL` is off, the API stores the listed earlier feedback messages, posts one Jameson reply for each saying the request is being built, and sets those rows to in progress. A second start does not post again. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e2dc2c850682847ad9f78c9a6530265fa084338b`. Acknowledgments already posted stay in the chats.
+
+# Jameson feedback webhook
+
+Pre-merge `main` is `2aaa496649ec4138a44efb910470d10a17006d59`. After a new `jameson_feedback` row is saved, the API POSTs `jameson.feedback.created` to `JAMESON_WEBHOOK_URL` with `Authorization: Bearer` and `JAMESON_WEBHOOK_SECRET`. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Actions → "Update server env" can write both names from the GitHub secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`. `JAMESON_CAPTURE_STAFF` and `JAMESON_AUTO_ACK` default on when unset. Staff messages are captured, and Jameson posts one acknowledgment per new feedback row. Jameson's own posts are never captured. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2aaa496649ec4138a44efb910470d10a17006d59`.
+
+# Horse public lookup, career summaries, and Keeneland catalog coverage
+
+Pre-merge `main` is `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. Horse pages can store a cited career summary, seasons, stakes, sales, catalog page, and whole-profile public facts. `FEATURE_HORSE_PUBLIC_LOOKUP_V2` and `FEATURE_HORSE_CAREER_SUMMARY` default on unless the env var is exactly `off`, because the owner ordered this live without a flag flip. Set either flag to `off` and that path matches the earlier answers: public-facts stays a preview, and stats stay the stored-race totals including 0. Migrations `202701070003_horse_public_lookup.sql`, `202701070004_horse_web_lookup_billing.sql`, `202701070005_keeneland_catalog_loader.sql`, and `202701070006_shanghai_tariff_seed.sql` are additive and are not applied by deploy. Each has a `.down.sql`. Equibase is not fetched. pm2 stays fork mode, 1 instance.
+
+To roll the new behaviour back without reverting code, set `FEATURE_HORSE_PUBLIC_LOOKUP_V2=off` and `FEATURE_HORSE_CAREER_SUMMARY=off`, then reload the API. To roll the code back, revert the squash-merge, or deploy `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`. If the migrations were applied, run the matching `.down.sql` files in reverse order after the code rollback. Rollback SHA: `98a3c8bc97086b11bfd1ff68c7ea9909bc0f76ab`.
+
+# Jameson product-feedback assistant
+
+Pre-merge `main` is `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. Group owners and platform admins in a group chat can turn Jameson on. Customer messages in those chats are captured for admin review. Progress posts happen only after an admin confirms. Migration `migrations/202701070001_jameson_feedback.sql` adds `jameson_channels` and `jameson_feedback`. Pair: `migrations/202701070001_jameson_feedback.down.sql`. Deploy does not apply it. Apply or undo by hand with Actions → "Apply Jameson feedback migration". Until it is applied, writes answer `503` `schema_pending`. `FEATURE_JAMESON=off` hides the feature. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `e4db4e8b5392786850254badba3e40d4ecfa7f7b`. If the migration was applied, run the rollback direction after the previous API is deployed.
+
+# Foaling board days settled outside Stayblz
+
+Pre-merge `main` is `d3bfe57dc236d36e594d27f7af0364591e16717b`. Owners and managers can mark foaling board days already paid outside Stayblz through a chosen date. Settle reuses `repro_boarding_stays.billed_through` and writes no Barn Office charge, invoice, or payment. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d3bfe57dc236d36e594d27f7af0364591e16717b`. Stays already settled keep their `billed_through` date, so later bill-through still starts the next day. Rollback SHA: `d3bfe57dc236d36e594d27f7af0364591e16717b`.
+
+# Barn Office payouts Available vs Stripe
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Barn Office Available is the lesser of the ledger and Stripe's connected-account available balance. Pending money keeps Stripe's `available_on` when Stripe provides one. A payout is refused before it starts if Stripe cannot pay that amount. Manual payouts and fee amounts are unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
+# Stayblz pool texting add-on
+
+Pre-merge `main` is `7d258ef8b5feaf404047269bb465fded1e5fc407`. Barn owners turn Texting on or off only when `FEATURE_SMS` and `FEATURE_SMS_SELF_SERVE_NUMBERS` are both exactly `on`. Unset, `off`, `ON`, or `true` keep today's staff-assigned dedicated numbers, the earlier invoice text, `siteOrigin()` pay links, and no short-token swap on text. `GET /api/features` then reports `smsSelfServeNumbers`. Pool texts start with the barn name. A client talking to two barns gets two pool numbers. Migration `migrations/202701070002_sms_self_serve_numbers.sql` is additive and is not applied by deploy. Pair: `migrations/202701070002_sms_self_serve_numbers.down.sql`. The monthly add-on fee is recorded and is not charged by this change. This change does not flip the flag, apply the migration, buy a number, or send a text.
+
+To roll the new routes back without reverting code, set `FEATURE_SMS_SELF_SERVE_NUMBERS` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `7d258ef8b5feaf404047269bb465fded1e5fc407`. If the migration was applied, run `migrations/202701070002_sms_self_serve_numbers.down.sql` after the code rollback. Rollback SHA: `7d258ef8b5feaf404047269bb465fded1e5fc407`.
+
+Rollback of the flag is Actions → "Turn off SMS self-serve numbers".
+
+# Client horse save with blank age or saddlecloth
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Saving a client's horse accepts a blank age, saddlecloth, or estimated value as 0, including the live Add a horse payload that sends `""` for those fields. Invalid horse details name the field. Barn Office client checks stay. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+
+# SB-127, SB-128, SB-129 live performance
+
+Pre-merge `main` is `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. The shared Claim Game board rebuilds about every 5 minutes and keeps serving the previous board. Snapshot writes and score stamping yield so a 4,000-horse pass does not freeze the event loop. Directory-table and runner-count stale-while-revalidate stay as landed in `98501a0b`. Guest directory pages are shared, and a signed-in viewer only sees that viewer's saved and owned flags. Top 20 Picks reuse one scored pool per board build, then drop started races from fresh, cached, and stale answers. Barn Office overview loads the billing summary and stable name together and does not cache money figures. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `43878463fa74cffe3b492484ebc2d11e1fdad0b4`. Rollback SHA: `43878463fa74cffe3b492484ebc2d11e1fdad0b4`.
+
+# Barn Office invoice edit
+
+Pre-merge `main` is `30d0103df44e2e9fe324a84b635bdba7edc98d88`. Owners and managers can edit an open unpaid invoice after send. Number, status, and pay link stay. Draft save is unchanged. Migration `202701060001_billing_invoice_edit.sql` is additive and is not applied by deploy. Apply or undo it with Actions → "Apply invoice edit migration" (`direction`: `apply` or `rollback`). Until it is applied, invoice reads, draft save, and payments keep working. Fee calculation is unchanged. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `30d0103df44e2e9fe324a84b635bdba7edc98d88`. If the migration was applied, run Actions → "Apply invoice edit migration" with `direction=rollback`, or run `migrations/202701060001_billing_invoice_edit.down.sql` after the code rollback. Rollback SHA: `30d0103df44e2e9fe324a84b635bdba7edc98d88`.
+
+# Horse profile matches a Claim Game card across a country suffix
+
+Pre-merge `main` is `2b54dde27909ee1f745d550ca25698c9ae1e7464`. The in-memory Claim Game card peek ignores a trailing country code. History caching, prefetch, and share reads stay as on main. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2b54dde27909ee1f745d550ca25698c9ae1e7464`. Rollback SHA: `2b54dde27909ee1f745d550ca25698c9ae1e7464`.
+
+# Race briefing punctuation, bias wording, and weight unit
+
+Pre-merge `main` is `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Runner briefs and projected-order reasons keep a period after every sentence. Each runner carries the stored weight unit, and FormFav kilograms convert to pounds only inside a plausible kilogram range. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `98501a0b5b32a51a84522e875f1288ad49e0fbc1`. Rollback SHA: `98501a0b5b32a51a84522e875f1288ad49e0fbc1`.
+
+# Race briefing copy and model runner text
+
+Pre-merge `main` is `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Runner briefs and projected-order reasons stay stored-fact text. Form copy is shorter, FormFav `X` is a break, and a plain straight four-number Trifecta ticket is labeled Superfecta. Ranking is unchanged. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
+
+
+# Horse profile reuses the cached Claim Game card
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. When a horse is already on the in-memory Claim Game board, history, share, and claim-value copy that card's Stayblz Score. The read does not rebuild the board. Claim Game card version is unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
+# Stayblz AI Gemini model name sent to xAI or OpenAI
+
+Pre-merge `main` is `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. After the Gemini chat switch, `STAYBLZ_AI_MODEL=gemini-3.8-flash` was sent to the xAI or OpenAI chat endpoint used by Stayblz AI tools. Those tools now keep the previous provider default model. Chat stays on Gemini. A race briefing that falls back because the model returned empty text is not metered. Stored-fact fallback copy is tidied. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`. Rollback SHA: `7ed16e6dc57db3ef557d4ef00b84ea201479fa11`.
+
+# Horse profile Stayblz Score and stored-profile gaps
+
+Pre-merge `main` is `e433daf6296e753ac1cd43b97057893b9619e856`. Public horse history and share score a horse with the same stored Claim Game inputs, including the upcoming claiming tag and career facts carried from an earlier claim row. Empty stored-profile fields are filled on the response from those facts when the match is confident. Owner-entered profile values stay. Claim Game endpoints, `FEATURE_CLAIM_GAME_VALUATION_V2`, and stored rows are unchanged. No migration.
+
+To roll this back, revert the squash-merge, or deploy `e433daf6296e753ac1cd43b97057893b9619e856`. Rollback SHA: `e433daf6296e753ac1cd43b97057893b9619e856`.
+
+# SB-123 Stayblz AI usage breakdown and outcomes
+
+Pre-merge `main` is `7492f1f920cd487d8611efca364ae88304709284`. `GET /api/ai/status` now includes `usage.byFeature`, which is why the `/ai` meter can show the per-feature split. `GET /api/ai/usage` adds aggregate `outcomes`, and admin or superadmin also get `platform.outcomes`. Members see only their own counts. Notes and prompts are not stored. No migration. Existing AI routes stay. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7492f1f920cd487d8611efca364ae88304709284`. Rollback SHA: `7492f1f920cd487d8611efca364ae88304709284`.
+
+# Horse-follow and care notification links
+
+
+Pre-merge `main` on 2026-12-28 was `77ed3c129d5606957dd7e0011264054abd616cb2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `77ed3c129d5606957dd7e0011264054abd616cb2` and reload. No tables change.
+
+# Claim Game valuation V2 flag
+
+Pre-merge `main` is `a7f9f48eeab097e914ea933eb199bd10c7bf0967` (Anna live billing answers and assistant speech, #451). Recalibrated Claim Game commercial values and the Age & runway Stayblz Score adjustment stay off unless `FEATURE_CLAIM_GAME_VALUATION_V2` is exactly `on`. Unset, `off`, `ON`, or `true` keep the legacy stacked estimate and score. Card cache version is 3 while the flag is on and 2 while it is off, so cached cards rebuild on either flip. Price-tier lists and pick details now also send top-level `record` and `careerStarts`. No migration.
+
+To roll the new valuation back without reverting code, set `FEATURE_CLAIM_GAME_VALUATION_V2` off (or unset) and reload the API. To roll the code back, revert the squash-merge, or deploy `a7f9f48eeab097e914ea933eb199bd10c7bf0967`. Rollback SHA: `a7f9f48eeab097e914ea933eb199bd10c7bf0967`.
+
+Rollback is Actions → "Turn off Claim Game Valuation V2".
+
+# Barn Office invoice email
+
+Pre-merge `main` is `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Owners and managers can email an open invoice, send a payment reminder, resend a receipt, and send a manual collections email. Each of those sends needs `confirm: true`. `GET /invoices/:id` returns both `emailActions` and the invoice-edit fields `canEdit` and `editBlockedReason`. Pay-token checks and new tokens use main's `isPayToken` and `issuePayToken`. Stored 64-character hex and 22-character base64url pay tokens are reused. These rollback notes sit about 10 entries below the top. Autopilot still does not email clients. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`. Rollback SHA: `c56299ceb3ae924ba40f87efd63b31e78bd9aff2`.
+
+# Anna live billing answers and assistant speech
+
+Chat accepts `pageContext.stableId`, auto-resolves a single owned or managed barn, and still checks membership. Read-only Barn Office questions use that barn's live billing summary. `POST /api/ai/assistant/speech` returns natural TTS audio or `503`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `89b9eb087bce7eeee4b934e913fa9b7b01c56565`. Rollback SHA: `89b9eb087bce7eeee4b934e913fa9b7b01c56565`.
+
+# Barn Office QuickBooks and Google Sheets invoice import
+
+Pre-merge `main` is `387224ecf4d05009fe29b8867825a731b3ae00cd`. Preview reads pasted Google Sheets and barn CSV files, `GET /status` reports whether Intuit OAuth is configured, and import matches existing barn clients and horses. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. No migration. `#454`'s invite preview and `#387`'s Challenge slot fixes stay in place.
+
+To roll this back, revert the squash-merge, or deploy `387224ecf4d05009fe29b8867825a731b3ae00cd`. Rollback SHA: `387224ecf4d05009fe29b8867825a731b3ae00cd`.
+
+# Stakes upcoming vs past buckets
+
+Pre-merge `main` is `e766e2b0985779433e50777823aac77bbf1e5d7f`. Nominations / Stakes can split upcoming races from past races, keep a late or supplemental payment window on the upcoming list, and attach a stored Stayblz result to a past stake only when track, date, and stakes name match one verified chart. Hidden unless `FEATURE_STAKES_UPCOMING_PAST` is exactly `on`. While off, `GET /api/nominations/races` stays the mixed list and race cards omit `statusBucket`, `latePayAvailable`, and `result`. No migration. Equibase is not requested. pm2 stays fork mode, 1 instance.
+
+To roll this back, leave `FEATURE_STAKES_UPCOMING_PAST` unset or set it to `off`, then deploy `e766e2b0985779433e50777823aac77bbf1e5d7f`. Rollback SHA: `e766e2b0985779433e50777823aac77bbf1e5d7f`.
+
+# Older /messages redaction target fix
+
+Pre-merge `main` is `9b45cd656a7e4d81010ae6c7266e5f90011d18e6` (older-three redaction target, #467). The "Redact Dec 11 messages preview" workflow now writes the `target` input directly into the remote script as `REDACT_TARGET`, because `appleboy/ssh-action` overwrites a `TARGET` env var with its own binary path. Workflow-only change. pm2 stays fork mode, 1 instance.
+
+To roll back, revert the squash-merge, or deploy `9b45cd656a7e4d81010ae6c7266e5f90011d18e6`. Rollback SHA: `9b45cd656a7e4d81010ae6c7266e5f90011d18e6`.
+
+# Older /messages connection-string redaction (target=older-three)
+
+Pre-merge `main` is `1275d0c7d2220951746b2b0bb2e337bde0de81b2` (duplicate horse handoff fix, #468). Adds a `target` input (`dec11` default, `older-three`) to Actions → "Redact Dec 11 messages preview". `target=older-three` replaces only the Postgres connection string inside the three older `personal_messages` rows `14089f3e-f768-4240-abd9-5d2da4ab8d1d`, `69232b24-49a2-478c-adde-ce9f766dd38d` and `56d7d977-fb84-4a68-9674-c781b599c7af` (conversation `c30cf012-81d6-458f-8c10-8a078c8048f1`) with `[redacted — credential rotated]`, keeping the rest of each message. No app code change, no migration. pm2 stays fork mode, 1 instance.
+
+To roll back the code, revert the squash-merge, or deploy `1275d0c7d2220951746b2b0bb2e337bde0de81b2`. The redaction itself replaces message text and is not undone by reverting code. Rollback SHA: `1275d0c7d2220951746b2b0bb2e337bde0de81b2`.
+
+# Invoice pay-link preview card
+
+Pre-merge `main` is `2e0ac15e73c07161607e5b0f85806ab5cb5ed367` after `#491`. This change includes PR #488 short pay links plus the invoice preview card. `GET /api/pay/:token/preview` returns barn name, invoice number, remaining balance in cents, due date, status, and the barn preview message. It does not return client name, contact details, line items, or memo. Barns set `payPreviewMessage` in billing settings. Migration `migrations/202701010007_pay_preview_message.sql` adds `billing_merchants.pay_preview_message`. Pair: `migrations/202701010007_pay_preview_message.down.sql`. PR #488 also needs `migrations/202701010006_short_pay_links.sql` (down: `migrations/202701010006_short_pay_links.down.sql`). Deploy does not apply either file. Apply or undo both by hand with Actions → "Apply pay link preview migrations" (`direction=apply` or `direction=rollback`). Until `007` is applied, previews use `Thank you for your business.` and writes of `payPreviewMessage` answer `503` `schema_pending`. Until `006` is applied, new pay links stay 64-character tokens. `006` does not redefine `billing_invoice_send`. `#494` invoice edit stays: an edited open invoice keeps its pay token. These rollback notes sit about 15 entries below the top.
+
+To roll this back, revert the squash-merge, or deploy `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`. Apply the down migrations only after this API is no longer deployed, `007` first and then `006`. Rollback SHA: `2e0ac15e73c07161607e5b0f85806ab5cb5ed367`.
+
+# Short invoice pay links
+
+Pre-merge `main` is `1d65aeda`. New pay tokens are 22 base64url characters after the migration. Existing 64-character hex links still work. Until the migration is present, this API keeps issuing 64-character tokens and previews fall back. The migration itself still writes 64-character tokens on send, so the currently deployed API keeps working if the migration lands first. Rolling this API back after short links have been sent breaks those short links: the previous API accepts only 64-character tokens. The down file restores 64-character-only lookup; short tokens already stored stop resolving.
+
+To roll this back, revert the squash-merge, or deploy `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`. Apply the down migration only after this API is no longer deployed. Rollback SHA: `1d65aeda154165085bef9b0ab7d3db901a7b5fe3`.
+
+# Horse handoff duplicate sends and slow delivery
+
+Pre-merge `main` is `ef994352` (Claim Game test date-rollover fix, #469). `POST /api/horse-handoffs` now returns an existing open handoff (`200`, `deduplicated: true`) when the same sender sends the same horses to the same recipient within 5 minutes, honors an optional `Idempotency-Key` header, and answers within 4 s even when the text or email provider hangs. No migration, flag, or production data change.
+
+To roll this back, revert the squash-merge, or deploy `ef9943527e07070424fc1b7fea9095fcbdea1ec1`. Rollback SHA: `ef9943527e07070424fc1b7fea9095fcbdea1ec1`.
+
+# Claim Game test date-rollover fix
+
+Pre-merge `main` is `f6c087aa2e5a8b401d021926375dadb7569e5b4f` (Dec 11 messages preview redaction workflow, #466). Test-only: `tests/claim_game_career_snapshot.test.cjs` and `tests/claim_picks_filtered_speed.test.cjs` pin the Claim Game board clock to midday Utah time on the seeded Utah-today date, so they no longer fail between Eastern midnight and Utah midnight. No app code, migration, or production behavior change. pm2 stays fork mode, 1 instance.
+
+To roll back, revert the squash-merge, or deploy `f6c087aa2e5a8b401d021926375dadb7569e5b4f`. Rollback SHA: `f6c087aa2e5a8b401d021926375dadb7569e5b4f`.
+
+# Multi-horse handoff V1 API
+
+Pre-merge `main` is `443e5464` (Dec 11 messages inspection progress and bounded scans, #465). Adds `/api/horse-handoffs` and `/api/public/handoffs/:token` routes, the follow-up job (24h, 72h, 7d until accepted), and additive migration `migrations/202701010005_horse_handoffs.sql` (new tables `horse_handoffs` and `horse_handoff_horses`, five indexes). Jason Berry approved (Dec 27, 2026, 8:37 PM MT) merging this and applying the migration by hand. Deploy does not apply that file; it is applied by Actions -> "Apply horse handoff migration". Until it is applied, the routes answer 503 `schema_pending`. The apply runner checks that both tables and the five indexes exist after apply. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `443e5464c15cf29e6d166498717102d4c4abee4d`. If the migration was applied, the tables can stay unused, or drop only them with `migrations/202701010005_horse_handoffs.down.sql` (with approval). Rollback SHA: `443e5464c15cf29e6d166498717102d4c4abee4d`.
+
+# Public horse profile Quarter Horse breed, dam sire, career, and pedigree links
+
+Pre-merge `main` is `d504436`. `gallops` Quarter Horses are labeled from race, token, stallion-directory, or short-sprint evidence instead of defaulting to Thoroughbred. The PR uses only Stayblz's own stored data; `equibaseProfile.ts` is unchanged from `d504436`. An empty stored dam sire does not clear a known one, `/share` fills empty pedigree fields from the `ff_` token, `profile.career` follows a fuller stored career, and history and share responses add stored-first `pedigreeLinks`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `d5044361a12569d22930af6b607ec3cbaaca59b5`. Rollback SHA: `d5044361a12569d22930af6b607ec3cbaaca59b5`.
+# SB-079 Barn Office Clients read indexes
+
+Pre-merge `main` is `c284724`. Migration `migrations/202701010004_sb079_billing_clients_indexes.sql` adds `billing_invoices_stable_open`, `billing_invoices_stable_client_created`, `billing_horse_owners_client_stable`, `billing_charges_stable_client_status`, and `accounts_lower_email`. Deploy does not apply that file. Pair: `migrations/202701010004_sb079_billing_clients_indexes.down.sql`, which drops only those five indexes. The Clients list and client detail return the same answers without the indexes. No route change. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c284724ebfd852169baf6b1e22c179528099ba6e`. If the indexes were applied, they can stay, or drop only them with `migrations/202701010004_sb079_billing_clients_indexes.down.sql`. Rollback SHA: `c284724ebfd852169baf6b1e22c179528099ba6e`.
+
+# Claim Game comma-separated sex filter (#301)
+
+Pre-merge `main` is `248c33eb0254d18b904e8b90e413b8ae4ecfb54a`. Signed-in `GET /api/claim-game/board` and `GET /api/claim-game/entries` accept `sex` as one token or a comma list such as `fm,ce`, and a horse matches when its sex fits any listed token. `#380`'s My Targets hydration and `#377`'s trainer cards stay. No migration.
+
+To roll this back, revert the squash-merge, or deploy `248c33eb0254d18b904e8b90e413b8ae4ecfb54a`. Rollback SHA: `248c33eb0254d18b904e8b90e413b8ae4ecfb54a`.
+
+# Claim Game trainer cards and ranked track-trainer lists (#377)
+
+Pre-merge `main` is `fe6fb35dabe8273358858dfe0e4a24198f360f84`. Adds signed-in `GET /api/claim-game/trainer-card?trainer=&track=`, adds trainer track stats and Stayblz match fields to picks and board, and ranks `GET /api/claim-game/track-trainers?track=` with Stayblz-active trainers first. `#380`'s My Targets hydration and `/targets` aliases stay. No migration.
+
+To roll this back, revert the squash-merge, or deploy `fe6fb35dabe8273358858dfe0e4a24198f360f84`. Rollback SHA: `fe6fb35dabe8273358858dfe0e4a24198f360f84`.
+
+# Member invite V1 preview
+
+Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `d487b24f77cc8015d2ff7395d37c551105908908`. Rollback SHA: `d487b24f77cc8015d2ff7395d37c551105908908`.
+
+
+# SB-078 expired-session renewal budget
+
+Pre-merge `main` is `b7d0584f398f`. `/api/auth/session` and `/api/auth/refresh` stop waiting on a provider refresh after 5 s and answer 503 without clearing cookies. No migration.
+
+To roll this back, revert the squash-merge, or deploy `b7d0584f398f33c813451042dd8374b0fa988cf8`. Rollback SHA: `b7d0584f398f33c813451042dd8374b0fa988cf8`.
+
+# Claim Game Stayblz Score stored-profile wiring
+
+Pre-merge `main` is `3788b3e`. Claim Game cards fill missing record, earnings, and sales from a same-horse `formfav_horse_profiles` row, read stored `racing_workouts`, leave unchecked own black type `null`, and rebuild cached pick cards when `cardVersion` is stale. `#441`'s snapshot version 2 and career-fact restore stay in place. `#442`'s member-profile Virtual Stable horses, `#445`'s foaling boarding billing, and `#446`'s foaling alert recipients stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Rollback SHA: `3788b3e07a588dfbd3906da61be4dfce13ce69f3`.
+
+# Claim Game Top 20 picks and board speed
+
+Pre-merge `main` is `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Signed-in `/api/claim-game/picks` reuses a recent presented answer for filtered rule queries such as `allowedSexes`, and `/api/claim-game/board` serves the last presented page while a refresh runs. A completed rebuild still replaces that page. `#441`'s career comps and snapshot version 2 stay in place. Request paths do not rebuild the shared board. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Rollback SHA: `3788b3e07a588dfbd3906da61be4dfce13ce69f3`.
+
+# Client Foaling Tracker sharing
+
+Barn staff manage live read-only Foaling Tracker shares at `/api/workspace/reproduction/client-shares`. Signed-in clients read `/api/reproduction/shared-foaling-tracker`. A direct link uses `/api/reproduction/shared-foaling-tracker/token/:token`. `public.repro_client_shares` stays the one-horse report token table. Live multi-mare shares use `repro_client_foaling_shares` and `repro_client_foaling_share_mares`. Migration `migrations/202612310011_repro_client_foaling_shares.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_client_foaling_shares.down.sql`. Optional photo check-in and camera tables are read when present. Client payloads never include camera stream URLs or credentials.
+
+To roll this back, revert the squash-merge. If the migration was applied, run `migrations/202612310011_repro_client_foaling_shares.down.sql` after the code is no longer deployed.
+
+# Foaling alert recipients and daily Stayblz Chat DM summaries
+
+Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.
+
+To roll this back, revert the squash-merge, or deploy `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`. Leave the new tables in place unless a down migration is approved. Rollback SHA: `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`.
+
+# Foaling day-rate boarding and service billing
+
+Pre-merge `main` is `50f1e4a`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
+# Claim Game career comps after snapshot restore
+
+Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `33610a2367660f6846bafbcf92721452d9b26ca8`. A leftover version 2 snapshot is ignored by older code only if that code still requires version 1; after rollback, delete `/tmp/stayblz-claim-board.json` if the restored board looks stale. Rollback SHA: `33610a2367660f6846bafbcf92721452d9b26ca8`.
+
+# Claim Game board scores, career-fact fallback, and $NNK sale parsing
+
+Pre-merge `main` is `f0147a6`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. `#439`'s 40-horse yields and snapshot restore stay in place. `#435`'s mare pregnancy fields stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `f0147a66b0091044d2820948b32281182705fee7`. Rollback SHA: `f0147a66b0091044d2820948b32281182705fee7`.
+
+# Mare pregnancy and foaling fields
+
+Pre-merge `main` is `ae9ff17`. `GET /mares` and mare detail return in-foal stallion, breed dates, conception, expected foaling, foal-watch start, and `foaledAt`. `PATCH /mares/:horseId` can write those fields onto the pregnancy, linked cycle, and foaling record. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `ae9ff17`. Rollback SHA: `ae9ff17`.
+
+# Claim Game warm-up event-loop freeze and RSS spike
+
+Pre-merge `main` is `de1934475e969ec5dd1605221d0fe8f993306196`. After `#436`, Claim Game board warm-up still froze `/api/health` for about 41 seconds and lifted `stayblz-api` RSS by about 166 MiB on the 903 MB instance. Board rebuild, picks scoring, photo matching, and stored-runner matching now yield every 40 horses. Snapshot restore drops the extra parsed copy. Lightweight boot warm-ups run before the Claim Game rebuild. A throttled event-loop lag warning names the active boot job. `#434`'s comps fields and in-memory 1st-dam fill stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `de1934475e969ec5dd1605221d0fe8f993306196`. Rollback SHA: `de1934475e969ec5dd1605221d0fe8f993306196`.
+
+# Claim Game comps, 1st-dam matching, and filtered-board speed
+
+Pre-merge `main` is `b2dc776`. Top Picks and My Targets parse stored sale strings into comps and a commercial estimate. 1st-dam black type is applied from the in-memory pedigree cache and shared across foals of the same dam. Filtered board reads stay on the warm board cache. Snapshot restore stays async and yielding from `#432`. Boot warm-ups stay on `#436`'s sequential queue. `#438`'s verified AI Fill registration numbers stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `b2dc776`. Rollback SHA: `b2dc776`.
+
+# Add Horse AI Fill registration number
+
+Pre-merge `main` is `c059e96`. `POST /api/horses/ai-fill` returns a verified `registrationNumber` when a public page published one. `QH 4847210` and `AQHA #4847210` become `4847210`. An unpublished or junk number stays `null`. Broodmare lookup and close sire-spelling matching stay in place. No migration.
+
+To roll this back, revert the squash-merge, or deploy `c059e96`. Rollback SHA: `c059e96`.
+
+# Post-boot freeze, database_busy storm, and cold-read latency
+
+Pre-merge `main` is `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. After `91bbef6`, staggered warm-ups still overlapped and froze the event loop for about 50 seconds, background jobs filled the PostgREST pool, and cold hip, stallion, and horse-profile reads stayed slow. Boot warm-ups now share one sequential queue. Background database work keeps a quarter of the pool. FormFav saved-copy lookups back off on `database_busy`. Hip detail caches sales and houses, stallion detail is remembered for 60 seconds, and horse history bounds the entries-ahead scan. Deploy waits for `/api/health` before the upload-size probe. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`. Rollback SHA: `4f4f1c7aea229240da1dcedadf34721fe3b8e4b7`.
+
+# Add Horse AI Fill sire typos and broodmares
+
+Pre-merge `main` is `91bbef6`. `POST /api/horses/ai-fill` keeps a registered horse when the typed sire is a close spelling of the published sire, returns the published spelling, and notes the correction. Horse-name matching stays exact after folding. A genuinely different sire is still rejected. The Gemini prompt covers broodmares and AQHA horses sired by Thoroughbreds. A sire mismatch or empty first pass retries once by horse name inside the existing timeout. No migration.
+
+To roll this back, revert the squash-merge, or deploy `91bbef6`. Rollback SHA: `91bbef6`.
+
+# API health hangs, deploy 502 window, and refresh-token logout
+
+Pre-merge `main` is `ff617d9498b77d6fa01b09a18ffb249d008c570b`. `/api/health` hung 12–30s after restart because boot imported every scheduler before listen and then started the heavy warm-ups together. The API now listens first, lazy-loads schedulers, and staggers Claim Game, FormFav, catalog, race briefing, racing overview, Challenge, horse career, and pedigree warm-ups. Claim Game snapshot reads use async file I/O and board building yields so health stays responsive. Deploy no longer starts a second Node process to download Fasig-Tipton catalogs after `pm2 reload`. A refresh token rotated in the last 25 seconds can be retried without `clearSession`. Actions → "Read server logs" prints a redacted pm2/nginx snapshot. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `ff617d9498b77d6fa01b09a18ffb249d008c570b`. Rollback SHA: `ff617d9498b77d6fa01b09a18ffb249d008c570b`.
+
+# Stallion stud-fee accuracy
+
+Pre-merge `main` is `64273ac`. Farm-page stud fees are taken only from that stallion's own fee field. A related-stallion carousel, purse, sale price, or first `$` amount is ignored; an unmatched fee stays `null`. `npm run stallions:fees` is dry-run only. Migration `migrations/202612310009_stallion_stud_fee_accuracy.sql` is not applied by deploy. Pair: `migrations/202612310009_stallion_stud_fee_accuracy.down.sql`. Until it is applied, live listings keep the old fees. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `64273ac`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `64273ac`.
+
+# Claim Game free beta, watchlist alerts, and My Targets parity
+
+Pre-merge `main` is `4992131`. Claim Game stays free for signed-in members while bugs are being refined. Status copy no longer quotes `$99/month`. A transient consent read does not answer `402 CONSENT_REQUIRED`. Pre-race alerts read `claim_game_watchlist` rows with `alert_before_post = true`. My Targets returns the same live black-type, stakes, and comps fields as Top 20 Picks, and past races move to `pastTargets` unless `includePast=true`. 1st-dam black type matches normalized dam names. `/status` and board reads do not wait on a background rebuild. Set `CLAIM_GAME_FREE=off` to restore the paid gate. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `4992131`. Rollback SHA: `4992131`.
+
+# Update server env workflow input limit
+
+Pre-merge `main` is `a06a52c`. Actions → "Update server env" stays `workflow_dispatch` only. The 15 on/off feature and nomination flags now share one `feature_flags` input so the workflow stays under GitHub's 25-input limit. Blank `feature_flags` leaves those flags untouched. Secrets upserts, `.env` backup/rollback, `pm2 reload`, and health checks stay the same. This change does not run the workflow.
+
+To roll this back, revert the squash-merge, or restore `.github/workflows/update-server-env.yml` from `a06a52c`. Rollback SHA: `a06a52c`.
+
+
+# Session and avatar tail latency
+
+Pre-merge `main` is `9c2aaf2`. `POST /api/auth/session` reads the account beside the provider check and does not start `ensure_account` after a failed account read. `GET /api/avatars/lookup` keeps a short per-id memory and answers 200 with a cached or empty map when the lookup is slow or fails. `/api/catalog/recent` waits at most 2.5 seconds on a cold read. Migration `migrations/202701010001_session_avatar_catalog_reads.sql` adds `auction_hip_index_recent` (if missing) and `auction_catalog_search_hip`. Deploy does not apply that file. Pair: `migrations/202701010001_session_avatar_catalog_reads.down.sql`. The routes work without the indexes. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `9c2aaf2`. If the migration was applied, run the down file after the code is no longer deployed. The down file drops only `auction_catalog_search_hip`. Rollback SHA: `9c2aaf2`.
+
+# Claim Game 1st-dam black type and filter speed
+
+Pre-merge `main` is `e55be18`. A pedigree-cache dam row's own black type now marks every foal, suffix name matches stay on chunked `IN` lookups, and Mares & Fillies plus 1st-dam black type reads the settled board. Status, filter counts, and filtered boards stay on the in-memory board. GitHub Actions runs the Claim Game regression tests on every pull request and before deploy. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `e55be18`. Rollback SHA: `e55be18`.
+
+# AQHA registry documents, saved signature, and returned papers
+
+Pre-merge `main` is `af9b5c8`. Prefill loads the owner's billing address and AQHA ID, Horse Name Change maps ADDRESS/CITY STATE/EMAIL/DATE, and Stayblz can save one signature, email a signed PDF to the catalog AQHA address, and store returned papers on Registration & papers. Migration `migrations/202612310008_registry_account_signature.sql` is additive and is not applied by deploy. Pair: `migrations/202612310008_registry_account_signature.down.sql`. Until that file is applied, signature routes answer `503` `schema_pending` and filings still save. `FEATURE_REGISTRY_DOCUMENT_CENTER=off` hides the document routes. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `af9b5c8`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `af9b5c8`.
+
+# Challenge drawn-signature size
+
+Pre-merge `main` is `bd5c5c2`. `POST /api/challenge/signatures` and `POST /api/challenge/w9` read JSON up to 2 MB after sign-in, and a drawn signature may be a Retina PNG data URL up to 1 MB. Other routes keep the 32 KB body cap. Migration `migrations/202612310007_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file. Pair: `migrations/202612310007_challenge_drawn_signature_size.down.sql`. Until the migration is applied, a drawn signature longer than 64 KB still fails on insert. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `bd5c5c2`. If the migration was applied, run the down file after the code is no longer deployed. The down file fails if any stored signature is already longer than 64 KB. Rollback SHA: `bd5c5c2`.
+
+
+# Claim Game filtered board 503 guard
+
+Pre-merge `main` is `b63a998`. Black-type enrichment for Race Entries filters looks up stored stakes finishes in small batches and does not page the whole horse tables. A transient Claim Game status or watchlist read no longer answers 503 `claim_game_unavailable` for every Claim Game route. A missing Claim Game migration still does. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `b63a998`. Rollback SHA: `b63a998`.
+
+
+# Race-list sex restriction on FormFav meetings
+
+
+Pre-merge `main` is `079c0f5`. When FormFav or the stored catalog already lists a track, `mergeEntriesAhead` copies Horse Racing Nation `conditions` onto races that lack them and recomputes `sexRestriction`. Meeting shaping keeps `conditions` from FormFav and stored catalog rows. `FEATURE_ENTRIES_AHEAD` stays off unless it is exactly `on`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `079c0f5`. Rollback SHA: `079c0f5`.
+
+# Hybrid ranch and outsourced breeding
+
+Pre-merge `main` is `cebd8b8`. Reproduction mares, cycles, checks, and embryo transfers store in-house or outsourced clinic fields. ICSI sessions can freeze produced embryos into Frozen Embryos. `billingClientId` links Barn Office clients on mares, frozen embryos, ICSI sessions, and inventory horses. Migration `migrations/202612310006_reproduction_hybrid.sql` is additive and is not applied by deploy. Pair: `migrations/202612310006_reproduction_hybrid.down.sql`. Until that file is applied, existing reproduction routes keep working and ICSI routes answer `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `cebd8b8`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `cebd8b8`.
+
+# Live API stall freeze
+
+Pre-merge `main` is `c462f51`. `/api/health` answers before CORS, the rate limiter, JSON parsing, and the PostgREST gate. Catalog warm-up, racing overview leaders, saved meetings range reads, and HTML race-card parsers no longer pull unbounded history or rescan unclosed table rows on the Node thread. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `c462f51`. Rollback SHA: `c462f51`.
+
+# Nominations, Challenge, and horse-media read speed
+
+Pre-merge `main` is `720539d`. `GET /api/nominations/my-schedule` and `/api/nominations/races` share published events, horse facts, and document counts, and nomination or payment writes drop that member's saved answers. Challenge `config`, `slots`, `pool-summary`, `activity`, `my-barn`, and `payout-ledger` reuse a 45s read that stays available while a refresh runs, and the process warms those reads after boot. `GET /api/community/media/horse/:id` still checks visibility for every viewer; the lead owner skips the extra horse row, and other viewers run the remaining checks together. Horse-card `sire`/`dam`/`damSire` stay. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `720539d`. Rollback SHA: `720539d`.
+
+# Challenge, My racing, and Team tasks read speed
+
+Pre-merge `main` is `5b80f91`. `GET /api/challenge/my-barn` ranks every division from one shared standings load. Leaderboard, pool-summary, slots, config, my-barn, and payout-ledger reuse short in-process reads, and concurrent Challenge page calls share the same ranking and slot tables. Virtual Stayblz list counts and community stats read only the listed horses. Team tasks board counts can use `team_task_board_counts` and keep a 15s per-person cache that writes drop. Migration `migrations/202612310004_challenge_racing_tasks_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310004_challenge_racing_tasks_speed.down.sql`. The API keeps the previous query path until that file is applied. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `5b80f91`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `5b80f91`.
+
+# Chunk 4 Account, Updates, and Admin read speed
+
+
+Pre-merge `main` is `a74b3cc`. `GET /api/updates` loads the feed and reaction counts in one helper when `list_site_updates_with_reactions` is on the database, and still uses the previous two calls until then. Guest and signed-in feeds stay cached separately. `GET /api/alerts/prefs` and `GET /api/my-racing/preferences` reuse a 20s per-person answer and drop it on save. Admin racing, accounts, stables, care queues, and breeding-agent queues reuse a 15s read cache that writes drop. `/api/admin/accounts` loads MFA beside the directory. Admin role checks stay. Migration `migrations/202612310002_chunk4_read_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310002_chunk4_read_speed.down.sql`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `a74b3cc`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `a74b3cc`.
+
+# Chunk 2 Challenge, shell, media, and horse-list speed
+
+Pre-merge `main` is `d2a3d2e`. Challenge public reads share one ranking load and a 20s cache. Payout ledger lookups are batched. Feature flags, assistant reminders, horse photos, Virtual Stayblz, and people-horse lists reuse short caches. Horse photos send `ETag`. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d2a3d2e`. Rollback SHA: `d2a3d2e`.
+
+# Claim Game verified exact-horse photos
+
+Pre-merge `main` is `6e07978b1c341a34cbc4aaf00783d9ae96ec71f0`. `#397` landed as `2e97e51d83168011c8f0431ec5ae96444ab656df`; `#393` then moved `main` to `6e07978`. `GET /api/claim-game/picks` serializes a stored `photo` (`url`, `credit`, `sourceUrl`, `sourceType`, `verifiedMatch`) or `null`. Photos come from one bulk stored-photo read of `horse_verified_photos`, non-private `owner_horses` covers, and `auction_hip_index.page_image_url` only when registered name and sire/dam both match. `/picks` does not call America's Best Racing, Wikimedia, or any other external photo host. A background enricher may persist verified ABR or Commons matches after the board is built. Public horse profiles also read `horse_verified_photos`. Migration `migrations/202612300009_horse_verified_photos.sql` is already applied in Supabase and is left unchanged. Pair: `migrations/202612300009_horse_verified_photos.down.sql`. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e07978b1c341a34cbc4aaf00783d9ae96ec71f0`. If the photo table must be removed after that code is no longer deployed, run `migrations/202612300009_horse_verified_photos.down.sql`. Rollback SHA: `6e07978b1c341a34cbc4aaf00783d9ae96ec71f0`.
+
+# Reproduction and foaling management
+
+Staff routes at `/api/workspace/reproduction` and public share reads at `/api/reproduction/share/:token`. Migration `migrations/202612310001_reproduction.sql` is additive and is not applied by deploy. Pair: `migrations/202612310001_reproduction.down.sql`. `FEATURE_REPRODUCTION` unset means on. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted.
+
+# Own archive stats and saved-first meeting flags
+
+Pre-merge `main` is `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Rollback SHA: `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`.
+
+# 10-minute pre-race push notifications
+
+Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `014899a929311dfb48d19dc7c449e2886c190425`. If the migration was applied, run that workflow with `direction=rollback` after the code is no longer deployed. Rollback SHA: `014899a929311dfb48d19dc7c449e2886c190425`.
+
+
+# Stayblz AI Loop 2 polish
+
+Pre-merge `main` is `d43c73cb65e85bf8bc5ca00941727f9d3886bd14`. Standard `/api/ai/assistant/chat` and `/chat/stream` turns use a stronger Markdown prompt. Q&A replies omit unsolicited navigation chips. Multi-barn barn actions return `choices`. Confirm cards persist `confirmed` / `canceled` on the existing assistant message payload. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d43c73cb65e85bf8bc5ca00941727f9d3886bd14`. Rollback SHA: `d43c73cb65e85bf8bc5ca00941727f9d3886bd14`.
+
+# Claim Game card scoring, stud fees, and commercial value
+
+Pre-merge `main` is `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. The task started from `8dca1723952e10adc2712585aabd3d1420328344`; `#395`, `#394`, and `#349` landed on `main` before this branch was rebased. `GET /api/claim-game/picks` now serializes stored black-type flags, a stakes-grade scale, 2027/2026 sire stud fees, one 0–100 overall score with an 8-factor breakdown, What's Good / Watch-Outs, and a rule-based commercial value estimate. Stud fees and career starts are bulk-loaded during board build and cached on the pick card. `/picks` does not look those tables up per horse. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. Rollback SHA: `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. Task-start `main` was `8dca1723952e10adc2712585aabd3d1420328344`.
+
+# Horse race result alerts (SB-077)
+
+Pre-merge `main` is `d995808502a3202df10e62285d1350aecde6710e`. Stored FormFav `/results/meeting` copies refresh on race day while races are still open, finish alerts also fire from `results_archive_races`, race-day cards poll every 3 minutes, and the result window is 5 days. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d995808502a3202df10e62285d1350aecde6710e`. Rollback SHA: `d995808502a3202df10e62285d1350aecde6710e`.
+
+# Claim Game My Targets status and cold board wait
+
+Pre-merge `main` is `8dca1723952e10adc2712585aabd3d1420328344`. `PATCH /api/claim-game/scout-briefs/:id` accepts a My Targets horse key and stores status on that member's watchlist when the horse has no value-report row. Claim Game board and picks no longer wait on posted-result refresh. Migration `migrations/202612300007_claim_game_watch_status.sql` adds `claim_game_watchlist.review_status`. Pair: `migrations/202612300007_claim_game_watch_status.down.sql`. Deploy does not apply it. Until it is applied, a watched horse with no value row still 404s on status change, and the board still loads. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `8dca1723952e10adc2712585aabd3d1420328344`. If the migration was applied, run `migrations/202612300007_claim_game_watch_status.down.sql` after that code is no longer deployed. Rollback SHA: `8dca1723952e10adc2712585aabd3d1420328344`.
+
+# Instant email/password signup
+
+Pre-merge `main` is `020abe52c40574c50a6b707cce46b11d2b639255`. `POST /api/auth/signup` starts a cookie session when Supabase returns a live confirmed session, and still answers `202` `{ requiresVerification: true }` while Confirm email is on or the address is already taken. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `020abe52c40574c50a6b707cce46b11d2b639255`. Rollback SHA: `020abe52c40574c50a6b707cce46b11d2b639255`.
+
+
+# Morning speed check: cold public search and Claim Game board
+
+Pre-merge `main` is `b74f28620c793141c1d531cc40f011c82f321b08`. Cold public horse search overlaps racing and catalog reads, skips empty catalog-search scans, and stops near 3.5s. A warm signed-in Claim Game board reuses a 20s presented answer. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `b74f28620c793141c1d531cc40f011c82f321b08`. Rollback SHA: `b74f28620c793141c1d531cc40f011c82f321b08`.
+
+# Cold race-watch history budget (SB-070)
+
+Pre-merge `main` is `7f564bdf08f2`. Cold `GET /api/my-racing/race-watch` waits at most about 700ms for `formfav_history_horse` fills, then answers with upcoming entries and already-known starts. Skipped history fills continue in the background. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7f564bdf08f2`. Rollback SHA: `7f564bdf08f2`.
+# Challenge QA: my-slots, pool-summary count, catalog horses (SB-069, SB-070, SB-072)
+
+`GET /api/challenge/my-slots` returns only the signed-in caller's stallion program slots. `GET /api/challenge/pool-summary` adds `activeNominatedHorses`. Nomination catalog horses drop placeholder names, dedupe case-insensitively, and sort A–Z. No migration. Stripe stays test-mode only. After a squash-merge, revert that squash commit.
+
+# Cold dashboard and Claim Game burst (SB-054)
+
+Pre-merge `main` is `73e16c7`. A warm Claim Game board no longer re-parses the snapshot file on every picks read. A stale board rebuild runs as background PostgREST work. `GET /api/claim-game/preferences` uses the cached Claim Game status beside scout rules. Racing overview answers inside 6.5s and warms after boot. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `73e16c7`.
+# Claim Game trainer cards and track-trainer ranking
+
+`GET /api/claim-game/trainer-card?trainer=&track=` returns a compact trainer card for Claim Game. `GET /api/claim-game/picks` and `GET /api/claim-game/board` add optional trainer track stats and Stayblz match fields. `GET /api/claim-game/track-trainers?track=` still returns `name`, `phone`, `email`, `website`, and `contactOnFile`, and now also returns `trackStats`, Stayblz match fields, `stayblzActiveCount`, with Stayblz-active trainers first and the rest ranked by stored claiming and track stats. No migration. After a squash-merge, revert that squash commit.
+
+# Claim Game My Targets horse snapshot
+
+Pre-merge `main` is `b2f70ef`. `GET /api/claim-game/targets` and `GET /api/claim-game/watchlist` hydrate each saved target with the stored horse snapshot the My Targets card reads, including `stayblzProfileUrl`. `/watchlist` stays in place. No migration. After a squash-merge, revert that squash commit.
+
+# Public horse cold load
+
+Pre-merge `main` is `b2f70ef03c5f8e40f4ee248738ebd00c643de9bb`. Uncached `GET /api/public/horses/:id/share` and `GET /api/public/racing-horses/history` return stored starts, facts, and claim rows without waiting on Sporting Life, FormFav, profile fill, or posted-result warm-up. Background fill still sets `historyRefreshing` and `profileRefreshing`. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, deploy `b2f70ef03c5f8e40f4ee248738ebd00c643de9bb`.
+
 # Claim Game day windows and relative value
 
 `GET /api/claim-game/picks` accepts optional `window=today|tomorrow|week`. Omitting `window` keeps the current rolling week. The response adds window counts, evaluated racing dates, `nextActiveRacingDate`, and pool-relative `percentile` / `valueTier` fields on each pick. No migration. After a squash-merge, revert that squash commit.
@@ -985,6 +1595,8 @@ The down file drops the search index and `search_alerts`, and the `search` notif
 
 `FEATURE_CATALOG_PAYWALL` is off unless it is exactly `on`. Off means a page that passes the accuracy gate is free and Stripe is not called. On, the price is `CATALOG_PAGE_PRICE_CENTS` (default 1500) plus the card fee of 3.9 percent plus 30 cents, the same half-up rule as `billing_rate`. Fifteen dollars is a fee of 89 cents, total $15.89. The card is captured only after the gate accepts the page and font emphasis is known. A page whose emphasis cannot be read is shown free, with a note to see the official catalog, and is never charged. A failed fetch or a mismatch returns the official link and does not charge.
 
+Unlock checkout (branch `cursor/catalog-unlock-start-7cce`): `POST /api/catalog-hips/:id/unlock` starts a PaymentIntent and returns the checkout quote. `POST /api/catalog-hips/:id/settle` captures only if the page is found. Revert the squash commit to restore the previous unlock handler. No migration. Restricted Stripe keys are accepted for catalog PaymentIntents; confirm the live restricted key can write PaymentIntents.
+
 Apply, after catalog search:
 
 `migrations/202612140001_catalog_hip_index.sql`
@@ -1218,7 +1830,7 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 ## Stakes seasons
 
-No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+No migration and no flag. Track pages group stakes by the year the race runs, then by the published race year, then by the year of the last deadline when neither date nor year was published. A 2027 race whose last nomination deadline falls in 2026 stays in the 2027 season. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
 
 A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
 
@@ -1313,3 +1925,9 @@ Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and 
 `migrations/202612120004_billing_dispute_transfers.down.sql`
 
 The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
+
+## Server feature flags (`ops/server-flags.env`)
+
+`ops/server-flags.env` is the desired production value of each listed `FEATURE_*` or `ENABLE_*` flag. A merge to `main` that changes that file runs Apply server flags after Deploy to EC2 finishes. The workflow can also be run by hand.
+
+To roll a flag back, set its value to `off` in `ops/server-flags.env` and merge that change. The apply workflow writes `off` into the server `.env`, reloads pm2 with `--update-env`, saves pm2, checks `/api/health`, and prints `/api/features`.

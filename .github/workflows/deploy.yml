@@ -6,8 +6,8 @@ on:
   workflow_dispatch:        # adds a manual "Run workflow" button
 
 concurrency:
-  group: deploy-production
-  cancel-in-progress: false # never run two deploys at once
+  group: deploy-prod
+  cancel-in-progress: false # queue deploys; never overlap or cancel a live one
 
 jobs:
   # The live server only gets code that passes the API tests and security guards (tests/security.test.cjs).
@@ -23,11 +23,28 @@ jobs:
       - run: npm ci
       - name: Tests and security guards
         run: npm test
+      - name: API contract tests
+        run: npm run test:contract
 
-  deploy:
-    needs: test
+  # Same Claim Game files as before, on their own runner so they no longer wait
+  # for the 16-minute suite. Coverage is unchanged; wall clock is the slower job.
+  claim-game:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Claim Game regression tests
+        run: npm run build && node --require ./tests/support/env.cjs --test tests/claim_game.test.cjs tests/claim_game_black_type_backfill.test.cjs tests/claim_game_black_type_enrich_guard.test.cjs tests/claim_game_black_type_fill.test.cjs tests/claim_game_black_type_filters.test.cjs tests/claim_game_black_type_text.test.cjs tests/claim_game_board_cache.test.cjs tests/claim_game_board_speed.test.cjs tests/claim_game_dam_black_type_filters.test.cjs tests/claim_game_dam_black_type_gemini.test.cjs tests/claim_game_live_bugs.test.cjs tests/claim_game_past_races.test.cjs tests/claim_game_scout_rules.test.cjs tests/claim_game_target_status.test.cjs tests/claim_game_track_trainer_names.test.cjs tests/claim_game_track_trainers.test.cjs tests/claim_game_walkthrough_polish.test.cjs tests/claim_game_p0_regression.test.cjs tests/claim_game_comps_dam_speed.test.cjs tests/claim_game_live_score_comps.test.cjs tests/claim_board_memory.test.cjs tests/claim_board_page.test.cjs tests/claim_board_speed.test.cjs tests/claim_picks.test.cjs tests/claim_picks_speed.test.cjs tests/claim_picks_filtered_speed.test.cjs tests/pre_race_alerts.test.cjs
+
+  deploy:
+    needs: [test, claim-game]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check secrets are visible
         run: |
@@ -52,9 +69,13 @@ jobs:
           HOST: ${{ secrets.EC2_HOST }}
           USER_NAME: ${{ secrets.EC2_USER }}
           KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-dist-${{ github.run_id }}-${{ github.run_attempt }}.tgz
         run: |
           key=$(mktemp); printf '%s\n' "$KEY" > "$key"; chmod 600 "$key"
-          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$RUNNER_TEMP/dist.tgz" "$USER_NAME@$HOST:/tmp/stayblz-dist.tgz"
+          # A leftover /tmp/stayblz-dist.tgz owned by another user makes scp fail with "write remote: Failure".
+          # Remove it when this user can, and upload the build to a unique file in the home directory.
+          ssh -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$USER_NAME@$HOST" "rm -f /tmp/stayblz-dist.tgz \"\$HOME/$REMOTE_TGZ\" || true"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 "$RUNNER_TEMP/dist.tgz" "$USER_NAME@$HOST:$REMOTE_TGZ"
           rm -f "$key"
 
       - name: Deploy over SSH
@@ -63,7 +84,7 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          command_timeout: 10m
+          command_timeout: 15m
           script: |
             set -e
             # Every step's output goes to a log on the server; on a failure the next workflow step reads its end back
@@ -78,45 +99,137 @@ jobs:
               tail -n 30 "$LOG"
               exit $code
             }
+            NEW_SHA=${{ github.sha }}
+            NEW_VER=$(printf '%s' "$NEW_SHA" | cut -c1-12)
+            PUBLIC_HEALTH=https://api.stayblz-app.com/api/health
             # Uncomment if you installed Node with nvm:
             # source ~/.nvm/nvm.sh
             cd ~/stayblz-backend
+            PREV=$(git rev-parse HEAD)
+            PREV_VER=$(printf '%s' "$PREV" | cut -c1-12)
+            PREV_LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+            echo "== PREV $PREV" | tee -a "$LOG"
+            echo "== NEW  $NEW_SHA" | tee -a "$LOG"
             run git fetch origin main
             # The commit that was tested and built, even if main moved on meanwhile (that push deploys next).
-            run git reset --hard ${{ github.sha }}
-            # npm ci on this small box used to starve the live API. Skip it when the lockfile is unchanged.
-            LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
-            if [ -d node_modules ] && [ -f .deploy-lock-hash ] && [ "$(cat .deploy-lock-hash)" = "$LOCK_HASH" ]; then
-              echo "== npm ci skipped; package-lock.json unchanged" >> "$LOG"
-            else
-              run nice -n 15 npm ci
-              echo "$LOCK_HASH" > .deploy-lock-hash
-            fi
-            # ffmpeg-static is a production dependency. Its install script downloads the linux binary;
-            # chmod again so a dropped execute bit cannot leave Los Alamitos unable to encode.
-            run node -e 'const fs=require("fs"); const path=require("path"); const root=path.dirname(require.resolve("ffmpeg-static/package.json")); const bin=path.join(root, process.platform==="win32"?"ffmpeg.exe":"ffmpeg"); if(!fs.existsSync(bin)){console.error("ffmpeg-static binary missing after npm ci"); process.exit(1);} fs.chmodSync(bin, 0o755); fs.accessSync(bin, fs.constants.X_OK); console.log("ffmpeg-static: "+bin);'
+            run git reset --hard "$NEW_SHA"
+            install_deps_if_needed() {
+              LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+              if [ -d node_modules ] && [ -f .deploy-lock-hash ] && [ "$(cat .deploy-lock-hash)" = "$LOCK_HASH" ]; then
+                echo "== npm ci skipped; package-lock.json unchanged" >> "$LOG"
+              else
+                run nice -n 15 npm ci
+                echo "$LOCK_HASH" > .deploy-lock-hash
+              fi
+              # ffmpeg-static is a production dependency. Its install script downloads the linux binary;
+              # chmod again so a dropped execute bit cannot leave Los Alamitos unable to encode.
+              run node -e 'const fs=require("fs"); const path=require("path"); const root=path.dirname(require.resolve("ffmpeg-static/package.json")); const bin=path.join(root, process.platform==="win32"?"ffmpeg.exe":"ffmpeg"); if(!fs.existsSync(bin)){console.error("ffmpeg-static binary missing after npm ci"); process.exit(1);} fs.chmodSync(bin, 0o755); fs.accessSync(bin, fs.constants.X_OK); console.log("ffmpeg-static: "+bin);'
+            }
+            # Install before restart so the live API is not starved while npm ci runs.
+            install_deps_if_needed
             # Unpack the build (made by the step before) beside the running code and swap it in only when it's whole,
             # so a failed deploy never leaves half-new files under the live API (pm2 would start them on its next restart).
             rm -rf dist-next
             mkdir dist-next
-            run tar -xzf /tmp/stayblz-dist.tgz -C dist-next --strip-components=1
+            ARCHIVE="$HOME/stayblz-dist-${{ github.run_id }}-${{ github.run_attempt }}.tgz"
+            run tar -xzf "$ARCHIVE" -C dist-next --strip-components=1
             if [ ! -f dist-next/index.js ]; then echo "== FAILED: the build has no index.js" >> "$LOG"; tail -n 30 "$LOG"; exit 1; fi
-            rm -f /tmp/stayblz-dist.tgz
+            rm -f "$ARCHIVE" /tmp/stayblz-dist.tgz
             rm -rf dist-old
             if [ -d dist ]; then mv dist dist-old; fi
             mv dist-next dist
-            export RENDER_GIT_COMMIT=${{ github.sha }}
+            export RENDER_GIT_COMMIT="$NEW_SHA"
+            # Fork mode, 1 instance: reload restarts the single process. kill_timeout lets in-flight work finish.
             run pm2 reload ecosystem.config.cjs --update-env
             pm2 save
+
+            json_health_ok() {
+              node -e '
+                let s = "";
+                process.stdin.on("data", (d) => { s += d; });
+                process.stdin.on("end", () => {
+                  try {
+                    const body = JSON.parse(s);
+                    if (body && body.ok === true && body.version === process.argv[1]) process.exit(0);
+                  } catch {}
+                  process.exit(1);
+                });
+              ' "$1"
+            }
+            http_code() {
+              curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "$1" || echo "000"
+            }
+            non_5xx() {
+              code=$(http_code "$1")
+              case "$code" in
+                5*|000) echo "== $1 -> $code" >> "$LOG"; return 1 ;;
+                *) echo "== $1 -> $code" >> "$LOG"; return 0 ;;
+              esac
+            }
+            gate_once() {
+              want="$1"
+              local_body=$(curl -fsS --max-time 8 http://localhost:4000/api/health || true)
+              public_body=$(curl -fsS --max-time 12 "$PUBLIC_HEALTH" || true)
+              printf '%s' "$local_body" | json_health_ok "$want" || return 1
+              printf '%s' "$public_body" | json_health_ok "$want" || return 1
+              non_5xx http://localhost:4000/api/status || return 1
+              non_5xx http://localhost:4000/api/public/racing/meetings || return 1
+              non_5xx http://localhost:4000/api/pay/processor || return 1
+              non_5xx https://api.stayblz-app.com/api/status || return 1
+              non_5xx https://api.stayblz-app.com/api/public/racing/meetings || return 1
+              non_5xx https://api.stayblz-app.com/api/pay/processor || return 1
+              return 0
+            }
+            wait_for_gate() {
+              want="$1"
+              for i in $(seq 1 30); do
+                if gate_once "$want"; then
+                  echo "== health gate passed for $want on attempt $i" | tee -a "$LOG"
+                  return 0
+                fi
+                sleep 3
+              done
+              echo "== health gate failed for $want after ~90s" | tee -a "$LOG"
+              return 1
+            }
+            rollback_to_prev() {
+              echo "== ROLLBACK starting; restoring $PREV" | tee -a "$LOG"
+              run git checkout --force "$PREV"
+              if [ -d dist-old ]; then
+                rm -rf dist
+                mv dist-old dist
+                echo "== restored dist from dist-old" >> "$LOG"
+              fi
+              LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+              if [ "$LOCK_HASH" != "$PREV_LOCK_HASH" ] || [ ! -d node_modules ]; then
+                echo "== package-lock changed or node_modules missing; reinstalling for PREV" | tee -a "$LOG"
+                run nice -n 15 npm ci
+                echo "$LOCK_HASH" > .deploy-lock-hash
+              else
+                echo "== rollback npm ci skipped; package-lock.json matches PREV" >> "$LOG"
+              fi
+              export RENDER_GIT_COMMIT="$PREV"
+              # User-requested rollback restart. Stay fork mode, 1 instance.
+              run pm2 restart stayblz-api --update-env
+              pm2 save
+              if wait_for_gate "$PREV_VER"; then
+                echo "== ROLLBACK restored health version $PREV_VER" | tee -a "$LOG"
+                return 0
+              fi
+              echo "== ROLLBACK finished but health did not show $PREV_VER" | tee -a "$LOG"
+              return 1
+            }
+
             # Uploads up to 100 MB (chat files, Marketplace/horse videos). nginx's default is 1 MB, which refused every
             # file over 1 MB after the move to EC2 (found 2026-12-09). Kept here so a rebuilt server gets it too.
             # Never fails the deploy; prints what to do when it can't change nginx.
             # Hip analysis used to wait on one Gemini call past nginx's default 60s read timeout (502/504 on 2026-12-22).
             # The async path returns quickly; 90s is still the safety net for /api/ai.
             AI_TIMEOUT_CONF=/etc/nginx/conf.d/stayblz-ai-timeout.conf
+            AI_TIMEOUT_BODY=$'proxy_read_timeout 90s;\nproxy_send_timeout 90s;'
             if sudo -n true 2>/dev/null; then
-              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "proxy_read_timeout 90s;" ]; then
-                echo "proxy_read_timeout 90s;" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
+              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "$AI_TIMEOUT_BODY" ]; then
+                printf '%s\n' "$AI_TIMEOUT_BODY" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
                 if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
                 else sudo rm -f "$AI_TIMEOUT_CONF"; echo "WARNING: nginx rejected the AI read timeout"; fi
               fi
@@ -130,9 +243,6 @@ jobs:
                 if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
                 else sudo rm -f "$UPLOADS_CONF"; echo "WARNING: nginx rejected the upload size setting; uploads stay at 1 MB"; fi
               fi
-              code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
-                --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
-              [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
             else
               echo "WARNING: no passwordless sudo, so nginx's upload size was not checked. Set client_max_body_size 110m (docs/production-config.md)."
             fi
@@ -141,61 +251,34 @@ jobs:
               if curl -fsS localhost:4000/api/health; then break; fi
               sleep 3
             done
-            curl -fsS localhost:4000/api/health >/dev/null || { echo "The API did not answer /api/health within a minute after the reload"; exit 1; }
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){const m=p.monit||{};console.log("PM2",p.name,"restarts",p.pm2_env&&p.pm2_env.restart_time,"mem",m.memory)}}catch(e){console.log("PM2 unread")}})' || true
-            # Clear stale empty catalog answers, then read Anonymity, Truge, and Panther Island once.
-            # Writes catalog cache and hip-index rows only. Does not touch user or horse records.
-            # A failed read is printed and does not fail the deploy.
-            node << 'JS' || true
-            require("./dist/lib/loadEnv");
-            const { supabase } = require("./dist/lib/supabase");
-            const { catalogGet } = require("./dist/lib/auction/http");
-            const { resolveOnline } = require("./dist/lib/auction/catalogResolve");
-            const { auctionNameKey } = require("./dist/lib/auction/facts");
-            const probes = [
-              "https://digital.fasigtipton.com/results/2026",
-              "https://digital.fasigtipton.com/events/catalog/67",
-              "https://digital.fasigtipton.com/sales/entry/9147/anonymity",
-              "https://www.fasigtipton.com/2020/Kentucky-October-Yearlings",
-              "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf",
-            ];
-            const asks = [
-              { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: null },
-              { name: "Panther Island", sire: "Speightstown", dam: "Holiday Blues", year: 2019 },
-            ];
-            const keyOf = (ask) => [auctionNameKey(ask.name), auctionNameKey(ask.sire), auctionNameKey(ask.dam), ask.year ?? ""].join("|");
-            (async () => {
-              const keys = asks.map(keyOf);
-              for (const url of probes) {
-                try {
-                  const res = await catalogGet(url, 20_000);
-                  const text = res.body.toString("utf8");
-                  console.log("CATALOG_PROBE", res.status, res.body.length, text.includes("Tapit") ? "tapit" : "no-tapit", text.includes("Holiday Blues") ? "holiday" : "no-holiday", url);
-                } catch (error) {
-                  console.log("CATALOG_PROBE ERROR", error instanceof Error ? error.message : "failed", url);
-                }
-              }
-              const existing = await supabase.from("catalog_resolve_cache").select("query_key,payload").in("query_key", keys);
-              const hitCount = (payload) => {
-                const body = typeof payload === "string" ? JSON.parse(payload) : payload;
-                return Array.isArray(body?.hits) ? body.hits.length : 0;
-              };
-              const empty = (existing.data ?? []).filter((row) => hitCount(row.payload) === 0).map((row) => row.query_key);
-              const removed = empty.length ? await supabase.from("catalog_resolve_cache").delete().in("query_key", empty) : { error: null };
-              console.log("CATALOG_CACHE_CLEARED", removed.error ? removed.error.message : empty.length);
-              for (const ask of asks) {
-                try {
-                  const hits = await resolveOnline(ask);
-                  const hit = hits[0];
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", hit ? hit.hip + " " + hit.identity + " " + hit.officialCatalogUrl : "(none)");
-                } catch (error) {
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", "ERROR", error instanceof Error ? error.message : "failed");
-                }
-              }
-            })().then(() => process.exit(0), () => process.exit(0));
-            JS
+            if ! curl -fsS localhost:4000/api/health >/dev/null; then
+              echo "The API did not answer /api/health within a minute after the reload" | tee -a "$LOG"
+              echo "== BAD DEPLOY: $NEW_VER never answered /api/health; rolling back to $PREV_VER" | tee -a "$LOG"
+              if rollback_to_prev; then
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA never answered /api/health; rolled back to $PREV; live health restored" | tee -a "$LOG"
+              else
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA never answered /api/health AND rollback to $PREV did not restore health" | tee -a "$LOG"
+              fi
+              tail -n 40 "$LOG"
+              exit 1
+            fi
+            if ! wait_for_gate "$NEW_VER"; then
+              echo "== BAD DEPLOY: $NEW_VER failed the health gate; rolling back to $PREV_VER" | tee -a "$LOG"
+              if rollback_to_prev; then
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed health/version/critical GETs; rolled back to $PREV; live health restored" | tee -a "$LOG"
+              else
+                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed health gate AND rollback to $PREV did not restore health" | tee -a "$LOG"
+              fi
+              tail -n 40 "$LOG"
+              exit 1
+            fi
+            # Probe upload size only after the API is answering, so nginx does not log a 502 from connect() failed.
+            if sudo -n true 2>/dev/null; then
+              code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
+                --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
+              [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
+            fi
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let api=null;for(const p of apps){const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(p.name==="stayblz-api")api=p;}if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}const env=api.pm2_env||{};if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2 stayblz-api is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2 stayblz-api is not 1 instance");process.exit(1);}}catch(e){console.log("PM2 unread")}})'
 
       - name: Explain a failed deploy
         if: failure()
@@ -206,7 +289,7 @@ jobs:
         run: |
           key=$(mktemp); printf '%s\n' "$KEY" > "$key"; chmod 600 "$key"
           out=$(ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=20 -o BatchMode=yes "$USER_NAME@$HOST" \
-            'tail -n 25 /tmp/stayblz-deploy.log 2>/dev/null; echo "-- node $(node -v 2>&1), disk free: $(df -h ~ | awk "NR==2{print \$4}"), memory free: $(free -m | awk "/Mem/{print \$7}") MB"; cd ~/stayblz-backend 2>/dev/null && git status --short | head -8' 2>&1 || true)
+            'tail -n 40 /tmp/stayblz-deploy.log 2>/dev/null; echo "-- node $(node -v 2>&1), disk free: $(df -h ~ | awk "NR==2{print \$4}"), memory free: $(free -m | awk "/Mem/{print \$7}") MB"; cd ~/stayblz-backend 2>/dev/null && git status --short | head -8' 2>&1 || true)
           rm -f "$key"
           # Never repeat the server's address or user name in the note (the repository is public).
           # One line: a note keeps only its first line.

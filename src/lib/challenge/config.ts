@@ -1,5 +1,6 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
+import { challengeReadKey, rememberChallengeRead } from "./readCache";
 import { CHALLENGE_DIVISIONS, type ChallengeConfig, type ChallengeDivision, type ChallengeRules } from "./types";
 
 /** Founding-wave size. Total stallion program slots are uncapped. */
@@ -110,7 +111,7 @@ export function normalizeParticipantState(raw: unknown): string | null {
   return /^[A-Z]{2}$/.test(code) ? code : null;
 }
 
-export async function loadChallengeConfig(): Promise<ChallengeConfig> {
+async function loadChallengeConfigUncached(): Promise<ChallengeConfig> {
   const { data, error } = await supabase.from("challenge_config").select("*").eq("id", 1).maybeSingle();
   if (error) {
     if (schemaMissing(error)) throw new ChallengeUnavailable();
@@ -118,6 +119,10 @@ export async function loadChallengeConfig(): Promise<ChallengeConfig> {
   }
   if (!data) throw new ChallengeUnavailable("Challenge configuration is missing.");
   return configFromRow(data as Record<string, unknown>);
+}
+
+export async function loadChallengeConfig(): Promise<ChallengeConfig> {
+  return rememberChallengeRead(challengeReadKey("config-row"), loadChallengeConfigUncached);
 }
 
 export function nominationFeeFor(config: ChallengeConfig, ageCategory: string): number {

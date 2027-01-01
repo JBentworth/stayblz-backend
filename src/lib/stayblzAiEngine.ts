@@ -90,6 +90,7 @@ export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage 
   overageFormatted: string;
   billingReturnPath: string;
   aiConfigured: boolean;
+  byFeature: FeatureUsage[];
 }
 
 export interface RunUsage extends StayblzAiPeriodUsage {
@@ -179,12 +180,151 @@ export function aiConnection(): AiConnection | null {
   const modelDefault = xaiDefault ? XAI_MODEL : OPENAI_MODEL;
   const baseUrl = (envValue("STAYBLZ_AI_BASE_URL") ?? baseDefault).replace(/\/+$/, "");
   const host = hostOf(baseUrl);
-  const model = envValue("STAYBLZ_AI_MODEL") ?? (host === "api.x.ai" ? XAI_MODEL : host === "api.openai.com" ? OPENAI_MODEL : modelDefault);
+  const hostDefault = host === "api.x.ai" ? XAI_MODEL : host === "api.openai.com" ? OPENAI_MODEL : modelDefault;
+  const requested = envValue("STAYBLZ_AI_MODEL");
+  // Chat can be switched to Gemini with STAYBLZ_AI_MODEL=gemini-*. The OpenAI-compatible
+  // tool path must keep the xAI or OpenAI default instead of sending that name onward.
+  const model = requested && !(/^gemini-/i.test(requested) && host !== "generativelanguage.googleapis.com") ? requested : hostDefault;
   return { apiKey, baseUrl, model, source };
 }
 
 export function aiConfigured() {
   return aiConnection() != null;
+}
+
+const GEMINI_HOST_NAME = "generativelanguage.googleapis.com";
+/** Flash-tier default. This billed project already uses gemini-3.8-flash; gemini-2.5-flash 404s on new keys. */
+const DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_TIER1_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_TIER4_MODEL = "gemini-2.5-pro";
+
+export type GeminiRouteTier = 1 | 2 | 3 | 4;
+
+export type GeminiRoute = {
+  tier: GeminiRouteTier;
+  model: string;
+  search: boolean;
+};
+
+export type GeminiAssistantConnection = {
+  apiKey: string;
+  model: string;
+  host: string;
+};
+
+/**
+ * Stayblz AI chat uses Gemini only after an explicit switch.
+ * A GEMINI_API_KEY already on the server for horse search does not change chat.
+ */
+export function assistantUsesGemini() {
+  const key = envValue("GEMINI_API_KEY");
+  if (!key) return false;
+  const provider = (envValue("STAYBLZ_AI_PROVIDER") ?? "").toLowerCase();
+  if (provider === "gemini") return true;
+  const model = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(model)) return true;
+  const base = envValue("STAYBLZ_AI_BASE_URL");
+  return !!base && hostOf(base) === GEMINI_HOST_NAME;
+}
+
+/** Shared Flash connection for Loop 2 engine and Anna wiring. Null when no Gemini key is set. */
+export function geminiFlashConnection(): GeminiAssistantConnection | null {
+  const apiKey = envValue("GEMINI_API_KEY");
+  if (!apiKey) return null;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  const model = /^gemini-/i.test(requested) ? requested : envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+  return { apiKey, model, host: GEMINI_HOST_NAME };
+}
+
+export function geminiAssistantConnection(): GeminiAssistantConnection | null {
+  if (!assistantUsesGemini()) return null;
+  return geminiFlashConnection();
+}
+
+export function assistantChatConfigured() {
+  return geminiAssistantConnection() != null || aiConnection() != null;
+}
+
+/** Google Search grounding for Stayblz AI chat. Off in tests unless STAYBLZ_AI_WEB_SEARCH=on. */
+export function assistantWebSearchEnabled() {
+  const flag = (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (process.env.NODE_ENV === "test" && flag !== "on") return false;
+  if (geminiAssistantConnection()) return true;
+  const connection = aiConnection();
+  if (!connection) return flag === "on";
+  const host = hostOf(connection.baseUrl);
+  return host === "api.x.ai" || host.endsWith(".x.ai") || flag === "on";
+}
+
+export function assistantQuestionNeedsWebSearch(message: string) {
+  const text = message.toLowerCase();
+  if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
+  if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
+  // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text)) return false;
+  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|thoroughbred|stallion|horse)\b/.test(text);
+}
+
+function geminiTierModel(tier: GeminiRouteTier) {
+  const named =
+    tier === 1
+      ? envValue("STAYBLZ_AI_GEMINI_TIER1_MODEL")
+      : tier === 4
+        ? envValue("STAYBLZ_AI_GEMINI_TIER4_MODEL")
+        : tier === 3
+          ? envValue("STAYBLZ_AI_GEMINI_TIER3_MODEL")
+          : envValue("STAYBLZ_AI_GEMINI_TIER2_MODEL");
+  if (named) return named;
+  if (tier === 1) return DEFAULT_GEMINI_TIER1_MODEL;
+  if (tier === 4) return envValue("STAYBLZ_AI_GEMINI_PRO_MODEL") ?? DEFAULT_GEMINI_TIER4_MODEL;
+  const requested = envValue("STAYBLZ_AI_MODEL") ?? "";
+  if (/^gemini-/i.test(requested) && !/pro/i.test(requested)) return requested;
+  return envValue("GEMINI_MODEL") ?? DEFAULT_GEMINI_CHAT_MODEL;
+}
+
+/** Flash is the baseline. Flash-Lite is only for trivial nav and reminders. Quality wins ties. */
+export function routeGeminiTier(input: {
+  message: string;
+  feature?: string;
+  hasImages?: boolean;
+  liveVision?: boolean;
+}): GeminiRoute {
+  const text = input.message.toLowerCase();
+  const feature = (input.feature ?? "").toLowerCase();
+  const deep =
+    input.hasImages === true ||
+    input.liveVision === true ||
+    feature === "sale_hip_analyze" ||
+    feature === "claiming_value" ||
+    /\b(hip|pedigree|photo|claiming strategy|claiming versus|nicking|inbreeding|broodmare|conformation)\b/.test(text);
+  const search = assistantQuestionNeedsWebSearch(input.message) || feature === "race_briefing";
+  if (deep) return { tier: 4, model: geminiTierModel(4), search };
+  if (search) return { tier: 3, model: geminiTierModel(3), search: true };
+  const trivialNavOrReminder =
+    /^(remind me|set a reminder|open |go to |take me to |navigate to )\b/.test(text.trim()) ||
+    (/^(hi|hello|hey|thanks|thank you)[\s!.]*$/.test(text.trim()));
+  if (trivialNavOrReminder) return { tier: 1, model: geminiTierModel(1), search: false };
+  return { tier: 2, model: geminiTierModel(2), search: false };
+}
+
+export function geminiUsageModelLabel(route: GeminiRoute) {
+  return `${route.model}|t${route.tier}|gs${route.search ? 1 : 0}`.slice(0, 80);
+}
+
+function visionCapableModel(model: string) {
+  return /vision|grok-4|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision/i.test(model);
+}
+
+/** Vision-capable chat model for photo attachments. Does not log or return the API key. */
+export function visionModelFor(connection: AiConnection) {
+  const override = (process.env.STAYBLZ_AI_VISION_MODEL ?? "").trim();
+  if (override) return override;
+  if (visionCapableModel(connection.model)) return connection.model;
+  const host = hostOf(connection.baseUrl);
+  if (host === "api.x.ai" || connection.source === "xai") return "grok-2-vision-1212";
+  if (host === "api.openai.com" || connection.source === "openai") return "gpt-4o-mini";
+  return connection.model;
 }
 
 function denverOffsetMinutes(date: Date) {
@@ -267,15 +407,47 @@ async function readRows(table: string, build: (query: ReturnType<typeof supabase
   return { rows: (result.data ?? []) as Row[], missing: false, failed: false };
 }
 
+const USAGE_PAGE = 1000;
+const USAGE_CAP_USER = 5000;
+const USAGE_CAP_PLATFORM = 20000;
+
 async function periodRows(userId: string | null) {
   const period = billingPeriod();
-  let query = supabase.from("stayblz_ai_usage_logs").select("user_id,feature,credits_used,overage_cents,input_tokens,output_tokens,status,created_at").gte("created_at", period.start).lt("created_at", period.end).order("created_at", { ascending: false }).limit(userId ? 5000 : 20000);
-  if (userId) query = query.eq("user_id", userId);
-  const found = await readRows("stayblz_ai_usage_logs", () => query);
-  return { ...found, period };
+  const cap = userId ? USAGE_CAP_USER : USAGE_CAP_PLATFORM;
+  const rows: Row[] = [];
+  for (let from = 0; from < cap; from += USAGE_PAGE) {
+    const to = Math.min(from + USAGE_PAGE, cap) - 1;
+    const found = await readRows("stayblz_ai_usage_logs", () => {
+      let query = supabase
+        .from("stayblz_ai_usage_logs")
+        .select("user_id,feature,credits_used,overage_cents,input_tokens,output_tokens,status,created_at")
+        .gte("created_at", period.start)
+        .lt("created_at", period.end)
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (userId) query = query.eq("user_id", userId);
+      return query;
+    });
+    if (found.missing || found.failed) return { ...found, rows, period };
+    rows.push(...found.rows);
+    if (found.rows.length < to - from + 1) break;
+  }
+  return { rows, missing: false, failed: false, period };
+}
+
+function isAiStaff(user: User) {
+  return user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin";
 }
 
 async function paymentOnFile(userId: string) {
+  try {
+    const { appleEntitlementActive } = await import("./appleIap.js");
+    if (await appleEntitlementActive(userId, "stayblz.ai")) {
+      return { hasPaymentMethod: true, billingDown: false };
+    }
+  } catch {
+    /* Apple purchases are optional until that migration is applied. */
+  }
   try {
     const status = await hasActivePaymentMethod(userId);
     return { hasPaymentMethod: status.hasPaymentMethodOnFile, billingDown: false };
@@ -293,6 +465,7 @@ function statusFrom(input: {
   hasPaymentMethod: boolean;
   billingDown: boolean;
   usage: StayblzAiPeriodUsage;
+  byFeature: FeatureUsage[];
 }): StayblzAiStatus {
   const pricing = stayblzAiPricing();
   const free = input.complimentary || input.paywallsOff;
@@ -314,6 +487,7 @@ function statusFrom(input: {
     overageFormatted: money(pricing.overageCents),
     billingReturnPath: BILLING_RETURN_PATH,
     aiConfigured: aiConfigured(),
+    byFeature: input.byFeature,
   };
 }
 
@@ -344,12 +518,14 @@ export function publicStatus(status: StayblzAiStatus) {
     remaining: status.creditsRemaining,
     overage: status.overageRuns,
     cycle: cycleLabel(),
+    byFeature: status.byFeature,
     usage: {
       used: status.creditsUsed,
       included: status.includedCredits,
       remaining: status.creditsRemaining,
       overage: status.overageRuns,
       cycle: cycleLabel(),
+      byFeature: status.byFeature,
     },
   };
 }
@@ -377,6 +553,7 @@ export async function loadStatus(user: User): Promise<StayblzAiStatus> {
     hasPaymentMethod: payment.hasPaymentMethod,
     usage: usageFrom(usage.rows, free, pricing.includedCredits),
     billingDown: payment.billingDown,
+    byFeature: byFeature(usage.rows),
   });
 }
 
@@ -464,8 +641,23 @@ export async function loadUsage(user: User) {
     overage: status.overageRuns,
     cycle: cycleLabel(),
     byFeature: byFeature(mine.rows),
+    usage: {
+      used: status.creditsUsed,
+      included: status.includedCredits,
+      remaining: status.creditsRemaining,
+      overage: status.overageRuns,
+      cycle: cycleLabel(),
+      byFeature: byFeature(mine.rows),
+    },
   };
-  if (user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin") {
+  const { loadFeatureOutcomes } = await import("./stayblzAiFeatureOutcomes.js");
+  body.outcomes = await loadFeatureOutcomes({
+    userId: user.id,
+    periodStart: mine.period.start,
+    periodEnd: mine.period.end,
+    usageRows: mine.rows,
+  });
+  if (isAiStaff(user)) {
     const all = await periodRows(null);
     if (all.missing || all.failed) throw new StayblzAiUnavailable();
     const accounts = new Set(all.rows.map((row) => String(row.user_id ?? "")).filter(Boolean));
@@ -475,6 +667,12 @@ export async function loadUsage(user: User) {
       creditsUsed: all.rows.reduce((sum, row) => sum + Number(row.credits_used ?? 0), 0),
       overageCentsAccrued: all.rows.reduce((sum, row) => sum + Number(row.overage_cents ?? 0), 0),
       byFeature: byFeature(all.rows),
+      outcomes: await loadFeatureOutcomes({
+        userId: null,
+        periodStart: all.period.start,
+        periodEnd: all.period.end,
+        usageRows: all.rows,
+      }),
     };
   }
   return body;
@@ -516,9 +714,16 @@ function parseModelJson(content: string) {
   return scrubValue(parsed) as Record<string, unknown>;
 }
 
-async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000) {
+function logModelFailure(input: { host: string; model: string; status?: number | null; errorType: string; errorCode?: string | null; feature: string }) {
+  const status = input.status == null ? "none" : String(input.status);
+  const code = input.errorCode ? ` code=${input.errorCode}` : "";
+  console.warn(`[stayblz-ai] model call failed host=${input.host || "unknown"} model=${input.model} status=${status} error=${input.errorType}${code} feature=${input.feature}`);
+}
+
+async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000, feature = "stayblz_ai") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const host = hostOf(connection.baseUrl);
   try {
     const response = await fetch(`${connection.baseUrl}/chat/completions`, {
       method: "POST",
@@ -538,13 +743,19 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
         ],
       }),
     });
-    if (!response.ok) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    if (!response.ok) {
+      logModelFailure({ host, model: connection.model, status: response.status, errorType: "http", feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
     const body = (await response.json()) as {
       choices?: { message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const content = body.choices?.[0]?.message?.content;
-    if (!content) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    if (!content) {
+      logModelFailure({ host, model: connection.model, status: response.status, errorType: "empty", feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
     return {
       json: parseModelJson(content),
       inputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.prompt_tokens ?? 0) || 0)),
@@ -552,7 +763,19 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     };
   } catch (error) {
     if (error instanceof StayblzAiUnavailable) throw error;
-    if (error instanceof SyntaxError) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
+    const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
+    if (error instanceof SyntaxError) {
+      logModelFailure({ host, model: connection.model, errorType: "syntax", errorCode: code || null, feature });
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+    logModelFailure({
+      host,
+      model: connection.model,
+      errorType: name === "AbortError" ? "timeout" : "exception",
+      errorCode: code || name || null,
+      feature,
+    });
     throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   } finally {
     clearTimeout(timer);
@@ -638,12 +861,40 @@ export async function meterStayblzAiRun(
 }
 
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
-export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options: { timeoutMs?: number; meter: false },
+): Promise<{ json: Record<string, unknown>; usage: null; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options?: { timeoutMs?: number; meter?: true },
+): Promise<{ json: Record<string, unknown>; usage: RunUsage; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
+export async function runStayblzAi(
+  user: User,
+  feature: StayblzAiFeature,
+  instructions: string,
+  facts: unknown,
+  options?: { timeoutMs?: number; meter?: boolean },
+) {
   const status = await loadStatus(user);
   assertAccess(status);
   const connection = aiConnection();
   if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
-  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000);
+  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000, feature);
+  if (options?.meter === false) {
+    return {
+      json: completed.json,
+      usage: null,
+      tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens },
+      model: connection.model,
+    };
+  }
   const usage = await meter(user, feature, completed, connection.model, status.complimentary || status.paywallsOff);
-  return { json: completed.json, usage };
+  return { json: completed.json, usage, tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens }, model: connection.model };
 }

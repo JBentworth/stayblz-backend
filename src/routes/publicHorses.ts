@@ -24,13 +24,21 @@ import {
   horseCardHtml,
   horseShareUrl,
   publicHorse,
+  publicHorseRaceRef,
   publicRaceByName,
   SHARE_NETWORKS,
   type HorseCard,
 } from "../lib/horseShare";
-import { loadClaimValueProfile } from "../lib/claimValueProfile";
+import { claimValueForScore, loadClaimValueProfile } from "../lib/claimValueProfile";
+import { loadStudFeeForSire } from "../lib/claimPickEnrich";
+import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
+import { peekCachedClaimPickCard } from "../lib/claimGame";
+import { stayblzPublicPayload } from "../lib/claimPickScore";
+import { publicHorseTokenFacts, type PublicHorseTokenFacts } from "../lib/horseShare";
+import { inferPublicBreed, namedBreed } from "../lib/publicHorseBreed";
+import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex } from "../lib/stallionNameIndex";
 import { horsePageHistory1223On } from "../lib/features";
 import { loadPublicRaceChart } from "../lib/horsePageChart";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
@@ -65,6 +73,68 @@ function sourceOf(req: Request) {
 
 function viewerOf(req: Request) {
   return (req as AuthenticatedRequest).user?.id ?? null;
+}
+
+const SHARE_CLAIM_MS = 800;
+
+function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Fill pedigree and breed the stored rows left empty from the ff_ link token,
+ * then attach stored-first pedigree links. Reads only the in-memory stallion
+ * directory, so it adds no database round trip to /share.
+ */
+function applyTokenAndPedigreeLinks(body: Record<string, unknown>, token: PublicHorseTokenFacts | null, history: PublicHorseHistory | null) {
+  if (token) {
+    for (const key of ["sire", "dam", "damSire"] as const) {
+      if (!str(body[key]) && token[key]) body[key] = token[key];
+    }
+  }
+  const code = body.formfavCode === "harness" || body.code === "harness" ? "harness" : "gallops";
+  if (code === "gallops") {
+    const directory = peekStallionNameIndex();
+    const current = str(body.breed);
+    const tokenBreed = namedBreed(token?.breed);
+    if (tokenBreed === "Quarter Horse" && namedBreed(current) !== "Quarter Horse") {
+      body.breed = "Quarter Horse";
+    } else if (!current || namedBreed(current) === "Thoroughbred") {
+      const inferred = inferPublicBreed({
+        code,
+        tokenBreed: token?.breed ?? null,
+        raceTexts: (history?.races ?? []).flatMap((race) => [race.race, race.raceClass, race.raceType]),
+        distances: (history?.races ?? []).map((race) => race.distance),
+        sireStallionBreed: directoryBreedForParent(str(body.sire), directory),
+        damSireStallionBreed: directoryBreedForParent(str(body.damSire), directory),
+      });
+      if (inferred) body.breed = inferred;
+    }
+  }
+  body.pedigreeLinks = pedigreeLinksFor({
+    code,
+    breed: str(body.breed),
+    sire: str(body.sire),
+    dam: str(body.dam),
+    damSire: str(body.damSire),
+  });
 }
 
 function applyHistoryToShare(body: Record<string, unknown>, history: PublicHorseHistory | null) {
@@ -127,6 +197,8 @@ export function cardJson(card: HorseCard, ref: string | null) {
 export async function sendHorseCard(req: Request, res: Response) {
   const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
   if (!loaded) return missing(res);
+  const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+  void enqueuePublicHorsePageView(req.params.id, loaded.name);
   const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -141,22 +213,59 @@ router.get(
   shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const historyWait =
+      raceRef && horsePageHistory1223On()
+        ? loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
+    const { enqueuePublicHorsePageView } = await import("../lib/horseCareerStore.js");
+    void enqueuePublicHorsePageView(req.params.id, loaded.name);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
-        ? loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
+        ? raceRef && raceRef.code === loaded.formfavCode && raceRef.name.toLowerCase() === loaded.name.toLowerCase()
+          ? historyWait
+          : loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
         : Promise.resolve(null),
-      loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null),
+      withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
     ]);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history) : { card: loaded, photo: null };
     const card = filled.card;
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, publicHorseTokenFacts(req.params.id), history);
     if (value?.stored) body.claimValue = value;
+    const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
+    const cached = shareCode && loaded.name
+      ? peekCachedClaimPickCard({
+        name: loaded.name,
+        code: shareCode,
+        sire: typeof body.sire === "string" ? body.sire : loaded.sire,
+        dam: typeof body.dam === "string" ? body.dam : loaded.dam,
+      })
+      : null;
+    const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
+    if (fromHistory) applyStayblzScore(body, fromHistory);
+    else {
+      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : card.sire, card.formfavCode === "harness").catch(() => null);
+      applyStayblzScore(body, stayblzScoreFromPublicFacts({
+        horseName: card.name,
+        sex: typeof body.sex === "string" ? body.sex : card.sex,
+        age: typeof body.age === "number" ? body.age : card.age,
+        history,
+        claim: value,
+        studFee,
+        starts: card.starts,
+        wins: card.wins,
+        places: card.top3 != null && card.wins != null ? Math.max(0, card.top3 - card.wins) : card.top3,
+        shows: typeof body.shows === "number" ? body.shows : card.shows ?? 0,
+        earningsUsd: card.earnings,
+      }));
+    }
     res.json(body);
   }),
 );
@@ -169,6 +278,21 @@ router.get(
   asyncRoute(async (req, res) => {
     const value = await loadClaimValueProfile({ horseId: req.params.id });
     if (!value) return missing(res);
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const cached = raceRef && value.horseName
+      ? peekCachedClaimPickCard({ name: value.horseName, code: raceRef.code, sire: value.sire, dam: value.dam })
+      : null;
+    if (cached) applyStayblzScore(value as unknown as Record<string, unknown>, stayblzPublicPayload(cached));
+    else {
+      const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
+      applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
+        horseName: value.horseName ?? "",
+        sex: value.sex,
+        age: value.age,
+        claim: claimValueForScore(value),
+        studFee,
+      }));
+    }
     res.set("Cache-Control", "public, max-age=60");
     res.json(value);
   }),
@@ -256,17 +380,47 @@ export const racingHorseShare = [
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
+    const historyWait =
+      horsePageHistory1223On() && code.trim() && name.trim()
+        ? loadPublicHorseHistory(code, name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
-    const history =
-      horsePageHistory1223On() && loaded.formfavCode && loaded.name
-        ? await loadPublicHorseHistory(loaded.formfavCode, loaded.name).catch(() => null)
-        : null;
-    const filled = await fillRaceDataHeader(loaded, history ?? undefined);
+    const { enqueueRacingHorseByName } = await import("../lib/horseCareerStore.js");
+    void enqueueRacingHorseByName(loaded.name);
+    const history = loaded.formfavCode && loaded.name ? await historyWait : null;
+    const filled = await fillRaceDataHeader(loaded, history);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    applyTokenAndPedigreeLinks(body, null, history);
+    const shareCode = loaded.formfavCode === "harness" || loaded.formfavCode === "gallops" ? loaded.formfavCode : null;
+    const cached = shareCode && loaded.name
+      ? peekCachedClaimPickCard({
+        name: loaded.name,
+        code: shareCode,
+        sire: typeof body.sire === "string" ? body.sire : loaded.sire,
+        dam: typeof body.dam === "string" ? body.dam : loaded.dam,
+      })
+      : null;
+    const fromHistory = cached ? stayblzPublicPayload(cached) : stayblzFromHistory(history);
+    if (fromHistory) applyStayblzScore(body, fromHistory);
+    else {
+      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : filled.card.sire, filled.card.formfavCode === "harness").catch(() => null);
+      applyStayblzScore(body, stayblzScoreFromPublicFacts({
+        horseName: filled.card.name,
+        sex: typeof body.sex === "string" ? body.sex : filled.card.sex,
+        age: typeof body.age === "number" ? body.age : filled.card.age,
+        history,
+        studFee,
+        starts: filled.card.starts,
+        wins: filled.card.wins,
+        places: filled.card.top3 != null && filled.card.wins != null ? Math.max(0, filled.card.top3 - filled.card.wins) : filled.card.top3,
+        shows: typeof body.shows === "number" ? body.shows : filled.card.shows ?? 0,
+        earningsUsd: filled.card.earnings,
+      }));
+    }
     res.json(body);
   }),
 ] as const;

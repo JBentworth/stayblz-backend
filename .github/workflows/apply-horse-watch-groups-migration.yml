@@ -1,0 +1,166 @@
+# Applies the horse watch groups SQL migration on the API server. Run by hand:
+# Actions → "Apply horse watch groups migration" → Run workflow.
+#
+# Default direction is apply: 202701090001.
+# direction=rollback runs 202701090001.down.
+# Both directions are safe to re-run. Apply uses IF NOT EXISTS.
+#
+# It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
+# It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
+# The server checkout, .env, and flags are left as they are. The API is not reloaded.
+# Adding this workflow does not apply the migration.
+#
+# Deploy to EC2 uploads to the home directory because writes under /tmp have failed with
+# "scp: write remote: Failure". This workflow uses that same upload path.
+# It prints df -h and does not delete files on the server except the runner archive and work dir.
+name: Apply horse watch groups migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: apply runs the horse watch groups SQL. rollback runs the down file.
+        type: choice
+        required: true
+        default: apply
+        options:
+          - apply
+          - rollback
+
+concurrency:
+  group: horse-watch-groups-db
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/horse-watch-groups-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-horse-watch-groups-sql.cjs "$stage/apply-horse-watch-groups-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202701090001_horse_watch_groups.sql "$stage/"
+          cp migrations/202701090001_horse_watch_groups.down.sql "$stage/"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          if node "$stage/apply-horse-watch-groups-sql.cjs" apply "$stage/202701090001_horse_watch_groups.sql"; then
+            echo "The runner should refuse to start without DATABASE_URL."
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/horse-watch-groups-sql.tgz" -C "$stage" .
+
+      - name: Report server disk usage
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          ssh -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$USER_NAME@$HOST" 'echo "Disk usage:"; df -h / /tmp "$HOME"'
+          rm -f "$key"
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/horse-watch-groups-sql.tgz" \
+            "$USER_NAME@$HOST:$REMOTE_TGZ"
+          rm -f "$key"
+
+      - name: Apply the horse watch groups migration
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            DIRECTION="${{ inputs.direction }}"
+            archive="$HOME/stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz"
+            work=$(mktemp -d "$HOME/stayblz-horse-watch-groups-sql.XXXXXX")
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            case "$DIRECTION" in
+              apply|rollback) ;;
+              *)
+                echo "direction must be apply or rollback."
+                exit 1
+                ;;
+            esac
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            supabase_url=$(read_env SUPABASE_URL)
+            case "$supabase_url" in
+              *sxeienenawvnysnrtgyd*) echo "Supabase project: sxeienenawvnysnrtgyd" ;;
+              *)
+                echo "SUPABASE_URL is not the production project sxeienenawvnysnrtgyd. This workflow does not apply migrations elsewhere."
+                unset supabase_url
+                exit 1
+                ;;
+            esac
+            unset supabase_url
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            if [ "$DIRECTION" = "apply" ]; then
+              node "$work/apply-horse-watch-groups-sql.cjs" apply \
+                "$work/202701090001_horse_watch_groups.sql"
+            else
+              node "$work/apply-horse-watch-groups-sql.cjs" rollback \
+                "$work/202701090001_horse_watch_groups.down.sql"
+            fi
+            unset DATABASE_URL

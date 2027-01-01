@@ -1,6 +1,7 @@
 /**
  * Late fees for barn invoices. Flat or percent, after grace days.
- * A fee is its own invoice line on a separate late-fee invoice, never a card surcharge.
+ * A fee is its own invoice line, never a card surcharge.
+ * The owner can put it on its own invoice or on the client's next draft invoice.
  * Applying a fee always waits for owner approval, including when a standing rule is saved.
  */
 import { supabase } from "./supabase";
@@ -79,7 +80,47 @@ export async function previewLateFees(stableId: string, today = denverToday()) {
   return { rule, rows, standingRule: rule.standing_rule === true };
 }
 
-export async function applyLateFees(stableId: string, userId: string, approved: boolean) {
+type SavedLine = {
+  category: string;
+  description: string;
+  quantity: number;
+  unitCents: number;
+  taxable: boolean;
+  horseId?: string | null;
+  horseName?: string | null;
+};
+
+async function draftLines(invoiceId: string): Promise<SavedLine[]> {
+  const { data } = await supabase
+    .from("billing_invoice_lines")
+    .select("category,description,quantity,unit_cents,horse_id,horse_name")
+    .eq("invoice_id", invoiceId)
+    .order("position");
+  return (data ?? []).map((line) => ({
+    category: String(line.category || "other") === "late_fee" ? "other" : String(line.category || "other"),
+    description: String(line.description || "Charge"),
+    quantity: Number(line.quantity) || 1,
+    unitCents: Number(line.unit_cents) || 0,
+    taxable: false,
+    horseId: line.horse_id ? String(line.horse_id) : null,
+    horseName: line.horse_name ? String(line.horse_name) : null,
+  }));
+}
+
+async function openDraftForClient(stableId: string, clientId: string) {
+  const { data } = await supabase
+    .from("billing_invoices")
+    .select("id,memo,due_on")
+    .eq("stable_id", stableId)
+    .eq("client_id", clientId)
+    .eq("status", "draft")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data;
+}
+
+export async function applyLateFees(stableId: string, userId: string, approved: boolean, placement: "separate" | "next_invoice" = "separate") {
   const preview = await previewLateFees(stableId);
   if (!approved) {
     throw new BillingError(400, "confirm_required", "Approve the late fees before they are applied.");
@@ -87,39 +128,42 @@ export async function applyLateFees(stableId: string, userId: string, approved: 
   const created = [];
   for (const row of preview.rows) {
     if (!row.clientId) continue;
+    const feeLine: SavedLine = {
+      category: "other",
+      description: row.label.slice(0, 200),
+      quantity: 1,
+      unitCents: row.amountCents,
+      taxable: false,
+    };
+    const draft = placement === "next_invoice" ? await openDraftForClient(stableId, row.clientId) : null;
+    const existing = draft?.id ? await draftLines(String(draft.id)) : [];
     const invoice = await rpc<{ id?: string }>(supabase, "billing_invoice_save", {
       p_stable: stableId,
       p_actor: userId,
-      p_invoice: null,
+      p_invoice: draft?.id ?? null,
       p_client: row.clientId,
-      p_lines: [{
-        category: "other",
-        description: row.label.slice(0, 200),
-        quantity: 1,
-        unitCents: row.amountCents,
-        taxable: false,
-      }],
-      p_memo: `${row.label}. This is a late fee, not a card surcharge.`,
-      p_due_on: null,
+      p_lines: [...existing, feeLine],
+      p_memo: draft?.memo || `${row.label}. This is a late fee, not a card surcharge.`,
+      p_due_on: draft?.due_on ?? null,
       p_tax_bps: 0,
       p_allow_card: true,
       p_allow_bank: true,
     });
     if (!invoice?.id) continue;
-    await supabase.from("billing_invoice_lines").update({ category: "late_fee" }).eq("invoice_id", invoice.id);
+    await supabase.from("billing_invoice_lines").update({ category: "late_fee" }).eq("invoice_id", invoice.id).eq("description", feeLine.description);
     await supabase.from("barn_late_fee_applied").insert({
       invoice_id: row.invoiceId,
       stable_id: stableId,
       fee_invoice_id: invoice.id,
       amount_cents: row.amountCents,
     });
-    created.push({ invoiceId: row.invoiceId, feeInvoiceId: String(invoice.id), amountCents: row.amountCents });
+    created.push({ invoiceId: row.invoiceId, feeInvoiceId: String(invoice.id), amountCents: row.amountCents, placement });
   }
-  return { created };
+  return { created, placement };
 }
 
 export function lateFeeExplanation(rule: { kind: string; amount_cents?: number | null; percent_bps?: number | null; grace_days?: number | null; standing_rule?: boolean | null } | null) {
   if (!rule) return "No late fee is saved. A late fee can be a flat amount or a percent, after grace days. It shows as its own invoice line. It is not a card surcharge.";
   const amount = rule.kind === "percent" ? `${Number(rule.percent_bps) / 100}%` : money(Number(rule.amount_cents));
-  return `Late fee: ${amount} after ${rule.grace_days || 0} grace days. It appears as its own line. Each fee waits for your approval.`;
+  return `Late fee: ${amount} after ${rule.grace_days || 0} grace days. It appears as its own line, either on its own invoice or on the next draft invoice. Each fee waits for your approval.`;
 }

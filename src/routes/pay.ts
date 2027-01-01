@@ -10,12 +10,15 @@ import { paymentProvider } from "../lib/billing/provider";
 import { platformFeeConfig } from "../lib/billing/platformFee";
 import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
+import { clientFacingInvoice } from "../lib/invoiceEmail";
+import { isPayToken, readPayPreview } from "../lib/billing/payToken";
 import * as input from "../lib/billing/input";
 
 /**
  * Pay links: /api/pay/:token. A stable shares the link with a client (by text, chat or email of their own);
- * the client can pay without a Stayblz account. Signed in, they can also use a saved card. The token is 64
- * random hex characters; a new link (or cancelling the invoice) makes the old one stop working.
+ * the client can pay without a Stayblz account. Signed in, they can also use a saved card. New tokens are 22
+ * base64url characters (128 bits). Existing 64-character hex links keep working. A new link (or cancelling
+ * the invoice) makes the old one stop working.
  *
  * Card-testing guard: few attempts per address and per link.
  * A card whose bank wants a check (3-D Secure) answers 202 with `action`; the page finishes the check in the browser,
@@ -25,13 +28,34 @@ const router = Router();
 router.use(optionalAuth);
 
 const viewLimit = authLimit("billing-link-view", 120, 10 * 60_000);
+let processorAnswer: { at: number; body: { processor: unknown; readiness: unknown } } | null = null;
+const PROCESSOR_TTL_MS = 60_000;
+
+function processorBody() {
+  if (processorAnswer && Date.now() - processorAnswer.at < PROCESSOR_TTL_MS) return processorAnswer.body;
+  const body = { processor: paymentProvider().publicConfig(), readiness: stripeReadiness() };
+  processorAnswer = { at: Date.now(), body };
+  return body;
+}
+
+/** Public processor config. Mounted on the app before the pay router so this read skips optionalAuth. */
+export const payProcessor = [
+  viewLimit,
+  asyncRoute(async (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    res.json(processorBody());
+  }),
+] as const;
+
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
 const payLimitLink = authLimit("billing-link-pay-token", 8, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
+const previewLimit = authLimit("billing-link-preview", 60, 10 * 60_000);
+const previewLimitLink = authLimit("billing-link-preview-token", 30, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
 
 const token = (req: Request) => {
   const t = String(req.params.token ?? "");
-  if (!/^[0-9a-f]{64}$/.test(t)) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+  if (!isPayToken(t)) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
   return t;
 };
 const signedIn = (req: Request) => (req as Partial<AuthenticatedRequest>).user ?? null;
@@ -47,14 +71,23 @@ const handle =
     }
   });
 
-// What the browser may know about the payment processor (which card fields to show, its publishable key).
-// Public on purpose: a pay link works without an account. Never a secret.
+// Link-preview crawlers and the site middleware. Invoice card fields only; does not mark the invoice viewed.
 router.get(
-  "/processor",
-  viewLimit,
-  asyncRoute(async (_req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.json({ processor: paymentProvider().publicConfig(), readiness: stripeReadiness() });
+  "/:token/preview",
+  previewLimit,
+  previewLimitLink,
+  handle(async (req, res) => {
+    const preview = await readPayPreview(token(req));
+    if (!preview?.barnName) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.json({
+      barnName: preview.barnName,
+      invoiceNumber: preview.invoiceNumber,
+      amountDueCents: preview.amountDueCents,
+      dueOn: preview.dueOn,
+      status: preview.status,
+      message: preview.message,
+    });
   }),
 );
 
@@ -66,7 +99,7 @@ router.get(
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     const fees = platformFeeConfig();
     res.json({
-      invoice: { ...invoice, livemode: invoice.test === false },
+      invoice: { ...clientFacingInvoice(invoice), livemode: invoice.test === false },
       signedIn: !!signedIn(req),
       canPayOnline: await canPayOnline(invoice),
       processor: paymentProvider().publicConfig(),
@@ -166,7 +199,7 @@ router.post(
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
@@ -188,7 +221,7 @@ router.post(
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);
@@ -209,7 +242,7 @@ router.post(
     const testAction = req.body?.testAction === "approve" || req.body?.testAction === "fail" ? req.body.testAction : undefined;
     const result = await checkPayment(own.id as string, testAction ? { testAction } : undefined);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    const body = { payment: result.payment, invoice: fresh ? clientFacingInvoice(fresh) : fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
     res.status(result.action ? 202 : 200).json(body);

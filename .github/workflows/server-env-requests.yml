@@ -1,0 +1,147 @@
+# Applies encrypted or plain env requests after a push to main.
+# Connects to EC2 with the same deploy secrets as Deploy to EC2.
+# Prints the env public key and the Supreme Q barn id. Never prints secret values.
+name: Server env requests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/env-requests/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-env-requests
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pack the env request runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/server-env-requests"
+          rm -rf "$stage"
+          mkdir -p "$stage/requests"
+          cp scripts/apply-env-requests.cjs "$stage/apply-env-requests.cjs"
+          cp scripts/print-supreme-q-barn.cjs "$stage/print-supreme-q-barn.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          if [ -d deploy/env-requests ]; then
+            cp deploy/env-requests/*.enc.json "$stage/requests/" 2>/dev/null || true
+            cp deploy/env-requests/*.plain.json "$stage/requests/" 2>/dev/null || true
+          fi
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          tar -czf "$RUNNER_TEMP/server-env-requests.tgz" -C "$stage" .
+
+      - name: Send the env request runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-server-env-requests-${{ github.run_id }}.tgz
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/server-env-requests.tgz" \
+            "$USER_NAME@$HOST:$REMOTE_TGZ"
+          rm -f "$key"
+
+      - name: Apply env requests on the server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            archive="$HOME/stayblz-server-env-requests-${{ github.run_id }}.tgz"
+            work=$(mktemp -d "$HOME/stayblz-server-env-requests.XXXXXX")
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            keydir="$HOME/.stayblz-env-key"
+            mkdir -p "$keydir"
+            chmod 700 "$keydir"
+            if [ ! -f "$keydir/private.pem" ]; then
+              openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$keydir/private.pem"
+              chmod 600 "$keydir/private.pem"
+              openssl pkey -in "$keydir/private.pem" -pubout -out "$keydir/public.pem"
+              chmod 644 "$keydir/public.pem"
+            fi
+            echo "-----STAYBLZ-ENV-PUBKEY-----"
+            cat "$keydir/public.pem"
+            echo "-----STAYBLZ-ENV-PUBKEY-----"
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              printf '%s' "$value"
+            }
+            url=$(read_env DATABASE_URL)
+            if [ -n "$url" ]; then
+              export DATABASE_URL="$url"
+              NODE_PATH="$work/node_modules" node "$work/print-supreme-q-barn.cjs"
+              unset DATABASE_URL
+            else
+              echo "DATABASE_URL present: no"
+            fi
+            unset url
+            stamp=$(date -u +%Y%m%dT%H%M%SZ)
+            backup=".env.bak.$stamp"
+            cp .env "$backup"
+            if ! node "$work/apply-env-requests.cjs" "$work/requests" "$keydir/private.pem" "$keydir/applied.txt" "$PWD/.env"; then
+              cp "$backup" .env
+              echo "Env request failed. Restored the .env backup."
+              exit 1
+            fi
+            if ! pm2 reload ecosystem.config.cjs --update-env; then
+              cp "$backup" .env
+              pm2 reload ecosystem.config.cjs --update-env || true
+              echo "pm2 reload failed. Restored the .env backup."
+              exit 1
+            fi
+            ok=0
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS --max-time 8 http://localhost:4000/api/health | grep -q '"ok":true'; then
+                ok=1
+                break
+              fi
+              sleep 3
+            done
+            if [ "$ok" != 1 ]; then
+              cp "$backup" .env
+              pm2 reload ecosystem.config.cjs --update-env || true
+              echo "Health check failed. Restored the .env backup."
+              exit 1
+            fi
+            node -e '
+              const fs = require("fs");
+              const dir = process.argv[1];
+              const ledger = process.argv[2];
+              const applied = new Set(fs.existsSync(ledger) ? fs.readFileSync(ledger, "utf8").split(/\n/).filter(Boolean) : []);
+              for (const name of fs.readdirSync(dir).sort()) {
+                if (!name.endsWith(".enc.json") && !name.endsWith(".plain.json")) continue;
+                if (applied.has(name)) continue;
+                fs.appendFileSync(ledger, name + "\n");
+                console.log("Recorded " + name);
+              }
+            ' "$work/requests" "$keydir/applied.txt"
+            echo "Env requests applied. Backup kept at $backup"

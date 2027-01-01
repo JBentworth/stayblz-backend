@@ -21,7 +21,18 @@ import { bumpChat, bumpPeople, bumpTyping, chatVersion, liveParams, membersOf, m
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
 import { rememberUser } from "../lib/userCache";
+import {
+  dropChatCache,
+  dropMediaCache,
+  etagMatches,
+  photoEtag,
+  readChatCache,
+  readMediaCache,
+  writeChatCache,
+  writeMediaCache,
+} from "../lib/chatMediaCache";
 import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, withPlayCopies, writeStream } from "../lib/chatVideoTranscode";
+import { attachJameson, captureFeedback, isStaffRole, setChannelEnabled } from "../lib/jameson";
 
 /**
  * Stayblz Chat endpoints shared by personal chats (/api/messages) and team chats (/api/team-messages).
@@ -84,7 +95,10 @@ export async function loadThread(req: Request, kind: ChatKind, id: string, befor
     p_since: null,
     p_limit: PAGE_SIZE,
   });
-  if (!result.error && result.data) decorate(kind, user(req).id, result.data);
+  if (!result.error && result.data) {
+    decorate(kind, user(req).id, result.data);
+    await attachJameson(kind, result.data, user(req));
+  }
   return result;
 }
 
@@ -123,6 +137,29 @@ function uploadAllowed(id: string) {
 }
 
 const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+
+async function captureAfterSend(req: Request, kind: ChatKind, message: { id?: string; from?: string; body?: string; sentAt?: string; system?: boolean }) {
+  try {
+    const { data: chat } = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
+    if (!chat || chat.kind !== "group") return;
+    await captureFeedback({
+      kind,
+      conversationId: req.params.id,
+      stableId: kind === "team" ? (req as StableRequest).stable.id : null,
+      channelTitle: String(chat.title ?? "Chat"),
+      message: {
+        id: message.id,
+        senderId: user(req).id,
+        from: message.from ?? user(req).displayName,
+        body: message.body,
+        sentAt: message.sentAt,
+        system: message.system,
+      },
+    });
+  } catch {
+    /* Capture must never fail a customer's send. */
+  }
+}
 const rawPhoto = express.raw({ type: () => true, limit: MAX_GROUP_PHOTO_BYTES });
 function rawPhotoOrError(req: Request, res: Response, next: NextFunction) {
   rawPhoto(req, res, (error?: any) => {
@@ -168,18 +205,30 @@ export function chatRoutes(kind: ChatKind) {
       const others = [...new Set(rows.map((c) => c.otherId).filter(isUuid))] as string[];
       if (others.length) {
         const me = user(req).id;
-        const { data: hidden } = await supabase
-          .from("chat_profiles")
-          .select("user_id")
-          .in("user_id", [...others, me])
-          .eq("show_active", false);
-        const off = new Set((hidden ?? []).map((r: any) => r.user_id));
+        const loadHidden = async () => {
+          const { data } = await supabase
+            .from("chat_profiles")
+            .select("user_id")
+            .in("user_id", [...others, me])
+            .eq("show_active", false);
+          return (data ?? []).map((r: any) => r.user_id as string);
+        };
+        // Team list is on the Barn Office path. Personal /api/messages keeps the same short cache.
+        const hiddenIds = await rememberUser(
+          me,
+          kind === "team"
+            ? `team-chat-hidden:${[...others, me].sort().join(",")}`
+            : `chat-hidden:${others.slice().sort().join(",")}`,
+          loadHidden,
+        );
+        const off = new Set(hiddenIds);
         for (const c of rows) {
           const shown = !off.has(me) && !!c.otherId && !off.has(c.otherId);
           c.presence = shown ? presenceOf(c.otherId) : null;
           c.active = shown && isActive(c.otherId);
         }
       }
+      res.setHeader("Cache-Control", "private, max-age=5");
       res.json({ conversations: rows });
     }),
   );
@@ -230,6 +279,7 @@ export function chatRoutes(kind: ChatKind) {
       });
       if (error) return chatError(res, error);
       decorate(kind, user(req).id, data, version);
+      await attachJameson(kind, data, user(req));
       res.json(data);
     }),
   );
@@ -268,6 +318,7 @@ export function chatRoutes(kind: ChatKind) {
       if (data?.id) {
         messageArrived(kind, req.params.id, user(req).id);
         void notifyChat(kind, req.params.id, user(req).id, { type: "message", messageId: data.id });
+        void captureAfterSend(req, kind, data);
       }
     }),
   );
@@ -710,6 +761,8 @@ export function chatRoutes(kind: ChatKind) {
         return chatError(res, error);
       }
       if (data?.old) await chatStorage.remove([data.old]).catch(() => undefined);
+      dropChatCache(`${kind}:${req.params.id}:`);
+      dropMediaCache(`gphoto:${kind}:${req.params.id}:`);
       res.status(201).json({ photo: path.slice(path.lastIndexOf("/") + 1) });
       bumpChat(kind, req.params.id);
     }),
@@ -726,6 +779,8 @@ export function chatRoutes(kind: ChatKind) {
       });
       if (error) return chatError(res, error);
       if (data?.old) await chatStorage.remove([data.old]).catch(() => undefined);
+      dropChatCache(`${kind}:${req.params.id}:`);
+      dropMediaCache(`gphoto:${kind}:${req.params.id}:`);
       res.json({ photo: null });
       bumpChat(kind, req.params.id);
     }),
@@ -734,11 +789,32 @@ export function chatRoutes(kind: ChatKind) {
   router.get(
     "/:id/photo/:version",
     asyncRoute(async (req, res) => {
-      const { data: chat, error } = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
-      if (error) return chatError(res, error);
+      const chatKey = `${kind}:${req.params.id}:${user(req).id}`;
+      let chat = readChatCache(chatKey) as { photo?: string | null } | null;
+      if (!chat) {
+        const got = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
+        if (got.error) return chatError(res, got.error);
+        chat = got.data;
+        writeChatCache(chatKey, chat);
+      }
       const path: string | null = chat?.photo ?? null;
       if (!path || !isUuid(req.params.version) || !path.endsWith("/" + req.params.version))
         return res.status(404).json({ error: "That photo isn't available." });
+      const mediaKey = `gphoto:${kind}:${req.params.id}:${req.params.version}`;
+      const cached = readMediaCache(mediaKey);
+      if (cached) {
+        if (etagMatches(req.headers["if-none-match"], cached.etag)) {
+          res.setHeader("ETag", cached.etag);
+          res.setHeader("Cache-Control", "private, max-age=86400");
+          return res.status(304).end();
+        }
+        res.setHeader("Content-Type", cached.type);
+        res.setHeader("Content-Length", String(cached.bytes.length));
+        res.setHeader("Content-Disposition", "inline");
+        res.setHeader("ETag", cached.etag);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        return res.end(cached.bytes);
+      }
       let file: Buffer;
       try {
         file = await chatStorage.download(path);
@@ -747,9 +823,17 @@ export function chatRoutes(kind: ChatKind) {
       }
       const head = file.subarray(0, 16);
       const type = PHOTO_TYPES.find((t) => IMAGE_TYPES[t]?.(head)) ?? "application/octet-stream";
+      const etag = photoEtag(file);
+      writeMediaCache(mediaKey, type, file, etag);
+      if (etagMatches(req.headers["if-none-match"], etag)) {
+        res.setHeader("ETag", etag);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        return res.status(304).end();
+      }
       res.setHeader("Content-Type", type);
       res.setHeader("Content-Length", String(file.length));
       res.setHeader("Content-Disposition", "inline");
+      res.setHeader("ETag", etag);
       res.setHeader("Cache-Control", "private, max-age=86400");
       res.end(file);
     }),
@@ -792,6 +876,32 @@ export function chatRoutes(kind: ChatKind) {
       res.json({ ok: true });
       bumpChat(kind, req.params.id);
       bumpPeople([req.params.member]); // the chat leaves their list and badge now, not after their poll times out
+    }),
+  );
+
+  router.post(
+    "/:id/jameson",
+    asyncRoute(async (req, res) => {
+      if (typeof req.body?.enabled !== "boolean")
+        return res.status(400).json({ error: "Say whether Jameson should be on or off." });
+      const { data: chat, error } = await supabase.rpc("chat_get", { ...chatScope(req, kind), p_conversation: req.params.id });
+      if (error || !chat) return chatError(res, error ?? { message: "not_found" });
+      if (chat.kind !== "group") return res.status(400).json({ error: "Jameson works in group chats.", code: "not_group" });
+      const me = user(req);
+      if (chat.created_by !== me.id && !isStaffRole(me.role))
+        return res.status(403).json({ error: "Only the person who created the group, or an admin, can turn Jameson on or off." });
+      const stableId = kind === "team" ? (req as StableRequest).stable.id : null;
+      const saved = await setChannelEnabled({
+        kind,
+        conversationId: req.params.id,
+        stableId,
+        enabled: req.body.enabled,
+        actorId: me.id,
+      });
+      if (!saved.ok) return res.status(saved.status).json(saved.body);
+      const thread = await loadThread(req, kind, req.params.id);
+      if (thread.error) return chatError(res, thread.error);
+      res.json({ jamesonEnabled: saved.enabled, conversation: thread.data?.conversation ?? null });
     }),
   );
 

@@ -3,11 +3,17 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
-import { horseAccess } from "../lib/communityHorses";
+import { horseAccess, resolveCareerHorse } from "../lib/communityHorses";
+import { schemaMissing } from "../lib/schemaGap";
 import { supabase } from "../lib/supabase";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
 import { horseWebReturnTo } from "../lib/horseWebBilling";
 import { loadEnrichedHorseFacts, lookupPublicPayload, previewPublicFacts } from "../lib/stayblzAiPublicFacts";
+import { horseCareerSummaryOn, horsePublicLookupV2On } from "../lib/features";
+import { fillEmptyHorseFields, horsePageExtras, ownerEditSummary, saveLookupFacts } from "../lib/horseCareerStore";
+import { horseWebComplimentary } from "../lib/horseWebBilling";
+import { lookupHorsePublic } from "../lib/horsePublicLookup";
+import { horseWebLiveDecision } from "../lib/horseWebBilling";
 
 const router = Router();
 const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
@@ -91,7 +97,7 @@ router.post(
     const viewer = (req as AuthenticatedRequest).user;
     const found = await supabase
       .from("owner_horses")
-      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,trainer,location,description,state_bred,formfav_name,formfav_code,registration_number")
+      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,trainer,location,description,state_bred,formfav_name,formfav_code,registration_number,registry,in_foal_to,cover_date,status")
       .eq("id", horseId)
       .maybeSingle();
     if (found.error) return res.status(503).json({ error: "Horse lookup isn't available right now.", code: "horse_unavailable" });
@@ -101,6 +107,58 @@ router.post(
     if (access === "denied") return res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
     if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
     try {
+      if (horsePublicLookupV2On()) {
+        if (!horseWebComplimentary(viewer)) {
+          try {
+            await horseWebLiveDecision(viewer, horseWebReturnTo(`/community/horses/${horseId}`));
+          } catch (error) {
+            if (error instanceof BillingError) return sendBillingError(res, error);
+            return res.status(503).json({ error: "Horse lookup billing isn't ready yet.", code: "schema_pending" });
+          }
+        }
+        const lookup = await lookupHorsePublic(
+          {
+            name: String(found.data.name ?? ""),
+            sire: found.data.sire,
+            dam: found.data.dam,
+            year: found.data.foaled_year,
+            sex: found.data.sex,
+            color: found.data.color,
+            breed: found.data.breed,
+          },
+          { ownerHorseId: horseId, userId: viewer.id, trigger: "fill", retired: ["retired", "breeding"].includes(String(found.data.status ?? "")) },
+        );
+        if (lookup.status === "error") {
+          return res.status(503).json({ status: "error", reason: lookup.reason, error: "The public lookup did not finish.", code: "lookup_error" });
+        }
+        if (lookup.status === "found" || lookup.status === "partial") {
+          await saveLookupFacts(found.data, lookup.facts, "public_web");
+        }
+        const filled = await fillEmptyHorseFields(found.data, lookup.facts);
+        const extras = await horsePageExtras(horseId, filled.horse);
+        return res.json({
+          horseId,
+          saved: true,
+          status: lookup.status,
+          reason: lookup.reason,
+          report: filled.report,
+          identity: lookup.facts.identity,
+          pedigree: lookup.facts.pedigree,
+          sire: lookup.facts.sireDetails,
+          produce: lookup.facts.produce,
+          covering: lookup.facts.covering,
+          trainers: lookup.facts.trainers,
+          racingOwners: lookup.facts.racingOwners,
+          about: lookup.facts.about,
+          photos: lookup.facts.photos,
+          careerSummary: extras.careerSummary ?? null,
+          seasons: extras.seasons ?? [],
+          stakes: extras.stakes ?? [],
+          highlights: extras.highlights ?? [],
+          sales: lookup.facts.sales,
+          catalog: lookup.facts.catalog,
+        });
+      }
       const facts = await loadEnrichedHorseFacts({
         name: String(found.data.name ?? ""),
         sire: found.data.sire,
@@ -121,6 +179,46 @@ router.post(
       res.json(previewPublicFacts(found.data, facts));
     } catch (error) {
       if (error instanceof BillingError) return sendBillingError(res, error);
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/:id/career-summary",
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!horseCareerSummaryOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const horseId = String(req.params.id ?? "");
+    if (!isUuid(horseId)) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    const viewer = (req as AuthenticatedRequest).user;
+    const found = await resolveCareerHorse(viewer.id, horseId);
+    if (!found) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    if (found.owner_id !== viewer.id) {
+      const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
+      if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    }
+    res.json(await horsePageExtras(found.id, found));
+  }),
+);
+
+router.put(
+  "/:id/career-summary",
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!horseCareerSummaryOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const horseId = String(req.params.id ?? "");
+    if (!isUuid(horseId)) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    const viewer = (req as AuthenticatedRequest).user;
+    const found = await supabase.from("owner_horses").select("id,owner_id").eq("id", horseId).maybeSingle();
+    if (!found.data) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    const access = await horseAccess(found.data, viewer.id);
+    if (!access || (access.role !== "lead" && access.role !== "coowner")) return res.status(403).json({ error: "Only the owner can edit this career summary.", code: "owner_required" });
+    try {
+      const summary = await ownerEditSummary(horseId, (req.body ?? {}) as Record<string, unknown>);
+      res.json({ careerSummary: summary });
+    } catch (error) {
+      if (error && typeof error === "object" && schemaMissing(error as { code?: string; message?: string })) {
+        return res.status(503).json({ error: "Career summaries aren't ready yet.", code: "schema_pending" });
+      }
       throw error;
     }
   }),

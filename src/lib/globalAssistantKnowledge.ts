@@ -157,7 +157,7 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     title: "Invoices and pay links",
     path: "/workspace/billing/invoices",
     highlight: "invoices",
-    summary: "Invoices start as drafts. Send numbers the invoice and creates a pay link. Email goes out on Send. SMS needs FEATURE_SMS and the barn number. Clients can pay by card on the pay link.",
+    summary: "Invoices start as drafts. Send numbers the invoice and creates a pay link. Email goes out on Send. Texting needs texting turned on for the barn. You can send before card payments are set up. Clients can pay cash or check.",
     howTo: "Open Barn Office → Invoices. Open a draft, check the horse lines, then Send. Record cash or a cheque on the invoice if they paid outside the link.",
     keywords: ["invoice", "send invoice", "pay link", "email invoice", "sms invoice"],
     routes: ["/workspace/billing/invoices"],
@@ -407,6 +407,13 @@ export function isHelpAsk(message: string) {
   );
 }
 
+export function isSubstantiveAssistantAsk(message: string) {
+  const spoken = normalizeAssistantSpeech(message);
+  if (/\b(stud fee|stands?|pedigree|sire line|stakes|weekend|claiming value|recommend|nicking|into mischief)\b/i.test(spoken)) return true;
+  if (/\b(current|this season|where does)\b/i.test(spoken) && /\b(stallion|sire|fee|stand|he|she)\b/i.test(spoken)) return true;
+  return /\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b/.test(spoken) && /\b(fee|stand|farm|sire|stallion|pedigree|race)\b/i.test(spoken);
+}
+
 export function expertAssistantAnswer(message: string, route: string): {
   reply: string;
   navigateTo: string;
@@ -415,6 +422,11 @@ export function expertAssistantAnswer(message: string, route: string): {
   unanswered: boolean;
 } | null {
   const spoken = normalizeAssistantSpeech(message);
+  if (isSubstantiveAssistantAsk(spoken)) return null;
+  if (/\b(should i|recommend|breed|mate|nick|stallion|mare|when should i|how should i|start breeding|breeding timing|train(?:ing)?|nutrition|feed(?:ing)?|race strategy|racing strategy|best|compare)\b/i.test(spoken)
+    && !/\b(how do i|how can i|how to|where (?:is|do i|can i)|open|go to|navigate)\b/i.test(spoken)) {
+    return null;
+  }
   if (!isHelpAsk(spoken) && !/\b(claiming race|nomination payment|equibase id|sire id)\b/i.test(spoken)) return null;
   const hay = spoken.toLowerCase();
   const term = STAYBLZ_TERMS.find((row) => row.keywords.some((word) => hay.includes(word)));

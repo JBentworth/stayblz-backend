@@ -110,12 +110,33 @@ function saleJson(sale: Sale, house: House | null | undefined) {
   };
 }
 
+const SALES_HOUSES_CACHE = { ttlMs: 90_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
+
 async function housesById(ids: string[]) {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map<string, House>();
-  const { data, error } = await supabase.from("auction_houses").select("id,name,slug,breed,website").in("id", unique);
-  if (error) throw error;
-  return new Map((data ?? []).map((row: House) => [row.id, row]));
+  const houses = await loadHouses();
+  return new Map(houses.filter((row) => unique.includes(row.id)).map((row) => [row.id, row]));
+}
+
+/** Cached sale rows. Hip detail used to re-read the sale table on every cold request. */
+export async function loadSales(): Promise<Sale[]> {
+  return remember("auction-sales-all", SALES_HOUSES_CACHE, async () => {
+    const load = async (columns: string) => supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name").range(0, 499);
+    let { data, error } = await load(SALE_COLUMNS);
+    if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
+    if (error) throw error;
+    return (data ?? []) as unknown as Sale[];
+  });
+}
+
+/** Cached auction houses. Hip detail used to re-read the house row on every cold request. */
+export async function loadHouses(): Promise<House[]> {
+  return remember("auction-houses-all", SALES_HOUSES_CACHE, async () => {
+    const { data, error } = await supabase.from("auction_houses").select("id,name,slug,breed,website");
+    if (error) throw error;
+    return (data ?? []) as House[];
+  });
 }
 
 async function salesById(ids: string[]) {
@@ -163,6 +184,33 @@ async function historyFor(column: "horse_id" | "stallion_id" | "owner_horse_id",
   const salesOut = (data ?? [])
     .map((row: any) => historyItem(row, sales.get(row.sale_id), houses.get(sales.get(row.sale_id)?.house_id ?? "")))
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.id.localeCompare(a.id));
+  if (column === "owner_horse_id") {
+    const { horsePublicLookupV2On } = await import("../lib/features.js");
+    if (horsePublicLookupV2On()) {
+      const profile = await supabase.from("horse_public_profiles").select("sales").eq("owner_horse_id", id).maybeSingle();
+      const extra = Array.isArray(profile.data?.sales) ? profile.data.sales : [];
+      for (const row of extra) {
+        if (!row || typeof row !== "object") continue;
+        const sale = row as { sale?: string; year?: number; hip?: string; price?: number; buyer?: string; consignor?: string };
+        if (salesOut.some((have: { hip?: string; sale?: { name?: string } }) => String(have.hip ?? "") === String(sale.hip ?? "") && String(have.sale?.name ?? "") === String(sale.sale ?? ""))) continue;
+        salesOut.push({
+          id: `public:${sale.hip ?? ""}:${sale.year ?? ""}`,
+          saleName: sale.sale ?? "",
+          house: null,
+          date: sale.year ? `${sale.year}-01-01` : null,
+          hip: sale.hip ?? "",
+          hipId: null,
+          status: sale.price != null ? "sold" : "out",
+          price: sale.price ?? null,
+          currency: "USD",
+          buyer: sale.buyer ?? "",
+          consignor: sale.consignor ?? "",
+          source: "public_web",
+          sourceUrl: null,
+        });
+      }
+    }
+  }
   res.json({ [column === "horse_id" ? "horseId" : column === "stallion_id" ? "stallionId" : "ownerHorseId"]: id, sales: salesOut });
 }
 
@@ -769,17 +817,14 @@ async function loadHipDetail(hipId: string) {
     .maybeSingle();
   if (hip.error) throw hip.error;
   if (!hip.data) return null;
-  const saleFull = supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", hip.data.sale_id).maybeSingle();
-  const mediaRead = supabase.from("auction_media_links").select("id,type,url,host,credit,public_ok").eq("hip_id", hip.data.id).eq("public_ok", true);
-  const [saleResult, media] = await Promise.all([saleFull, mediaRead]);
-  const sale = saleResult.error && ["42703", "PGRST204"].includes(saleResult.error.code ?? "")
-    ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", hip.data.sale_id).maybeSingle()
-    : saleResult;
-  if (sale.error) throw sale.error;
-  if (media.error) throw media.error;
-  const house = sale.data ? await supabase.from("auction_houses").select("id,name,slug,breed").eq("id", sale.data.house_id).maybeSingle() : { data: null, error: null };
-  if (house.error) throw house.error;
   const row = hip.data;
+  const mediaRead = supabase.from("auction_media_links").select("id,type,url,host,credit,public_ok").eq("hip_id", row.id).eq("public_ok", true);
+  const [sales, houses, media] = await Promise.all([loadSales(), loadHouses(), mediaRead]);
+  if (media.error) throw media.error;
+  const saleRow = sales.find((item) => item.id === row.sale_id) ?? null;
+  const houseRow = saleRow ? houses.find((item) => item.id === saleRow.house_id) ?? null : null;
+  const sale = { data: saleRow, error: null };
+  const house = { data: houseRow, error: null };
   return {
     hip: {
       id: row.id,
@@ -852,6 +897,7 @@ async function warmSaleHipPages(saleRow: SaleHipPageRow) {
   const pages = Math.min(30, Math.max(1, Math.ceil((Number.isFinite(total) ? total : 0) / 200)));
   for (let index = 1; index < pages; index += 1) {
     await fillFresh(hipPageKey(saleRow.id, index, 200, "", ""), () => loadSaleHipPage(saleRow, index, 200, "", "")).catch(() => undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 

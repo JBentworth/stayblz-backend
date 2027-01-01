@@ -635,7 +635,7 @@ function recordFromStarts(starts: StartFact[]) {
   const wins = finished.filter((start) => start.finish === 1).length;
   const seconds = finished.filter((start) => start.finish === 2).length;
   const thirds = finished.filter((start) => start.finish === 3).length;
-  return `${finished.length} stored starts, ${wins}-${seconds}-${thirds}`;
+  return `${finished.length} stored start${finished.length === 1 ? "" : "s"}, ${wins}-${seconds}-${thirds}`;
 }
 
 export async function loadRunnerHistories(race: GroundRace | null, claimRows: Row[], sales: SaleFact[], sireFees: Map<string, number>): Promise<RunnerHistory[]> {

@@ -3,7 +3,8 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { remember } from "../lib/freshCache";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast, stallionDirectoryHealth } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -57,21 +58,93 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
   return rpc<any>("stallion_profile", { p_id: id, p_viewer: viewerId, p_staff: isStaff });
 }
 
+export function dropStallionDirectoryCache() {
+  dropFreshPrefix("stallions:");
+  clearStallionDirectoryTables();
+}
+
+const DIRECTORY_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
+
+let lastDirectoryOkAt = 0;
+let lastDirectoryErrorAt = 0;
+
+export function stallionsListHealth() {
+  const tables = stallionDirectoryHealth();
+  const recentError = lastDirectoryErrorAt > 0 && Date.now() - lastDirectoryErrorAt < 2 * 60_000 && lastDirectoryErrorAt >= lastDirectoryOkAt;
+  const state = recentError ? "failing" : tables.tablesReady || lastDirectoryOkAt ? "working" : "checking";
+  return {
+    state,
+    tablesReady: tables.tablesReady,
+    stallions: tables.stallions,
+    runnerCountsReady: tables.runnerCountsReady,
+    lastOkAt: lastDirectoryOkAt ? new Date(lastDirectoryOkAt).toISOString() : null,
+    lastErrorAt: lastDirectoryErrorAt ? new Date(lastDirectoryErrorAt).toISOString() : null,
+  };
+}
+
+function noteDirectoryOk() {
+  lastDirectoryOkAt = Date.now();
+}
+
+function noteDirectoryError(_error: unknown) {
+  lastDirectoryErrorAt = Date.now();
+}
+
+function directoryQueryKey(q: ReturnType<typeof searchInput>) {
+  return JSON.stringify(q);
+}
+
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
-  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
-    const [found, facets] = await Promise.all([
-      rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
-      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-    ]);
-    if (found.error) throw found.error;
-    const page = found.data ?? { stallions: [], total: 0, more: false };
-    return {
-      ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-      facets: facets.data ?? undefined,
-    };
-  });
+  const queryKey = directoryQueryKey(q);
+  const loadFor = (viewer: string) => async () => {
+    try {
+      const page = await loadStallionDirectoryFast(viewer, q);
+      noteDirectoryOk();
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      };
+    } catch (fastError) {
+      // stallions_search counts runners once per card and can take longer than the directory timeout.
+      // Use it only when the in-memory tables themselves cannot be read.
+      if (stallionDirectoryHealth().tablesReady) {
+        noteDirectoryError(fastError);
+        throw fastError;
+      }
+      const [found, facets] = await Promise.all([
+        rpc<any>("stallions_search", { p_viewer: viewer || null, p_q: q }),
+        q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (found.error) {
+        noteDirectoryError(found.error);
+        throw found.error;
+      }
+      const page = found.data ?? { stallions: [], total: 0, more: false };
+      noteDirectoryOk();
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+        facets: facets.data ?? undefined,
+      };
+    }
+  };
+  // The saved-only filter is per viewer. Other queries reuse the guest page, then
+  // overlay this viewer's saved/mine flags from the shared tables.
+  if (who && q.saved) {
+    return remember(`stallions:${who}:${queryKey}`, DIRECTORY_CACHE, loadFor(who));
+  }
+  const shared = await remember(`stallions::${queryKey}`, DIRECTORY_CACHE, loadFor(""));
+  if (!who) return shared;
+  const flags = await directoryViewerFlags(who);
+  return {
+    ...shared,
+    stallions: (shared.stallions as Array<Record<string, unknown>>).map((card) => ({
+      ...card,
+      saved: flags.savedIds.has(String(card.id)),
+      mine: flags.mineIds.has(String(card.id)),
+    })),
+  };
 }
 
 /* ---------- Directory ---------- */
@@ -91,10 +164,12 @@ router.get(
     const who = viewer(req)?.id ?? "";
     try {
       const body = await stallionDirectory(who, q);
+      noteDirectoryOk();
       res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
       res.set("Vary", "Authorization, Cookie");
       res.json(body);
     } catch (error) {
+      noteDirectoryError(error);
       return stallionsDown(res, error as { code?: string; message?: string });
     }
   }),
@@ -372,8 +447,21 @@ router.get(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Stallion not found." });
     const me = viewer(req)?.id ?? null;
-    const { data, error } = await loadProfile(req.params.id, me, staff(req));
-    if (error) return stallionsDown(res, error);
+    const isStaff = staff(req);
+    let data: any;
+    try {
+      data = await remember(
+        `stallions:profile:${req.params.id}:${me ?? ""}:${isStaff ? "1" : "0"}`,
+        { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true },
+        async () => {
+          const loaded = await loadProfile(req.params.id, me, isStaff);
+          if (loaded.error) throw loaded.error;
+          return loaded.data;
+        },
+      );
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
     if (!data) return res.status(404).json({ error: "This stallion isn't listed any more." });
     // A page visit (the page asks once per visit with ?view=1); counting never slows the page down.
     if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${visitorAddress(req)}`))

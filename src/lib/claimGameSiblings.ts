@@ -52,6 +52,7 @@ export type SiblingRunner = {
   sire?: string | null;
   familySiblings?: string[];
   familyText?: string | null;
+  ownBlackType?: boolean | null;
   ownBlackTypeText?: string | null;
   ownStakesWinner?: boolean | null;
   ownStakesPlaced?: boolean | null;

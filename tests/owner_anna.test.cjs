@@ -98,3 +98,24 @@ test("an unlinked client or a wildcard email cannot reveal another owner's bill 
   assert.equal(JSON.stringify(wild.data).includes("d".repeat(64)), false);
   auth.destroySession(token);
 });
+
+test("pay from chat issues a pay link when the invoice has none, and billing can open that linked bill", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const invoiceId = (await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to)
+     values ('stable', $1, 'stable', 'open', 'A-2', $2, 2500, 0, '2026-12-15', '{"name":"Ada"}') returning id`,
+    [stableA, clientA],
+  )).rows[0].id;
+  const before = await call(adaToken, `/api/billing/invoices/${invoiceId}`);
+  assert.equal(before.status, 404);
+  const status = await call(adaToken, "/api/billing/anna");
+  assert.equal(status.status, 200, JSON.stringify(status.data));
+  const opened = await call(adaToken, `/api/billing/invoices/${invoiceId}`);
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  const pay = await call(adaToken, "/api/billing/anna/chat", { message: "Pay my bill" });
+  assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  assert.match(String(pay.data.payPath || ""), /^\/pay\/[A-Za-z0-9_-]+$/);
+  assert.equal(String(pay.data.payPath || "").includes("/billing/invoices/"), false);
+  const other = await call(beaToken, `/api/billing/invoices/${invoiceId}`);
+  assert.equal(other.status, 404);
+});

@@ -1,5 +1,6 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
+import { isPlaceholderHorseName } from "../inventoryMares";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { horseAge } from "./divisions";
 import { CHALLENGE_BREEDS, selectWithBreedFallback } from "./breed";
@@ -11,6 +12,30 @@ function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
   if (schemaMissing(error)) throw new ChallengeUnavailable();
   throw error;
+}
+
+/** Case-insensitive catalog key: trim, collapse spaces, and fold case. */
+export function catalogHorseNameKey(name: string | null | undefined) {
+  return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** Drop placeholder names, keep one horse per folded name, then sort A–Z. */
+export function prepareCatalogHorses<T extends { horseName?: string | null; alreadyNominated?: boolean }>(horses: T[]): T[] {
+  const kept = new Map<string, T>();
+  for (const horse of horses) {
+    if (isPlaceholderHorseName(horse.horseName)) continue;
+    const key = catalogHorseNameKey(horse.horseName);
+    if (!key) continue;
+    const existing = kept.get(key);
+    if (!existing) {
+      kept.set(key, horse);
+      continue;
+    }
+    if (!existing.alreadyNominated && horse.alreadyNominated) kept.set(key, horse);
+  }
+  return [...kept.values()].sort((a, b) =>
+    String(a.horseName ?? "").localeCompare(String(b.horseName ?? ""), undefined, { sensitivity: "base" }),
+  );
 }
 
 function ageCategoryFor(foalYear: number | null, quarter: string) {
@@ -28,7 +53,7 @@ export async function loadNominationCatalog(userId: string) {
   const config = await loadChallengeConfig();
   const { data: horses, error } = await supabase
     .from("owner_horses")
-    .select("id,name,sex,foaled_year,sire,dam,registration_number")
+    .select("id,name,sex,foaled_year,sire,dam,dam_sire,registration_number")
     .eq("owner_id", userId)
     .limit(500);
   throwIfMissing(error);
@@ -56,23 +81,26 @@ export async function loadNominationCatalog(userId: string) {
 
   return {
     quarter: config.activeQuarter,
-    horses: (horses ?? []).map((horse) => {
-      const foalYear = horse.foaled_year ?? null;
-      const registrationNumber = String(horse.registration_number ?? "").trim() || null;
-      const alreadyNominated = nominated.has(horse.id);
-      return {
-        horseId: horse.id,
-        horseName: horse.name,
-        foalYear,
-        sex: horse.sex || null,
-        registrationNumber,
-        damName: horse.dam || null,
-        sireName: horse.sire || null,
-        ageCategory: ageCategoryFor(foalYear, config.activeQuarter),
-        alreadyNominated,
-        eligibleToNominate: !alreadyNominated,
-      };
-    }),
+    horses: prepareCatalogHorses(
+      (horses ?? []).map((horse) => {
+        const foalYear = horse.foaled_year ?? null;
+        const registrationNumber = String(horse.registration_number ?? "").trim() || null;
+        const alreadyNominated = nominated.has(horse.id);
+        return {
+          horseId: horse.id,
+          horseName: horse.name,
+          foalYear,
+          sex: horse.sex || null,
+          registrationNumber,
+          damName: horse.dam || null,
+          sireName: horse.sire || null,
+          damSire: horse.dam_sire || null,
+          ageCategory: ageCategoryFor(foalYear, config.activeQuarter),
+          alreadyNominated,
+          eligibleToNominate: !alreadyNominated,
+        };
+      }),
+    ),
     slots: slots.map((slot) => ({
       id: slot.id,
       sireSlotId: slot.id,
@@ -90,8 +118,12 @@ export async function loadPublicFeeConfig() {
   let foundingClaimed = 0;
   let nextSlot = 1;
   try {
-    foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
-    nextSlot = await nextSlotNumber();
+    const [claimed, next] = await Promise.all([
+      claimedFoundingSlotCount(config.foundingWaveSlots),
+      nextSlotNumber(),
+    ]);
+    foundingClaimed = claimed;
+    nextSlot = next;
   } catch (error) {
     if (!(error instanceof ChallengeUnavailable)) throw error;
   }

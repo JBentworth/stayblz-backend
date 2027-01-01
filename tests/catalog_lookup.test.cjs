@@ -253,8 +253,9 @@ describe("catalog paywall", { concurrency: false }, () => {
     useCatalogStripe({
       authorize: async () => {
         calls.push("authorize");
-        return { id: "pi_fail" };
+        return { id: "pi_fail", clientSecret: "pi_fail_secret", status: "requires_payment_method" };
       },
+      retrieve: async (id) => ({ id, clientSecret: `${id}_secret`, status: "requires_capture" }),
       capture: async () => {
         calls.push("capture");
       },
@@ -290,7 +291,11 @@ describe("catalog paywall", { concurrency: false }, () => {
     useCatalogStripe({
       authorize: async () => {
         calls.push("authorize");
-        return { id: "pi_ok" };
+        return { id: "pi_ok", clientSecret: "pi_ok_secret", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => {
+        calls.push("retrieve");
+        return { id, clientSecret: `${id}_secret`, status: "requires_capture" };
       },
       capture: async () => {
         calls.push("capture");
@@ -302,16 +307,29 @@ describe("catalog paywall", { concurrency: false }, () => {
         calls.push("refund");
       },
     });
-    const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
+    const started = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ idempotencyKey: "ok-key-155" }),
+    });
+    const quote = await started.json();
+    assert.equal(started.status, 200, JSON.stringify(quote));
+    assert.equal(quote.clientSecret, "pi_ok_secret");
+    assert.equal(quote.priceCents, 1500);
+    assert.equal(quote.cardFeeCents, 45);
+    assert.equal(quote.totalCents, 1545);
+    assert.deepEqual(calls, ["authorize"]);
+    resetCatalogSlots();
+    const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/settle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
     });
     const body = await res.json();
     assert.equal(body.state, "page", JSON.stringify(body.warnings ?? body));
     assert.equal(body.charged, true);
     assert.equal(body.page.hip, "155");
-    assert.deepEqual(calls, ["authorize", "capture"]);
+    assert.deepEqual(calls, ["authorize", "retrieve", "capture"]);
     const saved = await database.db.query("select source_sha256, parser_version from auction_catalog_pages");
     assert.equal(saved.rows.length, 1);
     assert.equal(saved.rows[0].parser_version, "catalog-2");
@@ -397,9 +415,99 @@ describe("catalog paywall", { concurrency: false }, () => {
       assert.equal(body.sireParagraph, "");
       assert.deepEqual(body.dams, []);
       assert.deepEqual(body.sales, []);
+      assert.equal(body.priceCents, 1500);
+      assert.equal(body.cardFeeCents, 45);
+      assert.equal(body.purchased, false);
     } finally {
       process.env.FEATURE_CATALOG_PAYWALL = "";
     }
+  });
+
+  test("unlock without an idempotency key still starts checkout, and a missing page is not charged", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "on";
+    resetCatalogSlots();
+    const calls = [];
+    useCatalogStripe({
+      authorize: async () => {
+        calls.push("authorize");
+        return { id: "pi_free", clientSecret: "pi_free_secret", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => ({ id, clientSecret: `${id}_secret`, status: "requires_capture" }),
+      capture: async () => {
+        calls.push("capture");
+      },
+      cancel: async () => {
+        calls.push("cancel");
+      },
+      refund: async () => {
+        calls.push("refund");
+      },
+    });
+    await database.db.query("delete from catalog_page_purchases");
+    const started = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const quote = await started.json();
+    assert.equal(started.status, 200, JSON.stringify(quote));
+    assert.equal(typeof quote.clientSecret, "string");
+    assert.equal(quote.priceCents, 1500);
+    await database.db.query("update auction_hip_index set sire='Not The Sire', sire_key='not the sire' where id=$1", [hipIndexId]);
+    resetCatalogSlots();
+    const settled = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/settle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const body = await settled.json();
+    assert.equal(body.state, "unavailable");
+    assert.equal(body.charged, false);
+    assert.equal(calls.includes("capture"), false);
+    assert.equal(calls.includes("cancel"), true);
+    await database.db.query("update auction_hip_index set sire='Omaha Beach', sire_key='omaha beach' where id=$1", [hipIndexId]);
+    await database.db.query("delete from catalog_page_purchases");
+    process.env.FEATURE_CATALOG_PAYWALL = "";
+  });
+
+  test("with the paywall off, a catalog page opens free and unlock does not call Stripe", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "";
+    resetCatalogSlots();
+    const calls = [];
+    useCatalogStripe({
+      authorize: async () => {
+        calls.push("authorize");
+        return { id: "pi_off", clientSecret: "pi_off_secret", status: "requires_payment_method" };
+      },
+      retrieve: async (id) => ({ id, clientSecret: `${id}_secret`, status: "requires_capture" }),
+      capture: async () => {
+        calls.push("capture");
+      },
+      cancel: async () => {
+        calls.push("cancel");
+      },
+      refund: async () => {
+        calls.push("refund");
+      },
+    });
+    const page = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page");
+    const shown = await page.json();
+    assert.equal(shown.state, "page");
+    assert.equal(shown.charged, false);
+    const unlock = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    const opened = await unlock.json();
+    assert.equal(unlock.status, 200, JSON.stringify(opened));
+    assert.equal(opened.state, "page");
+    assert.equal(opened.charged, false);
+    assert.deepEqual(calls, []);
+    const features = await fetch(origin + "/api/features");
+    const flags = await features.json();
+    assert.equal(flags.catalogPaywall, false);
+    useCatalogStripe(null);
   });
 
   test("the lookup flag hides the new route", async () => {

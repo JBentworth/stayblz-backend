@@ -23,11 +23,12 @@ import {
 } from "./stayblzAiRaceGrounding";
 import { loadModelTrackRecord, recordBriefingOutcome } from "./stayblzAiOutcomes";
 import { searchPublicRaceContext } from "./stayblzAiSearch";
-import { StayblzAiUnavailable, runStayblzAi, stringList, usageSnapshot, type RunUsage } from "./stayblzAiEngine";
+import { StayblzAiUnavailable, meterStayblzAiRun, runStayblzAi, stringList, usageSnapshot, type RunUsage } from "./stayblzAiEngine";
 import {
   blackTypeFromHistory,
   breedingSection,
   cleanBriefingText,
+  explainFormFigures,
   formatMoneyAmounts,
   spokenBlackType,
   connectionsSection,
@@ -36,6 +37,7 @@ import {
   fitnessFromHistory,
   historySection,
   localPostTime,
+  sitePostTime,
   orderWhyFromFacts,
   paceSetup,
   raceOverviewFromFacts,
@@ -69,7 +71,8 @@ export type BriefingTimings = {
 };
 
 let lastBriefingTimings: BriefingTimings | null = null;
-const BRIEFING_CACHE_MS = 60_000;
+const BRIEFING_CACHE_MS = 5 * 60_000;
+export const BRIEFING_TOTAL_TIMEOUT_MS = 12_000;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
 export function getLastBriefingTimings() {
@@ -120,6 +123,10 @@ function mlValue(line: string | null) {
   return Number(match[1]) / right;
 }
 
+function titleCaseTrack(name: string) {
+  return name.replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+}
+
 function roleFor(rank: number, field: number) {
   if (rank === 1) return "Top Pick";
   if (rank === 2) return "Primary Threat";
@@ -146,7 +153,7 @@ function fallbackOrder(race: GroundRace | null) {
     horseName: runner.horseName,
     role: roleFor(index + 1, order.length),
     why: runner.form || runner.tags.length || runner.sire
-      ? `${runner.form ? `Recent form is ${runner.form}.` : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
+      ? `${runner.form ? explainFormFigures(runner.form) : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
       : runner.morningLine
         ? `Morning line is ${runner.morningLine}.`
         : "",
@@ -252,8 +259,16 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
       const ticket = text(row?.ticket, 80);
       const rationale = text(row?.rationale ?? row?.why, 240);
       if (!type || !ticket || !rationale) continue;
+      const straight = /^\d{1,2}(?:-\d{1,2})+$/.test(ticket.trim()) ? ticket.trim().split("-") : null;
+      const plain = /^(trifecta|superfecta)$/i.test(type.trim());
+      const labeled =
+        plain && straight?.length === 4 && /^trifecta$/i.test(type.trim())
+          ? "Superfecta"
+          : plain && straight?.length === 3 && /^superfecta$/i.test(type.trim())
+            ? "Trifecta"
+            : type;
       bets.push({
-        type,
+        type: labeled,
         riskLevel: text(row?.riskLevel, 20) ?? "moderate",
         ticket,
         rationale,
@@ -278,7 +293,7 @@ function raceForPrompt(race: GroundRace | null) {
   return {
     ...race,
     distance: briefingDistance(race),
-    postTime: localPostTime(race.postTime, race.timezone, race.trackName) ?? race.postTime,
+    postTime: sitePostTime(race.postTime) ?? race.postTime,
   };
 }
 
@@ -443,7 +458,8 @@ export async function buildRaceBriefing(user: User, input: {
     recordsOnFile: input.recordsOnFile,
   };
   let json: Record<string, unknown> = {};
-  let usage: RunUsage;
+  let usage: RunUsage | null = null;
+  let pendingMeter: { inputTokens: number; outputTokens: number; model: string } | null = null;
   let fallback = false;
   const modelStarted = Date.now();
   if (input.factsOnly) {
@@ -459,7 +475,7 @@ export async function buildRaceBriefing(user: User, input: {
         "If a fact is missing, leave it out. Do not invent earnings, sale prices, percentages, workouts, or results.",
         "Do not describe an unrun race as finish 0. Do not repeat a class name. Write short sentences.",
         "Write race distances in furlongs or miles. For a Quarter Horse sprint, write yards. Never write meters or a raw meter value such as 1308m.",
-        "Write money with a dollar sign and commas. Write post times in the track timezone, never as a raw UTC clock.",
+        "Write money with a dollar sign and commas. Write post times on the America/Denver clock, never as a raw UTC clock.",
         "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
         "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
         "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
@@ -467,10 +483,10 @@ export async function buildRaceBriefing(user: User, input: {
         trackRecord ? `Calibration from graded Stayblz briefings: ${trackRecord.summary}` : "No graded Stayblz race briefings are on file yet.",
       ].join(" "),
       modelFacts,
-      { timeoutMs: BRIEFING_MODEL_TIMEOUT_MS },
+      { timeoutMs: BRIEFING_MODEL_TIMEOUT_MS, meter: false },
     );
     json = modeled.json;
-    usage = modeled.usage;
+    pendingMeter = { inputTokens: modeled.tokens.inputTokens, outputTokens: modeled.tokens.outputTokens, model: modeled.model };
   } catch (error) {
     if (!(error instanceof StayblzAiUnavailable) || (error.code !== "ai_unavailable" && error.code !== "ai_not_configured")) throw error;
     fallback = true;
@@ -478,7 +494,7 @@ export async function buildRaceBriefing(user: User, input: {
   }
   const modelMs = Date.now() - modelStarted;
   const assembleStarted = Date.now();
-  const factHeadline = `${storedRace?.trackName ?? input.trackName} race ${input.raceNumber}`;
+  const factHeadline = `${titleCaseTrack(storedRace?.trackName ?? input.trackName)} race ${input.raceNumber}`;
   const factSummary = storedRace
     ? `${factHeadline} on ${input.raceDate}. This briefing uses the stored race facts.`
     : `${factHeadline} on ${input.raceDate} is not on file yet.`;
@@ -486,8 +502,12 @@ export async function buildRaceBriefing(user: User, input: {
   const modelBriefing = cleanBriefingText(text(json.briefing ?? json.summary, 2000) ?? "", storedRace);
   if (!fallback && (!modelHeadline || !modelBriefing)) {
     fallback = true;
+    pendingMeter = null;
     usage = await usageSnapshot(user, "race_briefing");
+  } else if (!fallback && pendingMeter) {
+    usage = await meterStayblzAiRun(user, "race_briefing", pendingMeter, pendingMeter.model);
   }
+  if (!usage) usage = await usageSnapshot(user, "race_briefing");
   const headline = fallback
     ? `${factHeadline} — stored-fact briefing`
     : modelHeadline;
@@ -674,7 +694,7 @@ export async function buildRaceBriefing(user: User, input: {
     paceScenario,
     valueAngles,
     storedRace: storedRace ? { ...storedRace, distance: briefingDistance(storedRace) } : storedRace,
-    postTimeLocal: localPostTime(storedRace?.postTime ?? null, storedRace?.timezone ?? null, storedRace?.trackName ?? input.trackName),
+    postTimeLocal: sitePostTime(storedRace?.postTime ?? null),
     pastPerformancesOnFile,
     morningLineOnFile,
     publicSearchUsed: publicNotes.used,

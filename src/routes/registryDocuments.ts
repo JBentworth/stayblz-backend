@@ -13,9 +13,14 @@ import { extractCertificate } from "../lib/certificateExtract";
 import { judgeBreedEvidence } from "../lib/breedConfirm";
 import { breedCode, registryForBreed } from "../lib/careNetwork";
 import {
+  AQHA_EMAIL_ATTACHMENT_MAX_BYTES,
+  AQHA_MAIL_OVERNIGHT,
+  AQHA_MAIL_USPS,
+  AQHA_REGISTRATION_EMAIL,
   cardSurcharge,
   catalogDocument,
   documentsForHorseBreed,
+  originalCertificateHint,
   prefillCoverage,
   publicFees,
   registryOf,
@@ -24,8 +29,13 @@ import {
   valueRows,
   type CatalogDocument,
 } from "../lib/registryCatalog";
-import { fillRegistryPdf, pdfAsset } from "../lib/registryPdf";
-import { prefillValues, type PrefillBody } from "../lib/registryPrefill";
+import { fillRegistryPdf, pdfAsset, type FillSignature } from "../lib/registryPdf";
+import { prefillValues, proposedNameList, type PrefillBody, type PrefillCard, type PrefillOwner } from "../lib/registryPrefill";
+import { loadOwnerContact } from "../lib/registryOwner";
+import { loadSignature, pngFromPayload } from "../lib/registrySignature";
+import { paperFileOf, storeReturnedPaper, storeSubmittedCopy } from "../lib/registryPapers";
+import { sendTransactionalEmail, stayblzEmailHtml, transactionalEmailConfigured } from "../lib/transactionalEmail";
+import { MAX_PAPER_BYTES } from "../lib/horsePapers";
 
 const OPEN = ["buyer_requested", "owner_started", "both_confirmed", "staff_approved", "disputed"];
 const DOC_TYPES = ["registration_certificate", "coggins", "health_certificate", "vet_record", "bill_of_sale", "lease", "insurance", "other"] as const;
@@ -109,10 +119,12 @@ function expiring(expiresOn: string | null) {
   return { expiring: days >= 0 && days <= 30, expired: days < 0 };
 }
 
-function documentView(doc: CatalogDocument, values: Record<string, string>, filing: Record<string, unknown> | null, horseName: string) {
+function documentView(doc: CatalogDocument, values: Record<string, string>, filing: Record<string, unknown> | null, horseName: string, foaledYear: number | null = null) {
   const fees = publicFees(doc);
   const coverage = prefillCoverage(doc, values);
   const methods = submissionMethods(doc, horseName);
+  const certificate = originalCertificateHint(doc, foaledYear);
+  const emailTo = methods.find((method) => method.type === "email")?.to ?? null;
   return {
     key: doc.key,
     title: doc.title,
@@ -129,16 +141,24 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
       methodTypes: methods.map((method) => method.type),
       steps: submissionSteps(doc, horseName),
       mailAddress: doc.submission.mail_address ?? null,
+      mailUsps: doc.registry === "AQHA" ? AQHA_MAIL_USPS : null,
+      mailOvernight: doc.registry === "AQHA" ? AQHA_MAIL_OVERNIGHT : null,
       fax: doc.submission.fax ?? null,
-      email: methods.find((method) => method.type === "email")?.to ?? null,
+      email: emailTo,
+      maxAttachmentBytes: emailTo === AQHA_REGISTRATION_EMAIL ? AQHA_EMAIL_ATTACHMENT_MAX_BYTES : null,
       notes: doc.submission.notes ?? "",
     },
+    foaledYear,
+    originalCertificateRequired: certificate.originalCertificateRequired,
+    originalCertificateHint: certificate.hint,
+    originalCertificateRule: certificate.rule,
     fees: fees.fees,
     feeNote: fees.feeNote,
     rush: doc.rush_option?.amount_usd ? { amountUsd: doc.rush_option.amount_usd, label: doc.rush_option.label ?? "", sourceUrl: doc.rush_option.source_url ?? null, verifiedOn: doc.verified_on } : null,
     cardSurcharge: cardSurcharge(doc),
     prefill: coverage,
     filing: filing ? filingView(filing) : null,
+    signaturesRequired: 1,
     verifiedOn: doc.verified_on,
     formNumber: doc.form_number_version ?? null,
   };
@@ -150,6 +170,10 @@ function filingView(row: Record<string, unknown>) {
     method: row.method ?? null,
     submittedOn: typeof row.submitted_on === "string" ? row.submitted_on.slice(0, 10) : row.submitted_on ?? null,
     trackingNumber: row.tracking_number || null,
+    emailedAt: row.emailed_at ?? null,
+    emailedTo: row.emailed_to || null,
+    papersReceivedAt: row.papers_received_at ?? null,
+    paperId: row.paper_id ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -173,39 +197,55 @@ function documentFileView(row: Record<string, unknown>) {
   };
 }
 
+async function coOwnerIds(horseId: string, leadId: string) {
+  const { data } = await supabase.from("owner_horse_members").select("account_id,status").eq("horse_id", horseId).eq("status", "accepted");
+  return [leadId, ...(data ?? []).map((row) => row.account_id as string).filter((id) => id && id !== leadId)];
+}
+
 async function contextFor(horse: Horse, body: PrefillBody) {
-  const [{ data: owner }, { data: membership }, { data: chip }, { data: transfer }] = await Promise.all([
-    supabase.from("accounts").select("first_name,last_name,email,city").eq("id", horse.owner_id).maybeSingle(),
-    supabase.from("registry_memberships").select("member_id,registry").eq("account_id", horse.owner_id),
-    supabase.from("owner_horse_papers").select("number").eq("horse_id", horse.id).eq("kind", "microchip").order("created_at", { ascending: false }).limit(1),
-    supabase.from("ownership_transfers").select("buyer_id,seller_id,status").eq("horse_id", horse.id).in("status", OPEN).order("created_at", { ascending: false }).limit(1),
-  ]);
   const code = breedCode(horse.breed);
   const registry = code ? registryForBreed(code) : null;
-  const ownerMember = (membership ?? []).find((row) => row.registry === registry)?.member_id ?? "";
+  const [{ data: chip }, { data: transfer }, ownerIds] = await Promise.all([
+    supabase.from("owner_horse_papers").select("number").eq("horse_id", horse.id).eq("kind", "microchip").order("created_at", { ascending: false }).limit(1),
+    supabase.from("ownership_transfers").select("buyer_id,seller_id,status").eq("horse_id", horse.id).in("status", OPEN).order("created_at", { ascending: false }).limit(1),
+    coOwnerIds(horse.id, horse.owner_id),
+  ]);
+  const owners = await Promise.all(ownerIds.map((id) => loadOwnerContact(id, registry)));
+  const owner = owners[0] ?? (await loadOwnerContact(horse.owner_id, registry));
   const open = transfer?.[0];
   const buyerId = open && open.buyer_id !== horse.owner_id ? open.buyer_id : open?.seller_id !== horse.owner_id ? open?.seller_id : null;
-  const { data: buyer } = buyerId
-    ? await supabase.from("accounts").select("first_name,last_name,email,city").eq("id", buyerId).maybeSingle()
-    : { data: null };
-  const { data: buyerMembership } = buyerId
-    ? await supabase.from("registry_memberships").select("member_id").eq("account_id", buyerId).eq("registry", registry ?? "").maybeSingle()
-    : { data: null };
+  const buyer = buyerId ? await loadOwnerContact(buyerId, registry) : null;
   return prefillValues({
     horse,
     owner: {
-      name: `${owner?.first_name ?? ""} ${owner?.last_name ?? ""}`.replace(/\s+/g, " ").trim(),
-      email: owner?.email ?? "",
-      city: owner?.city ?? "",
+      name: owner.name,
+      firstName: owner.firstName,
+      lastName: owner.lastName,
+      email: owner.email,
+      city: owner.city,
+      state: owner.state,
+      zip: owner.zip,
+      address: owner.address,
+      address2: owner.address2,
+      phone: owner.phone,
+      country: owner.country,
+      memberId: owner.memberId,
     },
-    ownerMemberId: String(ownerMember ?? ""),
+    ownerMemberId: owner.memberId,
     microchip: chip?.[0]?.number ?? "",
     buyer: {
-      name: `${buyer?.first_name ?? ""} ${buyer?.last_name ?? ""}`.replace(/\s+/g, " ").trim(),
+      name: buyer?.name ?? "",
       email: buyer?.email ?? "",
       city: buyer?.city ?? "",
-      memberId: buyerMembership?.member_id ?? "",
+      state: buyer?.state ?? "",
+      zip: buyer?.zip ?? "",
+      address: buyer?.address ?? "",
+      address2: buyer?.address2 ?? "",
+      phone: buyer?.phone ?? "",
+      country: buyer?.country ?? "",
+      memberId: buyer?.memberId ?? "",
     },
+    owners: body.owners?.length ? body.owners : owners,
     body,
   });
 }
@@ -215,22 +255,106 @@ function methodAllowed(doc: CatalogDocument, method: string) {
   return submissionMethods(doc).some((item) => item.type === method);
 }
 
-function readBody(req: Request): PrefillBody {
-  const body = (req.body ?? {}) as PrefillBody;
-  const names = Array.isArray(body.proposedNames) ? body.proposedNames.filter((item) => typeof item === "string") : [];
-  const overnight = body.choices?.overnight;
-  const membership = body.choices?.membership;
+function readAnswers(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item !== "string") continue;
+    const cleanKey = key.replace(/[^\w.:-]/g, "").slice(0, 80);
+    if (!cleanKey) continue;
+    out[cleanKey] = item.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
+  }
+  return out;
+}
+
+function readOwners(value: unknown): PrefillOwner[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 6).map((item) => {
+    const row = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+    return {
+      name: clean(row.name, 120),
+      firstName: clean(row.firstName ?? row.first_name, 60),
+      lastName: clean(row.lastName ?? row.last_name, 60),
+      email: clean(row.email, 254),
+      address: clean(row.address, 120),
+      city: clean(row.city, 80),
+      state: clean(row.state, 40),
+      zip: clean(row.zip, 20),
+      phone: clean(row.phone, 40),
+      memberId: clean(row.memberId ?? row.member_id, 40),
+    };
+  }).filter((owner) => owner.name || owner.firstName || owner.lastName);
+}
+
+function readCard(value: unknown): PrefillCard | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as Record<string, unknown>;
   return {
-    proposedNames: names,
+    number: clean(row.number ?? row.cardNumber, 24),
+    exp: clean(row.exp ?? row.expDate, 8),
+    name: clean(row.name ?? row.cardholderName, 80),
+    zip: clean(row.zip ?? row.billingZip, 20),
+    phone: clean(row.phone, 40),
+    brand: clean(row.brand, 20),
+  };
+}
+
+function readBody(req: Request): PrefillBody {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const choices = (body.choices ?? {}) as Record<string, unknown>;
+  const overnight = choices.overnight;
+  const membership = choices.membership;
+  const payment = body.paymentMethod;
+  const speed = body.speed;
+  return {
+    proposedNames: proposedNameList(body.proposedNames as PrefillBody["proposedNames"]),
     choices: {
-      rush: body.choices?.rush === true,
+      rush: choices.rush === true || speed === true || speed === "rush",
       overnight: overnight === "us" || overnight === "international" || overnight === "two_day" ? overnight : null,
       membership: membership === "12-month" || membership === "36-month" || membership === "life" ? membership : null,
     },
+    speed: speed === true || speed === "rush" ? "rush" : speed === "standard" ? "standard" : null,
     confirmedDates: Array.isArray(body.confirmedDates) ? body.confirmedDates.filter((item) => typeof item === "string") : [],
-    breeding: body.breeding,
-    lease: body.lease,
+    confirmDate: body.confirmDate === true,
+    fillDate: body.fillDate === true,
+    answers: readAnswers(body.answers),
+    owners: readOwners(body.owners),
+    paymentMethod: payment === "card" || payment === "general_account" || payment === "aqha_account" || payment === "check" || payment === "money_order" ? payment : null,
+    card: payment === "card" ? readCard(body.card) : undefined,
+    applySignature: body.applySignature === true || body.sign === true,
+    breeding: body.breeding as PrefillBody["breeding"],
+    lease: body.lease as PrefillBody["lease"],
   };
+}
+
+async function signatureFor(userId: string, body: PrefillBody, raw: Record<string, unknown>): Promise<FillSignature | null> {
+  if (raw.signature && typeof raw.signature === "object") {
+    const row = raw.signature as Record<string, unknown>;
+    if (row.method === "typed" && typeof row.typedName === "string" && row.typedName.trim()) {
+      return { method: "typed", typedName: clean(row.typedName, 120) };
+    }
+    const png = pngFromPayload(row.pngBase64 ?? row.signaturePng);
+    if (row.method === "drawn" && png) return { method: "drawn", png };
+  }
+  if (!body.applySignature) return null;
+  try {
+    const loaded = await loadSignature(userId);
+    if (!loaded.signature) return null;
+    if (loaded.signature.method === "typed") return { method: "typed", typedName: loaded.signature.typedName };
+    const png = pngFromPayload(loaded.signature.pngBase64);
+    return png ? { method: "drawn", png } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function filledPdf(key: string, values: Record<string, string>, body: PrefillBody, req: Request, userId: string) {
+  const signature = await signatureFor(userId, body, (req.body ?? {}) as Record<string, unknown>);
+  return fillRegistryPdf(key, values, body.confirmedDates ?? [], {
+    fillDate: body.confirmDate === true || body.fillDate === true,
+    signature,
+    payment: { method: body.paymentMethod, card: body.card },
+  });
 }
 
 async function remember(horseId: string, key: string, userId: string, status: string) {
@@ -274,7 +398,7 @@ export function mountRegistryDocuments(router: Router) {
       const groups = new Map<string, ReturnType<typeof documentView>[]>();
       for (const doc of documentsForHorseBreed(opened.horse.breed)) {
         const list = groups.get(doc.category) ?? [];
-        list.push(documentView(doc, values, (byKey.get(doc.key) as Record<string, unknown> | undefined) ?? null, opened.horse.name));
+        list.push(documentView(doc, values, (byKey.get(doc.key) as Record<string, unknown> | undefined) ?? null, opened.horse.name, opened.horse.foaled_year));
         groups.set(doc.category, list);
       }
       res.json({
@@ -307,13 +431,169 @@ export function mountRegistryDocuments(router: Router) {
           submission: { steps: submissionSteps(doc) },
         });
       }
-      const pdf = await fillRegistryPdf(doc.key, values, body.confirmedDates ?? []);
+      const pdf = await filledPdf(doc.key, values, body, req, me(req).id);
       if (!pdf) return unavailable(res);
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", contentDisposition("attachment", `${doc.key}.pdf`));
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "private, no-store");
       res.end(pdf);
+    }),
+  );
+
+  router.post(
+    "/:id/registry-documents/:key/email-aqha",
+    authLimit("registry-email-aqha", 10, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null),
+    asyncRoute(async (req, res) => {
+      const horseId = req.params.id;
+      const documentKey = req.params.key;
+      if (typeof horseId !== "string" || typeof documentKey !== "string") return notFound(res);
+      const opened = await openHorse(res, horseId, me(req).id, true);
+      if (!opened) return;
+      const doc = catalogDocument(documentKey);
+      const code = breedCode(opened.horse.breed);
+      if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
+      const email = submissionMethods(doc, opened.horse.name).find((method) => method.type === "email");
+      if (!email?.to) return res.status(422).json({ error: "That form is not sent by email.", code: "method_not_allowed" });
+      if (!pdfAsset(doc.key)) return res.status(422).json({ error: "That form has no stored PDF to email.", code: "pdf_missing" });
+      const body = readBody(req);
+      const values = await contextFor(opened.horse, body);
+      const signature = await signatureFor(me(req).id, { ...body, applySignature: body.applySignature !== false }, (req.body ?? {}) as Record<string, unknown>);
+      if (!signature) return res.status(422).json({ error: "Sign the form before emailing AQHA.", code: "signature_required", signaturesRequired: 1 });
+      const pdf = await filledPdf(doc.key, values, { ...body, applySignature: true }, req, me(req).id);
+      if (!pdf) return unavailable(res);
+      const formOwnerEmail = clean(values["owner.email"], 254);
+      const account = await loadOwnerContact(me(req).id, "AQHA");
+      const ownerEmail = formOwnerEmail || account.email || me(req).email || "";
+      const filename = `${doc.key}-${opened.horse.name.replace(/[^\w.-]+/g, "_").slice(0, 40) || "horse"}.pdf`;
+      if (email.to === AQHA_REGISTRATION_EMAIL && pdf.length > AQHA_EMAIL_ATTACHMENT_MAX_BYTES) {
+        return res.status(413).json({
+          error: "AQHA accepts registration email attachments totaling 10 MB or smaller.",
+          code: "attachment_too_large",
+          maxAttachmentBytes: AQHA_EMAIL_ATTACHMENT_MAX_BYTES,
+        });
+      }
+      if (!transactionalEmailConfigured() && process.env.NODE_ENV !== "test") {
+        return res.status(503).json({ error: "Email is not configured on this server.", code: "email_unavailable", retry: true });
+      }
+      const certificate = originalCertificateHint(doc, opened.horse.foaled_year);
+      const sent = await sendTransactionalEmail({
+        to: email.to,
+        cc: ownerEmail ? [ownerEmail] : undefined,
+        replyTo: ownerEmail || undefined,
+        subject: `${opened.horse.name} — ${doc.title}`.slice(0, 140),
+        text: `${account.name || "A Stayblz owner"} sent the signed ${doc.title} for ${opened.horse.name}.${certificate.hint ? ` ${certificate.hint}` : ""}`,
+        html: stayblzEmailHtml({
+          preview: `Signed ${doc.title} for ${opened.horse.name}`,
+          kicker: "AQHA filing",
+          title: doc.title,
+          bodyHtml: `<p style="margin:0 0 14px;font:16px/1.5 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">The signed form for ${opened.horse.name} is attached.</p>`,
+          buttonLabel: "Open Stayblz",
+          buttonUrl: "https://stayblz-app.com",
+          footer: "Stayblz emailed this filing at the owner's request.",
+        }),
+        attachments: [{ filename, content: pdf.toString("base64") }],
+      });
+      const dryRun = process.env.NODE_ENV === "test" && process.env.TRANSACTIONAL_EMAIL_LIVE !== "on";
+      if (!sent.sent && !dryRun) {
+        const message =
+          sent.reason === "off" ? "Email is not configured on this server."
+          : sent.reason === "provider" ? "AQHA's mail provider refused the message. Try again."
+          : "The email could not be sent. Try again or print and mail the form.";
+        return res.status(503).json({ error: message, code: "email_failed", reason: sent.reason ?? "error", retry: true });
+      }
+      let savedCopy: { id: string; kind: string; label: string } | null = null;
+      try {
+        const paper = await storeSubmittedCopy({
+          horseId: opened.horse.id,
+          ownerId: me(req).id,
+          documentKey: doc.key,
+          title: doc.title,
+          file: { body: Buffer.from(pdf), type: "application/pdf", name: filename },
+          number: opened.horse.registration_number,
+        });
+        savedCopy = { id: paper.id, kind: paper.kind, label: paper.label };
+      } catch (error) {
+        return res.status(503).json({
+          error: "The form was emailed, but the submitted copy could not be saved on the horse. Retry saving or upload it under Registration & papers.",
+          code: "copy_not_saved",
+          emailedTo: email.to,
+          retry: true,
+          detail: error instanceof Error ? error.message : "save_failed",
+        });
+      }
+      const now = new Date().toISOString();
+      await remember(opened.horse.id, doc.key, me(req).id, "submitted");
+      const extra = { method: "email", submitted_on: now.slice(0, 10), emailed_at: now, emailed_to: email.to, paper_id: savedCopy.id, updated_at: now };
+      const marked = await supabase.from("registry_document_filings").update(extra).eq("horse_id", opened.horse.id).eq("document_key", doc.key).select("*").maybeSingle();
+      if (marked.error) {
+        await supabase.from("registry_document_filings").update({ method: "email", submitted_on: now.slice(0, 10), updated_at: now }).eq("horse_id", opened.horse.id).eq("document_key", doc.key);
+      }
+      const { data: filing } = await supabase.from("registry_document_filings").select("*").eq("horse_id", opened.horse.id).eq("document_key", doc.key).maybeSingle();
+      res.json({
+        ok: true,
+        emailedTo: email.to,
+        cc: ownerEmail || null,
+        replyTo: ownerEmail || null,
+        filename,
+        sentAt: now,
+        submittedAt: now,
+        savedToHorse: true,
+        savedCopy,
+        originalCertificateRequired: certificate.originalCertificateRequired,
+        originalCertificateHint: certificate.hint,
+        filing: filing ? filingView(filing as Record<string, unknown>) : null,
+      });
+    }),
+  );
+
+  const papersUpload = express.raw({ type: () => true, limit: MAX_PAPER_BYTES });
+  router.post(
+    "/:id/registry-documents/:key/papers",
+    authLimit("registry-papers", 20, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null),
+    (req, res, next) => {
+      papersUpload(req, res, (error?: { type?: string }) => {
+        if (error?.type === "entity.too.large") return res.status(413).json({ error: "Files can be up to 10 MB." });
+        if (error) return next(error);
+        next();
+      });
+    },
+    asyncRoute(async (req, res) => {
+      const horseId = req.params.id;
+      const documentKey = req.params.key;
+      if (typeof horseId !== "string" || typeof documentKey !== "string") return notFound(res);
+      const opened = await openHorse(res, horseId, me(req).id, true);
+      if (!opened) return;
+      const doc = catalogDocument(documentKey);
+      const code = breedCode(opened.horse.breed);
+      if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
+      const contentType = req.headers["content-type"];
+      if (typeof contentType !== "string") return res.status(415).json({ error: "Upload a JPG, PNG, WebP, or PDF of the processed papers." });
+      const type = contentType.split(";")[0].trim().toLowerCase();
+      if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: "That file couldn't be read." });
+      const uploaded = Buffer.from(req.body);
+      const queryName = typeof req.query.name === "string" ? req.query.name : `registration.${type === "application/pdf" ? "pdf" : "jpg"}`;
+      const file = paperFileOf(uploaded, type, queryName);
+      if (!file) return res.status(415).json({ error: "Upload a JPG, PNG, WebP, or PDF of the processed papers." });
+      try {
+        const paper = await storeReturnedPaper({
+          horseId: opened.horse.id,
+          ownerId: me(req).id,
+          documentKey: doc.key,
+          file,
+          label: `${doc.title} papers`,
+          number: opened.horse.registration_number,
+        });
+        const { data: filing } = await supabase.from("registry_document_filings").select("*").eq("horse_id", opened.horse.id).eq("document_key", doc.key).maybeSingle();
+        res.status(201).json({
+          paper: { id: paper.id, kind: paper.kind, label: paper.label, number: paper.number, file: { name: paper.file_name, type: paper.file_type, size: paper.file_size } },
+          filing: filing ? filingView(filing as Record<string, unknown>) : null,
+          papersPath: `/api/horse-papers/${opened.horse.id}`,
+        });
+      } catch (error) {
+        if ((error as { code?: string }).code === "too_many") return res.status(409).json({ error: "A horse can keep up to 40 papers. Delete an old one first.", code: "too_many" });
+        return unavailable(res);
+      }
     }),
   );
 

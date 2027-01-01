@@ -2,7 +2,7 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
-import { nominationsHubOn, nominationsOn, trackPhotoUploadOn } from "../lib/features";
+import { nominationsHubOn, nominationsOn, stakesUpcomingPastOn, trackPhotoUploadOn } from "../lib/features";
 import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
 import {
   overridePhoto,
@@ -147,7 +147,10 @@ router.get("/tracks/:id", asyncRoute(async (req, res) => {
     if (!track) return res.status(404).json({ error: "That track was not found.", code: "not_found" });
     const raceIds = (track.seasons ?? []).flatMap((season) => season.stakes.map((stake) => stake.sourceRaceId || stake.id));
     const marks = await nominations.marksForRaces(me(req).id, raceIds);
-    const seasons = (track.seasons ?? []).map((season) => ({
+    const enriched = stakesUpcomingPastOn()
+      ? await nominations.enrichHubSeasons(await nominations.loadCatalog(false), track.seasons ?? [], utahToday())
+      : (track.seasons ?? []);
+    const seasons = enriched.map((season) => ({
       ...season,
       stakes: season.stakes.map((stake) => ({
         ...stake,
@@ -173,10 +176,12 @@ router.get("/races", asyncRoute(async (req, res) => {
   try {
     const viewer = me(req).id;
     const key = `nominations-races:${viewer}:${JSON.stringify(req.query)}`;
+    const started = Date.now();
     const body = await remember(key, { ttlMs: 15_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
       nominations.listRaces(req.query as Record<string, unknown>, viewer),
     );
     sharedList(res);
+    res.set("Server-Timing", `nominations-races;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);
@@ -224,9 +229,11 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const staleMs = Number(process.env.SCHEDULE_CACHE_STALE_MS ?? 10 * 60_000);
     const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
     // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
+    const started = Date.now();
     const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000, keepLast: true }, () =>
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
+    res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);

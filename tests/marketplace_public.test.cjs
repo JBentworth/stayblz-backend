@@ -133,7 +133,7 @@ test("anyone gets the horses with one photo each, and nothing about the seller",
   assert.deepEqual(r.data.listings.map((l) => l.photoUrl), [url(video), url(first), null]);
   // The exact fields: adding one here is a decision to show it to everyone.
   assert.deepEqual(Object.keys(r.data.listings[0]).sort(), [
-    "age", "breed", "color", "createdAt", "discipline", "featured", "gender", "heightIn", "id", "location", "name", "photoUrl", "price", "type",
+    "age", "breed", "broodmareSire", "color", "createdAt", "dam", "damSire", "discipline", "featured", "gender", "heightIn", "id", "location", "name", "photoUrl", "price", "sire", "type",
   ]);
   for (const secret of ["Alice", "555-0100", seller, "seller"]) assert.equal(r.text.includes(secret), false, secret);
 

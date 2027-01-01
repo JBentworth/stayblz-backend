@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import Stripe from "stripe";
 import { WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
-import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
+import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProcessorBalance, ProviderEvent, RefundOutcome } from "./provider";
 import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
+import { logStripeSetupFailure } from "./stripeSetupError";
 
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
@@ -35,7 +36,7 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balance" | "balanceTransactions" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -390,15 +391,18 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
    * onboarding finishes; then the v1 payout schedule is tried. A definite refusal is left for a later
    * status check. A timeout or outage still throws.
    */
-  async function holdPayouts(accountId: string) {
+  async function holdPayouts(accountId: string, request?: { timeout?: number; maxNetworkRetries?: number }) {
     try {
-      await stripe.balanceSettings.update({ payments: { payouts: { schedule: { interval: "manual" } } } }, { stripeAccount: accountId });
+      await stripe.balanceSettings.update(
+        { payments: { payouts: { schedule: { interval: "manual" } } } },
+        { stripeAccount: accountId, ...(request ?? {}) },
+      );
       return;
     } catch (first) {
       if (!definiteClientError(first) && !refusal(first)) throw first;
     }
     try {
-      await stripe.accounts.update(accountId, { settings: { payouts: { schedule: { interval: "manual" } } } });
+      await stripe.accounts.update(accountId, { settings: { payouts: { schedule: { interval: "manual" } } } }, request);
     } catch (second) {
       if (!definiteClientError(second) && !refusal(second)) throw second;
     }
@@ -756,8 +760,81 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async merchantStatus(merchantRef) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
-      await holdPayouts(merchantRef);
-      return merchantState(await stripe.accounts.retrieve(merchantRef));
+      // Status reads must stay inside Barn Office's load budget. Payment calls keep the client default.
+      const request = { timeout: 2_000, maxNetworkRetries: 0 };
+      // Manual payouts are a write. Run them beside the account read so a slow Balance Settings
+      // call cannot stall Connect readiness; a timeout here still leaves the last saved schedule.
+      const held = holdPayouts(merchantRef, request).catch(() => undefined);
+      const account = await stripe.accounts.retrieve(merchantRef, {}, request);
+      await held;
+      return merchantState(account);
+    },
+
+    async readBalance({ merchantRef, fresh }) {
+      if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
+      const request = { stripeAccount: merchantRef, timeout: fresh ? 8_000 : 2_000, maxNetworkRetries: fresh ? 1 : 0 };
+      const usd = (rows: { amount?: number; currency?: string }[] | undefined) =>
+        (rows ?? []).filter((row) => row.currency === "usd").reduce((sum, row) => sum + (Number.isInteger(row.amount) ? Number(row.amount) : 0), 0);
+      let bal;
+      let paidList: { data?: unknown[] } | null = null;
+      try {
+        [bal, paidList] = await Promise.all([
+          stripe.balance.retrieve({}, request),
+          stripe.payouts.list({ limit: 1, status: "paid" }, request).catch((error) => {
+            logStripeSetupFailure("payout list", error);
+            return null;
+          }),
+        ]);
+      } catch (error) {
+        logStripeSetupFailure("balance read", error);
+        throw error;
+      }
+      const pending: ProcessorBalance["pending"] = [];
+      let availableOn: string | null = null;
+      try {
+        let complete = true;
+        let startingAfter: string | undefined;
+        for (let page = 0; page < 5; page++) {
+          const list = await stripe.balanceTransactions.list(
+            { limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) },
+            request,
+          );
+          let sawPending = false;
+          for (const txn of list.data ?? []) {
+            if (txn.currency !== "usd" || txn.status !== "pending") continue;
+            sawPending = true;
+            const on = Number.isInteger(txn.available_on) ? day(txn.available_on) : null;
+            pending.push({
+              amountCents: Number.isInteger(txn.amount) ? txn.amount : 0,
+              netCents: Number.isInteger(txn.net) ? txn.net : Number.isInteger(txn.amount) ? txn.amount : 0,
+              availableOn: on,
+            });
+            if (on && (!availableOn || on < availableOn)) availableOn = on;
+          }
+          // Newest first: once a page has no pending rows, later pages are already available.
+          if (!sawPending || !list.has_more) {
+            complete = true;
+            break;
+          }
+          complete = false;
+          const last = list.data?.[list.data.length - 1];
+          if (!last?.id) break;
+          startingAfter = last.id;
+        }
+        if (!complete) availableOn = null;
+      } catch (error) {
+        logStripeSetupFailure("balance transactions", error);
+        pending.length = 0;
+        availableOn = null;
+      }
+      const firstPayoutWaiting = paidList ? (paidList.data ?? []).length === 0 : null;
+      return {
+        availableCents: Math.max(0, usd(bal.available)),
+        pendingCents: Math.max(0, usd(bal.pending)),
+        availableOn,
+        pending,
+        firstPayoutWaiting,
+      };
     },
 
     async payout({ merchantRef, amountCents, idempotencyKey }) {
