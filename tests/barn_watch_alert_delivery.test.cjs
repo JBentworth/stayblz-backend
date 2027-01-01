@@ -775,8 +775,8 @@ test("watching restored respects the push opt-out", async () => {
   };
   try {
     await barnWatchEscalation.notifyCameraBackOnline(barnId, "stall-1", "Foaling stall");
-    assert.equal(sends.includes(ownerEndpoint), false);
-    assert.equal(sends.includes(managerEndpoint), true);
+    assert.equal(sends.some((endpoint) => endpoint === ownerEndpoint), false);
+    assert.equal(sends.some((endpoint) => endpoint === managerEndpoint), true);
   } finally {
     barnWatchPush.barnWatchPushSender.send = originalSend;
   }
