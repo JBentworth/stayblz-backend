@@ -565,7 +565,7 @@ const MIGRATIONS = [
   "202701090004_barn_watch_devices.sql",
   // Not applied to production. Barn Watch ingest, alert attempts, push, and test schedules.
   "202701090005_barn_watch_ingest.sql",
-  // Community horse-name search index. Apply request runs this on merge.
+  // Not applied to production. Community horse-name search index. Search works without it.
   "202701090006_community_search_name_idx.sql",
 ];
 
