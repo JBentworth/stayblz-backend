@@ -22,9 +22,10 @@ module.exports = {
       max_memory_restart: "700M",
       time: true,                // timestamps in pm2 logs
       // Fork mode cannot roll a second instance. Give the old process time to
-      // finish in-flight requests, and give the new process time to bind :4000.
+      // finish in-flight requests, and wait until the new process is listening.
       kill_timeout: 8000,
       listen_timeout: 15000,
+      wait_ready: true,
       env: {
         NODE_ENV: "production",
         RENDER_GIT_COMMIT: gitCommit(),

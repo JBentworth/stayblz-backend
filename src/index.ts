@@ -226,6 +226,7 @@ const server = app.listen(port, '0.0.0.0', () => {
   server.headersTimeout = 125_000;
   server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
+  if (typeof process.send === "function") process.send("ready");
   startEventLoopLagMonitor();
   // Open the port first. Schedulers and warm-ups load after /api/health can answer.
   setImmediate(() => {

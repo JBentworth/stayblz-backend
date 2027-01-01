@@ -800,3 +800,46 @@ test("invitees see, accept and decline invitations addressed to their own email 
   );
   assert.deepEqual((await call(carol, "/api/workspaces/my-invitations")).data.invitations, []);
 });
+
+test("the active stable is remembered on the account cookie and reused when the header is missing", async () => {
+  const denied = await fetch(origin + "/api/workspaces/active", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + tokens.get(alice),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ stableId: stableB }),
+  });
+  assert.equal(denied.status, 403);
+
+  const saved = await fetch(origin + "/api/workspaces/active", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + tokens.get(alice),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ stableId: stableA }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).activeStableId, stableA);
+  const cookie = saved.headers.getSetCookie().find((value) => value.startsWith("stayblz_active_stable="));
+  assert.ok(cookie, "active stable cookie missing");
+  assert.match(cookie, /HttpOnly/i);
+
+  const listed = await fetch(origin + "/api/workspaces", {
+    headers: {
+      Authorization: "Bearer " + tokens.get(alice),
+      Cookie: "stayblz_active_stable=" + stableA,
+    },
+  });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).activeStableId, stableA);
+
+  const inventory = await fetch(origin + "/api/inventory", {
+    headers: {
+      Authorization: "Bearer " + tokens.get(alice),
+      Cookie: "stayblz_active_stable=" + stableA,
+    },
+  });
+  assert.equal(inventory.status, 200);
+});
