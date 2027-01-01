@@ -21,6 +21,7 @@ const barnWatchDevices = require("../dist/lib/barnWatchDevices");
 const barnWatchIngest = require("../dist/lib/barnWatchIngest");
 const barnWatchEscalation = require("../dist/lib/barnWatchEscalation");
 const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
+const barnWatchSettingsStore = require("../dist/lib/barnWatchSettingsStore");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -574,6 +575,82 @@ test("empty monitoring table plus restart brings foaling-stall cameras up as foa
   process.env.FEATURE_BARN_WATCH = "on";
   const stall2Again = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, { token: ownerToken });
   assert.equal(stall2Again.data.mode, "watch");
+});
+
+test("a failed monitoring read at boot writes nothing and leaves saved modes unchanged", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  const saved = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "watch" },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const before = await db.query(
+    "select mode, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+  assert.equal(before.rows[0].mode, "watch");
+
+  resetRuntime();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.FEATURE_BARN_WATCH = "on";
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError("barn_watch_monitoring");
+  const failed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(failed.status, 200, JSON.stringify(failed.data));
+  const during = await db.query(
+    "select mode, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+  assert.equal(during.rows.length, 1);
+  assert.equal(during.rows[0].mode, "watch");
+  assert.equal(String(during.rows[0].updated_at), String(before.rows[0].updated_at));
+
+  barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  const recovered = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+  assert.equal(recovered.data.mode, "watch");
+});
+
+test("startup seed leaves an existing monitoring row untouched", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  await waitForEmptyMonitoring(barnId);
+  await db.query(
+    `insert into barn_watch_monitoring (stable_id, camera_id, mode, sensitivity, threshold, timezone, schedule, zones)
+     values ($1, 'foalingstall1', 'watch', 'low', 0.8, 'America/Denver', '"always"'::jsonb, '[]'::jsonb)`,
+    [barnId],
+  );
+  const before = await db.query(
+    "select mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+
+  resetRuntime();
+  process.env.BARN_CAMERAS_JSON = JSON.stringify({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.FEATURE_BARN_WATCH = "on";
+  const loaded = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, { token: ownerToken });
+  assert.equal(loaded.status, 200, JSON.stringify(loaded.data));
+  assert.equal(loaded.data.mode, "watch");
+  assert.equal(loaded.data.sensitivity, "low");
+
+  const after = await db.query(
+    "select mode, sensitivity, threshold, updated_at from barn_watch_monitoring where stable_id=$1 and camera_id=$2",
+    [barnId, "foalingstall1"],
+  );
+  assert.equal(after.rows.length, 1);
+  assert.equal(after.rows[0].mode, "watch");
+  assert.equal(after.rows[0].sensitivity, "low");
+  assert.equal(Number(after.rows[0].threshold), 0.8);
+  assert.equal(String(after.rows[0].updated_at), String(before.rows[0].updated_at));
 });
 
 test("applying 015 keeps each camera's current mode", async () => {

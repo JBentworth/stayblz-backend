@@ -549,10 +549,17 @@ function resumeWork(state: StagedState) {
 
 export async function hydrateBarnWatchEscalations() {
   if (escalationsHydrated) return;
-  escalationsHydrated = true;
   const { hydrateBarnWatchEventLog } = require("./barnWatch") as typeof import("./barnWatch");
   await hydrateBarnWatchEventLog();
-  const [open, savedAttempts] = await Promise.all([loadOpenEscalations(), loadAttempts()]);
+  let open: Awaited<ReturnType<typeof loadOpenEscalations>>;
+  let savedAttempts: Awaited<ReturnType<typeof loadAttempts>>;
+  try {
+    [open, savedAttempts] = await Promise.all([loadOpenEscalations(), loadAttempts()]);
+  } catch (error) {
+    console.error("[barn-watch] escalation load failed; pending timers were left unchanged", error instanceof Error ? error.message : error);
+    return;
+  }
+  escalationsHydrated = true;
   if (!attempts.length) {
     for (const row of savedAttempts) attempts.push(row);
   }

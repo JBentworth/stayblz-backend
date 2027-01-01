@@ -355,24 +355,28 @@ async function barnIdsToScan() {
 
 async function ensureHydrated() {
   if (hydrated) return;
-  hydrated = true;
-  await hydrateBarnWatchHeartbeatStore();
-  await hydrateBarnWatchIngest();
-  await hydrateBarnWatchEventLog();
-  for (const row of await loadBarnWatchEvents()) {
-    rememberHydratedDeviceEvent({
-      ...row,
-      severity: (row.severity as "info" | "warning" | "critical") ?? "warning",
-      details: row.details ?? null,
-      snapshot: row.snapshotUrl,
-      clientEventId: row.clientEventId ?? null,
-    });
-  }
-  await hydrateBarnWatchMonitor();
-  await hydrateBarnWatchEscalations();
-  for (const row of await loadTestSchedules()) {
-    schedules.set(row.barnId, { enabled: row.enabled, time: row.time, timezone: row.timezone });
-    if (row.lastRunDay) lastTestDay.set(row.barnId, row.lastRunDay);
+  try {
+    await hydrateBarnWatchHeartbeatStore();
+    await hydrateBarnWatchIngest();
+    await hydrateBarnWatchEventLog();
+    for (const row of await loadBarnWatchEvents()) {
+      rememberHydratedDeviceEvent({
+        ...row,
+        severity: (row.severity as "info" | "warning" | "critical") ?? "warning",
+        details: row.details ?? null,
+        snapshot: row.snapshotUrl,
+        clientEventId: row.clientEventId ?? null,
+      });
+    }
+    await hydrateBarnWatchMonitor();
+    await hydrateBarnWatchEscalations();
+    for (const row of await loadTestSchedules()) {
+      schedules.set(row.barnId, { enabled: row.enabled, time: row.time, timezone: row.timezone });
+      if (row.lastRunDay) lastTestDay.set(row.barnId, row.lastRunDay);
+    }
+    hydrated = true;
+  } catch (error) {
+    console.error("[barn-watch] persisted watchdog load failed; in-memory state was left unchanged", error instanceof Error ? error.message : error);
   }
 }
 

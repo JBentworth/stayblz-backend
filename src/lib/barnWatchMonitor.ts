@@ -7,6 +7,7 @@ import { barnWatchAudience, cameraForBarn, camerasForBarn } from "./barnWatch";
 import {
   forgetBarnWatchSettingsMemory,
   loadMonitoringRows,
+  insertMonitoringDefault,
   persistMonitoringRow,
   resetBarnWatchSettingsStore,
   writeSettingsAudit,
@@ -276,8 +277,14 @@ async function persistMissingCameraDefaults() {
     for (const camera of camerasForBarn(barnId)) {
       if (monitoring.has(key(barnId, camera.id))) continue;
       const next = monitoringForSave(camera.id, defaultMonitoringForCamera(barnId, camera.id));
+      const saved = await insertMonitoringDefault(barnId, camera.id, next);
+      if (saved.row && !saved.inserted) {
+        const parsed = monitoringFromRow(saved.row, camera.id);
+        if (parsed) monitoring.set(key(barnId, camera.id), monitoringForSave(camera.id, parsed));
+        continue;
+      }
       monitoring.set(key(barnId, camera.id), next);
-      await persistMonitoringRow(barnId, camera.id, next, null);
+      if (!saved.inserted) continue;
       await writeSettingsAudit({
         barnId,
         cameraId: camera.id,
@@ -297,16 +304,20 @@ export async function hydrateBarnWatchMonitor() {
     return;
   }
   hydrateWait = (async () => {
-    const rows = await loadMonitoringRows();
-    for (const row of rows) {
-      const barnId = String(row.stable_id ?? "");
-      const cameraId = String(row.camera_id ?? "");
-      if (!barnId || !cameraId) continue;
-      const parsed = monitoringFromRow(row, cameraId);
-      if (parsed) monitoring.set(key(barnId, cameraId), monitoringForSave(cameraId, parsed));
+    try {
+      const rows = await loadMonitoringRows();
+      for (const row of rows) {
+        const barnId = String(row.stable_id ?? "");
+        const cameraId = String(row.camera_id ?? "");
+        if (!barnId || !cameraId) continue;
+        const parsed = monitoringFromRow(row, cameraId);
+        if (parsed) monitoring.set(key(barnId, cameraId), monitoringForSave(cameraId, parsed));
+      }
+      await persistMissingCameraDefaults();
+      hydrated = true;
+    } catch (error) {
+      console.error("[barn-watch] monitoring load failed; saved modes were left unchanged and seeding was skipped", error instanceof Error ? error.message : error);
     }
-    await persistMissingCameraDefaults();
-    hydrated = true;
   })();
   try {
     await hydrateWait;
