@@ -693,6 +693,7 @@ function blackTypeTextFromStarts(starts: CareerStartFact[]) {
     if (finish !== 1 && finish !== 2 && finish !== 3) continue;
     const text = [start.raceName, start.raceType].filter((part) => typeof part === "string" && part.trim()).join(" ");
     if (!text || !isStakesLine(text, start.trackName)) continue;
+    if (/\b(?:maiden|claiming|starter|allowance)\b/i.test(text) && !/\b(?:stakes|S\.)\b/i.test(text)) continue;
     lines.push(`${finish === 1 ? "1st" : finish === 2 ? "2nd" : "3rd"} ${text}`);
   }
   return lines.join("\n");
