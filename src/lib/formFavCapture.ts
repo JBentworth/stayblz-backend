@@ -7,7 +7,9 @@
  * FORMFAV_CAPTURE=off skips the schedule. Failures are counted and skipped.
  */
 import { archiveEnabled, settleFormFavArchive } from "./formFavArchive";
-import { FormFavError, fetchJson } from "./formFav";
+import { FormFavError, backgroundFormFavPaused, fetchJson, pauseBackgroundFormFav } from "./formFav";
+import { isDatabaseBusy } from "./dbBusy";
+import { DatabaseBusyError, runAsBackground } from "./dbGate";
 import * as idx from "./formFavIndex";
 import { supabase } from "./supabase";
 
@@ -40,7 +42,7 @@ async function invalidateClaimBoard() {
 
 export function captureCards(): Promise<CaptureResult> {
   if (running) return running;
-  running = run()
+  running = runAsBackground(() => run())
     .then(async (result) => {
       if (result.races > 0) {
         try {
@@ -64,7 +66,13 @@ async function heldCards(): Promise<Set<string> | null> {
     .select("code,race_date,slug,race_number,condition,last_seen_at")
     .gte("race_date", idx.windowStart())
     .limit(20000);
-  if (error) return null;
+  if (error) {
+    if (isDatabaseBusy(error)) {
+      pauseBackgroundFormFav();
+      throw new DatabaseBusyError();
+    }
+    return null;
+  }
   const today = idx.indexToday();
   const tomorrow = idx.shiftDay(today, 1);
   const refreshMs = 15 * 60_000;
@@ -100,7 +108,17 @@ async function run(): Promise<CaptureResult> {
   const today = idx.indexToday();
   if (seenDay !== today) seenDay = today;
   const ahead = idx.shiftDay(today, 2);
-  const held = await heldCards();
+  if (backgroundFormFavPaused()) return result;
+  let held: Set<string> | null;
+  try {
+    held = await heldCards();
+  } catch (error) {
+    if (error instanceof DatabaseBusyError || isDatabaseBusy(error)) {
+      pauseBackgroundFormFav();
+      return result;
+    }
+    throw error;
+  }
   const jobs: Job[] = [];
   const biasQueued = new Set<string>();
   for (let date = idx.windowStart(); date <= ahead; date = idx.shiftDay(date, 1)) {
@@ -134,9 +152,14 @@ async function run(): Promise<CaptureResult> {
     }
   }
   let next = 0;
+  let stop = false;
   await Promise.all(
     Array.from({ length: PARALLEL }, async () => {
-      while (next < jobs.length) {
+      while (!stop && next < jobs.length) {
+        if (backgroundFormFavPaused()) {
+          stop = true;
+          break;
+        }
         const job = jobs[next++];
         const liveJob = job.key.includes(`|${today}|`) || job.key.includes(`|${idx.shiftDay(today, 1)}|`);
         if (!liveJob && seen.has(job.key)) continue;
@@ -145,6 +168,11 @@ async function run(): Promise<CaptureResult> {
           seen.add(job.key);
           if (job.path === "/form") result.races += 1;
         } catch (error) {
+          if (error instanceof DatabaseBusyError || isDatabaseBusy(error)) {
+            pauseBackgroundFormFav();
+            stop = true;
+            break;
+          }
           result.failed += 1;
           const detail = error instanceof FormFavError ? `formfav_${error.status}${error.reason ? ` ${error.reason}` : ""}` : "capture_failed";
           console.error(`[formfav-capture] ${job.path} ${job.key} failed: ${detail}`);

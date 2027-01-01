@@ -18,7 +18,7 @@ import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS 
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
-import { liveHttpCount, runAsBackground } from "./dbGate";
+import { liveHttpCount, liveHttpRequest, runAsBackground, DatabaseBusyError } from "./dbGate";
 import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
@@ -115,6 +115,7 @@ let fetcher: Fetcher | null = null;
 /** For tests: stand in for FormFav. */
 export function setFormFavFetch(fn: Fetcher | null) {
   fetcher = fn;
+  resetBackgroundFormFavPause();
   keyAnswer = null;
   probeSettled = false;
   raceProbe = null;
@@ -257,6 +258,24 @@ function outageReason(status: number): FormFavFailureReason {
 }
 
 const meetingsSavedHint = new AsyncLocalStorage<Map<string, SavedBody>>();
+const BACKGROUND_BUSY_PAUSE_MS = 60_000;
+let backgroundBusyUntil = 0;
+
+export function pauseBackgroundFormFav(ms = BACKGROUND_BUSY_PAUSE_MS) {
+  backgroundBusyUntil = Date.now() + Math.max(0, ms);
+}
+
+export function backgroundFormFavPaused() {
+  return Date.now() < backgroundBusyUntil;
+}
+
+export function resetBackgroundFormFavPause() {
+  backgroundBusyUntil = 0;
+}
+
+function backgroundFormFavLookup() {
+  return !liveHttpRequest();
+}
 
 type SavedLookup = (url: string) => Promise<SavedBody | null>;
 let savedLookup: SavedLookup | null = null;
@@ -300,7 +319,13 @@ async function savedBody(url: string): Promise<SavedBody | null> {
     return await withBusyBackoff(async () => lookup(url), 2);
   } catch (error) {
     console.error(`[formfav] saved copy lookup failed${isDatabaseBusy(error) ? "" : ", retrying"}: ${safeLookupDetail(error)}`);
-    if (isDatabaseBusy(error)) throw error instanceof SavedLookupError ? error : new SavedLookupError();
+    if (isDatabaseBusy(error)) {
+      if (backgroundFormFavLookup()) {
+        pauseBackgroundFormFav();
+        throw error instanceof DatabaseBusyError ? error : new DatabaseBusyError();
+      }
+      throw error instanceof SavedLookupError ? error : new SavedLookupError();
+    }
     try {
       return await lookup(url);
     } catch (retryError) {
@@ -506,6 +531,7 @@ async function savedOrLookupFailure(url: string): Promise<{ saved: SavedBody | n
 }
 
 async function fetchUrlOnce(url: string): Promise<any> {
+  if (backgroundFormFavLookup() && backgroundFormFavPaused()) throw new DatabaseBusyError();
   const key = formFavKey();
   const paused = Date.now() < quotaUntil;
   if (!key || paused) {

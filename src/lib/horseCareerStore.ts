@@ -463,6 +463,10 @@ async function writeJob(kind: LookupHorseKind, horseId: string, patch: Row) {
 
 export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill" | "retry", options: { wait?: boolean; kind?: LookupHorseKind } = {}) {
   if (!horsePublicLookupV2On()) return;
+  if (trigger === "backfill" || trigger === "retry") {
+    const { backfillLookupsPaused } = await import("./horsePublicBackfill.js");
+    if (backfillLookupsPaused()) return;
+  }
   const kind = options.kind ?? "owner";
   const name = String(horse.name ?? "").trim();
   if (!name || /^pending\b/i.test(name)) return;
@@ -480,7 +484,7 @@ export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_v
     warnOnce("horse-public-lookup-jobs", "horse_public_lookup_jobs is not on this database yet.");
     return;
   }
-  const run = runHorseLookupJob(horse, trigger === "retry" ? "backfill" : trigger, kind).catch((error) => {
+  const run = runHorseLookupJob(horse, trigger === "retry" ? "backfill" : trigger, kind, current.job).catch((error) => {
     console.warn("[horse-public-lookup] job failed", error instanceof Error ? error.message : "unknown");
   });
   if (options.wait) await run;
@@ -512,8 +516,14 @@ export async function enqueuePublicHorsePageView(id: string, name?: string | nul
   if (name) await enqueueRacingHorseByName(name);
 }
 
-export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_view" | "backfill" | "fill", kind: LookupHorseKind = "owner") {
+export async function runHorseLookupJob(
+  horse: Row,
+  trigger: "create" | "page_view" | "backfill" | "fill",
+  kind: LookupHorseKind = "owner",
+  previousJob?: { status?: string | null; reason?: string | null; attempts?: number | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null } | null,
+) {
   const current = await readJob(kind, horse.id);
+  const before = previousJob === undefined ? current.job : previousJob;
   await writeJob(kind, horse.id, {
     status: "running",
     started_at: new Date().toISOString(),
@@ -537,8 +547,14 @@ export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_vi
     await saveLookupFacts(horse, result.facts, "public_web");
     if (trigger === "fill") await fillEmptyHorseFields(horse, result.facts);
   }
+  const { isLookupPaymentRequired, pauseBackfillLookups } = await import("./horsePublicBackfill.js");
+  if (trigger === "backfill" && result.status === "error" && isLookupPaymentRequired(result.reason)) {
+    pauseBackfillLookups(result.reason ?? "provider_http_402");
+    await restoreJobAfterPaymentPause(kind, horse.id, before);
+    return result;
+  }
   const retry = result.status === "error";
-  const attempts = retry ? Math.min(1000, Number(current.job?.attempts ?? 0) + 1) : 0;
+  const attempts = retry ? Math.min(1000, Number(before?.attempts ?? current.job?.attempts ?? 0) + 1) : 0;
   await writeJob(kind, horse.id, {
     status: result.status,
     reason: result.reason,
@@ -547,6 +563,26 @@ export async function runHorseLookupJob(horse: Row, trigger: "create" | "page_vi
     finished_at: new Date().toISOString(),
   });
   return result;
+}
+
+async function restoreJobAfterPaymentPause(
+  kind: LookupHorseKind,
+  horseId: string,
+  previous: { status?: string | null; reason?: string | null; attempts?: number | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null } | null,
+) {
+  const column = kind === "racing" ? "racing_horse_id" : "owner_horse_id";
+  if (!previous) {
+    await supabase.from("horse_public_lookup_jobs").delete().eq(column, horseId);
+    return;
+  }
+  await writeJob(kind, horseId, {
+    status: previous.status ?? null,
+    reason: previous.reason ?? null,
+    attempts: previous.attempts ?? 0,
+    next_retry_at: previous.next_retry_at ?? null,
+    started_at: previous.started_at ?? null,
+    finished_at: null,
+  });
 }
 
 export async function ownerEditSummary(horseId: string, body: Record<string, unknown>) {

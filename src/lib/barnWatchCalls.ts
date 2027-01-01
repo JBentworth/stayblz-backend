@@ -3,6 +3,7 @@
  * FEATURE_BARN_WATCH_CALLS is on and the voice settings are present.
  */
 import { supabase } from "./supabase";
+import { runAsBarnWatch } from "./dbGate";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
 import { barnWatchCallsOn, barnWatchEventById, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
 import { claimBarnWatchAlertPairResult, finishBarnWatchAlertPair, readBarnWatchAlertClaimStatus } from "./barnWatchAlertClaim";
@@ -228,7 +229,7 @@ export function startEscalation(input: {
   if (state.staged) return state;
   if (!highSeverity(input.type)) return state;
   armCallTimer(state, escalationSeconds() * 1000, () => {
-    void escalate(input.eventId);
+    void runAsBarnWatch(() => escalate(input.eventId));
   });
   return state;
 }
@@ -248,6 +249,14 @@ function advanceCallCursor(state: EscalationState, next: { round: number; attemp
 }
 
 export async function acknowledgeBarnWatchEvent(
+  eventId: string,
+  via: "app" | "sms" | "call",
+  userId: string | null,
+) {
+  return runAsBarnWatch(() => acknowledgeBarnWatchEventInner(eventId, via, userId));
+}
+
+async function acknowledgeBarnWatchEventInner(
   eventId: string,
   via: "app" | "sms" | "call",
   userId: string | null,
@@ -387,6 +396,10 @@ async function placeCall(state: EscalationState, userId: string, phone: string) 
 }
 
 export async function escalate(eventId: string) {
+  return runAsBarnWatch(() => escalateInner(eventId));
+}
+
+async function escalateInner(eventId: string) {
   const state = escalations.get(eventId);
   if (!state || state.acknowledged) return state ?? null;
   if (await cancelCallIfWatchMode(state)) return state;
@@ -404,12 +417,12 @@ export async function escalate(eventId: string) {
     if (status === "placed" || status === "failed") {
       advanceCallCursor(state, next);
       armCallTimer(state, 1_000, () => {
-        void escalate(eventId);
+        void runAsBarnWatch(() => escalate(eventId));
       });
       return state;
     }
     armCallTimer(state, 1_000, () => {
-      void escalate(eventId);
+      void runAsBarnWatch(() => escalate(eventId));
     });
     return state;
   }
@@ -430,7 +443,7 @@ export async function escalate(eventId: string) {
   advanceCallCursor(state, next);
   if (!placed) {
     armCallTimer(state, 1_000, () => {
-      void escalate(eventId);
+      void runAsBarnWatch(() => escalate(eventId));
     });
   }
   return state;

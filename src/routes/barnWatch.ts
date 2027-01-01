@@ -10,6 +10,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
+import { markBarnWatchRequest } from "../lib/dbGate";
 import { normalizePhoneE164 } from "../lib/sms";
 import type { User } from "../types";
 import {
@@ -166,6 +167,7 @@ import { barnWatchSelfTestAuthorized, runBarnWatchSelfTest } from "../lib/barnWa
 import express from "express";
 
 const router = Router();
+router.use(markBarnWatchRequest);
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
 const previewGateLimit = rateLimit({
@@ -1683,6 +1685,7 @@ router.get(
 );
 
 export const barnWatchDevice = Router();
+barnWatchDevice.use(markBarnWatchRequest);
 barnWatchDevice.use((_req, res, next) => {
   if (!barnWatchOn()) {
     hidden(res);
@@ -1977,6 +1980,7 @@ barnWatchDevice.post(
 );
 
 export const barnWatchPublic = Router();
+barnWatchPublic.use(markBarnWatchRequest);
 barnWatchPublic.use((_req, res, next) => {
   if (!barnWatchOn()) {
     hidden(res);

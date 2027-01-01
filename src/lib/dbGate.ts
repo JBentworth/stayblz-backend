@@ -12,6 +12,8 @@
  * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
  * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
  * Background jobs share a quarter of the cap so live reads, billing, and nominations keep headroom.
+ * Barn Watch alert work uses a priority lane: two slots stay reserved from background jobs, and a
+ * tagged call waits up to 8 seconds before DatabaseBusyError. The global cap stays 16.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -22,7 +24,10 @@ type Fetch = typeof globalThis.fetch;
 const deadlines = new AsyncLocalStorage<number>();
 const httpRequests = new AsyncLocalStorage<boolean>();
 const backgroundJobs = new AsyncLocalStorage<boolean>();
+const barnWatchJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
+const BARN_WATCH_QUEUE_MS = 8_000;
+const BARN_WATCH_RESERVED_SLOTS = 2;
 const SLOW_MS = 2_000;
 
 let liveHttp = 0;
@@ -56,13 +61,33 @@ export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
   return httpRequests.run(true, work);
 }
 
+/** Barn Watch ingest, escalation, watchdog, acknowledgement, and notification sends. */
+export function runAsBarnWatch<T>(work: () => Promise<T>): Promise<T> {
+  return barnWatchJobs.run(true, work);
+}
+
+export function markBarnWatchRequest(_req: Request, _res: Response, next: NextFunction) {
+  barnWatchJobs.run(true, next);
+}
+
+export function liveHttpRequest() {
+  return !!httpRequests.getStore();
+}
+
+function reservedSlots(max: number) {
+  if (max <= 0) return 0;
+  return Math.min(BARN_WATCH_RESERVED_SLOTS, Math.max(0, max - 1));
+}
+
 function backgroundLimit(max: number) {
   if (max <= 0) return 0;
   if (process.env.NODE_ENV === "test") return max;
-  if (httpRequests.getStore()) return max;
+  if (barnWatchJobs.getStore() || httpRequests.getStore()) return max;
   // Background and unscoped jobs share a quarter of the pool so live reads,
   // billing, and nominations keep headroom on the single API process.
-  return Math.max(2, Math.floor(max / 4));
+  // Two slots stay reserved so Barn Watch can still write while background is full.
+  const shared = Math.max(2, Math.floor(max / 4));
+  return Math.min(shared, Math.max(0, max - reservedSlots(max)));
 }
 
 export class DatabaseBusyError extends Error {
@@ -87,26 +112,33 @@ function limit() {
 }
 
 let active = 0;
-const waiters: Array<{ go: () => void; http: boolean }> = [];
+const waiters: Array<{ go: () => void; http: boolean; barnWatch: boolean }> = [];
 
 function takeWaiter() {
+  const barnIndex = waiters.findIndex((waiter) => waiter.barnWatch);
+  if (barnIndex >= 0) return waiters.splice(barnIndex, 1)[0];
   const httpIndex = waiters.findIndex((waiter) => waiter.http);
   if (httpIndex >= 0) return waiters.splice(httpIndex, 1)[0];
   return waiters.shift();
 }
 
 function acquire(): Promise<void> {
-  const max = backgroundLimit(limit());
+  const globalMax = limit();
+  const max = backgroundLimit(globalMax);
   if (max <= 0) return Promise.resolve();
+  const barnWatch = !!barnWatchJobs.getStore();
   const http = !!httpRequests.getStore();
+  const barnWatchQueued = waiters.some((waiter) => waiter.barnWatch);
   const httpQueued = waiters.some((waiter) => waiter.http);
-  if (active < max && (http || !httpQueued)) {
+  const canTake = barnWatch || (!barnWatchQueued && (http || !httpQueued));
+  if (active < max && canTake) {
     active += 1;
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
     const waiter = {
       http,
+      barnWatch,
       go: () => {
         clearTimeout(timer);
         active += 1;
@@ -117,7 +149,7 @@ function acquire(): Promise<void> {
       const index = waiters.indexOf(waiter);
       if (index >= 0) waiters.splice(index, 1);
       reject(new DatabaseBusyError());
-    }, QUEUE_MS);
+    }, barnWatch ? BARN_WATCH_QUEUE_MS : QUEUE_MS);
     waiters.push(waiter);
   });
 }
