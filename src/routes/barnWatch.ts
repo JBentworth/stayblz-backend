@@ -1871,6 +1871,7 @@ barnWatchDevice.post(
       deliveryOk?: boolean;
       deliveryError?: string;
       retried?: boolean;
+      suppressedReason?: string | null;
     }> = [];
     for (const item of batch) {
       const parsed = parseDeviceEvent(item, headerKey);

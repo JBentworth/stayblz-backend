@@ -668,8 +668,11 @@ export async function decideBarnWatchDelivery(event: BarnWatchEvent): Promise<De
     const key = typeKey(event.barnId, event.cameraId, event.type);
     const window = rollups.get(key);
     if (window && nowMs() - Date.parse(window.lastBannerAt) < ROLLUP_WINDOW_MS) {
+      if (window.parentEventId === event.id) {
+        return { notify: true, mode: "full", suppressedReason: null, rollupParentId: null };
+      }
       const parent = window.parentEventId ? barnWatchEventById(window.parentEventId) : null;
-      attachRollup(event, parent && !parent.acknowledgedAt && !parent.resolvedAt ? parent : parent, window);
+      attachRollup(event, parent, window);
       return { notify: false, mode: "suppress", suppressedReason: "rolled_up", rollupParentId: window.parentEventId };
     }
     const started: RollupWindow = {
