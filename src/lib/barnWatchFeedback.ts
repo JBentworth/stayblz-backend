@@ -468,7 +468,6 @@ async function persistEventRecordInner(event: BarnWatchEvent, jpeg: Buffer | nul
     );
     if (stored.error) stored = await supabase.from("barn_watch_device_events").upsert(eventRow, { onConflict: "id" });
   }
-  }
   const snap = await snapshotWrite;
   if (snap.error && !missingTable(snap.error)) console.error("[barn-watch] snapshot persist failed", snap.error.message);
   if (stored.error && !missingTable(stored.error) && stored.error.code !== "23505") {

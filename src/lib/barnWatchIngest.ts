@@ -63,7 +63,7 @@ export type IngestEvent = BarnWatchEvent & {
   snapshot: string | null;
   clientEventId?: string | null;
   duplicate?: boolean;
-  suppressedReason?: string | null;
+  suppressedReason?: BarnWatchEvent["suppressedReason"];
 };
 
 const cameraBeats = new Map<string, CameraHeartbeat>();
