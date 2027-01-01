@@ -62,13 +62,20 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | `BARN_WATCH_TOKEN_SECRET` | HMAC secret for 10-minute playback tokens. Falls back to `SUPABASE_SECRET_KEY`. |
 | `BARN_WATCH_DEVICE_KEYS_JSON` | Map of barn id to the camera-device key |
 | `BARN_WATCH_VIEWERS_JSON` | Map of barn id to viewer account ids or emails |
-| `ESCALATION_SECONDS` | Seconds to wait for an acknowledgement before calling. Default 120. |
+| `ESCALATION_SECONDS` | Seconds to wait for an acknowledgement before the next step. Default 120. |
 | `BARN_WATCH_CALL_ROUNDS` | How many times to walk the on-call list. Default 3. |
-| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_CONNECTION_ID`, `TELNYX_PUBLIC_KEY` | Voice calls and webhook signatures |
-| `FEATURE_SMS` | Texts send only when this is exactly `on` |
+| `BARN_WATCH_SMS_REPEAT_SECONDS` | After call rounds, SMS repeats this often until acked. Default 180. |
+| `TELNYX_VOICE_API_KEY` | Call Control API key. Falls back to `TELNYX_API_KEY`. |
+| `TELNYX_VOICE_FROM_NUMBER` | Dedicated Barn Watch voice number. Falls back to `TELNYX_FROM_NUMBER`. This number is not used for SMS. |
+| `TELNYX_CONNECTION_ID` | Telnyx Call Control connection. `TELNYX_VOICE_CONNECTION_ID` is used first when set. |
+| `TELNYX_OUTBOUND_VOICE_PROFILE_ID` | Optional outbound voice profile for Barn Watch calls. `TELNYX_VOICE_OUTBOUND_PROFILE_ID` is also accepted. |
+| `TELNYX_PUBLIC_KEY` | Webhook signature key for Call Control and SMS. `TELNYX_VOICE_PUBLIC_KEY` is used first when set. |
+| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_MESSAGING_PROFILE_ID` | Existing Stayblz SMS config. Barn Watch texts use this 10DLC sender, not the voice number. `FEATURE_SMS` still gates the older barn texting path. Missing Telnyx settings log `provider not configured` and do not crash. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push for Barn Watch. Falls back to `PUSH_VAPID_PUBLIC_KEY` / `PUSH_VAPID_PRIVATE_KEY`. Missing keys skip push and keep the SMS timer. |
+| `FEATURE_SMS` | Legacy foaling texts send only when this is exactly `on` |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | Invite and alert email |
 
-Voice webhook: `POST /api/barns/watch-calls/webhook`. SMS replies that acknowledge a foaling alert can arrive on the existing `POST /api/sms/webhook`.
+Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Control should use `https://api.stayblz-app.com/api/barns/watch-calls/webhook`. Signatures are checked with `TELNYX_PUBLIC_KEY`. Handled events: `call.answered`, `call.gather.ended` (DTMF 1 acks), `call.hangup`, and `call.machine.detection.ended`. SMS replies that acknowledge an alert can arrive on the existing `POST /api/sms/webhook`.
 
 ## API
 
@@ -100,7 +107,7 @@ Voice webhook: `POST /api/barns/watch-calls/webhook`. SMS replies that acknowled
 
 `POST /api/barns/:barnId/watch-events/:eventId/ack` any viewer.
 
-`GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients}`.
+`GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides}`.
 
 `GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.
 
@@ -120,11 +127,43 @@ Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql` wit
 
 `POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode, username?, password?}`. Credentials are encrypted at rest, sent only in device config, and never returned to browsers.
 
-`POST /api/barn-watch/device/heartbeat` device key.
+Device routes accept `X-Barn-Watch-Device-Key: <token>` or `Authorization: Bearer <token>`. The key maps to exactly one barn.
 
-Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Deploy does not apply them.
+`POST /api/barn-watch/device/heartbeat` device key. Empty body still marks the paired device online. Camera body:
 
-Foaling events text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
+```json
+{"type":"heartbeat","camera":"foalingstall1","ts":"2027-01-01T08:00:00.000Z","video_ok":true,"last_frame_age_s":1.2,"fps_sampled":8,"cpu":0.31,"mem":0.44,"producer_ok":true,"producer_status":"ok","pending_events":0,"uptime_s":1200}
+```
+
+Stores the latest per camera, including those extra fields. `GET /api/barns/:barnId/watch-heartbeats` shows them to the barn owner. A camera from another barn is rejected.
+
+`POST /api/barn-watch/device/events` device key. One event per POST, with client `id` and `Idempotency-Key` equal to that id. Arrays are still accepted. Rate-limited per device. Dedupe is `(barn, id)`, or `(barn, camera, ts, type)` when there is no id. A retry returns `200` `{duplicate:true}`.
+
+```json
+{"id":"evt-1","ts":"2027-01-01T08:01:00.000Z","camera":"foalingstall1","type":"no_video","severity":"critical","details":{"seconds":30},"snapshot":"<base64 jpeg, data URL, or opaque path>"}
+```
+
+Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Severity is `info`, `warning`, or `critical` (`warn` is accepted as `warning`). Snapshot JPEG is capped at 512 KB decoded (`413` if larger). A path or URL is stored as an opaque reference and is never fetched. Only `critical` events and the dead-man offline alert start SMS/call escalation. `warning` notifies in-app and push. `info` is logged. `video_restored` resolves an open `no_video` or offline alert.
+
+Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_long":"warning"}`. Camera `foalingstall1` defaults those two types to a `warning` cap, so only `no_video`/`critical` and the dead-man switch escalate.
+
+`GET /api/barns/:barnId/watch-events/:id/attempts` owner only. Lists channel, recipient user id, provider id, status, and timestamps.
+
+`GET/PUT /api/barns/:barnId/watch-test-schedule` owner only. `{enabled, time:"HH:MM", timezone}`. Default `20:00` `America/Denver`, disabled. Supreme Q can get a disabled default row. The daily test does not run until the owner turns it on.
+
+`POST /api/barns/:barnId/watch-test-alert` owner only. Sends the same chain marked `TEST: Barn Watch daily check for <barn name>. Reply SEEN`.
+
+`POST /api/barns/:barnId/watch-test-alert?channel=call&to=me` owner only. Places one TEST call to the requesting owner. Press 1 to acknowledge. It does not SMS or call anyone else.
+
+`POST /api/me/push-subscriptions` `{endpoint, keys:{p256dh, auth}}`. `DELETE /api/me/push-subscriptions` `{endpoint}`.
+
+Dead-man: every 30 seconds, one process. If a foaling or watchdog-enabled camera has no heartbeat for 3 minutes, or `video_ok=false`, Stayblz opens one `Foal watch offline` alert and escalates it. Heartbeats with `video_ok=true` auto-resolve it and notify that the camera is back online.
+
+Critical chain: step 1 in-app and push to current barn members with alerts on; after `ESCALATION_SECONDS`, SMS the on-call list; then Telnyx calls in on-call order (put Jason first for Supreme Q). Press 1, reply `SEEN` or `1`, or tap Seen it. Any current member ack stops everyone. After `BARN_WATCH_CALL_ROUNDS`, SMS repeats until acked.
+
+Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. The apply request is `db/apply-requests/202701090005_barn_watch_ingest.apply`. Merging that request to main runs Apply migration. Until the migration is applied, the API keeps this state in process memory. A restart loses heartbeats, dedupe keys, attempts, push subscriptions, open offline alerts, and test-schedule rows.
+
+Foaling events on the original camera route still text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
 
 ## Scaling
 
