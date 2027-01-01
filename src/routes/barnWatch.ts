@@ -112,7 +112,7 @@ import {
 } from "../lib/barnWatchFeedback";
 import { settingsAuditFor } from "../lib/barnWatchSettingsStore";
 import { hydrateBarnWatchEscalations } from "../lib/barnWatchEscalation";
-import { fanOutBarnWatchEvent, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
+import { deliverBarnWatchFanout, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
 import { sendNotice } from "../lib/notify";
 import { declineWatchInvite, watchInviteByIdOnly } from "../lib/barnWatch";
 import {
@@ -130,12 +130,15 @@ import {
   recordDeviceHeartbeat,
   rememberNoVideo,
   storeDeviceEvent,
+  hydrateBarnWatchDeviceDedupe,
 } from "../lib/barnWatchIngest";
 import {
   acknowledgeStagedEvent,
   attemptsForEvent,
+  barnWatchAlertDeliveryFailed,
+  barnWatchAlertNeedsRetry,
+  deliverBarnWatchAlert,
   deliverOwnerChannelTest,
-  handleBarnWatchAlert,
   parseOwnerTestChannels,
 } from "../lib/barnWatchEscalation";
 import {
@@ -1471,8 +1474,14 @@ router.post(
     storeBarnWatchEvent(saved);
     await persistEventRecord(saved, null);
     const camera = cameraForBarn(barnId, cameraId);
-    await fanOutBarnWatchEvent(saved, camera?.name ?? cameraId).catch(() => undefined);
-    res.status(202).json({ accepted: true, eventId: saved.id, severity: gated.severity });
+    const delivery = await deliverBarnWatchFanout(saved, camera?.name ?? cameraId);
+    res.status(delivery.ok ? 202 : 503).json({
+      accepted: true,
+      eventId: saved.id,
+      severity: gated.severity,
+      deliveryOk: delivery.ok,
+      ...(delivery.ok ? {} : { deliveryError: delivery.error }),
+    });
   }),
 );
 
@@ -1837,13 +1846,23 @@ barnWatchDevice.post(
     const auth = { barnId, sent };
     await hydrateBarnWatchMonitor();
     await hydrateBarnWatchEscalations();
+    await hydrateBarnWatchDeviceDedupe();
     const batch = parseDeviceEventBatch(req.body);
     if (!batch.length || batch.length > 50) {
       fail(res, 400, "Send one event or a batch of up to 50.", "barn_watch_event_invalid");
       return;
     }
     const headerKey = batch.length === 1 ? String(req.get("Idempotency-Key") ?? "") : "";
-    const results = [];
+    const results: Array<{
+      eventId: string;
+      duplicate: boolean;
+      camera: string;
+      type: string;
+      severity?: string;
+      deliveryOk?: boolean;
+      deliveryError?: string;
+      retried?: boolean;
+    }> = [];
     for (const item of batch) {
       const parsed = parseDeviceEvent(item, headerKey);
       if (!parsed.ok) {
@@ -1869,6 +1888,20 @@ barnWatchDevice.post(
         await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
       }
       if (stored.duplicate) {
+        if (barnWatchAlertDeliveryFailed(stored.event.id) || await barnWatchAlertNeedsRetry(auth.barnId, stored.event.id)) {
+          const camera = cameraForBarn(auth.barnId, parsed.event.camera);
+          const delivery = await deliverBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera);
+          results.push({
+            eventId: stored.event.id,
+            duplicate: true,
+            camera: parsed.event.camera,
+            type: parsed.event.type,
+            deliveryOk: delivery.ok,
+            retried: true,
+            ...(delivery.ok ? {} : { deliveryError: delivery.error }),
+          });
+          continue;
+        }
         results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
         continue;
       }
@@ -1887,17 +1920,20 @@ barnWatchDevice.post(
         rememberNoVideo(auth.barnId, parsed.event.camera, stored.event.id);
       }
       const camera = cameraForBarn(auth.barnId, parsed.event.camera);
-      await handleBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera).catch(() => undefined);
+      const delivery = await deliverBarnWatchAlert(stored.event, camera?.name ?? parsed.event.camera);
       results.push({
         eventId: stored.event.id,
         duplicate: false,
         camera: parsed.event.camera,
         type: parsed.event.type,
         severity: stored.event.severity,
+        deliveryOk: delivery.ok,
+        ...(delivery.ok ? {} : { deliveryError: delivery.error }),
       });
     }
     const duplicate = results.length === 1 && results[0].duplicate;
-    res.status(200).json(results.length === 1 ? results[0] : { results, duplicate: results.every((row) => row.duplicate) });
+    const deliveryFailed = results.some((row) => row.deliveryOk === false);
+    res.status(deliveryFailed ? 503 : 200).json(results.length === 1 ? results[0] : { results, duplicate: results.every((row) => row.duplicate) });
     if (duplicate) return;
   }),
 );

@@ -18,6 +18,7 @@ import {
 import { applySeverityOverride } from "./barnWatchMonitor";
 import { parseDeviceEvent, startsEscalation } from "./barnWatchIngest";
 import {
+  barnWatchCallRecipients,
   barnWatchCallWebhookUrl,
   callsConfigured,
   voiceApiKey,
@@ -121,6 +122,7 @@ export async function runBarnWatchDryRun(input: {
 
   const members = await audience(input.barnId);
   const onCall = await onCallAudience(input.barnId);
+  const callRecipients = await barnWatchCallRecipients(input.barnId);
   const recipients: DryRunRecipient[] = [];
   for (const userId of onCall.length ? onCall : members) {
     const prefs = await getAlertPrefs(input.barnId, userId);
@@ -135,7 +137,7 @@ export async function runBarnWatchDryRun(input: {
   steps.push(step(
     "recipients",
     members.length > 0,
-    `${members.length} viewers, on-call ${onCall.join(",") || "barn members"}`,
+    `${members.length} viewers, on-call ${onCall.join(",") || "barn members"}, call ${callRecipients.join(",") || "none"}`,
   ));
 
   const title = `Barn Watch dry-run ${parsed.event.type} at ${camera.name}`;
@@ -175,7 +177,12 @@ export async function runBarnWatchDryRun(input: {
       : "no SMS recipient with a phone and sms alerts on",
   ));
 
-  const callTo = recipients.filter((row) => row.call && row.phone);
+  const callTo: DryRunRecipient[] = [];
+  for (const userId of callRecipients) {
+    const prefs = await getAlertPrefs(input.barnId, userId);
+    const phone = await phoneFor(userId);
+    if (prefs.call && phone) callTo.push({ userId, inApp: prefs.inApp, sms: prefs.sms, call: prefs.call, phone });
+  }
   const callPayload = callTo[0]
     ? {
         connection_id: (process.env.TELNYX_VOICE_CONNECTION_ID || process.env.TELNYX_CONNECTION_ID || "").trim() || null,
@@ -190,7 +197,7 @@ export async function runBarnWatchDryRun(input: {
     "call_payload",
     true,
     callPayload
-      ? `built call for ${callTo.length} opted-in on-call recipients in listed order`
+      ? `built call for ${callTo.length} opted-in call recipients from live recipient resolution`
       : "no call recipient with a phone and call alerts on",
   ));
 
