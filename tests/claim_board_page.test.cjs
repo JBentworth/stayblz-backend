@@ -304,7 +304,7 @@ test("the pedigree enricher caches a dam once and the board shows that filly", a
     urls.push(String(url));
     const slug = decodeURIComponent(String(url).split("/").pop() || "").replace(/\+/g, " ").toLowerCase();
     if (slug === "mystery filly" || slug === "mystery sister") {
-      return page(pedigreeHtml(slug, "F", 2022, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
+      return page(pedigreeHtml(slug, "F", new Date().getUTCFullYear() - 3, "4 sts: 1-1-0, $12,000", ["ZOOM SIRE", "CATALOG DAM", "A", "B", "BROOD SI"], "At 2: won Debutante S."));
     }
     if (slug === "catalog dam") {
       return page(pedigreeHtml("Catalog Dam", "M", 2012, "11 sts: 3-2-1, $80,000", ["BROOD SI", "SECOND DAM", "C", "D", "E"], "At 4: won Test S."));
