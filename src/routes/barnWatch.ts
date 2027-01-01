@@ -40,7 +40,6 @@ import {
   listWatchInvites,
   liveViewPath,
   barnWatchEventById,
-  barnWatchEventsForBarn,
   eventSeverity,
   getOnCallList,
   setOnCallList,
@@ -75,7 +74,6 @@ import {
 } from "../lib/barnWatchDevices";
 import {
   CLIP_MAX_BYTES,
-  applyFeedback,
   clipById,
   deviceConfigFor,
   gateDeviceEvent,
@@ -87,6 +85,18 @@ import {
   trainingClips,
   type FeedbackLabel,
 } from "../lib/barnWatchMonitor";
+import {
+  deviceTuningFor,
+  hydrateBarnWatchFeedback,
+  listedWatchEvents,
+  loadEventSnapshot,
+  ownerTrainingFor,
+  parseFalseAlarmReason,
+  parseFeedbackLabel,
+  persistEventRecord,
+  recordFeedback,
+  resetCameraTraining,
+} from "../lib/barnWatchFeedback";
 import { fanOutBarnWatchEvent, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
 import {
   acknowledgeBarnWatchEvent,
@@ -506,21 +516,12 @@ router.get(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await hydrateBarnWatchFeedback(barnId);
     const activeOnly = String(req.query.active ?? "") === "1";
-    const listed = barnWatchEventsForBarn(barnId)
-      .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt : true))
-      .map((event) => ({
-        id: event.id,
-        cameraId: event.cameraId,
-        cameraName: cameraForBarn(barnId, event.cameraId)?.name ?? event.cameraId,
-        type: event.type,
-        severity: eventSeverity(event.type, event.severity),
-        createdAt: event.receivedAt,
-        test: Boolean(event.test),
-        ...(event.title ? { title: event.title } : {}),
-        ...(event.acknowledgedBy ? { acknowledgedBy: event.acknowledgedBy } : {}),
-        ...(event.resolvedAt ? { resolvedAt: event.resolvedAt } : {}),
-      }));
+    const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
+      ...event,
+      severity: eventSeverity(event.type, event.severity),
+    }));
     res.json(listed);
   }),
 );
@@ -754,15 +755,109 @@ router.post(
       hidden(res);
       return;
     }
-    const label = req.body?.label;
-    if (label !== "real" && label !== "false_alarm" && label !== "missed") {
+    const label = parseFeedbackLabel(req.body?.label);
+    if (!label) {
       fail(res, 400, "Label the event as real, false_alarm, or missed.", "barn_watch_feedback_invalid");
       return;
     }
+    const reason = label === "false_alarm" ? parseFalseAlarmReason(req.body?.reason) ?? "other" : null;
+    if (label === "false_alarm" && req.body?.reason != null && req.body.reason !== "" && !parseFalseAlarmReason(req.body.reason)) {
+      fail(res, 400, "Pick a false-alarm reason.", "barn_watch_feedback_reason_invalid");
+      return;
+    }
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : null;
-    const monitoring = applyFeedback(barnId, event.cameraId, label as FeedbackLabel);
+    const saved = await recordFeedback({
+      barnId,
+      eventId,
+      userId: (req as AuthenticatedRequest).user.id,
+      label,
+      reason,
+      note,
+    });
+    if (!saved) {
+      hidden(res);
+      return;
+    }
     labelClipForEvent(eventId, label as FeedbackLabel, note, barnId);
-    res.json({ eventId, label, note, threshold: monitoring.threshold, cameraId: event.cameraId });
+    const cameraName = cameraForBarn(barnId, event.cameraId)?.name ?? event.cameraId;
+    const tuning = ownerTrainingFor(barnId).cameras.find((row) => row.cameraId === event.cameraId);
+    res.json({
+      eventId,
+      label,
+      reason: saved.reason,
+      note,
+      cameraId: event.cameraId,
+      userId: saved.userId,
+      createdAt: saved.createdAt,
+      learned: tuning?.learned ?? `No training changes on ${cameraName} yet.`,
+    });
+  }),
+);
+
+router.get(
+  "/:barnId/watch-events/:eventId/snapshot.jpg",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const eventId = String(req.params.eventId ?? "");
+    if (!isUuid(barnId) || !isUuid(eventId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireBarnMember(req, res, barnId))) return;
+    await hydrateBarnWatchFeedback(barnId);
+    const event = barnWatchEventById(eventId);
+    if (!event || event.barnId !== barnId) {
+      hidden(res);
+      return;
+    }
+    const jpeg = await loadEventSnapshot(barnId, eventId);
+    if (!jpeg) {
+      hidden(res);
+      return;
+    }
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.send(jpeg);
+  }),
+);
+
+router.get(
+  "/:barnId/watch-training",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    await hydrateBarnWatchFeedback(barnId);
+    res.json(ownerTrainingFor(barnId));
+  }),
+);
+
+router.post(
+  "/:barnId/cameras/:cameraId/training/reset",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireOwner(req, res, barnId))) return;
+    const tuning = await resetCameraTraining(barnId, cameraId, (req as AuthenticatedRequest).user.id);
+    if (!tuning) {
+      hidden(res);
+      return;
+    }
+    res.json({
+      cameraId,
+      resetAt: tuning.resetAt,
+      learned: tuning.learned,
+    });
   }),
 );
 
@@ -1059,6 +1154,7 @@ router.post(
     };
     const saved = { id: "", ...stored };
     storeBarnWatchEvent(saved);
+    await persistEventRecord(saved, null);
     const camera = cameraForBarn(barnId, cameraId);
     await fanOutBarnWatchEvent(saved, camera?.name ?? cameraId).catch(() => undefined);
     res.status(202).json({ accepted: true, eventId: saved.id, severity: gated.severity });
@@ -1251,6 +1347,21 @@ barnWatchDevice.use((_req, res, next) => {
   next();
 });
 barnWatchDevice.get(
+  "/device/tuning",
+  asyncRoute(async (req, res) => {
+    const sent = deviceToken(req);
+    const paired = deviceForKey(sent);
+    const barnId = barnIdForDeviceKey(sent) ?? String(req.query.barnId ?? req.get("X-Barn-Watch-Barn") ?? "");
+    if (!isUuid(barnId) || !(paired || deviceKeyMatches(barnId, sent))) {
+      fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
+      return;
+    }
+    await hydrateBarnWatchFeedback(barnId);
+    res.json(deviceTuningFor(barnId));
+  }),
+);
+
+barnWatchDevice.get(
   "/device/config",
   asyncRoute(async (req, res) => {
     const sent = deviceToken(req);
@@ -1435,6 +1546,9 @@ barnWatchDevice.post(
         snapshotUrl: parsed.event.snapshotRef,
         clientEventId: parsed.event.clientEventId,
       });
+      if (!stored.duplicate) {
+        await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
+      }
       if (stored.duplicate) {
         results.push({ eventId: stored.event.id, duplicate: true, camera: parsed.event.camera, type: parsed.event.type });
         continue;

@@ -26,6 +26,7 @@ import {
   persistOutage,
   rememberArmed,
 } from "./barnWatchHeartbeatStore";
+import { persistEventRecord } from "./barnWatchFeedback";
 
 export const WATCHDOG_TICK_MS = 30_000;
 export const STARTUP_GRACE_MS = 5 * 60 * 1000;
@@ -238,6 +239,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
         title: outageTitle(barnId, cameraId),
       });
       reminder.event.title = outageTitle(barnId, cameraId);
+      await persistEventRecord(reminder.event, null);
       await persistOutage({
         ...existing,
         lastAlertAt: new Date(now).toISOString(),
@@ -275,6 +277,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
     eventId: stored.event.id,
     resolvedAt: null,
   });
+  await persistEventRecord(stored.event, null);
   await handleBarnWatchAlert(stored.event, cameraId === "barn" ? "the barn" : (camera?.name ?? cameraId));
   return stored.event;
 }
@@ -359,6 +362,7 @@ export async function fireTestAlert(barnId: string) {
   });
   stored.event.test = true;
   stored.event.title = title;
+  await persistEventRecord(stored.event, null);
   testRuns.set(stored.event.id, {
     barnId,
     eventId: stored.event.id,
@@ -392,6 +396,7 @@ export async function recordTestAlert(barnId: string) {
   });
   stored.event.test = true;
   stored.event.title = title;
+  await persistEventRecord(stored.event, null);
   testRuns.set(stored.event.id, {
     barnId,
     eventId: stored.event.id,
