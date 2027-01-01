@@ -51,6 +51,11 @@ function payload(row: AccountSms | null) {
   };
 }
 
+router.use((req, res, next) => {
+  // This router shares /api/sms with the Telnyx webhook. Leave every other path alone.
+  if (req.path !== "/alerts" && req.path !== "/alerts/opt-out") return next("router");
+  next();
+});
 router.use(requireAuth);
 router.use((req, res, next) => {
   if (!smsOn()) return hidden(res);
