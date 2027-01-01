@@ -117,7 +117,9 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/watch-events/:eventId/ack` any viewer.
 
-`POST /api/barn-watch/:barnId/alerts/:eventId/action` barn member or granted viewer. Body `{action:'cleaning'|'normal'|'real', pauseMinutes?:15|30|60}`. `real` acknowledges and stops escalation. `cleaning` acknowledges and pauses that camera (default 30 minutes). `normal` acknowledges and quiets later non-critical events of that camera and type. Each alert includes `action`, `actionBy`, `actionAt`, `suppressedReason`, `rollupCount`, `rollupSince`, and `rollupLabel`.
+`POST /api/barn-watch/:barnId/alerts/:eventId/action` barn member or granted viewer. Body `{action:'cleaning'|'normal'|'real'|'false_alarm', pauseMinutes?:15|30|60, reason?, note?}`. `real` acknowledges and stops escalation. `cleaning` acknowledges and pauses that camera (default 30 minutes). `normal` acknowledges and quiets later non-critical events of that camera and type. `false_alarm` requires `reason` of `horse_standing`, `no_horse`, `people_in_stall`, `lighting_or_shadow`, or `other`, and an optional `note` up to 200 characters. On a non-critical event it acknowledges and quiets like `normal`. On a critical event, including `down_long` and the foaling types, it acknowledges and stops that event's escalation and never quiets later critical events. The label is stored in `barn_watch_alert_labels`. If that write fails, the alert is still acknowledged and the failure is logged. Each alert includes `action`, `actionBy`, `actionAt`, `feedbackReason`, `suppressedReason`, `rollupCount`, `rollupSince`, and `rollupLabel`.
+
+`GET /api/barn-watch/:barnId/alert-labels` owner or manager. Lists false-alarm labels with snapshot URLs for detector backtesting.
 
 `POST /api/barn-watch/:barnId/alerts/clear-all` `{cameraId?}`. Acknowledges open non-critical alerts. Critical alerts stay until acknowledged one by one. `foaling`, `foaling_suspected`, and `mare_down_prolonged` are always critical, even at warning severity, and `normal` never quiets them.
 

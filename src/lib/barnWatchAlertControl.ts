@@ -27,10 +27,13 @@ export const ROLLUP_WINDOW_MS = 20 * 60 * 1000;
 export const PAUSE_TYPES = new Set(["restless", "up_down"]);
 export const ROLLUP_TYPES = new Set(["restless", "up_down"]);
 export const NEVER_PAUSE_TYPES = new Set(["foal_watch_offline", "no_video"]);
-export const ALERT_ACTIONS = ["cleaning", "normal", "real"] as const;
+export const ALERT_ACTIONS = ["cleaning", "normal", "real", "false_alarm"] as const;
+export const FALSE_ALARM_LABEL_REASONS = ["horse_standing", "no_horse", "people_in_stall", "lighting_or_shadow", "other"] as const;
+export const FALSE_ALARM_NOTE_MAX = 200;
 
 export type PauseMinutes = (typeof PAUSE_MINUTES)[number];
 export type AlertActionName = (typeof ALERT_ACTIONS)[number];
+export type FalseAlarmLabelReason = (typeof FALSE_ALARM_LABEL_REASONS)[number];
 export type SuppressedReason = "paused" | "quieted" | "rolled_up" | "watch_mode";
 
 export type CameraPause = {
@@ -78,11 +81,26 @@ export type AlertActionRow = {
   createdAt: string;
 };
 
+export type AlertLabelRow = {
+  id: string;
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  type: string;
+  reason: FalseAlarmLabelReason;
+  note: string | null;
+  userId: string;
+  at: string;
+  hasSnapshot: boolean;
+};
+
 const pauses = new Map<string, CameraPause>();
 const quiets = new Map<string, QuietWindow>();
 const rollups = new Map<string, RollupWindow>();
 const actions: AlertActionRow[] = [];
+const labels: AlertLabelRow[] = [];
 const ACTION_CAP = 500;
+const LABEL_CAP = 1000;
 const PAUSE_CAP = 500;
 const QUIET_CAP = 1000;
 const ROLLUP_CAP = 1000;
@@ -97,6 +115,8 @@ let tablesMissingUntil = 0;
 let eventColumnsReady: boolean | null = null;
 let forcedReadError: { table: string; code?: string; message: string } | null = null;
 let forcedBusyReads = 0;
+let forcedLabelWriteError: { code?: string; message: string } | null = null;
+let labelsHydrated = false;
 let nowFn = () => Date.now();
 const MISSING_TABLE_RETRY_MS = process.env.NODE_ENV === "test" ? 40 : 30_000;
 
@@ -129,6 +149,11 @@ export function forceBarnWatchAlertControlReadError(error: { table: string; code
 export function forceBarnWatchAlertControlBusyReads(times: number) {
   if (process.env.NODE_ENV !== "test") return;
   forcedBusyReads = Math.max(0, Math.floor(times));
+}
+
+export function forceBarnWatchAlertLabelWriteError(error: { code?: string; message: string } | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedLabelWriteError = error;
 }
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V, cap: number) {
@@ -245,13 +270,16 @@ export function resetBarnWatchAlertControl() {
   quiets.clear();
   rollups.clear();
   actions.length = 0;
+  labels.length = 0;
   hydrated = false;
   hydrateWait = null;
+  labelsHydrated = false;
   tablesReady = null;
   tablesMissingUntil = 0;
   eventColumnsReady = null;
   forcedReadError = null;
   forcedBusyReads = 0;
+  forcedLabelWriteError = null;
   nowFn = () => Date.now();
   if (process.env.NODE_ENV === "test") {
     void Promise.all([
@@ -259,6 +287,7 @@ export function resetBarnWatchAlertControl() {
       supabase.from("barn_watch_quiet_windows").delete().gte("last_tap_at", "1970-01-01"),
       supabase.from("barn_watch_rollup_windows").delete().gte("last_banner_at", "1970-01-01"),
       supabase.from("barn_watch_alert_actions").delete().gte("created_at", "1970-01-01"),
+      supabase.from("barn_watch_alert_labels").delete().gte("labeled_at", "1970-01-01"),
     ]).catch(() => undefined);
   }
 }
@@ -268,8 +297,10 @@ export function forgetBarnWatchAlertControlMemory() {
   quiets.clear();
   rollups.clear();
   actions.length = 0;
+  labels.length = 0;
   hydrated = false;
   hydrateWait = null;
+  labelsHydrated = false;
   tablesReady = null;
   tablesMissingUntil = 0;
   eventColumnsReady = null;
@@ -299,7 +330,22 @@ export function parsePauseMinutes(value: unknown, fallback = DEFAULT_PAUSE_MINUT
 }
 
 export function parseAlertAction(value: unknown): AlertActionName | null {
-  return value === "cleaning" || value === "normal" || value === "real" ? value : null;
+  return value === "cleaning" || value === "normal" || value === "real" || value === "false_alarm" ? value : null;
+}
+
+export function parseFalseAlarmLabelReason(value: unknown): FalseAlarmLabelReason | null {
+  return typeof value === "string" && (FALSE_ALARM_LABEL_REASONS as readonly string[]).includes(value)
+    ? (value as FalseAlarmLabelReason)
+    : null;
+}
+
+export function parseFalseAlarmNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
+  if (value == null || value === "") return { ok: true, note: null };
+  if (typeof value !== "string") return { ok: false };
+  const note = value.trim();
+  if (!note) return { ok: true, note: null };
+  if (note.length > FALSE_ALARM_NOTE_MAX) return { ok: false };
+  return { ok: true, note };
 }
 
 function quietMinutesForCount(count: number) {
@@ -709,7 +755,111 @@ export async function decideBarnWatchDelivery(event: BarnWatchEvent): Promise<De
   return { notify: true, mode: "full", suppressedReason: null, rollupParentId: null };
 }
 
+function eventHasSnapshot(event: BarnWatchEvent) {
+  const { snapshotForEvent } = require("./barnWatchIngest") as typeof import("./barnWatchIngest");
+  return Boolean(snapshotForEvent(event.id) || event.snapshotUrl);
+}
+
+function stampLabelOnEvent(row: AlertLabelRow) {
+  const event = barnWatchEventById(row.eventId);
+  if (event) event.feedbackReason = row.reason;
+}
+
+async function persistAlertLabel(row: AlertLabelRow) {
+  labels.push(row);
+  if (labels.length > LABEL_CAP) labels.splice(0, labels.length - LABEL_CAP);
+  stampLabelOnEvent(row);
+  try {
+    if (forcedLabelWriteError) {
+      console.error("[barn-watch] alert label persist failed", forcedLabelWriteError.code ?? "unknown", forcedLabelWriteError.message);
+      return false;
+    }
+    const written = await writeWithBusyRetry(() => supabase.from("barn_watch_alert_labels").insert({
+      id: row.id,
+      event_id: row.eventId,
+      stable_id: row.barnId,
+      camera_id: row.cameraId,
+      event_type: row.type,
+      reason: row.reason,
+      note: row.note,
+      user_id: row.userId,
+      labeled_at: row.at,
+      has_snapshot: row.hasSnapshot,
+    }));
+    if (written.error) {
+      console.error("[barn-watch] alert label persist failed", written.error.code ?? "unknown", written.error.message);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
+    console.error("[barn-watch] alert label persist failed", code || "unknown", error instanceof Error ? error.message : error);
+    return false;
+  }
+}
+
+export async function hydrateBarnWatchAlertLabels() {
+  if (labelsHydrated) {
+    for (const row of labels) stampLabelOnEvent(row);
+    return true;
+  }
+  const loaded = await readWithBusyRetry<Record<string, unknown>[]>("barn_watch_alert_labels", () =>
+    supabase.from("barn_watch_alert_labels").select("id,event_id,stable_id,camera_id,event_type,reason,note,user_id,labeled_at,has_snapshot").order("labeled_at", { ascending: true }).limit(LOAD_LIMIT),
+  );
+  if (loaded.error) {
+    if (!missingTable(loaded.error)) {
+      logReadFailure("barn_watch_alert_labels", loaded.error);
+    }
+    return labels.length > 0;
+  }
+  labels.length = 0;
+  for (const row of loaded.data ?? []) {
+    const reason = parseFalseAlarmLabelReason(row.reason);
+    if (!reason) continue;
+    const label: AlertLabelRow = {
+      id: String(row.id),
+      eventId: String(row.event_id),
+      barnId: String(row.stable_id),
+      cameraId: String(row.camera_id),
+      type: String(row.event_type),
+      reason,
+      note: row.note ? String(row.note) : null,
+      userId: String(row.user_id),
+      at: String(row.labeled_at),
+      hasSnapshot: Boolean(row.has_snapshot),
+    };
+    labels.push(label);
+    stampLabelOnEvent(label);
+  }
+  if (labels.length > LABEL_CAP) labels.splice(0, labels.length - LABEL_CAP);
+  labelsHydrated = true;
+  return true;
+}
+
+export async function listBarnWatchAlertLabels(barnId: string) {
+  await hydrateBarnWatchAlertLabels();
+  const { snapshotPathForEvent } = require("./barnWatchFeedback") as typeof import("./barnWatchFeedback");
+  return labels
+    .filter((row) => row.barnId === barnId)
+    .slice()
+    .reverse()
+    .map((row) => ({
+      id: row.id,
+      eventId: row.eventId,
+      barnId: row.barnId,
+      cameraId: row.cameraId,
+      type: row.type,
+      reason: row.reason,
+      note: row.note,
+      userId: row.userId,
+      at: row.at,
+      hasSnapshot: row.hasSnapshot,
+      snapshotUrl: row.hasSnapshot ? snapshotPathForEvent(row.barnId, row.eventId) : null,
+    }));
+}
+
 async function feedTuning(event: BarnWatchEvent, userId: string, action: AlertActionName) {
+  if (action === "false_alarm") return;
   if (action === "real") {
     await recordFeedback({
       barnId: event.barnId,
@@ -747,6 +897,8 @@ export async function applyAlertAction(input: {
   userId: string;
   action: AlertActionName;
   pauseMinutes?: PauseMinutes;
+  reason?: FalseAlarmLabelReason;
+  note?: string | null;
 }) {
   await hydrateBarnWatchAlertControl();
   const event = barnWatchEventById(input.eventId);
@@ -756,6 +908,7 @@ export async function applyAlertAction(input: {
 
   let pause = cameraPauseState(event.barnId, event.cameraId);
   let quiet: QuietWindow | null = quietState(event.barnId, event.cameraId, event.type);
+  let labelSaved = false;
 
   if (input.action === "cleaning") {
     const minutes = input.pauseMinutes ?? DEFAULT_PAUSE_MINUTES;
@@ -768,10 +921,25 @@ export async function applyAlertAction(input: {
     });
   }
 
-  if (input.action === "normal" && !isCriticalEvent(event)) {
+  if ((input.action === "normal" || input.action === "false_alarm") && !isCriticalEvent(event)) {
     const next = nextQuietWindow(event.barnId, event.cameraId, event.type);
     quiet = next.row;
     await persistQuiet(next.row);
+  }
+
+  if (input.action === "false_alarm" && input.reason) {
+    labelSaved = await persistAlertLabel({
+      id: randomUUID(),
+      eventId: event.id,
+      barnId: event.barnId,
+      cameraId: event.cameraId,
+      type: event.type,
+      reason: input.reason,
+      note: input.note ?? null,
+      userId: input.userId,
+      at: event.alertActionAt || nowIso(),
+      hasSnapshot: eventHasSnapshot(event),
+    });
   }
 
   await writeAlertAction({
@@ -786,6 +954,9 @@ export async function applyAlertAction(input: {
       pauseMinutes: input.action === "cleaning" ? (input.pauseMinutes ?? DEFAULT_PAUSE_MINUTES) : null,
       quietUntil: quiet?.quietUntil ?? null,
       tapCount: quiet?.tapCount ?? null,
+      reason: input.action === "false_alarm" ? input.reason ?? null : null,
+      note: input.action === "false_alarm" ? input.note ?? null : null,
+      labelSaved: input.action === "false_alarm" ? labelSaved : null,
     },
   });
 
@@ -801,6 +972,9 @@ export async function applyAlertAction(input: {
     pausedBy: pause.pausedBy,
     quietUntil: quiet && Date.parse(quiet.quietUntil) > nowMs() ? quiet.quietUntil : null,
     quietTapCount: quiet?.tapCount ?? 0,
+    reason: input.action === "false_alarm" ? input.reason ?? null : null,
+    note: input.action === "false_alarm" ? input.note ?? null : null,
+    feedbackReason: event.feedbackReason ?? null,
   };
 }
 
