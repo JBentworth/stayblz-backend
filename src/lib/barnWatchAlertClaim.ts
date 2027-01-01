@@ -128,6 +128,33 @@ export async function finishBarnWatchAlertPair(
   return memoryFinish(barnId, eventId, channel, recipient, status, round, attempt);
 }
 
+export async function readBarnWatchAlertClaimStatus(
+  barnId: string,
+  eventId: string,
+  channel: AlertClaimChannel,
+  userId: string | null,
+  round = 0,
+  attempt = 0,
+) {
+  const recipient = userId || NIL_USER;
+  try {
+    const { data, error } = await supabase
+      .from("barn_watch_alert_claims")
+      .select("status")
+      .eq("stable_id", barnId)
+      .eq("event_id", eventId)
+      .eq("channel", channel)
+      .eq("recipient_user_id", recipient)
+      .eq("round", round)
+      .eq("attempt", attempt)
+      .maybeSingle();
+    if (!error && data?.status) return String(data.status);
+  } catch {
+    // Fall through to the same-process claim.
+  }
+  return memoryClaims.get(claimKey(barnId, eventId, channel, recipient, round, attempt))?.status ?? null;
+}
+
 export async function claimBarnWatchDelivery(barnId: string, eventId: string) {
   return claimBarnWatchAlertPair(barnId, eventId, "delivery", null);
 }

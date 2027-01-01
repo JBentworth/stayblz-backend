@@ -5,7 +5,7 @@
 import { supabase } from "./supabase";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
 import { barnWatchCallsOn, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
-import { claimBarnWatchAlertPairResult, finishBarnWatchAlertPair } from "./barnWatchAlertClaim";
+import { claimBarnWatchAlertPairResult, finishBarnWatchAlertPair, readBarnWatchAlertClaimStatus } from "./barnWatchAlertClaim";
 import { siteOrigin } from "./site";
 
 export type EscalationState = {
@@ -226,11 +226,24 @@ export function startEscalation(input: {
   escalations.set(input.eventId, state);
   if (state.staged) return state;
   if (!highSeverity(input.type)) return state;
-  state.timer = setTimeout(() => {
+  armCallTimer(state, escalationSeconds() * 1000, () => {
     void escalate(input.eventId);
-  }, escalationSeconds() * 1000);
-  if (typeof state.timer.unref === "function") state.timer.unref();
+  });
   return state;
+}
+
+function armCallTimer(state: EscalationState, ms: number, work: () => void) {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    work();
+  }, ms);
+  if (typeof state.timer.unref === "function") state.timer.unref();
+}
+
+function advanceCallCursor(state: EscalationState, next: { round: number; attempt: number }) {
+  state.round = next.round;
+  state.index = next.attempt + 1;
 }
 
 export async function acknowledgeBarnWatchEvent(
@@ -318,9 +331,13 @@ export async function barnWatchCallRecipients(barnId: string) {
 async function nextCallee(state: EscalationState) {
   const listed = await getOnCallList(state.barnId);
   const list = listed.length ? listed : await barnWatchCallRecipients(state.barnId);
-  while (state.round <= callRounds()) {
-    while (state.index < list.length) {
-      const userId = list[state.index++];
+  let round = state.round;
+  let index = state.index;
+  while (round <= callRounds()) {
+    while (index < list.length) {
+      const userId = list[index];
+      const attempt = index;
+      index += 1;
       if (listed.length) {
         if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
       } else if (!(await barnWatchIsCurrentMember(userId, state.barnId))) {
@@ -330,10 +347,10 @@ async function nextCallee(state: EscalationState) {
       if (!prefs.call) continue;
       const phone = await phoneFor(userId);
       if (!phone) continue;
-      return { userId, phone, round: state.round, attempt: state.index };
+      return { userId, phone, round, attempt };
     }
-    state.round += 1;
-    state.index = 0;
+    round += 1;
+    index = 0;
   }
   return null;
 }
@@ -363,16 +380,24 @@ export async function escalate(eventId: string) {
   if (!callsConfigured()) return state;
   if (state.callControlId) return state;
   const next = await nextCallee(state);
-  if (!next) return state;
+  if (!next) {
+    state.round = callRounds() + 1;
+    state.index = 0;
+    return state;
+  }
   const claim = await claimBarnWatchAlertPairResult(state.barnId, state.eventId, "call", next.userId, next.round, next.attempt);
   if (!claim.claimed && !claim.error) {
-    if (!state.timer) {
-      state.timer = setTimeout(() => {
-        state.timer = null;
+    const status = await readBarnWatchAlertClaimStatus(state.barnId, state.eventId, "call", next.userId, next.round, next.attempt);
+    if (status === "placed" || status === "failed") {
+      advanceCallCursor(state, next);
+      armCallTimer(state, 1_000, () => {
         void escalate(eventId);
-      }, 1_000);
-      if (typeof state.timer.unref === "function") state.timer.unref();
+      });
+      return state;
     }
+    armCallTimer(state, 1_000, () => {
+      void escalate(eventId);
+    });
     return state;
   }
   if (claim.error) {
@@ -385,17 +410,15 @@ export async function escalate(eventId: string) {
       code: claim.code,
     });
   }
-  state.index = next.attempt + 1;
   const placed = await placeCall(state, next.userId, next.phone);
   if (claim.claimed) {
     await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", next.userId, placed ? "placed" : "failed", next.round, next.attempt);
   }
+  advanceCallCursor(state, next);
   if (!placed) {
-    state.timer = setTimeout(() => {
-      state.timer = null;
+    armCallTimer(state, 1_000, () => {
       void escalate(eventId);
-    }, 1_000);
-    if (typeof state.timer.unref === "function") state.timer.unref();
+    });
   }
   return state;
 }

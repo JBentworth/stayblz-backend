@@ -781,3 +781,210 @@ test("watching restored respects the push opt-out", async () => {
     barnWatchPush.barnWatchPushSender.send = originalSend;
   }
 });
+
+async function armThreePersonCalls() {
+  await armCallEscalation();
+  await db.query("update stable_memberships set role='manager' where stable_id=$1 and user_id=$2", [barnId, member]);
+  const saved = await call(`/api/barns/${barnId}/watch-oncall`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { userIds: [owner, manager, member] },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+}
+
+function callPhones(placed) {
+  return placed.filter((row) => row.url.endsWith("/v2/calls")).map((row) => row.body.to);
+}
+
+test("three on-call people are called in order across rounds 1 through 3", async () => {
+  await armThreePersonCalls();
+  const placed = [];
+  let callNo = 0;
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      callNo += 1;
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-order-" + callNo } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-order" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-order-1", ts: "2027-01-01T22:00:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  for (let i = 1; i < 9; i += 1) {
+    assert.equal(callPhones(placed).length, i);
+    await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-order-" + i });
+    await sleep(30);
+  }
+  assert.deepEqual(callPhones(placed), [
+    "+15555550100", "+15555550101", "+15555550102",
+    "+15555550100", "+15555550101", "+15555550102",
+    "+15555550100", "+15555550101", "+15555550102",
+  ]);
+});
+
+test("a contested call claim retries the same recipient", async () => {
+  await armThreePersonCalls();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-contest-" + callPhones(placed).length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-contest" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-contest-1", ts: "2027-01-01T22:10:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.deepEqual(callPhones(placed), ["+15555550100"]);
+  await db.query(
+    `insert into barn_watch_alert_claims (stable_id, event_id, channel, recipient_user_id, round, attempt, status)
+     values ($1, $2, 'call', $3, 1, 1, 'sending')`,
+    [barnId, created.data.eventId, manager],
+  );
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-contest-1" });
+  await sleep(1200);
+  assert.deepEqual(callPhones(placed), ["+15555550100"]);
+  await db.query(
+    "update barn_watch_alert_claims set status='failed', claimed_at=now() where event_id=$1 and recipient_user_id=$2 and round=1 and attempt=1",
+    [created.data.eventId, manager],
+  );
+  await sleep(1200);
+  assert.deepEqual(callPhones(placed), ["+15555550100", "+15555550101"]);
+});
+
+test("a contested first call attempt reschedules and completes the chain", async () => {
+  await armThreePersonCalls();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-first-" + callPhones(placed).length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-first" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-first-contest", ts: "2027-01-01T22:20:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await db.query(
+    `insert into barn_watch_alert_claims (stable_id, event_id, channel, recipient_user_id, round, attempt, status)
+     values ($1, $2, 'call', $3, 1, 0, 'sending')`,
+    [barnId, created.data.eventId, owner],
+  );
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(callPhones(placed).length, 0);
+  await db.query(
+    "update barn_watch_alert_claims set status='failed' where event_id=$1 and recipient_user_id=$2 and round=1 and attempt=0",
+    [created.data.eventId, owner],
+  );
+  await sleep(1200);
+  assert.deepEqual(callPhones(placed), ["+15555550100"]);
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-first-1" });
+  await sleep(30);
+  assert.deepEqual(callPhones(placed), ["+15555550100", "+15555550101"]);
+});
+
+test("an ack mid-chain stops later calls", async () => {
+  await armThreePersonCalls();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-mid-ack" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-mid-ack" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-mid-ack", ts: "2027-01-01T22:30:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(callPhones(placed).length, 1);
+  assert.equal((await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/ack`, {
+    method: "POST",
+    token: ownerToken,
+    body: {},
+  })).status, 200);
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-mid-ack" });
+  await sleep(1200);
+  assert.equal(callPhones(placed).length, 1);
+});
+
+test("two concurrent workers place one call per recipient per round", async () => {
+  await armThreePersonCalls();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      await sleep(40);
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-two-" + callPhones(placed).length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-two" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-two-workers", ts: "2027-01-01T22:40:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(callPhones(placed).length, 1);
+  const state = barnWatchCalls.barnWatchEscalation(created.data.eventId);
+  state.callControlId = null;
+  state.callingUserId = null;
+  await Promise.all([
+    barnWatchCalls.escalate(created.data.eventId),
+    barnWatchCalls.escalate(created.data.eventId),
+  ]);
+  assert.deepEqual(callPhones(placed), ["+15555550100", "+15555550101"]);
+});
+
+test("repeat SMS still reaches every on-call recipient", async () => {
+  await armThreePersonCalls();
+  process.env.BARN_WATCH_SMS_REPEAT_SECONDS = "1";
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-sms-repeat" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-sms-repeat" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "sms-repeat-1", ts: "2027-01-01T22:50:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  const firstSms = placed.filter((row) => row.url.endsWith("/v2/messages")).length;
+  assert.equal(firstSms >= 3, true);
+  for (let i = 1; i <= 9; i += 1) {
+    await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-sms-repeat" });
+    await sleep(30);
+  }
+  await sleep(6000);
+  const sms = placed.filter((row) => row.url.endsWith("/v2/messages"));
+  assert.equal(sms.length >= firstSms + 3, true);
+  delete process.env.BARN_WATCH_SMS_REPEAT_SECONDS;
+});

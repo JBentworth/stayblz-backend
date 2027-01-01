@@ -330,7 +330,10 @@ function schedule(state: StagedState, ms: number, work: () => void) {
   if (state.timer) clearTimeout(state.timer);
   state.nextFireAt = new Date(Date.now() + Math.max(0, ms)).toISOString();
   persistState(state);
-  state.timer = setTimeout(work, ms);
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    work();
+  }, ms);
   if (typeof state.timer.unref === "function") state.timer.unref();
 }
 
