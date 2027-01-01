@@ -1,10 +1,12 @@
 /**
  * Barn Watch Web Push. Uses VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY, then the existing
- * PUSH_VAPID_* pair. Missing keys skip push. Subscriptions stay in memory until the
- * additive migration is applied; a restart loses them.
+ * PUSH_VAPID_* pair. Missing keys skip push. Devices saved through the app's normal
+ * /api/notifications/push/subscribe flow live in push_subscriptions and survive restarts.
+ * POST /api/me/push-subscriptions still writes the in-memory Barn Watch list.
  */
 import webpush from "web-push";
 import { isPushEndpoint } from "./push";
+import { supabase } from "./supabase";
 
 export type BarnWatchPushSub = {
   userId: string;
@@ -72,6 +74,55 @@ export function pushSubscriptionsFor(userId: string) {
   return [...subscriptions.values()].filter((row) => row.userId === userId);
 }
 
+function asPushSub(userId: string, row: unknown): BarnWatchPushSub | null {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+  const item = row as { endpoint?: unknown; p256dh?: unknown; auth?: unknown };
+  if (!isPushEndpoint(item.endpoint)) return null;
+  if (typeof item.p256dh !== "string" || typeof item.auth !== "string") return null;
+  return {
+    userId,
+    endpoint: item.endpoint,
+    p256dh: item.p256dh,
+    auth: item.auth,
+    createdAt: "",
+  };
+}
+
+async function persistedPushSubscriptionsFor(userId: string) {
+  const found = new Map<string, BarnWatchPushSub>();
+  try {
+    const rpc = await supabase.rpc("push_subscriptions_for", { p_user: userId });
+    if (!rpc.error && Array.isArray(rpc.data)) {
+      for (const row of rpc.data) {
+        const sub = asPushSub(userId, row);
+        if (sub) found.set(sub.endpoint, sub);
+      }
+    }
+  } catch {
+    // Fall through to the table read.
+  }
+  if (found.size) return [...found.values()];
+  try {
+    const table = await supabase.from("push_subscriptions").select("endpoint,p256dh,auth").eq("user_id", userId);
+    if (!table.error && Array.isArray(table.data)) {
+      for (const row of table.data) {
+        const sub = asPushSub(userId, row);
+        if (sub) found.set(sub.endpoint, sub);
+      }
+    }
+  } catch {
+    // Keep any in-memory Barn Watch subscriptions below.
+  }
+  return [...found.values()];
+}
+
+export async function barnWatchPushTargets(userId: string) {
+  const merged = new Map<string, BarnWatchPushSub>();
+  for (const row of await persistedPushSubscriptionsFor(userId)) merged.set(row.endpoint, row);
+  for (const row of pushSubscriptionsFor(userId)) merged.set(row.endpoint, row);
+  return [...merged.values()];
+}
+
 export const barnWatchPushSender = {
   send: (target: BarnWatchPushSub, payload: string) =>
     webpush.sendNotification(
@@ -81,9 +132,18 @@ export const barnWatchPushSender = {
     ),
 };
 
+async function forgetGoneSubscription(target: BarnWatchPushSub) {
+  subscriptions.delete(target.endpoint);
+  try {
+    await supabase.rpc("push_subscription_result", { p_endpoint: target.endpoint, p_ok: false });
+  } catch {
+    // A missing notifications function must not fail the rest of the alert.
+  }
+}
+
 export async function sendBarnWatchPush(userId: string, payload: Record<string, unknown>) {
   if (!barnWatchVapid()) return { sent: 0, skipped: true, reason: "vapid_missing" as const };
-  const targets = pushSubscriptionsFor(userId);
+  const targets = await barnWatchPushTargets(userId);
   let sent = 0;
   for (const target of targets) {
     try {
@@ -91,7 +151,7 @@ export async function sendBarnWatchPush(userId: string, payload: Record<string, 
       sent += 1;
     } catch (error) {
       const status = Number((error as { statusCode?: number })?.statusCode ?? 0);
-      if (status === 404 || status === 410) subscriptions.delete(target.endpoint);
+      if (status === 404 || status === 410) await forgetGoneSubscription(target);
     }
   }
   return { sent, skipped: false as const, devices: targets.length };

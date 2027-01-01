@@ -4,7 +4,7 @@
  */
 import { supabase } from "./supabase";
 import { normalizePhoneE164, verifyTelnyxSignature } from "./sms";
-import { barnWatchCallsOn, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
+import { barnWatchCallsOn, barnWatchIsCurrentMember, barnWatchMemberIds, barnWatchOn, barnWatchUserHasAccess, getAlertPrefs, getOnCallList, markBarnWatchEventAcked } from "./barnWatch";
 import { siteOrigin } from "./site";
 
 export type EscalationState = {
@@ -303,12 +303,28 @@ export async function acknowledgeByPhone(phone: string, via: "sms" | "call", tex
   return null;
 }
 
+/** On-call order when the owner saved one; otherwise the same barn-member fallback SMS uses. */
+export async function barnWatchCallRecipients(barnId: string) {
+  const listed = await getOnCallList(barnId);
+  if (listed.length) return listed;
+  const kept: string[] = [];
+  for (const id of await barnWatchMemberIds(barnId)) {
+    if (await barnWatchIsCurrentMember(id, barnId)) kept.push(id);
+  }
+  return kept;
+}
+
 async function nextCallee(state: EscalationState) {
-  const list = await getOnCallList(state.barnId);
+  const listed = await getOnCallList(state.barnId);
+  const list = listed.length ? listed : await barnWatchCallRecipients(state.barnId);
   while (state.round <= callRounds()) {
     while (state.index < list.length) {
       const userId = list[state.index++];
-      if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
+      if (listed.length) {
+        if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
+      } else if (!(await barnWatchIsCurrentMember(userId, state.barnId))) {
+        continue;
+      }
       const prefs = await getAlertPrefs(state.barnId, userId);
       if (!prefs.call) continue;
       const phone = await phoneFor(userId);

@@ -19,7 +19,7 @@ import {
   seenCameraHeartbeats,
   storeDeviceEvent,
 } from "./barnWatchIngest";
-import { handleBarnWatchAlert, notifyCameraBackOnline, acknowledgeStagedEvent } from "./barnWatchEscalation";
+import { deliverBarnWatchAlert, notifyCameraBackOnline, acknowledgeStagedEvent } from "./barnWatchEscalation";
 import { barnWatchEventById, barnWatchEventsForBarn, hydrateBarnWatchEventLog, markBarnWatchEventAcked, resolveBarnWatchEvent } from "./barnWatch";
 import { rememberHydratedDeviceEvent } from "./barnWatchIngest";
 import { loadBarnWatchEvents } from "./barnWatchEventStore";
@@ -266,7 +266,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
         eventId: reminder.event.id,
       });
       openOffline.set(key, reminder.event.id);
-      await handleBarnWatchAlert(reminder.event, camera?.name ?? cameraId);
+      await deliverBarnWatchAlert(reminder.event, camera?.name ?? cameraId);
       return reminder.event;
     } else if (event && !event.resolvedAt && !event.acknowledgedAt) {
       return event;
@@ -297,7 +297,7 @@ async function openOfflineAlert(barnId: string, cameraId: string, reason: string
     resolvedAt: null,
   });
   await persistEventRecord(stored.event, null);
-  await handleBarnWatchAlert(stored.event, cameraId === "barn" ? "the barn" : (camera?.name ?? cameraId));
+  await deliverBarnWatchAlert(stored.event, cameraId === "barn" ? "the barn" : (camera?.name ?? cameraId));
   return stored.event;
 }
 
@@ -410,7 +410,7 @@ export async function fireTestAlert(barnId: string) {
     ackedBy: null,
     ackedAt: null,
   });
-  await handleBarnWatchAlert(stored.event, camera?.name ?? cameraId);
+  await deliverBarnWatchAlert(stored.event, camera?.name ?? cameraId);
   return { event: stored.event, title, run: testRuns.get(stored.event.id)! };
 }
 

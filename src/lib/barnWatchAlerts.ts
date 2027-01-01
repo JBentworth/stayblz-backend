@@ -58,46 +58,85 @@ export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: st
   const body = `${barn} camera ${cameraName} reported ${event.type} at ${when}.`;
   const absolute = `${siteOrigin()}${link}`;
   if (highSeverity(event.type)) {
-    startEscalation({
-      eventId: event.id,
-      barnId: event.barnId,
-      cameraId: event.cameraId,
-      cameraName,
-      barnName: barn,
-      type: event.type,
-    });
+    try {
+      startEscalation({
+        eventId: event.id,
+        barnId: event.barnId,
+        cameraId: event.cameraId,
+        cameraName,
+        barnName: barn,
+        type: event.type,
+      });
+    } catch (error) {
+      console.warn("[barn-watch] call escalation failed", {
+        barnId: event.barnId,
+        cameraId: event.cameraId,
+        eventId: event.id,
+        error: error instanceof Error ? error.message : "call_failed",
+      });
+    }
   }
 
   for (const userId of audience) {
     if (!(await barnWatchUserHasAccess(userId, event.barnId))) continue;
     const prefs = await getAlertPrefs(event.barnId, userId);
     if (prefs.inApp) {
-      const saved = await sendNotice({
-        kind: "reproduction",
-        to: [userId],
-        actor: null,
-        title,
-        body: `${body} Open the live view.`,
-        link,
-        ref: `barn-watch:${event.barnId}:${event.cameraId}:${event.type}:${event.at}:${userId}`,
-      });
-      result.inApp += saved.saved;
+      try {
+        const saved = await sendNotice({
+          kind: "reproduction",
+          to: [userId],
+          actor: null,
+          title,
+          body: `${body} Open the live view.`,
+          link,
+          ref: `barn-watch:${event.barnId}:${event.cameraId}:${event.type}:${event.at}:${userId}`,
+        });
+        result.inApp += saved.saved;
+      } catch (error) {
+        console.warn("[barn-watch] in-app alert failed", {
+          barnId: event.barnId,
+          cameraId: event.cameraId,
+          eventId: event.id,
+          error: error instanceof Error ? error.message : "in_app_failed",
+        });
+      }
     }
-    const contact = await accountContact(userId);
+    let contact: Record<string, unknown> | null = null;
+    try {
+      contact = await accountContact(userId);
+    } catch (error) {
+      console.warn("[barn-watch] alert contact lookup failed", {
+        barnId: event.barnId,
+        cameraId: event.cameraId,
+        eventId: event.id,
+        error: error instanceof Error ? error.message : "contact_failed",
+      });
+      continue;
+    }
     if (!contact || contact.status !== "active") continue;
     if (prefs.sms) {
       const phone = normalizePhoneE164(contact.phone_e164 ?? "");
       if (!smsOn() || !phone || contact.sms_opt_out_at) {
         result.smsSkipped += 1;
       } else {
-        const sent = await sendAlertSms({
-          to: phone,
-          text: `${title}. ${body} Reply 1 to acknowledge. ${absolute}`,
-        });
-        if (sent.sent) {
-          result.sms += 1;
-          rememberTextedPhone(event.id, phone, userId);
-        } else result.smsSkipped += 1;
+        try {
+          const sent = await sendAlertSms({
+            to: phone,
+            text: `${title}. ${body} Reply 1 to acknowledge. ${absolute}`,
+          });
+          if (sent.sent) {
+            result.sms += 1;
+            rememberTextedPhone(event.id, phone, userId);
+          } else result.smsSkipped += 1;
+        } catch (error) {
+          result.smsSkipped += 1;
+          console.warn("[barn-watch] sms alert failed", {
+            barnId: event.barnId,
+            cameraId: event.cameraId,
+            eventId: event.id,
+            error: error instanceof Error ? error.message : "sms_failed",
+          });
+        }
       }
     }
     if (prefs.email) {
@@ -105,26 +144,47 @@ export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: st
       if (!transactionalEmailConfigured() || !email) {
         result.emailSkipped += 1;
       } else {
-        const sent = await sendTransactionalEmail({
-          to: email,
-          subject: title,
-          text: `${body}\n${absolute}`,
-          html: stayblzEmailHtml({
-            preview: title,
-            kicker: "Barn Watch",
-            title,
-            bodyHtml: `<p>${escapeHtml(body)}</p>`,
-            buttonLabel: "Open the live view",
-            buttonUrl: absolute,
-            footer: "You can change Barn Watch alerts in Stayblz.",
-          }),
-        });
-        if (sent.sent) result.email += 1;
-        else result.emailSkipped += 1;
+        try {
+          const sent = await sendTransactionalEmail({
+            to: email,
+            subject: title,
+            text: `${body}\n${absolute}`,
+            html: stayblzEmailHtml({
+              preview: title,
+              kicker: "Barn Watch",
+              title,
+              bodyHtml: `<p>${escapeHtml(body)}</p>`,
+              buttonLabel: "Open the live view",
+              buttonUrl: absolute,
+              footer: "You can change Barn Watch alerts in Stayblz.",
+            }),
+          });
+          if (sent.sent) result.email += 1;
+          else result.emailSkipped += 1;
+        } catch (error) {
+          result.emailSkipped += 1;
+          console.warn("[barn-watch] email alert failed", {
+            barnId: event.barnId,
+            cameraId: event.cameraId,
+            eventId: event.id,
+            error: error instanceof Error ? error.message : "email_failed",
+          });
+        }
       }
     }
   }
   return result;
+}
+
+export async function deliverBarnWatchFanout(event: BarnWatchEvent, cameraName: string) {
+  try {
+    const result = await fanOutBarnWatchEvent(event, cameraName);
+    return { ok: true as const, result };
+  } catch (error) {
+    const { recordBarnWatchAlertFailure } = await import("./barnWatchEscalation.js");
+    recordBarnWatchAlertFailure(event, error);
+    return { ok: false as const, error: "alert_delivery_failed" as const };
+  }
 }
 
 export async function sendWatchInviteNotice(input: {
