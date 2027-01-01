@@ -14,6 +14,7 @@ import {
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
 import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
+import { aggregateStakesCredentials } from "./claimPickStakes";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
 import { utahToday } from "./appTime";
@@ -503,7 +504,13 @@ function moneyLabel(amount: number) {
 function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) {
   const pills: string[] = [];
   if (scored.facts.earningsToTag != null && scored.facts.earningsToTag > 1) pills.push(`Earned ${scored.facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
-  if (scored.facts.ownConfirmed) pills.push(/won|winner|stakes/i.test(scored.facts.ownBlackTypeText ?? "") ? "Black-type winner" : "Black-type placed");
+  if (scored.facts.ownConfirmed) {
+    const credentials = aggregateStakesCredentials({
+      ownBlackTypeText: scored.facts.ownBlackTypeText,
+    });
+    const label = credentials.stakesGradeRespectLabel ?? "";
+    pills.push(/winner/i.test(label) ? "Black-type winner" : "Black-type placed");
+  }
   if (scored.facts.damConfirmed) pills.push("Black-type dam");
   if (scored.facts.salePrice != null && scored.facts.salePrice > 0 && scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
     pills.push(`Sold ${moneyLabel(scored.facts.salePrice)} (${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag)`);

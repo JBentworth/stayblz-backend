@@ -243,6 +243,16 @@ test("members see verified deadlines only", async () => {
   assert.equal(detail.data.deadlines[0].paySupported, false);
 });
 
+test("races for a horse match that horse's eligible suggestions", async () => {
+  const suggestions = await call(`/api/nominations/horses/${colt}/suggestions`, tokens.owner);
+  assert.equal(suggestions.status, 200);
+  const listed = await call(`/api/nominations/races?horseId=${colt}&limit=200&status=all`, tokens.owner);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  const eligibleIds = new Set((suggestions.data.eligible ?? []).map((row) => row.raceId));
+  assert.equal(listed.data.total, eligibleIds.size);
+  assert.equal((listed.data.races ?? []).every((race) => eligibleIds.has(race.id)), true);
+});
+
 test("suggestions use foaling year and leave a missing state unknown", async () => {
   const body = await call(`/api/nominations/horses/${colt}/suggestions`, tokens.owner);
   assert.equal(body.status, 200);

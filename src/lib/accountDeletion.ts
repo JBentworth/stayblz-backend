@@ -78,24 +78,69 @@ async function rows<T>(query: PromiseLike<{ data: T[] | null; error: { message?:
   return result.data ?? [];
 }
 
-export async function previewAccountDeletion(userId: string): Promise<DeletionPreview> {
-  const subscriptions = await rows<{ id: string; plan_id: string; status: string }>(
-    supabase
-      .from("billing_subscriptions")
-      .select("id,plan_id,status")
-      .eq("account_id", userId)
-      .in("status", ["incomplete", "trialing", "active", "past_due"]),
-  );
-  const owned = await rows<{ id: string; name: string }>(
-    supabase.from("member_stables").select("id,name").eq("owner_id", userId),
-  );
+const PREVIEW_BUDGET_MS = 6_000;
+
+async function inChunks<T>(ids: string[], size: number, load: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(...(await load(ids.slice(i, i + size))));
+  return out;
+}
+
+async function previewAccountDeletionUncapped(userId: string): Promise<DeletionPreview> {
+  const [subscriptions, owned, horses, pendingPay] = await Promise.all([
+    rows<{ id: string; plan_id: string; status: string }>(
+      supabase
+        .from("billing_subscriptions")
+        .select("id,plan_id,status")
+        .eq("account_id", userId)
+        .in("status", ["incomplete", "trialing", "active", "past_due"]),
+    ),
+    rows<{ id: string; name: string }>(supabase.from("member_stables").select("id,name").eq("owner_id", userId)),
+    rows<{ id: string; name: string }>(supabase.from("owner_horses").select("id,name").eq("owner_id", userId)),
+    rows<{ id: string }>(
+      supabase
+        .from("billing_payments")
+        .select("id")
+        .eq("account_id", userId)
+        .in("status", ["pending", "processing"]),
+    ),
+  ]);
+
+  const barnIds = owned.map((barn) => barn.id);
+  const horseIds = horses.map((horse) => horse.id);
+  const [memberships, coowners, care] = await Promise.all([
+    barnIds.length
+      ? inChunks(barnIds, 100, (chunk) =>
+          rows<{ stable_id: string; user_id: string; role: string }>(
+            supabase.from("stable_memberships").select("stable_id,user_id,role").in("stable_id", chunk),
+          ),
+        )
+      : Promise.resolve([]),
+    horseIds.length
+      ? inChunks(horseIds, 100, (chunk) =>
+          rows<{ horse_id: string; account_id: string }>(
+            supabase.from("owner_horse_members").select("horse_id,account_id").in("horse_id", chunk).eq("status", "accepted"),
+          ),
+        )
+      : Promise.resolve([]),
+    horseIds.length
+      ? inChunks(horseIds, 100, (chunk) =>
+          rows<{ horse_id: string; id: string }>(
+            supabase.from("care_providers").select("id,horse_id").in("horse_id", chunk).in("status", ["pending", "active"]),
+          ),
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const membersByBarn = new Map<string, { user_id: string; role: string }[]>();
+  for (const row of memberships) {
+    const list = membersByBarn.get(row.stable_id) ?? [];
+    list.push(row);
+    membersByBarn.set(row.stable_id, list);
+  }
   const sharedStables: DeletionPreview["sharedStables"] = [];
-  const blockers: DeletionPreview["blockers"] = [];
   for (const barn of owned) {
-    const members = await rows<{ user_id: string; role: string }>(
-      supabase.from("stable_memberships").select("user_id,role").eq("stable_id", barn.id),
-    );
-    const others = members.filter((row) => row.user_id !== userId);
+    const others = (membersByBarn.get(barn.id) ?? []).filter((row) => row.user_id !== userId);
     if (!others.length) continue;
     const ranked = [...others].sort((a, b) => rankRole(a.role) - rankRole(b.role));
     sharedStables.push({
@@ -105,39 +150,23 @@ export async function previewAccountDeletion(userId: string): Promise<DeletionPr
     });
   }
 
-  const horses = await rows<{ id: string; name: string }>(
-    supabase.from("owner_horses").select("id,name").eq("owner_id", userId),
-  );
+  const coownersByHorse = new Map<string, string[]>();
+  for (const row of coowners) {
+    const list = coownersByHorse.get(row.horse_id) ?? [];
+    list.push(row.account_id);
+    coownersByHorse.set(row.horse_id, list);
+  }
+  const careHorses = new Set(care.map((row) => row.horse_id));
   const horsesKeptForOthers: DeletionPreview["horsesKeptForOthers"] = [];
   for (const horse of horses) {
-    const coowners = await rows<{ account_id: string }>(
-      supabase
-        .from("owner_horse_members")
-        .select("account_id")
-        .eq("horse_id", horse.id)
-        .eq("status", "accepted"),
-    );
-    const care = await rows<{ id: string }>(
-      supabase
-        .from("care_providers")
-        .select("id")
-        .eq("horse_id", horse.id)
-        .in("status", ["pending", "active"]),
-    );
-    if (coowners.some((row) => row.account_id !== userId)) {
+    if ((coownersByHorse.get(horse.id) ?? []).some((accountId) => accountId !== userId)) {
       horsesKeptForOthers.push({ id: horse.id, name: horse.name, reason: "co_owner" });
-    } else if (care.length) {
+    } else if (careHorses.has(horse.id)) {
       horsesKeptForOthers.push({ id: horse.id, name: horse.name, reason: "in_care" });
     }
   }
 
-  const pendingPay = await rows<{ id: string }>(
-    supabase
-      .from("billing_payments")
-      .select("id")
-      .eq("account_id", userId)
-      .in("status", ["pending", "processing"]),
-  );
+  const blockers: DeletionPreview["blockers"] = [];
   if (pendingPay.length) {
     blockers.push({
       code: "payment_in_progress",
@@ -153,6 +182,22 @@ export async function previewAccountDeletion(userId: string): Promise<DeletionPr
     horsesKeptForOthers,
     blockers,
   };
+}
+
+export async function previewAccountDeletion(userId: string): Promise<DeletionPreview> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      previewAccountDeletionUncapped(userId),
+      new Promise<DeletionPreview>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new AccountDeletionError(503, "unavailable", "The deletion preview took too long. Nothing was deleted."));
+        }, PREVIEW_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function rankRole(role: string) {

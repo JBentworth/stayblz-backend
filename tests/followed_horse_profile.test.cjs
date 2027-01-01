@@ -69,6 +69,7 @@ test("My horses lists a followed race-data horse with the virtual id, a Followin
   assert.equal(horse.mine, false);
   assert.equal(horse.profilePath, "/h/gallops%7CChiringo");
   assert.equal(horse.raceData?.code, "gallops");
+  assert.ok((horse.stats?.starts ?? 0) >= 2, JSON.stringify(horse.stats));
 });
 
 test("the follower can open the followed virtual id, and another member cannot", async () => {

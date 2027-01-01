@@ -940,6 +940,9 @@ export async function listFilters(query: Record<string, unknown> = {}, viewer = 
   const loadedEvents = splitOn ? await loadPublishedEvents() : { rows: [] as Record<string, unknown>[], error: null };
   if (loadedEvents.error) throwDb(loadedEvents.error);
   const events = splitOn ? groupEvents(loadedEvents.rows) : new Map<string, Record<string, unknown>[]>();
+  const eligibleIds = horseId
+    ? new Set((await suggestions(viewer, horseId)).eligible.map((row) => String(row.raceId)))
+    : null;
   const states = new Map<string, number>();
   const tracks = new Map<string, number>();
   const unmapped: { id: string; name: string; year: number; missing: string[] }[] = [];
@@ -948,6 +951,7 @@ export async function listFilters(query: Record<string, unknown> = {}, viewer = 
     const raceBreed = text(race.eligibility_breed);
     if (!raceBreed) unsetBreed += 1;
     if (breed && raceBreed !== breed) continue;
+    if (eligibleIds && !eligibleIds.has(String(race.id))) continue;
     if (splitOn) {
       const bucket = statusFor(catalog, race, events.get(race.id as string) ?? [], today).statusBucket;
       const wanted = askedStatus.status || "upcoming";
@@ -1063,7 +1067,7 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   ]);
   if (loaded.error) throwDb(loaded.error);
   const events = groupEvents(loaded.rows);
-  const matched = catalog.races.filter((race) => {
+  let matched = catalog.races.filter((race) => {
     const deadlines = deadlinesFor(catalog, race.id as string);
     const raceEvents = events.get(race.id as string) ?? [];
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
@@ -1083,6 +1087,11 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
     return inRange(race, deadlines, raceEvents, from, to);
   });
+  if (horseId) {
+    const suggested = await suggestions(viewer, horseId);
+    const eligibleIds = new Set(suggested.eligible.map((row) => String(row.raceId)));
+    matched = matched.filter((race) => eligibleIds.has(String(race.id)));
+  }
   const statusByRace = new Map<string, StakeStatus>();
   if (splitOn) {
     for (const race of matched) {

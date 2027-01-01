@@ -32,6 +32,23 @@ function baseInput(overrides = {}) {
   };
 }
 
+test("a stakes 3rd is placed, not a Black-Type Winner", () => {
+  const placed = stakes.aggregateStakesCredentials({
+    ownBlackTypeText: "3rd Hot Springs Stakes",
+    ownStakesWinner: false,
+    ownStakesPlaced: true,
+  });
+  assert.equal(placed.stakesWins.total, 0);
+  assert.equal(placed.stakesPlaced.total, 1);
+  assert.equal(placed.stakesGradeRespectLabel, "Black-Type Placed");
+  const fromStart = stakes.aggregateStakesCredentials({
+    starts: [{ raceName: "Hot Springs Stakes", raceType: "Stakes", finishPosition: 3, raceDate: "2026-01-18", trackName: "Oaklawn Park" }],
+  });
+  assert.equal(fromStart.stakesGradeRespectLabel, "Black-Type Placed");
+  assert.equal(fromStart.ownStakesWinner, false);
+  assert.equal(fromStart.ownStakesPlaced, true);
+});
+
 test("She's Lookin Lucky G3 Cardinal S. 2nd is Grade 3 Placed", () => {
   const fromText = stakes.aggregateStakesCredentials({
     ownBlackTypeText: "At 3: 2nd Cardinal S. [G3]",
@@ -407,6 +424,24 @@ test("buildClaimPick serializes black-type flags and the Stayblz Score card fiel
   assert.match(pick.valueTierPhrase, /^Stayblz Score \d+ · /);
   assert.equal(Array.isArray(pick.whatsGood), true);
   assert.equal(Array.isArray(pick.whatsNotGood), true);
+});
+
+test("career stakes starts fill missing own black type", () => {
+  const entry = {
+    ownBlackType: false,
+    ownBlackTypeText: "",
+    ownStakesWinner: false,
+    ownStakesPlaced: false,
+  };
+  enrich.confirmOwnBlackTypeFromStarts(entry, [
+    { raceName: "Allowance", raceType: "Allowance", finishPosition: 1, raceDate: "2026-02-01", trackName: "Oaklawn Park" },
+    { raceName: "Hot Springs Stakes", raceType: "Stakes", finishPosition: 3, raceDate: "2026-01-18", trackName: "Oaklawn Park" },
+  ]);
+  assert.equal(entry.ownBlackType, true);
+  assert.equal(entry.ownStakesWinner, false);
+  assert.equal(entry.ownStakesPlaced, true);
+  assert.match(entry.ownBlackTypeText, /Hot Springs Stakes/);
+  assert.doesNotMatch(entry.ownBlackTypeText, /Allowance/);
 });
 
 test("public horse profile Stayblz Score payload uses stored facts only", () => {
