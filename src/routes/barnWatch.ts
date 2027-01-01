@@ -3,6 +3,7 @@
  * Mounted at /api/barns. Upstream camera URLs never leave the server.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
@@ -25,7 +26,6 @@ import {
   contentTypeFor,
   createWatchInvite,
   deviceKeyMatches,
-  fetchUpstream,
   getAlertPrefs,
   inviteLink,
   isAllowedTarget,
@@ -111,6 +111,24 @@ const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+const hlsCodeqlLimit = rateLimit({
+  windowMs: 60_000,
+  max: process.env.NODE_ENV === "test" ? 10_000 : 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+function singleQuery(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function looksLikeEmail(value: string) {
+  if (value.length < 3 || value.length > 254 || /\s/.test(value)) return false;
+  const at = value.indexOf("@");
+  if (at < 1 || at !== value.lastIndexOf("@")) return false;
+  const domain = value.slice(at + 1);
+  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+}
 
 router.post(
   "/watch-calls/webhook",
@@ -267,7 +285,7 @@ router.post(
     if (!(await requireOwner(req, res, barnId))) return;
     const emailRaw = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const phoneRaw = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
-    const email = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : "";
+    const email = emailRaw && looksLikeEmail(emailRaw) ? emailRaw : "";
     const phone = phoneRaw ? normalizePhoneE164(phoneRaw) : null;
     if (!email && !phone) {
       fail(res, 400, "Send an email or a phone number.", "barn_watch_invite_contact");
@@ -577,12 +595,13 @@ router.post(
       hidden(res);
       return;
     }
-    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (!body.length || body.length > CLIP_MAX_BYTES) {
+    if (!Buffer.isBuffer(req.body) || req.body.byteLength === 0 || req.body.byteLength > CLIP_MAX_BYTES) {
       fail(res, 413, "That clip is too large.", "too_large");
       return;
     }
-    const eventId = typeof req.query.eventId === "string" && isUuid(req.query.eventId) ? req.query.eventId : null;
+    const body = req.body;
+    const eventQuery = singleQuery(req.query.eventId);
+    const eventId = eventQuery && isUuid(eventQuery) ? eventQuery : null;
     const clip = storeClip({
       barnId,
       cameraId,
@@ -590,7 +609,7 @@ router.post(
       contentType: String(req.get("Content-Type") ?? "application/octet-stream").slice(0, 80),
       body,
     });
-    res.status(201).json({ clipId: clip.id, bytes: clip.body.length, retentionDays: 30 });
+    res.status(201).json({ clipId: clip.id, bytes: body.byteLength, retentionDays: 30 });
   }),
 );
 
@@ -847,6 +866,7 @@ router.get(
 
 router.get(
   "/:barnId/cameras/:cameraId/hls/*",
+  hlsCodeqlLimit,
   hlsAuth,
   hlsLimit,
   asyncRoute(async (req, res) => {

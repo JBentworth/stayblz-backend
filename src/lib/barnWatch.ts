@@ -200,6 +200,20 @@ function allowedUpstreamUrl(value: string) {
   return null;
 }
 
+function lockedUpstreamUrl(camera: BarnWatchCameraConfig, target: URL) {
+  if (target.username || target.password) return null;
+  if (target.pathname.includes("..")) return null;
+  const bases = [camera.subUrl, camera.mainUrl, camera.snapshotUrl]
+    .map((value) => (value ? allowedUpstreamUrl(value) : null))
+    .filter((value): value is URL => Boolean(value));
+  const base = bases.find((item) => item.origin === target.origin);
+  if (!base) return null;
+  const locked = new URL(base.origin);
+  locked.pathname = target.pathname;
+  locked.search = target.search;
+  return locked;
+}
+
 function cleanHeaders(input: unknown): Record<string, string> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return {};
   const out: Record<string, string> = {};
@@ -754,7 +768,9 @@ export async function fetchUpstream(
 ) {
   const headers = new Headers({ Accept: "*/*" });
   for (const [key, value] of Object.entries(camera.upstreamHeaders)) headers.set(key, value);
-  const response = await fetch(target, {
+  const locked = lockedUpstreamUrl(camera, target);
+  if (!locked) throw Object.assign(new Error("bad_upstream"), { code: "bad_upstream" });
+  const response = await fetch(locked.href, {
     method: "GET",
     headers,
     redirect: "manual",
@@ -763,14 +779,11 @@ export async function fetchUpstream(
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location");
     if (!location) return response;
-    const next = new URL(location, target);
-    const origins = [camera.subUrl, camera.mainUrl, camera.snapshotUrl]
-      .map((value) => (value ? allowedUpstreamUrl(value)?.origin : null))
-      .filter(Boolean);
-    if (!origins.includes(next.origin)) {
+    const next = lockedUpstreamUrl(camera, new URL(location, locked));
+    if (!next) {
       throw Object.assign(new Error("bad_redirect"), { code: "bad_redirect" });
     }
-    return fetch(next, {
+    return fetch(next.href, {
       method: "GET",
       headers,
       redirect: "manual",

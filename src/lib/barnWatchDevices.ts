@@ -2,7 +2,7 @@
  * Barn-box pairing, discovery, and heartbeat. Device keys are stored only as hashes.
  * Camera credentials are encrypted at rest and returned only to the paired device.
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -87,8 +87,7 @@ export function resetBarnWatchDevices() {
 
 function makeCode() {
   let code = "";
-  const bytes = randomBytes(6);
-  for (const byte of bytes) code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+  for (let i = 0; i < 6; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   return code;
 }
 
