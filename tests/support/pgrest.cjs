@@ -571,6 +571,8 @@ const MIGRATIONS = [
   "202701090006_community_search_name_idx.sql",
   // Not applied to production. Public horse and nomination read indexes. Reads work without them.
   "202701090007_qa_read_indexes.sql",
+  // Not applied to production. Watch group invite phones and linked chat conversations.
+  "202701090008_watch_group_invite_chat.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

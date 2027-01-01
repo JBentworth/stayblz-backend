@@ -578,13 +578,21 @@ function presentHorse(row: any, names: Map<string, string>) {
 
 export async function getGroup(userId: string, groupId: string, sort = "priority") {
   const { group, member } = await requireMember(groupId, userId);
-  const [{ data: members }, { data: horses }, { data: invites }] = await Promise.all([
+  const inviteSelect = member.role === "owner"
+    ? supabase.from("horse_watch_group_invites").select("id,email,phone,user_id,status,created_at,token").eq("group_id", group.id).eq("status", "pending")
+    : Promise.resolve({ data: [] as any[], error: null });
+  const [{ data: members }, { data: horses }, inviteResult] = await Promise.all([
     supabase.from("horse_watch_group_members").select("user_id,role,joined_at").eq("group_id", group.id),
     supabase.from("horse_watch_group_horses").select("*").eq("group_id", group.id).limit(300),
-    member.role === "owner"
-      ? supabase.from("horse_watch_group_invites").select("id,email,user_id,status,created_at,token").eq("group_id", group.id).eq("status", "pending")
-      : Promise.resolve({ data: [] as any[] }),
+    inviteSelect,
   ]);
+  let invites = inviteResult.data;
+  if (member.role === "owner" && inviteResult.error && schemaMissing(inviteResult.error)) {
+    const fallback = await supabase.from("horse_watch_group_invites").select("id,email,user_id,status,created_at,token").eq("group_id", group.id).eq("status", "pending");
+    invites = fallback.data;
+  } else if (inviteResult.error) {
+    throw inviteResult.error;
+  }
   const names = await namesFor([
     group.owner_id,
     ...(members ?? []).map((row: { user_id: string }) => row.user_id),

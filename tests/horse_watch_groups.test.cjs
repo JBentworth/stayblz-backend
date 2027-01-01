@@ -194,6 +194,12 @@ test("owner can invite a member by id, list the pending invite, revoke it, and o
 
   const outsiderChat = await call(`/api/watch-groups/${groupId}/chat`, { as: outsider });
   assert.equal(outsiderChat.status, 404);
+
+  const phoneInvite = await call(`/api/watch-groups/${groupId}/invite`, { as: owner, json: { phone: "8015550199" } });
+  assert.equal(phoneInvite.status, 201, JSON.stringify(phoneInvite.data));
+  assert.equal(phoneInvite.data.invite.pendingSignup, true);
+  const pending = await call(`/api/watch-groups/${groupId}`, { as: owner });
+  assert.equal(pending.data.group.pendingInvites.some((row) => row.phone === "+18015550199"), true);
 });
 
 test("only the owner can invite, invite replies hide contact details, and invites are rate limited", async () => {
