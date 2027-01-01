@@ -5,6 +5,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.FEATURE_BARN_ASSISTANT = "on";
+process.env.FEATURE_ANNA_PRICING = "on";
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -29,6 +30,7 @@ before(async () => {
 after(async () => {
   auth.destroySession(token);
   delete process.env.FEATURE_BARN_ASSISTANT;
+  delete process.env.FEATURE_ANNA_PRICING;
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });

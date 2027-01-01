@@ -107,7 +107,9 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/watch-invites/:token/accept` signed-in accept.
 
-`GET /api/barns/:barnId/watch-events?active=1` viewer auth → `[{id, cameraId, cameraName, type, severity, createdAt, acknowledgedBy?}]` for active unacknowledged events.
+`GET /api/barns/:barnId/watch-events?active=1` viewer auth → `[{id, cameraId, cameraName, type, severity, createdAt, at, timezone, hasSnapshot, snapshotPath, snapshotUrl, feedback, feedbackReason, acknowledgedBy?}]`. `createdAt` and `at` are the event time. `timezone` is the camera timezone (`America/Denver` for Supreme Q). `snapshotPath` is set when the device sent a JPEG.
+
+`GET /api/barns/:barnId/watch-events/:eventId/snapshot.jpg` authorized barn viewer. Serves the stored event JPEG. Strangers get 403. Missing snapshots get 404.
 
 `GET/PUT /api/barns/:barnId/watch-alerts/me` `{inApp, push, sms, email, call}`. Defaults are in-app, push, SMS, email, and call on.
 
@@ -119,7 +121,13 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.
 
-`POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', note?}`. False alarms raise the camera threshold; real or missed lower it.
+`POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', reason?, note?}`. False alarm `reason` is `chores`, `person`, `animal`, `lighting`, or `other`. Feedback is stored with event id, camera, reason, user, and time. It does not mute any alert.
+
+`GET /api/barns/:barnId/watch-training` owner. Per-camera `learned` line and reset time.
+
+`POST /api/barns/:barnId/cameras/:cameraId/training/reset` owner. Ignores earlier feedback for that camera's tuning. Stored feedback rows stay.
+
+`GET /api/barn-watch/device/tuning` device key. Per-camera tuning for the droplet watcher. Only `restless` can change. A 30-minute local window is desensitized only after 3 `false_alarm` + `chores` marks on `restless` in that window within 14 days. The restless threshold multiplier is at most `1.5` and never mutes. `missed` raises camera sensitivity, bounded at `0.85`. `down_long`, `up_down`, `no_video`, `video_restored`, `foal_watch_offline`, and `test_alert` always stay at multiplier `1`.
 
 `POST /api/barns/:barnId/cameras/:id/clips?eventId=` device key, raw body, 8 MB cap. `GET /api/barns/:barnId/training-clips` owner only. Clips are kept 30 days.
 
@@ -174,6 +182,8 @@ Dead-man: every 30 seconds, one process. The #588 switch already ran on this tim
 Critical chain: step 1 in-app and push to current barn members with alerts on; after `ESCALATION_SECONDS`, SMS the on-call list; then Telnyx calls in on-call order (put Jason first for Supreme Q). Press 1, reply `SEEN` or `1`, or tap Seen it. Any current member ack stops everyone. After `BARN_WATCH_CALL_ROUNDS`, SMS repeats until acked.
 
 Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. Dead-man heartbeats, camera watch state, last events, and outage dedupe are in `migrations/202701090009_barn_watch_deadman.sql` with a down file and apply request `db/apply-requests/202701090009_barn_watch_deadman.apply`. Until those tables exist, the API keeps this state in process memory.
+
+Feedback, training reset, and event JPEG copies are in `migrations/202701090010_barn_watch_feedback.sql` with a down file. The apply request is `db/apply-requests/202701090010_barn_watch_feedback.apply`. Until applied, feedback and snapshots stay in process memory.
 
 Foaling events on the original camera route still text and in-app alert opted-in viewers immediately. If nobody acknowledges in time, Stayblz calls the on-call list one person at a time. Press 1, reply to the text, or tap Acknowledge to stop the rest.
 

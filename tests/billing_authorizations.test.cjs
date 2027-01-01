@@ -8,6 +8,7 @@ process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.BILLING_LINK_PAY_LIMIT = "10000";
 process.env.FEATURE_BARN_ASSISTANT = "on";
+process.env.FEATURE_ANNA_PRICING = "on";
 process.env.FEATURE_BANK_LINK = "on";
 
 const { app } = require("../dist/app");
@@ -66,6 +67,7 @@ before(async () => {
 after(async () => {
   for (const token of Object.values(tokens)) auth.destroySession(token);
   delete process.env.FEATURE_BARN_ASSISTANT;
+  delete process.env.FEATURE_ANNA_PRICING;
   delete process.env.FEATURE_BANK_LINK;
   await new Promise((resolve) => server.close(resolve));
   await database.close();
