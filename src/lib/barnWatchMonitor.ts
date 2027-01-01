@@ -25,7 +25,7 @@ export const MODE_EVENT_TYPES: Record<MonitorMode, string[]> = {
   vet_alert: ["horse_down", "cast", "rolling_thrashing", "no_motion", "iv_tamper"],
 };
 
-/** Legacy foaling names still accepted on ingest and mapped to the watcher types. */
+/** Legacy names advertised to the watcher. Storage keeps the original type. */
 export const EVENT_TYPE_ALIASES: Record<string, string> = {
   mare_down_prolonged: "down_long",
   foaling_suspected: "up_down",
@@ -33,8 +33,9 @@ export const EVENT_TYPE_ALIASES: Record<string, string> = {
   no_horse: "horse_not_visible",
 };
 
+export const FOALING_ALERT_TYPES = ["foaling", "foaling_suspected", "mare_down_prolonged"] as const;
 export const DETECTOR_STATES = ["standing", "lying", "not_visible", "person_present"] as const;
-export const NEVER_GATED_EVENT_TYPES = ["no_video", "foal_watch_offline", "video_restored", "test_alert", "horse_not_visible"] as const;
+export const NEVER_GATED_EVENT_TYPES = ["no_video", "foal_watch_offline", "video_restored", "test_alert", "horse_not_visible", "foaling", "foaling_suspected", "mare_down_prolonged"] as const;
 export const HORSE_NOT_VISIBLE_PUSH_MS = 30 * 60 * 1000;
 export const HORSE_NOT_VISIBLE_TITLE = "Horse not in view";
 export const DEFAULT_DOWN_LONG_SEC = 180;
@@ -105,6 +106,9 @@ export const WATCH_MODE_SUPPRESSED_TYPES = new Set([
   "restless",
   "up_down",
   "down_long",
+  "foaling",
+  "foaling_suspected",
+  "mare_down_prolonged",
   "horse_not_visible",
   "no_video",
   "foal_watch_offline",
@@ -171,8 +175,36 @@ export function canonicalEventType(type: string) {
   return EVENT_TYPE_ALIASES[type] ?? type;
 }
 
+export function isFoalingAlertType(type: string) {
+  return (FOALING_ALERT_TYPES as readonly string[]).includes(type);
+}
+
 export function isNeverGatedEventType(type: string) {
   return (NEVER_GATED_EVENT_TYPES as readonly string[]).includes(type);
+}
+
+export function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function validTimeZone(value: string) {
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvedTimeZone(value: string | null | undefined) {
+  const zone = typeof value === "string" ? value.trim() : "";
+  return zone && validTimeZone(zone) ? zone : "America/Denver";
 }
 
 function asSensitivity(value: unknown): Sensitivity | null {
@@ -224,12 +256,6 @@ export function parseNightProfile(value: unknown, current = defaultNightProfile(
   }
   if (SENSITIVITY_THRESHOLD[nightSensitivity] > SENSITIVITY_THRESHOLD[daySensitivity]) return null;
   return { nightStart, nightEnd, nightSensitivity, daySensitivity, day, night, minLyingFrameRatio };
-}
-
-export function isFoalingStallCamera(cameraId?: string, cameraName?: string) {
-  const id = (cameraId ?? "").trim().toLowerCase();
-  const name = (cameraName ?? "").trim().toLowerCase();
-  return /foaling[\s_-]*stall/.test(id) || /foaling[\s_-]*stall/.test(name);
 }
 
 function knownMonitoring(barnId: string, cameraId: string) {
@@ -326,9 +352,9 @@ export function applySeverityOverride(barnId: string, cameraId: string, type: st
 function asPoint(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const row = value as { x?: unknown; y?: unknown };
-  const x = Number(row.x);
-  const y = Number(row.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return null;
+  const x = parseFiniteNumber(row.x);
+  const y = parseFiniteNumber(row.y);
+  if (x == null || y == null || x < 0 || x > 1 || y < 0 || y > 1) return null;
   return { x, y };
 }
 
@@ -374,7 +400,9 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     else if (Array.isArray(row.recipients) && row.recipients.every((id) => typeof id === "string")) recipients = row.recipients as string[];
     else return null;
   }
-  const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
+  const timezone = typeof row.timezone === "string" && row.timezone.trim()
+    ? resolvedTimeZone(row.timezone.trim().slice(0, 64))
+    : resolvedTimeZone(current.timezone);
   let threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
   if (row.threshold !== undefined) {
     const nextThreshold = Number(row.threshold);
@@ -514,7 +542,7 @@ function scheduleHydrateRetry() {
 
 function localMinutes(at: Date, timeZone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
+    timeZone: resolvedTimeZone(timeZone),
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
@@ -651,7 +679,7 @@ function minutes(value: string) {
 export function inSchedule(config: CameraMonitoring, at: Date) {
   if (config.schedule === "always") return true;
   const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: config.timezone,
+    timeZone: resolvedTimeZone(config.timezone),
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
@@ -687,8 +715,8 @@ export function inZones(config: CameraMonitoring, point: { x: number; y: number 
 }
 
 function finiteUnit(value: unknown) {
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+  const n = parseFiniteNumber(value);
+  return n != null && n >= 0 && n <= 1 ? n : null;
 }
 
 export function pointFromDetails(details: unknown): { x: number; y: number } | null {
@@ -705,9 +733,9 @@ export function pointFromDetails(details: unknown): { x: number; y: number } | n
   if (Array.isArray(bbox) && bbox.length >= 4) {
     const x = finiteUnit(bbox[0]);
     const y = finiteUnit(bbox[1]);
-    const w = Number(bbox[2]);
-    const h = Number(bbox[3]);
-    if (x == null || y == null || !Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) return null;
+    const w = parseFiniteNumber(bbox[2]);
+    const h = parseFiniteNumber(bbox[3]);
+    if (x == null || y == null || w == null || h == null || w < 0 || h < 0) return null;
     const cx = x + w / 2;
     const cy = y + h / 2;
     if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return null;
@@ -725,9 +753,9 @@ export function pointFromDetails(details: unknown): { x: number; y: number } | n
     }
     const x = finiteUnit(box.x);
     const y = finiteUnit(box.y);
-    const w = Number(box.w ?? box.width);
-    const h = Number(box.h ?? box.height);
-    if (x == null || y == null || !Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) return null;
+    const w = parseFiniteNumber(box.w ?? box.width);
+    const h = parseFiniteNumber(box.h ?? box.height);
+    if (x == null || y == null || w == null || h == null || w < 0 || h < 0) return null;
     const cx = x + w / 2;
     const cy = y + h / 2;
     if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return null;
@@ -757,8 +785,8 @@ export function readEventConfidence(body: unknown): number | null {
   const candidates = [row.confidence, details?.confidence, details?.score, details?.conf];
   for (const candidate of candidates) {
     if (candidate == null || candidate === "") continue;
-    const n = Number(candidate);
-    if (!Number.isFinite(n)) continue;
+    const n = parseFiniteNumber(candidate);
+    if (n == null) continue;
     return Math.min(1, Math.max(0, n));
   }
   return null;
@@ -806,12 +834,12 @@ export function gateDeviceEvent(input: {
   const config = getMonitoring(input.barnId, input.cameraId);
   if (config.mode === "watch") return { ok: false as const, reason: "watch_mode" };
   const canonical = canonicalEventType(input.type);
-  if (!MODE_EVENT_TYPES[config.mode].includes(canonical) && !MODE_EVENT_TYPES[config.mode].includes(input.type)) {
+  if (!MODE_EVENT_TYPES[config.mode].includes(canonical) && !MODE_EVENT_TYPES[config.mode].includes(input.type) && !isFoalingAlertType(input.type)) {
     return { ok: false as const, reason: "wrong_mode" };
   }
-  if (input.confidence < config.threshold) return { ok: false as const, reason: "below_threshold" };
+  if (!isNeverGatedEventType(input.type) && input.confidence < config.threshold) return { ok: false as const, reason: "below_threshold" };
   if (!inSchedule(config, new Date(input.at))) return { ok: false as const, reason: "outside_schedule" };
-  if (!inZones(config, input.point ?? null)) return { ok: false as const, reason: "outside_zone" };
+  if (!isNeverGatedEventType(input.type) && !inZones(config, input.point ?? null)) return { ok: false as const, reason: "outside_zone" };
   return { ok: true as const, config, severity: eventSeverityFor(config.mode, input.type) };
 }
 

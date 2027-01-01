@@ -96,6 +96,7 @@ import {
   watchModeSuppressesCameraEvent,
   suppressDeviceIngest,
   labelClipForEvent,
+  parseFiniteNumber,
   parseMonitoring,
   saveMonitoring,
   storeClip,
@@ -1474,9 +1475,10 @@ router.post(
       fail(res, 400, parsed.error, "barn_watch_event_invalid");
       return;
     }
-    const point = req.body?.point && typeof req.body.point === "object"
-      ? { x: Number(req.body.point.x), y: Number(req.body.point.y) }
-      : null;
+    const rawPoint = req.body?.point && typeof req.body.point === "object" ? req.body.point : null;
+    const pointX = rawPoint ? parseFiniteNumber(rawPoint.x) : null;
+    const pointY = rawPoint ? parseFiniteNumber(rawPoint.y) : null;
+    const point = pointX != null && pointY != null ? { x: pointX, y: pointY } : null;
     await hydrateBarnWatchMonitor();
     const gated = gateDeviceEvent({
       barnId,
@@ -1484,23 +1486,29 @@ router.post(
       type: parsed.event.type,
       confidence: parsed.event.confidence,
       at: parsed.event.at,
-      point: point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null,
+      point,
     });
     if (!gated.ok) {
       res.status(202).json({ accepted: false, dropped: true, reason: gated.reason });
       return;
     }
+    const horseNotVisible = parsed.event.type === "horse_not_visible" || parsed.event.type === "no_horse";
     const stored = {
       barnId,
       cameraId,
       ...parsed.event,
+      type: horseNotVisible ? "horse_not_visible" : parsed.event.type,
+      severity: horseNotVisible ? "info" : parsed.event.severity,
+      title: horseNotVisible ? "Horse not in view" : parsed.event.title,
       receivedAt: new Date().toISOString(),
     };
     const saved = { id: "", ...stored };
     storeBarnWatchEvent(saved);
     await persistEventRecord(saved, null);
     const camera = cameraForBarn(barnId, cameraId);
-    const delivery = await deliverBarnWatchFanout(saved, camera?.name ?? cameraId);
+    const delivery = horseNotVisible
+      ? await deliverBarnWatchAlert(saved, camera?.name ?? cameraId)
+      : await deliverBarnWatchFanout(saved, camera?.name ?? cameraId);
     res.status(delivery.ok ? 202 : 503).json({
       accepted: true,
       eventId: saved.id,

@@ -14,7 +14,7 @@ import {
 } from "./barnWatch";
 import { runAsBarnWatch } from "./dbGate";
 import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
-import { applySeverityOverride, canonicalEventType, detailsSayHorseNotVisible, HORSE_NOT_VISIBLE_TITLE, readEventConfidence } from "./barnWatchMonitor";
+import { applySeverityOverride, detailsSayHorseNotVisible, HORSE_NOT_VISIBLE_TITLE, isFoalingAlertType, readEventConfidence } from "./barnWatchMonitor";
 import {
   cameraWatchFor,
   cameraWatchRows,
@@ -30,7 +30,7 @@ export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
 export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
 export const OUTAGE_REMINDER_MS = 30 * 60 * 1000;
 export const SNAPSHOT_MAX_BYTES = 512 * 1024;
-export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "horse_not_visible", "no_video", "video_restored", "foal_watch_offline"] as const;
+export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "foaling", "foaling_suspected", "mare_down_prolonged", "horse_not_visible", "no_video", "video_restored", "foal_watch_offline"] as const;
 export const DEVICE_EVENT_TYPE_ALIASES = ["foaling", "foaling_suspected", "mare_down_prolonged", "no_horse"] as const;
 export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
 
@@ -483,16 +483,20 @@ export function parseDeviceEvent(body: unknown, idempotencyKey?: string): { ok: 
   const row = body as Record<string, unknown>;
   if (!isBarnWatchCameraId(row.camera)) return { ok: false, status: 400, error: "Camera is required." };
   const rawType = typeof row.type === "string" ? row.type : "";
-  let mappedType = canonicalEventType(rawType);
+  let mappedType = rawType === "no_horse" ? "horse_not_visible" : rawType;
   if (!DEVICE_EVENT_TYPES.includes(mappedType as DeviceEventType)) {
     return { ok: false, status: 400, error: "Event type is invalid." };
   }
-  if ((mappedType === "down_long" || mappedType === "up_down") && detailsSayHorseNotVisible(row.details)) {
+  const requestedSeverity = normalizeSeverity(row.severity);
+  const criticalEvent = requestedSeverity === "critical" || isFoalingAlertType(mappedType);
+  if (!criticalEvent && (mappedType === "down_long" || mappedType === "up_down") && detailsSayHorseNotVisible(row.details)) {
     mappedType = "horse_not_visible";
   }
   const severity = mappedType === "horse_not_visible"
     ? "info"
-    : normalizeSeverity(row.severity);
+    : isFoalingAlertType(mappedType)
+      ? "critical"
+      : requestedSeverity;
   if (!severity) return { ok: false, status: 400, error: "Severity is invalid." };
   const bodyId = typeof row.id === "string" ? row.id.trim() : "";
   const headerId = (idempotencyKey ?? "").trim();
@@ -590,8 +594,8 @@ export function storeDeviceEvent(input: {
 }
 
 export function startsEscalation(type: string, severity: string) {
-  if (type === "horse_not_visible") return false;
-  return type === "foal_watch_offline" || type === "test_alert" || severity === "critical";
+  if (type === "horse_not_visible" || type === "no_horse") return false;
+  return type === "foal_watch_offline" || type === "test_alert" || type === "foaling" || type === "foaling_suspected" || type === "mare_down_prolonged" || severity === "critical";
 }
 
 export function horseNotVisiblePushDue(barnId: string, cameraId: string, eventId: string, at: string) {

@@ -391,7 +391,9 @@ test("device config advertises the watcher event types and night profile", async
     details: {},
   });
   assert.equal(alias.status, 200, JSON.stringify(alias.data));
-  assert.equal(alias.data.type, "down_long");
+  assert.equal(alias.data.type, "mare_down_prolonged");
+  assert.equal(alias.data.severity, "critical");
+  assert.equal(alias.data.suppressedReason, null);
 });
 
 test("managers can edit the night profile and members cannot", async () => {
@@ -509,7 +511,7 @@ test("down_long and up_down with explicit not-visible details become horse_not_v
     ts: "2027-01-01T17:17:00.000Z",
     camera: "foalingstall1",
     type: "down_long",
-    severity: "critical",
+    severity: "warning",
     details: { horseVisible: false, seconds: 180 },
   });
   assert.equal(hiddenHorse.status, 200, JSON.stringify(hiddenHorse.data));
@@ -564,6 +566,179 @@ test("a monitoring read failure keeps last known settings and fails toward alert
     details: {},
   });
   barnWatchSettingsStore.forceBarnWatchSettingsReadError(null);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.suppressedReason, null);
+});
+
+test("foaling alert types stay stored as posted and are never threshold- or zone-gated", async () => {
+  await armBarn();
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { zones: [{ include: true, points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.8, y: 0.8 }, { x: 0.2, y: 0.8 }] }] },
+  });
+  for (const [index, type] of ["foaling", "foaling_suspected", "mare_down_prolonged"].entries()) {
+    const created = await postEvent({
+      id: `foaling-keep-${index}`,
+      ts: `2027-01-01T18:5${index}:00.000Z`,
+      camera: "foalingstall1",
+      type,
+      severity: "warning",
+      confidence: 0.1,
+      details: { point: { x: 0.01, y: 0.01 } },
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.data.type, type);
+    assert.equal(created.data.severity, "critical");
+    assert.equal(created.data.suppressedReason, null);
+    const stored = barnWatch.barnWatchEventById(created.data.eventId);
+    assert.equal(stored.type, type);
+    assert.equal(stored.severity, "critical");
+  }
+  const cleared = await call(`/api/barn-watch/${barnId}/alerts/clear-all`, {
+    method: "POST",
+    token: ownerToken,
+    body: { cameraId: "foalingstall1" },
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+  const active = await call(`/api/barns/${barnId}/watch-events?active=1`, { token: ownerToken });
+  assert.equal(active.data.filter((row) => ["foaling", "foaling_suspected", "mare_down_prolonged"].includes(row.type)).length, 3);
+});
+
+test("critical events and foaling types are not remapped to horse_not_visible", async () => {
+  await armBarn();
+  const criticalDown = await postEvent({
+    id: "critical-visible-false",
+    ts: "2027-01-01T17:40:00.000Z",
+    camera: "foalingstall1",
+    type: "down_long",
+    severity: "critical",
+    details: { horseVisible: false, seconds: 180 },
+  });
+  assert.equal(criticalDown.status, 200, JSON.stringify(criticalDown.data));
+  assert.equal(criticalDown.data.type, "down_long");
+  assert.equal(criticalDown.data.severity, "critical");
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(criticalDown.data.eventId)), true);
+
+  const foaling = await postEvent({
+    id: "foaling-visible-false",
+    ts: "2027-01-01T17:41:00.000Z",
+    camera: "foalingstall1",
+    type: "foaling",
+    severity: "warning",
+    details: { horse_detected: false, state: "not_visible" },
+  });
+  assert.equal(foaling.status, 200, JSON.stringify(foaling.data));
+  assert.equal(foaling.data.type, "foaling");
+  assert.equal(foaling.data.severity, "critical");
+});
+
+test("legacy foaling alerts are not dropped below threshold or outside a zone", async () => {
+  await armBarn();
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: {
+      sensitivity: "high",
+      zones: [{ include: true, points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.8, y: 0.8 }, { x: 0.2, y: 0.8 }] }],
+    },
+  });
+  const low = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "foaling_suspected", confidence: 0.2, at: "2027-01-01T18:00:00.000Z" },
+  });
+  assert.equal(low.status, 202, JSON.stringify(low.data));
+  assert.equal(low.data.accepted, true);
+  const storedLow = barnWatch.barnWatchEventById(low.data.eventId);
+  assert.equal(storedLow.type, "foaling_suspected");
+
+  const outside = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "mare_down_prolonged", confidence: 0.9, at: "2027-01-01T18:01:00.000Z", point: { x: 0.01, y: 0.01 } },
+  });
+  assert.equal(outside.status, 202, JSON.stringify(outside.data));
+  assert.equal(outside.data.accepted, true);
+  assert.equal(barnWatch.barnWatchEventById(outside.data.eventId).type, "mare_down_prolonged");
+});
+
+test("malformed confidence and points fail toward alerting", async () => {
+  await armBarn();
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { zones: [{ include: true, points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.8, y: 0.8 }, { x: 0.2, y: 0.8 }] }] },
+  });
+  const cases = [
+    ["bad-false", false, "2027-01-01T19:10:00.000Z"],
+    ["bad-array", [], "2027-01-01T19:40:00.000Z"],
+    ["bad-space", "  ", "2027-01-01T20:10:00.000Z"],
+  ];
+  for (const [id, confidence, ts] of cases) {
+    const created = await postEvent({
+      id,
+      ts,
+      camera: "foalingstall1",
+      type: "down_long",
+      severity: "warning",
+      confidence,
+      details: { point: { x: null, y: null } },
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.data.confidence, null);
+    assert.equal(created.data.suppressedReason, null);
+  }
+  assert.equal(barnWatchMonitor.readEventConfidence({ confidence: false }), null);
+  assert.equal(barnWatchMonitor.readEventConfidence({ details: { score: [] } }), null);
+  assert.equal(barnWatchMonitor.readEventConfidence({ details: { conf: "  " } }), null);
+  assert.equal(barnWatchMonitor.pointFromDetails({ point: { x: null, y: null } }), null);
+});
+
+test("legacy horse_not_visible stays info and never texts or calls", async () => {
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  await armBarn();
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await call(`/api/barns/${barnId}/watch-alerts/me`, { method: "PUT", token: ownerToken, body: { sms: true, call: true, push: true, email: true } });
+  const created = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "horse_not_visible", confidence: 0.9, at: "2027-01-01T17:50:00.000Z" },
+  });
+  assert.equal(created.status, 202, JSON.stringify(created.data));
+  assert.equal(created.data.accepted, true);
+  const stored = barnWatch.barnWatchEventById(created.data.eventId);
+  assert.equal(stored.type, "horse_not_visible");
+  assert.equal(stored.severity, "info");
+  assert.equal(stored.title, "Horse not in view");
+  assert.equal(barnWatchEscalation.stagedEscalation(created.data.eventId), null);
+  const attempts = await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/attempts`, { token: ownerToken });
+  assert.equal(attempts.status, 200, JSON.stringify(attempts.data));
+  assert.equal((attempts.data.attempts ?? []).some((row) => row.channel === "sms" || row.channel === "call" || row.channel === "email"), false);
+});
+
+test("an invalid camera timezone falls back to America/Denver", async () => {
+  await armBarn();
+  const saved = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { timezone: "Not/AZone" },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.timezone, "America/Denver");
+  const created = await postEvent({
+    id: "tz-fallback-1",
+    ts: "2027-01-01T18:00:00.000Z",
+    camera: "foalingstall1",
+    type: "up_down",
+    severity: "warning",
+    confidence: 0.9,
+    details: {},
+  });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   assert.equal(created.data.suppressedReason, null);
 });
