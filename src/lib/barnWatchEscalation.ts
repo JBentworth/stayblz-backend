@@ -43,6 +43,13 @@ import {
   type StoredEscalation,
 } from "./barnWatchEscalationStore";
 import { restoreCallEscalation, snapshotCallEscalation } from "./barnWatchCalls";
+import {
+  claimBarnWatchAlertPair,
+  claimBarnWatchDelivery,
+  finishBarnWatchAlertPair,
+  finishBarnWatchDelivery,
+  resetBarnWatchAlertClaims,
+} from "./barnWatchAlertClaim";
 
 export type AlertAttempt = {
   id: string;
@@ -92,6 +99,7 @@ export function resetBarnWatchEscalation() {
   staged.clear();
   attempts.length = 0;
   failedDeliveries.clear();
+  resetBarnWatchAlertClaims();
   escalationsHydrated = false;
   resetBarnWatchEscalationStore();
 }
@@ -103,6 +111,7 @@ export function forgetBarnWatchEscalationRuntime() {
   staged.clear();
   attempts.length = 0;
   failedDeliveries.clear();
+  resetBarnWatchAlertClaims();
   escalationsHydrated = false;
   forgetBarnWatchEscalationMemory();
 }
@@ -273,16 +282,22 @@ export function recordBarnWatchAlertFailure(event: { id: string; barnId: string;
 
 export async function deliverBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
   await hydrateAttempts(event.barnId, event.id);
+  if (!(await claimBarnWatchDelivery(event.barnId, event.id))) {
+    return { ok: false as const, error: "alert_delivery_failed" as const };
+  }
   try {
     const result = await handleBarnWatchAlert(event, cameraName);
     if (await barnWatchAlertNeedsRetry(event.barnId, event.id)) {
       failedDeliveries.add(event.id);
+      await finishBarnWatchDelivery(event.barnId, event.id, false);
       return { ok: false as const, error: "alert_delivery_failed" as const, result };
     }
     failedDeliveries.delete(event.id);
+    await finishBarnWatchDelivery(event.barnId, event.id, true);
     return { ok: true as const, result };
   } catch (error) {
     recordBarnWatchAlertFailure(event, error);
+    await finishBarnWatchDelivery(event.barnId, event.id, false);
     return { ok: false as const, error: "alert_delivery_failed" as const };
   }
 }
@@ -378,7 +393,7 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
       });
       continue;
     }
-    if (!channelAlreadySucceeded(event.barnId, event.id, "in_app", userId)) {
+    if (!channelAlreadySucceeded(event.barnId, event.id, "in_app", userId) && await claimBarnWatchAlertPair(event.barnId, event.id, "in_app", userId)) {
       try {
         const saved = await sendNotice({
           kind: "reproduction",
@@ -398,6 +413,7 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
           providerId: null,
           status: saved.saved ? "sent" : "skipped",
         });
+        await finishBarnWatchAlertPair(event.barnId, event.id, "in_app", userId, saved.saved ? "sent" : "failed");
       } catch (error) {
         console.warn("[barn-watch] in-app alert failed", {
           barnId: event.barnId,
@@ -413,6 +429,7 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
           providerId: null,
           status: "failed",
         });
+        await finishBarnWatchAlertPair(event.barnId, event.id, "in_app", userId, "failed");
       }
     }
     if (!prefs.push) {
@@ -440,6 +457,9 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
     if (channelAlreadySucceeded(event.barnId, event.id, "push", userId)) {
       continue;
     }
+    if (!(await claimBarnWatchAlertPair(event.barnId, event.id, "push", userId))) {
+      continue;
+    }
     try {
       const pushed = await sendBarnWatchPush(userId, {
         title: event.title || `${cameraName}: ${event.type}`,
@@ -451,14 +471,16 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
         ackPath: `/api/barns/${event.barnId}/watch-events/${event.id}/ack`,
         kind: "alert",
       });
+      const pushStatus = pushed.sent ? "sent" : pushed.devices ? "failed" : "no_subscription";
       logAttempt({
         eventId: event.id,
         barnId: event.barnId,
         channel: "push",
         recipientUserId: userId,
         providerId: null,
-        status: pushed.sent ? "sent" : pushed.devices ? "failed" : "no_subscription",
+        status: pushStatus,
       });
+      await finishBarnWatchAlertPair(event.barnId, event.id, "push", userId, pushed.sent ? "sent" : "failed");
     } catch (error) {
       console.warn("[barn-watch] push alert failed", {
         barnId: event.barnId,
@@ -474,6 +496,7 @@ async function notifyStep1(event: BarnWatchEvent, cameraName: string, barn: stri
         providerId: null,
         status: "failed",
       });
+      await finishBarnWatchAlertPair(event.barnId, event.id, "push", userId, "failed");
     }
   }
   return { vapid: Boolean(vapid), barn };
@@ -484,6 +507,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
   const people = await onCallAudience(state.barnId);
   for (const userId of people) {
     if (!repeat && channelAlreadySucceeded(state.barnId, state.eventId, "sms", userId)) continue;
+    if (!repeat && !(await claimBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId))) continue;
     if (!(await getAlertPrefs(state.barnId, userId)).sms) {
       logAttempt({
         eventId: state.eventId,
@@ -518,6 +542,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
         providerId: sent.id,
         status: sent.status,
       });
+      if (!repeat) await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, sent.sent ? "sent" : "failed");
     } catch (error) {
       console.warn("[barn-watch] sms alert failed", {
         barnId: state.barnId,
@@ -533,6 +558,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
         providerId: null,
         status: "failed",
       });
+      if (!repeat) await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, "failed");
     }
   }
 }
@@ -575,6 +601,11 @@ async function startCalls(state: StagedState) {
     if (!alreadyPlaced && !existing?.callControlId) {
       const { escalate } = await import("./barnWatchCalls.js");
       await escalate(state.eventId);
+    }
+    const placed = barnWatchEscalation(state.eventId);
+    if (placed?.callingUserId && placed.callControlId) {
+      await claimBarnWatchAlertPair(state.barnId, state.eventId, "call", placed.callingUserId);
+      await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", placed.callingUserId, "placed");
     }
   } catch (error) {
     console.warn("[barn-watch] call alert failed", {

@@ -354,6 +354,70 @@ test("partial failure retry sends only to recipient/channel pairs that failed", 
   }
 });
 
+test("concurrent retries send each failed recipient/channel pair once", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const keys = webpush.generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const ownerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-owner-concurrent";
+  const managerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-manager-concurrent";
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: ownerToken,
+    body: { endpoint: ownerEndpoint, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } },
+  })).status, 201);
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: managerToken,
+    body: { endpoint: managerEndpoint, keys: { p256dh: "C".repeat(87), auth: "b".repeat(22) } },
+  })).status, 201);
+
+  const sends = [];
+  let failManager = true;
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async (target) => {
+    sends.push(target.endpoint);
+    await sleep(40);
+    if (failManager && target.endpoint.includes("manager")) {
+      const error = new Error("manager-push-down");
+      error.statusCode = 500;
+      throw error;
+    }
+  };
+  try {
+    const created = await call("/api/barn-watch/device/events", {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { id: "concurrent-1", ts: "2027-01-01T18:00:00.000Z", camera: "stall-1", type: "up_down", severity: "warning", details: {} },
+    });
+    assert.equal(created.status, 503, JSON.stringify(created.data));
+    const ownerFirst = sends.filter((endpoint) => endpoint === ownerEndpoint).length;
+    const managerFirst = sends.filter((endpoint) => endpoint === managerEndpoint).length;
+    assert.equal(ownerFirst, 1);
+    assert.equal(managerFirst >= 1, true);
+
+    failManager = false;
+    const body = { id: "concurrent-1", ts: "2027-01-01T18:00:00.000Z", camera: "stall-1", type: "up_down", severity: "warning", details: {} };
+    const retries = await Promise.all([
+      call("/api/barn-watch/device/events", { method: "POST", headers: { "X-Barn-Watch-Device-Key": "device-secret-1" }, body }),
+      call("/api/barn-watch/device/events", { method: "POST", headers: { "X-Barn-Watch-Device-Key": "device-secret-1" }, body }),
+    ]);
+    assert.equal(retries.some((row) => row.data && row.data.duplicate === true), true);
+    assert.equal(sends.filter((endpoint) => endpoint === ownerEndpoint).length, ownerFirst);
+    assert.equal(sends.filter((endpoint) => endpoint === managerEndpoint).length, managerFirst + 1);
+    const claims = (await db.query(
+      "select channel, recipient_user_id, status from barn_watch_alert_claims where event_id=$1 and channel='push'",
+      [created.data.eventId],
+    )).rows;
+    assert.equal(claims.filter((row) => row.recipient_user_id === owner && row.status === "sent").length, 1);
+    assert.equal(claims.filter((row) => row.recipient_user_id === manager && row.status === "sent").length, 1);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+  }
+});
+
 test("duplicate event post after full success sends nothing new", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.FEATURE_BARN_WATCH_CALLS = "on";

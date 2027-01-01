@@ -585,6 +585,8 @@ const MIGRATIONS = [
   "202701090010_barn_watch_feedback.sql",
   // Monitoring extras, settings audit, and pending escalations.
   "202701090015_barn_watch_settings.sql",
+  // Not applied to production. Cross-process Barn Watch alert send claims.
+  "202701090016_barn_watch_alert_claims.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
