@@ -19,7 +19,11 @@ function hidden(res: Response) {
   res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 }
 
-router.use((_req, res, next) => {
+router.use((req, res, next) => {
+  if (req.path !== "/push-subscriptions") {
+    next();
+    return;
+  }
   if (!barnWatchOn()) {
     hidden(res);
     return;
