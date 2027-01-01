@@ -1,6 +1,6 @@
 # QA audit SB-065/066/068/070/075
 
-Pre-merge `main` is `9eca4bb5f8681d95a3f79ef4329b65d408cdff54`. Stallions list, Claim Game picks, nomination dates/breed, and status probes are on `cursor/qa-audit-sb065-075-8b5f`. No migration. To roll back, redeploy `9eca4bb5f8681d95a3f79ef4329b65d408cdff54`.
+Pre-merge `main` is `846125b24aec2e644bfb61cd618d850361e428cf` after #574. Stallions list, Claim Game picks, nomination dates/breed, and status probes are on `cursor/qa-audit-sb065-075-8b5f`. No migration. To roll back, redeploy `846125b24aec2e644bfb61cd618d850361e428cf`.
 
 # Barn split rules
 

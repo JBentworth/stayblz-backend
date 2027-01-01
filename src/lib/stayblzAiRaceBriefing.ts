@@ -71,7 +71,8 @@ export type BriefingTimings = {
 };
 
 let lastBriefingTimings: BriefingTimings | null = null;
-const BRIEFING_CACHE_MS = 60_000;
+const BRIEFING_CACHE_MS = 5 * 60_000;
+export const BRIEFING_TOTAL_TIMEOUT_MS = 12_000;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
 export function getLastBriefingTimings() {

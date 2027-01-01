@@ -12,11 +12,12 @@ import {
   ownerContexts,
   type OwnerContext,
 } from "./communityHorses";
+import { getHorse } from "./formFavIndex";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 
 export const VIRTUAL_PROFILE_COLUMNS =
-  "id,user_id,source,community_horse_id,racing_horse_id,name,breed,sex,foaled_year,color,sire,dam,trainer,location,created_at,updated_at";
+  "id,user_id,source,community_horse_id,racing_horse_id,name,breed,sex,foaled_year,color,sire,dam,trainer,location,created_at,updated_at,formfav_name,formfav_code,formfav_key";
 
 type OwnerHorseRow = {
   id: string;
@@ -44,6 +45,9 @@ type VirtualHorseRow = {
   location: string;
   created_at: string;
   updated_at: string;
+  formfav_name?: string | null;
+  formfav_code?: string | null;
+  formfav_key?: string | null;
 };
 
 const emptyStats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
@@ -52,8 +56,38 @@ export function normalizedHorseName(name: unknown) {
   return horseNameKey(String(name ?? ""));
 }
 
+function followedRaceStats(row: VirtualHorseRow) {
+  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
+  const name = String(row.formfav_name || row.name || "").trim();
+  const live = code && name ? getHorse(name, code) : null;
+  if (!live) {
+    return { starts: 0, wins: 0, places: 0, shows: 0, earningsCents: 0, lastRace: null as string | null };
+  }
+  const places = live.history.filter((start) => !start.scratched && start.position === 2).length;
+  const shows = live.history.filter((start) => !start.scratched && start.position === 3).length;
+  return {
+    starts: live.starts,
+    wins: live.wins,
+    places,
+    shows,
+    earningsCents: 0,
+    lastRace: live.lastStart?.date ?? null,
+  };
+}
+
+function followedProfilePath(row: VirtualHorseRow) {
+  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
+  const name = String(row.formfav_name || row.name || "").trim();
+  if (code && name) return `/h/${encodeURIComponent(`${code}|${name}`)}`;
+  if (row.racing_horse_id) return `/racing/horses/${row.racing_horse_id}`;
+  if (row.community_horse_id) return `/community/horses/${row.community_horse_id}`;
+  return `/h/${row.id}`;
+}
+
 function virtualCard(row: VirtualHorseRow, ownerId: string, mine: boolean, showEarnings: boolean) {
   const name = String(row.name ?? "");
+  const stats = followedRaceStats(row);
+  const code = row.formfav_code === "harness" || row.formfav_code === "gallops" ? row.formfav_code : null;
   return {
     id: row.id,
     ownerId,
@@ -73,21 +107,23 @@ function virtualCard(row: VirtualHorseRow, ownerId: string, mine: boolean, showE
     coverImageId: null,
     imageCount: 0,
     stats: {
-      starts: 0,
-      wins: 0,
-      places: 0,
-      shows: 0,
-      earningsCents: showEarnings || mine ? 0 : null,
-      lastRace: null,
+      ...stats,
+      earningsCents: showEarnings || mine ? stats.earningsCents : null,
     },
-    mine,
+    // A Virtual Stable row is a follow, not ownership. The list owner is the follower.
+    mine: false,
+    following: mine,
     granted: false,
-    role: mine ? "lead" : null,
+    role: null,
     source: row.source || "virtual",
     virtual: true,
     virtualHorseId: row.id,
     communityHorseId: row.community_horse_id,
     racingHorseId: row.racing_horse_id,
+    raceData: code && (row.formfav_name || name)
+      ? { name: String(row.formfav_name || name), code, runnerId: null, linkedAt: row.created_at, syncedAt: null }
+      : null,
+    profilePath: followedProfilePath(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
