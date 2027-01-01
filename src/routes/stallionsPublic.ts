@@ -4,7 +4,7 @@ import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { dropFreshPrefix, remember } from "../lib/freshCache";
-import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
+import { clearStallionDirectoryTables, directoryViewerFlags, loadStallionDirectoryFast, stallionDirectoryHealth } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -63,7 +63,32 @@ export function dropStallionDirectoryCache() {
   clearStallionDirectoryTables();
 }
 
-const DIRECTORY_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 12_000, keepLast: true };
+const DIRECTORY_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
+
+let lastDirectoryOkAt = 0;
+let lastDirectoryErrorAt = 0;
+
+export function stallionsListHealth() {
+  const tables = stallionDirectoryHealth();
+  const recentError = lastDirectoryErrorAt > 0 && Date.now() - lastDirectoryErrorAt < 2 * 60_000 && lastDirectoryErrorAt >= lastDirectoryOkAt;
+  const state = recentError ? "failing" : tables.tablesReady || lastDirectoryOkAt ? "working" : "checking";
+  return {
+    state,
+    tablesReady: tables.tablesReady,
+    stallions: tables.stallions,
+    runnerCountsReady: tables.runnerCountsReady,
+    lastOkAt: lastDirectoryOkAt ? new Date(lastDirectoryOkAt).toISOString() : null,
+    lastErrorAt: lastDirectoryErrorAt ? new Date(lastDirectoryErrorAt).toISOString() : null,
+  };
+}
+
+function noteDirectoryOk() {
+  lastDirectoryOkAt = Date.now();
+}
+
+function noteDirectoryError(_error: unknown) {
+  lastDirectoryErrorAt = Date.now();
+}
 
 function directoryQueryKey(q: ReturnType<typeof searchInput>) {
   return JSON.stringify(q);
@@ -75,17 +100,28 @@ export async function stallionDirectory(who: string, q: ReturnType<typeof search
   const loadFor = (viewer: string) => async () => {
     try {
       const page = await loadStallionDirectoryFast(viewer, q);
+      noteDirectoryOk();
       return {
         ...page,
         stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
       };
-    } catch {
+    } catch (fastError) {
+      // stallions_search counts runners once per card and can take longer than the directory timeout.
+      // Use it only when the in-memory tables themselves cannot be read.
+      if (stallionDirectoryHealth().tablesReady) {
+        noteDirectoryError(fastError);
+        throw fastError;
+      }
       const [found, facets] = await Promise.all([
         rpc<any>("stallions_search", { p_viewer: viewer || null, p_q: q }),
         q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
       ]);
-      if (found.error) throw found.error;
+      if (found.error) {
+        noteDirectoryError(found.error);
+        throw found.error;
+      }
       const page = found.data ?? { stallions: [], total: 0, more: false };
+      noteDirectoryOk();
       return {
         ...page,
         stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
@@ -128,10 +164,12 @@ router.get(
     const who = viewer(req)?.id ?? "";
     try {
       const body = await stallionDirectory(who, q);
+      noteDirectoryOk();
       res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
       res.set("Vary", "Authorization, Cookie");
       res.json(body);
     } catch (error) {
+      noteDirectoryError(error);
       return stallionsDown(res, error as { code?: string; message?: string });
     }
   }),

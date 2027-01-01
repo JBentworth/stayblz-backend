@@ -1,4 +1,5 @@
 import {
+  ClaimGameUnavailable,
   addDays,
   claimTargetIsPast,
   claimingLabelFor,
@@ -923,6 +924,10 @@ const PICKS_MEMO_MS = 10 * 60_000;
 const picksFast = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_FAST_MS = 60_000;
 export const PICKS_STALE_MS = 10 * 60_000;
+const PICKS_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
+let lastPicksOkAt = 0;
+let lastPicksErrorAt = 0;
+let lastSharedPicks: PicksBody | null = null;
 const PICKS_FAST_MAX = 200;
 const picksRefresh = new Map<string, Promise<PicksBody>>();
 const picksCompute = new Map<string, Promise<PicksBody>>();
@@ -1219,6 +1224,40 @@ async function computeClaimPicksUncached(
   return body;
 }
 
+function notePicksOk(body: PicksBody) {
+  lastPicksOkAt = Date.now();
+  lastSharedPicks = body;
+  return body;
+}
+
+function stalePicksFor(userId: string, limit: number, rules: ScoutRules | null | undefined, window: PicksWindow) {
+  if (rules) {
+    const stale = readFastPicks(picksFastKey(userId, limit, rules, window), PICKS_STALE_MS);
+    if (stale) return currentPicksBody(stale.body);
+  }
+  if (lastSharedPicks && Date.now() - lastPicksOkAt <= PICKS_STALE_MS) return currentPicksBody(lastSharedPicks);
+  return null;
+}
+
+async function withPicksDeadline<T>(work: Promise<T>, fallback: () => T | null): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve, reject) => {
+        timer = setTimeout(() => {
+          const kept = fallback();
+          if (kept != null) resolve(kept as T);
+          else reject(new ClaimGameUnavailable("Top 20 picks took too long. Try again."));
+        }, PICKS_WAIT_MS);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
   const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
@@ -1228,17 +1267,52 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     if (peekedFast) {
       const body = currentPicksBody(peekedFast.body);
       console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${body.count}`);
-      return body;
+      return notePicksOk(body);
     }
     const stale = readFastPicks(fastKey, PICKS_STALE_MS);
     if (stale) {
       refreshClaimPicks(userId, limit, rulesOverride, window, fastKey);
       const body = currentPicksBody(stale.body);
       console.log(`[claim-game] picks cache=stale ${Date.now() - started}ms count=${body.count}`);
-      return body;
+      return notePicksOk(body);
     }
   }
-  return computeClaimPicks(userId, limit, rulesOverride, window, started);
+  try {
+    const body = await withPicksDeadline(
+      computeClaimPicks(userId, limit, rulesOverride, window, started),
+      () => stalePicksFor(userId, limit, peekedRules, window),
+    );
+    return notePicksOk(body);
+  } catch (error) {
+    lastPicksErrorAt = Date.now();
+    const kept = stalePicksFor(userId, limit, peekedRules, window);
+    if (kept) return kept;
+    if (error instanceof ClaimGameUnavailable) throw error;
+    throw new ClaimGameUnavailable("Top 20 picks aren't available right now. Try again.");
+  }
+}
+
+/** Score the shared upcoming pool after a board warm-up so the first Top 20 read is cached. */
+export async function warmClaimPicksPool() {
+  if (process.env.NODE_ENV === "test") return false;
+  try {
+    const board = await loadPicksBoard("");
+    await loadSharedScoredPool(board.sharedEntries ?? board.entries, board.briefs, board.today, board.builtAt, board.generation);
+    return true;
+  } catch (error) {
+    console.error("[claim-game] picks warm-up failed", error instanceof Error ? error.message : error);
+    return false;
+  }
+}
+
+export function claimPicksHealth() {
+  const recentError = lastPicksErrorAt > 0 && Date.now() - lastPicksErrorAt < 2 * 60_000 && lastPicksErrorAt >= lastPicksOkAt;
+  return {
+    state: recentError ? "failing" : lastPicksOkAt || sharedScoredPool ? "working" : "checking",
+    scoredPoolReady: !!sharedScoredPool,
+    lastOkAt: lastPicksOkAt ? new Date(lastPicksOkAt).toISOString() : null,
+    lastErrorAt: lastPicksErrorAt ? new Date(lastPicksErrorAt).toISOString() : null,
+  };
 }
 
 function matchTargetEntry(item: Record<string, unknown>, entries: BoardEntry[]) {

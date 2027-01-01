@@ -22,7 +22,8 @@ test("Wyoming Downs 2026 is a closed season and 2027 is a placeholder, not inven
   const next = board.seasons.find((season) => season.year === 2027);
   assert.equal(past.stakes.length, 13);
   assert.equal(past.closed, true);
-  assert.ok(past.stakes.every((stake) => stake.payable === false && stake.closedLabel === "Season closed"));
+  assert.ok(past.stakes.every((stake) => stake.payable === false && (stake.closedLabel === "Season closed" || /^Ran /.test(stake.closedLabel))));
+  assert.equal(past.stakes.some((stake) => stake.name === "Gary Waite Maiden Stakes" && stake.ranOn === "2026-07-18" && stake.closedLabel === "Ran Jul 2026"), true);
   assert.equal(past.stakes.filter((stake) => /307|Distance Challenge|Gary Waite|Governor|Carden|Ron Cook|Derby|Hartack|Galloway/.test(stake.name)).length, 13);
   assert.equal(next.stakes.length, 13);
   assert.ok(next.stakes.every((stake) => stake.placeholder && stake.notice === "2027 dates not announced yet" && stake.deadlines.length === 0 && stake.formUrl == null && stake.payable === false));

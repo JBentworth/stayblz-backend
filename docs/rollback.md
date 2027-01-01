@@ -1,3 +1,7 @@
+# QA audit SB-065/066/068/070/075
+
+Pre-merge `main` is `846125b24aec2e644bfb61cd618d850361e428cf` after #574. Stallions list, Claim Game picks, nomination dates/breed, and status probes are on `cursor/qa-audit-sb065-075-8b5f`. No migration. To roll back, redeploy `846125b24aec2e644bfb61cd618d850361e428cf`.
+
 # Barn split rules
 
 Pre-merge bill check is on `main` after #571. Split rules and dated share changes are on `cursor/barn-split-rules-fd67`. To roll back, revert the squash-merge. If `202701090002_barn_split_rules.sql` was applied, run `migrations/202701090002_barn_split_rules.down.sql`. Actions → "Apply barn split rules migration" applies the up file after deploy.
