@@ -51,7 +51,7 @@ import {
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
 import { recordHipAiAnalysis } from "./hipAiValue";
-import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 import {
@@ -1251,7 +1251,8 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
   const bundle = horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
   const records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
-  const built = await buildRaceBriefing(user, {
+  const factsOnly = body.factsOnly === true || body.facts_only === true;
+  const briefingInput = {
     horseName,
     trackName,
     raceDate,
@@ -1260,8 +1261,47 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     form,
     horseOnFile: horse,
     recordsOnFile: records,
-    factsOnly: body.factsOnly === true || body.facts_only === true,
-  });
+    factsOnly,
+  };
+  let built: Awaited<ReturnType<typeof buildRaceBriefing>>;
+  try {
+    built = await Promise.race([
+      buildRaceBriefing(user, briefingInput),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_TOTAL_TIMEOUT_MS);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "briefing_timeout" || factsOnly) {
+      return {
+        status: 503,
+        body: {
+          error: "The race briefing took too long. Try again.",
+          code: "briefing_timeout",
+          fallback: true,
+        },
+      };
+    }
+    try {
+      built = await Promise.race([
+        buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
+        new Promise<never>((_, reject) => {
+          const timer = setTimeout(() => reject(new Error("briefing_timeout")), 4_000);
+          if (typeof timer.unref === "function") timer.unref();
+        }),
+      ]);
+    } catch {
+      return {
+        status: 503,
+        body: {
+          error: "The race briefing took too long. Try again.",
+          code: "briefing_timeout",
+          fallback: true,
+        },
+      };
+    }
+  }
   const storedRace = built.storedRace;
   const gaps = [
     horseName ? (horse ? "" : "this horse is not on the member's horses") : "no horse was named",

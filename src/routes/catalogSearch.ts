@@ -84,13 +84,13 @@ const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
   };
   try {
     const started = Date.now();
-    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 4_000 }, () =>
-      withDatabaseDeadline(3_500, () => searchCatalog(fields)),
+    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
+      withDatabaseDeadline(7_000, () => searchCatalog(fields)),
     );
     res.set("Server-Timing", `catalog-search;dur=${Date.now() - started}`);
     res.json(body);
   } catch {
-    res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });
+    res.json({ q: fields.q, results: [], suggestions: [], resolveStatus: "miss", partial: true });
   }
 });
 

@@ -3,7 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
-import { horseAccess } from "../lib/communityHorses";
+import { horseAccess, resolveCareerHorse } from "../lib/communityHorses";
 import { schemaMissing } from "../lib/schemaGap";
 import { supabase } from "../lib/supabase";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
@@ -191,11 +191,13 @@ router.get(
     const horseId = String(req.params.id ?? "");
     if (!isUuid(horseId)) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
     const viewer = (req as AuthenticatedRequest).user;
-    const found = await supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", horseId).maybeSingle();
-    if (!found.data) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
-    const access = await previewAccess(viewer, { id: found.data.id, owner_id: found.data.owner_id }, readOptionalStableId(req));
-    if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
-    res.json(await horsePageExtras(horseId, found.data));
+    const found = await resolveCareerHorse(viewer.id, horseId);
+    if (!found) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    if (found.owner_id !== viewer.id) {
+      const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
+      if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+    }
+    res.json(await horsePageExtras(found.id, found));
   }),
 );
 

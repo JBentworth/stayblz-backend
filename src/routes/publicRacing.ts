@@ -583,9 +583,11 @@ router.get('/racing/search', async (req, res) => {
   const started = Date.now();
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
   try {
-    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 4_000 }, async () => {
-      return withDatabaseDeadline(3_500, async () => {
-        const catalogWait = featureOn('auctionArchive') && q.length >= 2 ? searchCatalog(q) : null;
+    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 8_000, keepLast: true }, async () => {
+      return withDatabaseDeadline(7_000, async () => {
+        const catalogWait = featureOn('auctionArchive') && q.length >= 2
+          ? searchCatalog(q).then((catalog) => catalog, () => null)
+          : null;
         const found = await loadRpc('racing_search', { p_query: q });
         const body: Record<string, unknown> =
           found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
@@ -593,8 +595,15 @@ router.get('/racing/search', async (req, res) => {
         body.horses = await fillRacingHorsePedigree(horses as { id?: unknown }[]);
         if (catalogWait && horses.length < 2) {
           const catalog = await catalogWait;
-          body.catalog = catalog.results;
-          body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+          if (!catalog) {
+            // Catalog enrichment is optional. A catalog timeout must not fail the racing search.
+            body.catalog = [];
+            body.suggestions = [];
+            body.partial = true;
+          } else {
+            body.catalog = catalog.results;
+            body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+          }
         }
         return body;
       });
@@ -603,7 +612,7 @@ router.get('/racing/search', async (req, res) => {
     res.set('Server-Timing', `racing-search;dur=${Date.now() - started}`);
     res.json(data);
   } catch {
-    unavailable(res);
+    res.json({ horses: [], people: [], tracks: [], catalog: [], suggestions: [], partial: true });
   }
 });
 router.get('/racing/leaders', async (req, res) => {
@@ -641,7 +650,11 @@ router.get('/racing/workouts', async (req, res) => {
   const track =
     typeof req.query.track === 'string' && req.query.track ? req.query.track.toUpperCase() : null;
   if (!range || (track && !/^[A-Z0-9]{2,6}$/.test(track)))
-    return res.status(400).json({ error: 'Choose a valid date range (up to 100 days) and track.' });
+    return res.status(400).json({
+      error: 'Choose a valid date range. Use dates as YYYY-MM-DD, keep To on or after From, and stay within 100 days. Track codes are 2 to 6 letters or digits.',
+      code: 'invalid_date_range',
+      maxDays: 100,
+    });
   try {
     const data = await Promise.race([
       loadRpc('racing_workouts_list', {
