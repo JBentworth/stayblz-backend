@@ -266,15 +266,13 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     if (!Number.isFinite(nextThreshold) || nextThreshold < THRESHOLD_MIN || nextThreshold > THRESHOLD_MAX) return null;
     threshold = nextThreshold;
   }
-  let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
+  let watchdogEnabled = current.watchdogEnabled;
   if (row.watchdogEnabled !== undefined) {
     if (typeof row.watchdogEnabled !== "boolean") return null;
     watchdogEnabled = row.watchdogEnabled;
   } else if (row.mode !== undefined) {
     watchdogEnabled = mode === "foaling";
   }
-  if (mode === "watch") watchdogEnabled = false;
-  if (mode === "foaling" && row.watchdogEnabled === undefined) watchdogEnabled = true;
   let severityOverrides = { ...(current.severityOverrides ?? {}) };
   if (row.severityOverrides !== undefined) {
     if (!row.severityOverrides || typeof row.severityOverrides !== "object" || Array.isArray(row.severityOverrides)) return null;
@@ -638,7 +636,7 @@ export function deviceConfigFor(barnId: string, cameras: { id: string; name: str
         timezone: config.timezone,
         zones: config.zones,
         eventTypes: MODE_EVENT_TYPES[config.mode],
-        watchdogEnabled: watchdogOn(barnId, camera.id),
+        watchdogEnabled: config.watchdogEnabled,
         severityOverrides: config.severityOverrides,
       };
     }),

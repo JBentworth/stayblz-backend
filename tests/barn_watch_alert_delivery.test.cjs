@@ -54,6 +54,15 @@ async function camerasJson(map) {
   await resetAll();
 }
 
+async function armFoaling(camera = "stall-1") {
+  const saved = await call(`/api/barns/${barnId}/cameras/${camera}/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -134,6 +143,7 @@ test("Barn Watch push reaches devices saved through the app subscribe flow and s
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const endpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-app-sub";
   const saved = await call("/api/notifications/push/subscribe", {
@@ -181,6 +191,7 @@ test("calls fall back to barn members when the on-call list is empty", async () 
   process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
   process.env.ESCALATION_SECONDS = "1";
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   assert.deepEqual(await barnWatch.getOnCallList(barnId), []);
 
@@ -219,6 +230,7 @@ test("alert handler errors are logged, recorded, and returned instead of swallow
   barnWatchPush.resetBarnWatchPush();
   push.resetPush();
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const originalMembers = barnWatch.barnWatchMemberIds;
   const warnings = [];
@@ -301,6 +313,7 @@ test("partial failure retry sends only to recipient/channel pairs that failed", 
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const ownerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-owner-partial";
   const managerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-manager-partial";
@@ -362,6 +375,7 @@ test("concurrent retries send each failed recipient/channel pair once", async ()
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const ownerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-owner-concurrent";
   const managerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-manager-concurrent";
@@ -432,6 +446,7 @@ test("duplicate event post after full success sends nothing new", async () => {
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const endpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-success-dup";
   assert.equal((await call("/api/notifications/push/subscribe", {
@@ -516,6 +531,7 @@ test("a push failure still lets in-app delivery finish", async () => {
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const originalSend = barnWatchPush.barnWatchPushSender.send;
   barnWatchPush.barnWatchPushSender.send = async () => {
@@ -541,6 +557,7 @@ test("dedupe restore loads the newest events and a read error still accepts the 
   delete process.env.PUSH_VAPID_PUBLIC_KEY;
   delete process.env.PUSH_VAPID_PRIVATE_KEY;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   await barnWatchEventStore.loadRecentBarnWatchEvents();
   const olderId = "11111111-1111-4111-8111-111111111111";
@@ -616,6 +633,7 @@ test("two concurrent deliveries place one call", async () => {
   delete process.env.PUSH_VAPID_PUBLIC_KEY;
   delete process.env.PUSH_VAPID_PRIVATE_KEY;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   const placed = [];
   barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
@@ -649,6 +667,7 @@ async function armCallEscalation() {
   delete process.env.PUSH_VAPID_PUBLIC_KEY;
   delete process.env.PUSH_VAPID_PRIVATE_KEY;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
   assert.equal((await call(`/api/barns/${barnId}/watch-oncall`, {
     method: "PUT",
@@ -751,6 +770,7 @@ test("watching restored respects the push opt-out", async () => {
   process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
   process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
   await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await armFoaling();
   assert.equal((await call(`/api/barns/${barnId}/watch-alerts/me`, {
     method: "PUT",
     token: ownerToken,
