@@ -1,12 +1,52 @@
 /**
  * Barn Watch: live barn cameras behind FEATURE_BARN_WATCH.
- * Camera upstream URLs stay on the server. Config is env-only; no migration.
+ * Camera upstream URLs stay on the server. Sharing state lives in barnWatchAccess.
  */
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { supabase } from "./supabase";
 import { roleRank } from "./accounts";
-import { siteOrigin } from "./site";
 import type { User } from "../types";
+import {
+  acceptWatchInvite as acceptWatchInviteStored,
+  barnWatchGrantedViewerIds,
+  createWatchInvite as createWatchInviteStored,
+  declineWatchInvite as declineWatchInviteStored,
+  defaultAlertPrefs,
+  getAlertPrefs as getAlertPrefsStored,
+  getOnCallList as getOnCallListStored,
+  grantBarnWatchViewer as grantBarnWatchViewerStored,
+  inviteLink,
+  listWatchInvites as listWatchInvitesStored,
+  parseAlertPrefs,
+  resetBarnWatchAccess,
+  revokeBarnWatchViewer as revokeBarnWatchViewerStored,
+  revokeWatchInvite as revokeWatchInviteStored,
+  setAlertPrefs as setAlertPrefsStored,
+  setOnCallList as setOnCallListStored,
+  watchInviteById as watchInviteByIdStored,
+  watchInviteByToken as watchInviteByTokenStored,
+  watchInviteStatus,
+  type BarnWatchAlertPrefs,
+  type BarnWatchInvite,
+  type BarnWatchInviteStatus,
+} from "./barnWatchAccess";
+
+export {
+  BARN_WATCH_INVITE_TTL_MS,
+  acceptWatchInviteById,
+  barnWatchAccessTablesReady,
+  declineWatchInvite,
+  inviteLink,
+  markInviteSent,
+  memberInvitePath,
+  pendingInvitesForUser,
+  rotateInviteToken,
+  searchBarnWatchMembers,
+  watchInviteByIdOnly,
+  barnWatchGrantedViewerRows,
+  accountPublic,
+} from "./barnWatchAccess";
+export type { BarnWatchAlertPrefs, BarnWatchInvite, BarnWatchInviteStatus };
 
 export const BARN_WATCH_TEST_HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
 export const BARN_WATCH_TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -69,38 +109,8 @@ const probeCache = new Map<string, ProbeCache>();
 const allowCache = new Map<string, AllowState>();
 const events: BarnWatchEvent[] = [];
 const EVENT_CAP = 500;
-const grantedViewers = new Map<string, Set<string>>();
-const invites = new Map<string, BarnWatchInvite>();
-const alertPrefs = new Map<string, BarnWatchAlertPrefs>();
 const alertDedupe = new Map<string, number>();
-const onCallLists = new Map<string, string[]>();
 export const BARN_WATCH_ALERT_DEDUPE_MS = 10 * 60 * 1000;
-
-export type BarnWatchInvite = {
-  id: string;
-  barnId: string;
-  token: string;
-  email: string | null;
-  phone: string | null;
-  name: string | null;
-  invitedBy: string;
-  createdAt: string;
-  acceptedAt: string | null;
-  acceptedUserId: string | null;
-  revokedAt: string | null;
-  expiresAt: string;
-};
-
-export const BARN_WATCH_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-export type BarnWatchInviteStatus = "pending" | "accepted" | "revoked" | "expired";
-
-export type BarnWatchAlertPrefs = {
-  inApp: boolean;
-  sms: boolean;
-  email: boolean;
-  call: boolean;
-};
 
 export function barnWatchCallsOn() {
   return (process.env.FEATURE_BARN_WATCH_CALLS ?? "").trim() === "on";
@@ -133,13 +143,11 @@ export function eventSeverity(type: string, stored?: string | null) {
 }
 
 export function getOnCallList(barnId: string) {
-  return (onCallLists.get(barnId) ?? []).slice();
+  return getOnCallListStored(barnId);
 }
 
 export function setOnCallList(barnId: string, userIds: string[]) {
-  const clean = [...new Set(userIds.filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))];
-  onCallLists.set(barnId, clean);
-  return clean;
+  return setOnCallListStored(barnId, userIds);
 }
 
 export function barnWatchOn() {
@@ -180,15 +188,12 @@ export function isBarnWatchCameraId(value: unknown): value is string {
   return typeof value === "string" && CAMERA_ID.test(value);
 }
 
-export function resetBarnWatchState() {
+export async function resetBarnWatchState() {
   probeCache.clear();
   allowCache.clear();
   events.length = 0;
-  grantedViewers.clear();
-  invites.clear();
-  alertPrefs.clear();
   alertDedupe.clear();
-  onCallLists.clear();
+  await resetBarnWatchAccess();
 }
 
 export function barnWatchEvents() {
@@ -434,7 +439,7 @@ async function accountIdForEmail(email: string) {
 }
 
 export async function barnWatchViewerIds(barnId: string) {
-  const ids = new Set<string>(grantedViewers.get(barnId) ?? []);
+  const ids = new Set<string>(await barnWatchGrantedViewerIds(barnId));
   for (const entry of envViewerEntries(barnId)) {
     if (typeof entry === "string") {
       if (/^[0-9a-f-]{36}$/i.test(entry)) ids.add(entry);
@@ -456,13 +461,11 @@ export async function barnWatchViewerIds(barnId: string) {
 }
 
 export function grantBarnWatchViewer(barnId: string, userId: string) {
-  const set = grantedViewers.get(barnId) ?? new Set<string>();
-  set.add(userId);
-  grantedViewers.set(barnId, set);
+  return grantBarnWatchViewerStored(barnId, userId);
 }
 
 export function revokeBarnWatchViewer(barnId: string, userId: string) {
-  grantedViewers.get(barnId)?.delete(userId);
+  return revokeBarnWatchViewerStored(barnId, userId);
 }
 
 export async function barnWatchAccess(user: User, barnId: string): Promise<"ok" | "denied" | "unavailable"> {
@@ -544,40 +547,14 @@ export function liveViewPath(barnId: string, cameraId?: string) {
   return cameraId ? `/barn-watch/${barnId}?camera=${encodeURIComponent(cameraId)}` : `/barn-watch/${barnId}`;
 }
 
-export function inviteLink(token: string) {
-  return `${siteOrigin()}/barn-watch/invite/${token}`;
-}
+export { defaultAlertPrefs, parseAlertPrefs };
 
-function prefsKey(barnId: string, userId: string) {
-  return `${barnId}:${userId}`;
-}
-
-export function defaultAlertPrefs(): BarnWatchAlertPrefs {
-  return { inApp: true, sms: true, email: true, call: true };
-}
-
-export function getAlertPrefs(barnId: string, userId: string): BarnWatchAlertPrefs {
-  return alertPrefs.get(prefsKey(barnId, userId)) ?? defaultAlertPrefs();
+export function getAlertPrefs(barnId: string, userId: string) {
+  return getAlertPrefsStored(barnId, userId);
 }
 
 export function setAlertPrefs(barnId: string, userId: string, next: BarnWatchAlertPrefs) {
-  alertPrefs.set(prefsKey(barnId, userId), next);
-  return next;
-}
-
-export function parseAlertPrefs(body: unknown, current = defaultAlertPrefs()): BarnWatchAlertPrefs | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const row = body as Record<string, unknown>;
-  const read = (key: keyof BarnWatchAlertPrefs) => {
-    if (row[key] === undefined) return current[key];
-    return typeof row[key] === "boolean" ? row[key] : null;
-  };
-  const inApp = read("inApp");
-  const sms = read("sms");
-  const email = read("email");
-  const call = read("call");
-  if (inApp === null || sms === null || email === null || call === null) return null;
-  return { inApp, sms, email, call };
+  return setAlertPrefsStored(barnId, userId, next);
 }
 
 export function shouldSendBarnWatchAlert(barnId: string, cameraId: string, type: string, now = Date.now()) {
@@ -588,67 +565,41 @@ export function shouldSendBarnWatchAlert(barnId: string, cameraId: string, type:
   return true;
 }
 
+export { watchInviteStatus };
+
 export function createWatchInvite(input: {
   barnId: string;
   invitedBy: string;
   email?: string | null;
   phone?: string | null;
   name?: string | null;
+  invitedUserId?: string | null;
 }) {
-  const invite: BarnWatchInvite = {
-    id: randomUUID(),
-    barnId: input.barnId,
-    token: randomBytes(24).toString("hex"),
-    email: input.email ?? null,
-    phone: input.phone ?? null,
-    name: input.name ?? null,
-    invitedBy: input.invitedBy,
-    createdAt: new Date().toISOString(),
-    acceptedAt: null,
-    acceptedUserId: null,
-    revokedAt: null,
-    expiresAt: new Date(Date.now() + BARN_WATCH_INVITE_TTL_MS).toISOString(),
-  };
-  invites.set(invite.token, invite);
-  return invite;
-}
-
-export function watchInviteStatus(invite: BarnWatchInvite, now = Date.now()): BarnWatchInviteStatus {
-  if (invite.revokedAt) return "revoked";
-  if (invite.acceptedAt) return "accepted";
-  if (Date.parse(invite.expiresAt) <= now) return "expired";
-  return "pending";
+  return createWatchInviteStored(input);
 }
 
 export function listWatchInvites(barnId: string) {
-  return [...invites.values()].filter((invite) => invite.barnId === barnId && !invite.revokedAt);
+  return listWatchInvitesStored(barnId);
 }
 
 export function watchInviteByToken(token: string) {
-  return invites.get(token) ?? null;
+  return watchInviteByTokenStored(token);
 }
 
 export function watchInviteById(barnId: string, inviteId: string) {
-  return [...invites.values()].find((invite) => invite.barnId === barnId && invite.id === inviteId) ?? null;
+  return watchInviteByIdStored(barnId, inviteId);
 }
 
 export function revokeWatchInvite(barnId: string, inviteId: string) {
-  const invite = watchInviteById(barnId, inviteId);
-  if (!invite || invite.revokedAt) return null;
-  invite.revokedAt = new Date().toISOString();
-  if (invite.acceptedUserId) revokeBarnWatchViewer(barnId, invite.acceptedUserId);
-  return invite;
+  return revokeWatchInviteStored(barnId, inviteId);
 }
 
 export function acceptWatchInvite(token: string, userId: string) {
-  const invite = invites.get(token);
-  if (!invite || invite.revokedAt) return null;
-  if (watchInviteStatus(invite) === "expired") return null;
-  if (invite.acceptedUserId && invite.acceptedUserId !== userId) return "taken" as const;
-  invite.acceptedAt = invite.acceptedAt ?? new Date().toISOString();
-  invite.acceptedUserId = userId;
-  grantBarnWatchViewer(invite.barnId, userId);
-  return invite;
+  return acceptWatchInviteStored(token, userId);
+}
+
+export function declineWatchInviteById(inviteId: string, userId: string) {
+  return declineWatchInviteStored(inviteId, userId);
 }
 
 export function publicInviteView(invite: BarnWatchInvite, barnName: string, inviterName: string) {

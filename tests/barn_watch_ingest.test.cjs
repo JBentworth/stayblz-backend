@@ -31,8 +31,8 @@ let database, db, server, origin, barnId, otherBarnId;
 let ownerToken, managerToken, memberToken, strangerToken;
 const tokens = [];
 
-function resetAll() {
-  barnWatch.resetBarnWatchState();
+async function resetAll() {
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
@@ -42,9 +42,9 @@ function resetAll() {
   barnWatchPush.resetBarnWatchPush();
 }
 
-function camerasJson(map) {
+async function camerasJson(map) {
   process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
-  resetAll();
+  await resetAll();
 }
 
 function sleep(ms) {
@@ -92,7 +92,7 @@ after(async () => {
   delete process.env.TELNYX_MESSAGING_PROFILE_ID;
   barnWatchEscalation.useBarnWatchEscalationFetch(null);
   barnWatchCalls.useBarnWatchCallFetch(null);
-  resetAll();
+  await resetAll();
   await new Promise((resolve) => server.close(resolve));
   await database.close();
 });
@@ -127,7 +127,7 @@ async function armFoaling(id = barnId, camera = "stall-1", token = ownerToken) {
 
 test("device heartbeat stores per-camera video state and stays barn scoped", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
     [otherBarnId]: [{ id: "other-stall", name: "Other stall" }],
   });
@@ -157,7 +157,7 @@ test("device heartbeat stores per-camera video state and stays barn scoped", asy
 
 test("device events dedupe retries and reject cameras outside the device barn", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
     [otherBarnId]: [{ id: "other-stall", name: "Other stall" }],
   });
@@ -214,7 +214,7 @@ test("device events dedupe retries and reject cameras outside the device barn", 
 test("dead-man opens one offline alert and resolves when heartbeats recover", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.ESCALATION_SECONDS = "30";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -256,7 +256,7 @@ test("critical escalation goes in-app, then SMS, then call, and an ack stops the
   process.env.TELNYX_CONNECTION_ID = "conn-test";
   process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
   process.env.ESCALATION_SECONDS = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -306,7 +306,7 @@ test("critical escalation goes in-app, then SMS, then call, and an ack stops the
 
 test("test alerts are marked TEST and the daily schedule stays off until the owner enables it", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   const schedule = await call(`/api/barns/${barnId}/watch-test-schedule`, { token: ownerToken });
@@ -341,7 +341,7 @@ test("test alerts are marked TEST and the daily schedule stays off until the own
 
 test("warn events notify in-app and info events stay logged", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -367,7 +367,7 @@ test("warn events notify in-app and info events stay logged", async () => {
 
 test("video_restored resolves an open offline alert", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -392,7 +392,7 @@ test("video_restored resolves an open offline alert", async () => {
 
 test("push subscription routes stay behind the barn watch flag", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
   const saved = await call("/api/me/push-subscriptions", {
     method: "POST",
     token: ownerToken,
@@ -414,7 +414,7 @@ test("push subscription routes stay behind the barn watch flag", async () => {
 
 test("device routes accept a Bearer token and heartbeat extras are owner-visible", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -450,7 +450,7 @@ test("device routes accept a Bearer token and heartbeat extras are owner-visible
 
 test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -493,7 +493,7 @@ test("event ids dedupe, warning is accepted, and foalingstall1 caps down_long", 
 test("oversized JPEG snapshots return 413 and no_video critical escalates until restored", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.ESCALATION_SECONDS = "30";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -542,7 +542,7 @@ test("voice calls use the voice number and SMS stays on the Stayblz sender", asy
   process.env.TELNYX_CONNECTION_ID = "conn-test";
   process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID = "voice-profile";
   process.env.ESCALATION_SECONDS = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -592,7 +592,7 @@ test("owner test call rings only the requesting owner", async () => {
   process.env.TELNYX_VOICE_API_KEY = "voice-key";
   process.env.TELNYX_VOICE_FROM_NUMBER = "+15555550888";
   process.env.TELNYX_CONNECTION_ID = "conn-test";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
@@ -617,26 +617,26 @@ test("owner test call rings only the requesting owner", async () => {
 
 test("alert prefs default every channel on and keep an explicit off", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   const ownerPrefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: ownerToken });
   assert.equal(ownerPrefs.status, 200, JSON.stringify(ownerPrefs.data));
-  assert.deepEqual(ownerPrefs.data, { inApp: true, sms: true, email: true, call: true });
+  assert.deepEqual(ownerPrefs.data, { inApp: true, push: true, sms: true, email: true, call: true });
   const managerPrefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: managerToken });
   assert.equal(managerPrefs.status, 200, JSON.stringify(managerPrefs.data));
-  assert.deepEqual(managerPrefs.data, { inApp: true, sms: true, email: true, call: true });
+  assert.deepEqual(managerPrefs.data, { inApp: true, push: true, sms: true, email: true, call: true });
   const saved = await call(`/api/barns/${barnId}/watch-alerts/me`, {
     method: "PUT",
     token: ownerToken,
     body: { sms: false },
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
-  assert.deepEqual(saved.data, { inApp: true, sms: false, email: true, call: true });
+  assert.deepEqual(saved.data, { inApp: true, push: true, sms: false, email: true, call: true });
   const again = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: ownerToken });
-  assert.deepEqual(again.data, { inApp: true, sms: false, email: true, call: true });
+  assert.deepEqual(again.data, { inApp: true, push: true, sms: false, email: true, call: true });
   const managerAgain = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: managerToken });
-  assert.deepEqual(managerAgain.data, { inApp: true, sms: true, email: true, call: true });
+  assert.deepEqual(managerAgain.data, { inApp: true, push: true, sms: true, email: true, call: true });
 });
 
 test("owner channel test alerts only the requesting owner", async () => {
@@ -648,7 +648,7 @@ test("owner channel test alerts only the requesting owner", async () => {
   process.env.TELNYX_VOICE_API_KEY = "voice-key";
   process.env.TELNYX_VOICE_FROM_NUMBER = "+15555550888";
   process.env.TELNYX_CONNECTION_ID = "conn-test";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);

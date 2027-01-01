@@ -238,12 +238,12 @@ export async function acknowledgeByPhone(phone: string, via: "sms" | "call", tex
 }
 
 async function nextCallee(state: EscalationState) {
-  const list = getOnCallList(state.barnId);
+  const list = await getOnCallList(state.barnId);
   while (state.round <= callRounds()) {
     while (state.index < list.length) {
       const userId = list[state.index++];
       if (!(await barnWatchUserHasAccess(userId, state.barnId))) continue;
-      const prefs = getAlertPrefs(state.barnId, userId);
+      const prefs = await getAlertPrefs(state.barnId, userId);
       if (!prefs.call) continue;
       const phone = await phoneFor(userId);
       if (!phone) continue;

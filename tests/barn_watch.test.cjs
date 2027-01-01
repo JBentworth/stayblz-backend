@@ -33,9 +33,9 @@ let upstream, upstreamOrigin;
 const upstreamHits = { playlist: 0, segment: 0, snapshot: 0, main: 0 };
 const tokens = [];
 
-function camerasJson(map) {
+async function camerasJson(map) {
   process.env.BARN_CAMERAS_JSON = JSON.stringify(map);
-  barnWatch.resetBarnWatchState();
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   barnWatchCache.resetBarnWatchCache();
   barnWatchMonitor.resetBarnWatchMonitor();
@@ -168,7 +168,7 @@ async function call(path, { method = "GET", token, body, headers } = {}) {
 
 test("flag off hides barn watch routes", async () => {
   delete process.env.FEATURE_BARN_WATCH;
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: ownerToken })).status, 404);
@@ -181,7 +181,7 @@ test("flag off hides barn watch routes", async () => {
 
 test("membership is enforced for camera list and playback", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   assert.equal((await call(`/api/barns/${barnId}/cameras`)).status, 401);
@@ -201,7 +201,7 @@ test("membership is enforced for camera list and playback", async () => {
 
 test("missing upstream or test-stream flag uses the public test HLS", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
   });
   const missing = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
@@ -211,7 +211,7 @@ test("missing upstream or test-stream flag uses the public test HLS", async () =
   assert.equal(JSON.stringify(missing.data).includes("test-streams.mux.dev"), false);
 
   process.env.BARN_WATCH_TEST_STREAM = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   const forced = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
@@ -221,7 +221,7 @@ test("missing upstream or test-stream flag uses the public test HLS", async () =
 
 test("playlist rewrite keeps upstream hosts off the client", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   const playlist = await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8`, { token: ownerToken });
@@ -245,7 +245,7 @@ test("playlist rewrite keeps upstream hosts off the client", async () => {
 
 test("playback tokens expire and stay bound to barn and camera", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   const minted = await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: ownerToken });
@@ -271,7 +271,7 @@ test("playback tokens expire and stay bound to barn and camera", async () => {
 
 test("camera events require the barn device key and do not send alerts", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -304,13 +304,13 @@ test("camera events require the barn device key and do not send alerts", async (
 
 test("granted viewers and watch invites open camera access", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [member] });
   assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: memberToken })).status, 200);
   delete process.env.BARN_WATCH_VIEWERS_JSON;
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   assert.equal((await call(`/api/barns/${barnId}/watch-invites`, { method: "POST", token: managerToken, body: { email: "vet@example.test" } })).status, 403);
@@ -335,7 +335,9 @@ test("granted viewers and watch invites open camera access", async () => {
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 200);
   const listed = await call(`/api/barns/${barnId}/watch-invites`, { token: ownerToken });
-  assert.equal(listed.data.length, 1);
+  assert.equal(listed.data.invites.length, 1);
+  assert.equal(listed.data.viewers.length, 1);
+  assert.equal(listed.data.pending.length, 0);
   const acceptedPreview = await call(`/api/public/barn-watch/invites/${token}`);
   assert.equal(acceptedPreview.data.status, "accepted");
   assert.equal((await call(`/api/barns/${barnId}/watch-invites/${invited.data.id}`, { method: "DELETE", token: ownerToken })).status, 200);
@@ -346,7 +348,7 @@ test("granted viewers and watch invites open camera access", async () => {
 });
 
 test("cameras answer 200 for a viewer when the flag is on and 404 when it is off", async () => {
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [member] });
@@ -363,7 +365,7 @@ test("cameras answer 200 for a viewer when the flag is on and 404 when it is off
 
 test("viewers can list active unacknowledged watch events", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -395,7 +397,7 @@ test("viewers can list active unacknowledged watch events", async () => {
 test("foaling alerts fan out to opted-in viewers and skip SMS when texting is off", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   delete process.env.FEATURE_SMS;
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -434,7 +436,7 @@ test("foaling escalation calls on-call viewers and an acknowledgement stops late
   process.env.TELNYX_FROM_NUMBER = "+15555550999";
   process.env.TELNYX_CONNECTION_ID = "conn-test";
   process.env.ESCALATION_SECONDS = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -471,7 +473,7 @@ test("foaling escalation calls on-call viewers and an acknowledgement stops late
   assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
   assert.equal(placed.length >= afterAck, true);
 
-  barnWatch.resetBarnWatchState();
+  await barnWatch.resetBarnWatchState();
   barnWatchCalls.resetBarnWatchCalls();
   process.env.BARN_CAMERAS_JSON = JSON.stringify({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
@@ -504,7 +506,7 @@ test("call webhook rejects a bad signature and accepts DTMF 1", async () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const rawPub = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
   process.env.TELNYX_PUBLIC_KEY = Buffer.from(rawPub).toString("base64");
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -556,7 +558,7 @@ test("call webhook rejects a bad signature and accepts DTMF 1", async () => {
 
 test("shared HLS cache coalesces concurrent viewers onto one barn fetch", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{
       id: "stall-1",
       name: "Foaling stall",
@@ -610,7 +612,7 @@ test("shared HLS cache coalesces concurrent viewers onto one barn fetch", async 
 test("a viewer cannot open more live sub streams than the session limit", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.BARN_WATCH_MAX_SUB_STREAMS = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [
       { id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" },
       { id: "stall-2", name: "Aisle", subUrl: upstreamOrigin + "/live.m3u8" },
@@ -624,7 +626,7 @@ test("a viewer cannot open more live sub streams than the session limit", async 
 
 test("shared HLS cache coalesces concurrent viewers onto one barn fetch", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{
       id: "stall-1",
       name: "Foaling stall",
@@ -680,7 +682,7 @@ test("shared HLS cache coalesces concurrent viewers onto one barn fetch", async 
 test("a viewer cannot open more live sub streams than the session limit", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   process.env.BARN_WATCH_MAX_SUB_STREAMS = "1";
-  camerasJson({
+  await camerasJson({
     [barnId]: [
       { id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" },
       { id: "stall-2", name: "Aisle", subUrl: upstreamOrigin + "/live.m3u8" },
@@ -694,7 +696,7 @@ test("a viewer cannot open more live sub streams than the session limit", async 
 
 test("camera monitoring can be saved, gated, and trained from feedback", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
   });
   process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
@@ -778,7 +780,7 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
 
 test("a barn box pairs with a short code and reports discovered cameras", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
   });
   delete process.env.BARN_WATCH_DEVICE_KEYS_JSON;
@@ -840,7 +842,7 @@ test("a barn box pairs with a short code and reports discovered cameras", async 
 
 test("a non-member is refused camera list, token, HLS, and snapshot", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{
       id: "stall-1",
       name: "Foaling stall",
@@ -861,7 +863,7 @@ test("a non-member is refused camera list, token, HLS, and snapshot", async () =
 
 test("a barn A member cannot open barn B cameras under barn A or barn B paths", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8", snapshotUrl: upstreamOrigin + "/snap.jpg" }],
     [otherBarnId]: [{ id: "other-stall", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8", snapshotUrl: upstreamOrigin + "/snap.jpg" }],
   });
@@ -875,7 +877,7 @@ test("a barn A member cannot open barn B cameras under barn A or barn B paths", 
 
 test("a stream token swapped between cameras or barns is rejected", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [
       { id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" },
       { id: "stall-2", name: "Aisle", subUrl: upstreamOrigin + "/live.m3u8" },
@@ -892,7 +894,7 @@ test("a stream token swapped between cameras or barns is rejected", async () => 
 
 test("camera and playlist responses never include upstream hosts, IPs, or rtsp URLs", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{
       id: "stall-1",
       name: "Foaling stall",
@@ -928,7 +930,7 @@ test("camera and playlist responses never include upstream hosts, IPs, or rtsp U
 
 test("device keys and alerts stay inside the camera barn", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
     [otherBarnId]: [{ id: "other-stall", name: "Other stall", subUrl: upstreamOrigin + "/live.m3u8" }],
   });
@@ -970,7 +972,7 @@ test("device keys and alerts stay inside the camera barn", async () => {
 
   await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [barnId, manager]);
   const managerBefore = (await db.query("select id from chat_alerts where user_id=$1 and kind='reproduction'", [manager])).rows.length;
-  barnWatch.resetBarnWatchState();
+  await barnWatch.resetBarnWatchState();
   process.env.BARN_CAMERAS_JSON = JSON.stringify({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", subUrl: upstreamOrigin + "/live.m3u8" }],
   });
@@ -991,7 +993,7 @@ test("device keys and alerts stay inside the camera barn", async () => {
 
 test("flag off still lets an admin or viewers allowlist open cameras", async () => {
   delete process.env.FEATURE_BARN_WATCH;
-  camerasJson({
+  await camerasJson({
     [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
   });
   assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: ownerToken })).status, 404);
@@ -1030,7 +1032,7 @@ test("go2rtc master playlists resolve relative variants and keep the session id"
   await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
   const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
   try {
-    camerasJson({
+    await camerasJson({
       [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1" }],
     });
     const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
@@ -1087,7 +1089,7 @@ test("go2rtc fMP4 keeps the mp4 query and serves init.mp4 and segment.m4s as vid
   await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
   const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
   try {
-    camerasJson({
+    await camerasJson({
       [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1&mp4" }],
     });
     const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
@@ -1140,17 +1142,17 @@ test("a restarted proxy refreshes a live go2rtc session and returns 410 when tha
   await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
   const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
   try {
-    camerasJson({
+    await camerasJson({
       [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1" }],
     });
     const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
     assert.equal(master.status, 200, master.text);
-    barnWatch.resetBarnWatchState();
+    await barnWatch.resetBarnWatchState();
     barnWatchCache.resetBarnWatchCache();
     const revived = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/hls/playlist.m3u8?id=sess-live`, { token: ownerToken });
     assert.equal(revived.status, 200, revived.text);
     assert.match(revived.text, /seg0\.ts\?id=sess-live/);
-    barnWatch.resetBarnWatchState();
+    await barnWatch.resetBarnWatchState();
     barnWatchCache.resetBarnWatchCache();
     session = "sess-next";
     const gone = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/hls/playlist.m3u8?id=sess-live`, { token: ownerToken });
@@ -1200,7 +1202,7 @@ test("fMP4 init retries a transient upstream 404 and primes from the first segme
   await new Promise((resolve) => go2rtc.listen(0, "127.0.0.1", resolve));
   const goOrigin = "http://127.0.0.1:" + go2rtc.address().port;
   try {
-    camerasJson({
+    await camerasJson({
       [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + prefix + "/stream.m3u8?src=foalingstall1&mp4" }],
     });
     const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
@@ -1228,7 +1230,7 @@ test("fMP4 init retries a transient upstream 404 and primes from the first segme
 
 test("camera config ignores a camera whose barnId does not match its barn", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
-  camerasJson({
+  await camerasJson({
     [barnId]: [
       { id: "stall-1", name: "Foaling stall", barnId, subUrl: upstreamOrigin + "/live.m3u8" },
       { id: "stolen", name: "Wrong barn", barnId: otherBarnId, subUrl: upstreamOrigin + "/live.m3u8" },
@@ -1238,4 +1240,106 @@ test("camera config ignores a camera whose barnId does not match its barn", asyn
   assert.equal(listed.status, 200);
   assert.deepEqual(listed.data.map((camera) => camera.id), ["stall-1"]);
   assert.equal((await call(`/api/barns/${barnId}/cameras/stolen/token`, { method: "POST", token: ownerToken })).status, 404);
+});
+
+test("watch invites, viewers, prefs, and on-call survive a process memory reset", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  const invited = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { email: "persist@example.test", name: "Persist Vet" },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  const token = invited.data.copyableLink.split("/").pop();
+  assert.equal((await call(`/api/barns/watch-invites/${token}/accept`, { method: "POST", token: strangerToken })).status, 200);
+  await call(`/api/barns/${barnId}/watch-alerts/me`, {
+    method: "PUT",
+    token: strangerToken,
+    body: { inApp: true, push: false, sms: false, email: true, call: false },
+  });
+  assert.equal((await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner, stranger] } })).status, 200);
+
+  barnWatchCache.resetBarnWatchCache();
+  const access = require("../dist/lib/barnWatchAccess");
+  access.resetBarnWatchAccessMemory();
+
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 200);
+  const prefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: strangerToken });
+  assert.equal(prefs.data.sms, false);
+  assert.equal(prefs.data.email, true);
+  assert.equal(prefs.data.call, false);
+  const oncall = await call(`/api/barns/${barnId}/watch-oncall`, { token: ownerToken });
+  assert.deepEqual(oncall.data.userIds, [owner, stranger]);
+  const overview = await call(`/api/barns/${barnId}/watch-access`, { token: ownerToken });
+  assert.equal(overview.status, 200, JSON.stringify(overview.data));
+  assert.equal(overview.data.owner.id, owner);
+  assert.equal(overview.data.viewers.some((row) => row.id === stranger), true);
+  const rows = (await db.query("select token_hash from barn_watch_invites where id=$1", [invited.data.id])).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].token_hash.includes(token), false);
+});
+
+test("link-only invites do not send, and member invites notify without email or sms", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  const linkOnly = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { name: "Eduardo" },
+  });
+  assert.equal(linkOnly.status, 201, JSON.stringify(linkOnly.data));
+  assert.equal(linkOnly.data.delivered, false);
+  assert.equal(linkOnly.data.emailSent, false);
+  assert.equal(linkOnly.data.smsSent, false);
+  assert.match(linkOnly.data.copyableLink, /\/barn-watch\/invite\//);
+  const listed = await call(`/api/barns/${barnId}/watch-invites`, { token: ownerToken });
+  assert.equal(listed.data.pending.some((row) => row.name === "Eduardo"), true);
+  assert.equal(listed.data.pending.find((row) => row.name === "Eduardo").inviteUrl, undefined);
+
+  const search = await call(`/api/barns/${barnId}/watch-people?q=stranger`, { token: ownerToken });
+  assert.equal(search.status, 200, JSON.stringify(search.data));
+  assert.equal(search.data.people.some((row) => row.id === stranger), true);
+  assert.equal(JSON.stringify(search.data).includes("stranger@example.test"), false);
+
+  const memberInvite = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { invitedUserId: stranger, name: "Stranger Watch" },
+  });
+  assert.equal(memberInvite.status, 201, JSON.stringify(memberInvite.data));
+  assert.equal(memberInvite.data.emailSent, false);
+  assert.equal(memberInvite.data.smsSent, false);
+  const pending = await call("/api/me/barn-watch/invites", { token: strangerToken });
+  assert.equal(pending.status, 200, JSON.stringify(pending.data));
+  assert.equal(pending.data.invites.some((row) => row.id === memberInvite.data.id), true);
+  const alerts = (await db.query("select kind, link from chat_alerts where user_id=$1 and kind='barn_watch_invite'", [stranger])).rows;
+  assert.equal(alerts.length >= 1, true);
+  assert.match(alerts.at(-1).link, /\/barn-watch\/invite\/member\//);
+
+  const preview = await call(`/api/barns/watch-invites/id/${memberInvite.data.id}`, { token: strangerToken });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.status, "pending");
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 403);
+  const accepted = await call(`/api/barns/watch-invites/id/${memberInvite.data.id}/accept`, { method: "POST", token: strangerToken });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 200);
+});
+
+test("default alert prefs keep push, sms, and call on", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+  const prefs = await call(`/api/barns/${barnId}/watch-alerts/me`, { token: ownerToken });
+  assert.equal(prefs.status, 200, JSON.stringify(prefs.data));
+  assert.equal(prefs.data.inApp, true);
+  assert.equal(prefs.data.push, true);
+  assert.equal(prefs.data.sms, true);
+  assert.equal(prefs.data.email, true);
+  assert.equal(prefs.data.call, true);
 });

@@ -70,7 +70,7 @@ export async function fanOutBarnWatchEvent(event: BarnWatchEvent, cameraName: st
 
   for (const userId of audience) {
     if (!(await barnWatchUserHasAccess(userId, event.barnId))) continue;
-    const prefs = getAlertPrefs(event.barnId, userId);
+    const prefs = await getAlertPrefs(event.barnId, userId);
     if (prefs.inApp) {
       const saved = await sendNotice({
         kind: "reproduction",
