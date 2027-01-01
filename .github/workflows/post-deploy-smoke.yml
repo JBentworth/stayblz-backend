@@ -59,16 +59,14 @@ jobs:
           set -euo pipefail
           gh label create prod-smoke-failure --color B60205 --description "Public API smoke check failed after deploy" 2>/dev/null || true
           TITLE="Production smoke check failed"
-          BODY=$(cat <<EOF
-The public Stayblz API smoke check failed after deploy.
-
-- Deployed commit: \`${DEPLOY_SHA}\`
-- Smoke run: ${RUN_URL}
-- Public API: https://api.stayblz-app.com
-
-The deploy workflow health gate may already have rolled the server back. Check \`/api/health\` version and the latest Deploy to EC2 run.
-EOF
-)
+          BODY=$(printf '%s\n' \
+            "The public Stayblz API smoke check failed after deploy." \
+            "" \
+            "- Deployed commit: \`${DEPLOY_SHA}\`" \
+            "- Smoke run: ${RUN_URL}" \
+            "- Public API: https://api.stayblz-app.com" \
+            "" \
+            "The deploy workflow health gate may already have rolled the server back. Check \`/api/health\` version and the latest Deploy to EC2 run.")
           EXISTING=$(gh issue list --label prod-smoke-failure --state open --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then
             gh issue comment "$EXISTING" --body "$BODY"
