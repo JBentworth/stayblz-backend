@@ -28,3 +28,5 @@ Stayblz already stores auction catalog search rows. If a catalog table is missin
 `migrations/202701090001_horse_watch_groups.sql` is additive and is not applied by deploy. Apply with Actions → "Apply horse watch groups migration". Until then the routes answer `503` `schema_pending`. The workflow copies the SQL runner into the deploy user's home directory, then deletes that archive and its work directory.
 
 `FEATURE_HORSE_WATCH_GROUPS=off` hides the feature.
+
+`migrations/202701090008_watch_group_invite_chat.sql` adds invite phone numbers and the linked chat conversation id. It is additive, has a down file, and is not applied by deploy. Do not apply it until the owner says yes. Until then, phone invites for people without a Stayblz account still return the group join link.
