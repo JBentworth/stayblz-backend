@@ -60,7 +60,7 @@ export const telnyxWebhook = [
         const { barnWatchOn } = await import("../lib/barnWatch.js");
         if (barnWatchOn()) {
           const { acknowledgeByPhone } = await import("../lib/barnWatchCalls.js");
-          await acknowledgeByPhone(from, "sms").catch(() => undefined);
+          await acknowledgeByPhone(from, "sms", text).catch(() => undefined);
         }
       }
     }
