@@ -153,7 +153,7 @@ Stores the latest per camera, including those extra fields. `GET /api/barns/:bar
 
 Types: `restless`, `up_down`, `down_long`, `no_video`, `video_restored`. Severity is `info`, `warning`, or `critical` (`warn` is accepted as `warning`). Snapshot JPEG is capped at 512 KB decoded (`413` if larger). A path or URL is stored as an opaque reference and is never fetched. Only `critical` events and the dead-man offline alert start SMS/call escalation. `warning` notifies in-app and push. `info` is logged. `video_restored` resolves an open `no_video` or offline alert.
 
-Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_long":"warning"}`. Camera `foalingstall1` defaults those two types to a `warning` cap, so only `no_video`/`critical` and the dead-man switch escalate.
+Monitoring may set `severityOverrides`, for example `{"up_down":"warning"}`. Camera `foalingstall1` defaults `up_down` to a `warning` cap. A critical `down_long` on that camera escalates like any other critical alert: in-app/push, then SMS, then a Telnyx call.
 
 `GET /api/barns/:barnId/watch-events/:id/attempts` owner only. Lists channel, recipient user id, provider id, status, and timestamps.
 

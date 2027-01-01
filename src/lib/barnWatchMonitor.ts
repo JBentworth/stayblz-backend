@@ -39,7 +39,7 @@ export type CameraMonitoring = {
 };
 
 const SEVERITY_RANK = { info: 0, warning: 1, warn: 1, critical: 2 } as const;
-const FOALINGSTALL1_CAPS = { up_down: "warning", down_long: "warning" } as const;
+const FOALINGSTALL1_CAPS = { up_down: "warning" } as const;
 
 export type TrainingClip = {
   id: string;
