@@ -40,6 +40,7 @@ function camerasJson(map) {
   barnWatchCache.resetBarnWatchCache();
   barnWatchMonitor.resetBarnWatchMonitor();
   barnWatchDevices.resetBarnWatchDevices();
+  require("../dist/lib/barnWatchFeedback").resetBarnWatchFeedback();
 }
 
 function sleep(ms) {
@@ -762,7 +763,8 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
     body: { label: "false_alarm", note: "blanket" },
   });
   assert.equal(feedback.status, 200, JSON.stringify(feedback.data));
-  assert.equal(feedback.data.threshold > before, true);
+  assert.equal(feedback.data.threshold, before);
+  assert.equal(feedback.data.applied, true);
 
   const upload = await fetch(origin + `/api/barns/${barnId}/cameras/stall-1/clips?eventId=${accepted.data.eventId}`, {
     method: "POST",

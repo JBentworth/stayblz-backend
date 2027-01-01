@@ -70,7 +70,7 @@ export function defaultMonitoring(cameraId?: string): CameraMonitoring {
     mode: "watch",
     sensitivity: "med",
     threshold: SENSITIVITY_THRESHOLD.med,
-    timezone: "America/Denver",
+    timezone: "",
     schedule: "always",
     zones: [],
     recipients: null,
@@ -87,13 +87,14 @@ export function watchdogOn(barnId: string, cameraId: string) {
 
 export function getMonitoring(barnId: string, cameraId: string): CameraMonitoring {
   const stored = monitoring.get(key(barnId, cameraId));
-  if (stored) {
-    if (cameraId === "foalingstall1" && !Object.keys(stored.severityOverrides ?? {}).length) {
-      return { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS } };
-    }
-    return stored;
-  }
-  return defaultMonitoring(cameraId);
+  const base = stored
+    ? cameraId === "foalingstall1" && !Object.keys(stored.severityOverrides ?? {}).length
+      ? { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS } }
+      : stored
+    : defaultMonitoring(cameraId);
+  if (base.timezone) return base;
+  const { barnTimeZone } = require("./barnWatchFeedback") as typeof import("./barnWatchFeedback");
+  return { ...base, timezone: barnTimeZone(barnId) ?? "" };
 }
 
 export function applySeverityOverride(barnId: string, cameraId: string, type: string, severity: string) {
@@ -157,6 +158,13 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     else return null;
   }
   const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
+  if (timezone) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(new Date());
+    } catch {
+      return null;
+    }
+  }
   const threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
   let watchdogEnabled = current.watchdogEnabled || mode === "foaling";
   if (row.watchdogEnabled !== undefined) {
@@ -190,6 +198,7 @@ function minutes(value: string) {
 
 export function inSchedule(config: CameraMonitoring, at: Date) {
   if (config.schedule === "always") return true;
+  if (!config.timezone) return true;
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: config.timezone,
     weekday: "short",
@@ -257,12 +266,9 @@ export async function recipientsFor(barnId: string, cameraId: string) {
   return audience.filter((id) => config.recipients!.includes(id));
 }
 
-export function applyFeedback(barnId: string, cameraId: string, label: FeedbackLabel) {
-  const current = getMonitoring(barnId, cameraId);
-  let threshold = current.threshold;
-  if (label === "false_alarm") threshold = Math.min(THRESHOLD_MAX, Number((threshold + THRESHOLD_STEP).toFixed(2)));
-  if (label === "real" || label === "missed") threshold = Math.max(THRESHOLD_MIN, Number((threshold - THRESHOLD_STEP).toFixed(2)));
-  return setMonitoring(barnId, cameraId, { ...current, threshold });
+/** False alarms no longer raise the camera-wide threshold. Restless-only tuning lives in barnWatchFeedback. */
+export function applyFeedback(barnId: string, cameraId: string, _label: FeedbackLabel) {
+  return getMonitoring(barnId, cameraId);
 }
 
 export function storeClip(input: Omit<TrainingClip, "id" | "createdAt" | "label" | "note"> & { label?: FeedbackLabel | null; note?: string | null }) {

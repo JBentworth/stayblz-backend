@@ -40,6 +40,7 @@ function resetAll() {
   barnWatchEscalation.resetBarnWatchEscalation();
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
+  require("../dist/lib/barnWatchFeedback").resetBarnWatchFeedback();
 }
 
 function camerasJson(map) {

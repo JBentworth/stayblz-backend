@@ -111,7 +111,58 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, and threshold.
 
-`POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', note?}`. False alarms raise the camera threshold; real or missed lower it.
+`GET/PUT /api/barns/:barnId/watch-settings` viewer read, owner or manager write. `{timezone, schedule:{windows:[{weekday,start,end,label}]}}`. Timezone is an IANA name. It is unset until the owner or manager saves it. Barn schedule and restless tuning buckets use this zone, including DST. There is no hardcoded barn zone.
+
+`POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', reason?, note?}`. False-alarm reasons: `barn_chores`, `person_in_stall`, `other_horse`, `lighting_camera`, `other`. Feedback is stored with event id, camera, reason, user, role, and time. Owner, manager, and platform admin marks can change restless tuning. Viewer and member marks are stored and not applied. False alarms never raise a camera-wide threshold and never mute or drop an alert.
+
+`GET /api/barns/:barnId/watch-events` includes `createdAt` (event time), `severity`, `snapshotPath`, `barnTimezone`, `label`, and the latest `feedback`.
+
+`GET /api/barns/:barnId/watch-events/:eventId/snapshot.jpg` authorized barn viewers only.
+
+`GET /api/barns/:barnId/cameras/:cameraId/learned` owner or manager. `{summary, buckets, resetAt}`. `POST .../learned/reset` clears applied tuning for that camera.
+
+`GET /api/barn-watch/device/tuning` device key. The droplet watcher (`foalwatch.py`) can poll this. Contract:
+
+```json
+{
+  "barnId": "<uuid>",
+  "timezone": "America/Los_Angeles",
+  "generatedAt": "2027-01-01T12:00:00.000Z",
+  "barnSchedule": { "windows": [{ "weekday": 1, "start": "06:00", "end": "09:00", "label": "Morning feed" }] },
+  "rules": {
+    "onlyStandaloneRestless": true,
+    "neverAffect": ["down_long", "up_down", "no_video", "foal_watch_offline", "video_restored"],
+    "neverMute": true,
+    "neverDrop": true,
+    "maxRestlessMultiplier": 1.5,
+    "falseAlarmMinimum": 3,
+    "bucketMinutes": 30,
+    "expiresAfterDays": 14,
+    "missedWins": true,
+    "viewerFeedbackApplied": false
+  },
+  "cameras": [{
+    "id": "foalingstall1",
+    "baseThreshold": 0.65,
+    "maxMultiplier": 1.5,
+    "neverMute": true,
+    "neverDrop": true,
+    "buckets": [{
+      "weekday": 1,
+      "start": "06:00",
+      "end": "06:30",
+      "multiplier": 1.25,
+      "source": "barn_schedule",
+      "expiresAt": "2027-01-15T12:00:00.000Z",
+      "falseAlarms": 0,
+      "missed": 0,
+      "notify": "push_text"
+    }]
+  }]
+}
+```
+
+Apply a bucket only to standalone `restless` in that barn-local weekday and 30-minute window. Multiply the restless threshold by `multiplier`, never above 1.5. Do not change `down_long`, `up_down`, `no_video`, or a restless that co-occurs with down/up_down within 30 minutes. Do not drop or mute an alert. `notify` is `push_text` by default (`BARN_WATCH_RESTLESS_DESENSE_NOTIFY`). Missed marks set that bucket to 0.75 and win over false alarms. Tuning from feedback expires 14 days after the last applied mark unless reconfirmed.
 
 `POST /api/barns/:barnId/cameras/:id/clips?eventId=` device key, raw body, 8 MB cap. `GET /api/barns/:barnId/training-clips` owner only. Clips are kept 30 days.
 
