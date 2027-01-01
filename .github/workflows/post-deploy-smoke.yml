@@ -1,0 +1,91 @@
+# After Deploy to EC2 on main finishes, hit the public API. On failure,
+# open or update a GitHub issue labeled prod-smoke-failure. Uses GITHUB_TOKEN.
+name: Post-deploy smoke
+
+on:
+  workflow_run:
+    workflows: ["Deploy to EC2"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+concurrency:
+  group: post-deploy-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion != 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Hit public API
+        id: smoke
+        env:
+          SMOKE_BASE_URL: https://api.stayblz-app.com
+          SMOKE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if [ "${{ github.event.workflow_run.conclusion || 'success' }}" = "success" ]; then
+            export SMOKE_VERSION="${SMOKE_SHA:0:12}"
+          else
+            export SMOKE_VERSION=""
+          fi
+          echo "Smoking ${SMOKE_BASE_URL} for version ${SMOKE_VERSION:-any}"
+          if node scripts/post-deploy-smoke.cjs; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+      - name: Open or update prod-smoke-failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          gh label create prod-smoke-failure --color B60205 --description "Public API smoke check failed after deploy" 2>/dev/null || true
+          TITLE="Production smoke check failed"
+          BODY=$(cat <<EOF
+The public Stayblz API smoke check failed after deploy.
+
+- Deployed commit: \`${DEPLOY_SHA}\`
+- Smoke run: ${RUN_URL}
+- Public API: https://api.stayblz-app.com
+
+The deploy workflow health gate may already have rolled the server back. Check \`/api/health\` version and the latest Deploy to EC2 run.
+EOF
+)
+          EXISTING=$(gh issue list --label prod-smoke-failure --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+            gh issue edit "$EXISTING" --add-label prod-smoke-failure --title "$TITLE"
+            echo "Updated issue #$EXISTING"
+          else
+            gh issue create --title "$TITLE" --label prod-smoke-failure --body "$BODY"
+          fi
+      - name: Close recovered smoke issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh issue list --label prod-smoke-failure --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "Public API smoke check passed again. Closing. Run: ${RUN_URL}"
+            gh issue close "$EXISTING"
+          fi

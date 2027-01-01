@@ -7,6 +7,7 @@
   },
   "scripts": {
     "test": "npm run build && node --require ./tests/support/env.cjs --test tests/*.test.cjs",
+    "test:contract": "npm run build && node --require ./tests/support/env.cjs --test tests/contract/*.test.cjs",
     "racing:check": "npm run build && node scripts/racing-feed-check.cjs",
     "racing:pull": "npm run build && node scripts/racing-pull.cjs",
     "formfav:repair": "npm run build && node scripts/formfav-history-repair.cjs",

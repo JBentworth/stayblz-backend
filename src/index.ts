@@ -233,3 +233,16 @@ const server = app.listen(port, '0.0.0.0', () => {
     });
   });
 });
+
+// PM2 sends SIGINT on reload/restart. Stop taking new connections and let
+// in-flight requests finish so the fork-mode swap drops fewer live calls.
+let shuttingDown = false;
+function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Stayblz API shutting down (${signal})`);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 7000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

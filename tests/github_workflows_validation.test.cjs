@@ -198,6 +198,32 @@ test("deploy probes upload size only after localhost /api/health is ready", () =
   assert.ok(probe > health, "the upload-size probe runs after the health readiness check");
 });
 
+test("deploy records PREV, gates on health version, and rolls back a bad release", () => {
+  const { text, doc } = loadWorkflow(path.join(workflowsDir, "deploy.yml"));
+  assert.equal(doc.concurrency.group, "deploy-prod");
+  assert.equal(doc.concurrency["cancel-in-progress"], false);
+  assert.match(text, /PREV=\$\(git rev-parse HEAD\)/);
+  assert.match(text, /wait_for_gate "\$NEW_VER"/);
+  assert.match(text, /https:\/\/api\.stayblz-app\.com\/api\/health/);
+  assert.match(text, /git checkout --force "\$PREV"/);
+  assert.match(text, /pm2 restart stayblz-api --update-env/);
+  assert.match(text, /exec_mode!=="fork_mode"/);
+  assert.match(text, /Tests and security guards/);
+  assert.match(text, /Claim Game regression tests/);
+  assert.match(text, /API contract tests/);
+});
+
+test("post-deploy smoke opens a prod-smoke-failure issue with GITHUB_TOKEN", () => {
+  const { text, doc } = loadWorkflow(path.join(workflowsDir, "post-deploy-smoke.yml"));
+  const trigger = workflowTrigger(doc);
+  assert.ok(trigger.workflow_run, "smoke runs after Deploy to EC2");
+  assert.deepEqual(trigger.workflow_run.workflows, ["Deploy to EC2"]);
+  assert.equal(doc.permissions.issues, "write");
+  assert.match(text, /prod-smoke-failure/);
+  assert.match(text, /GITHUB_TOKEN/);
+  assert.match(text, /scripts\/post-deploy-smoke\.cjs/);
+});
+
 test("feature_flags rejects unknown names, bad values, and repeated flags", () => {
   const text = fs.readFileSync(path.join(workflowsDir, "update-server-env.yml"), "utf8");
 
