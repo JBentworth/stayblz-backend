@@ -161,11 +161,11 @@ test("migration 017 files exist and grant service_role", () => {
   assert.match(sql, /notify pgrst, 'reload schema'/);
 });
 
-test("migration 019 files exist and grant service_role", () => {
-  assert.equal(fs.existsSync("migrations/202701090019_barn_watch_alert_labels.sql"), true);
-  assert.equal(fs.existsSync("migrations/202701090019_barn_watch_alert_labels.down.sql"), true);
-  assert.equal(fs.existsSync("db/apply-requests/202701090019_barn_watch_alert_labels.apply"), true);
-  const sql = fs.readFileSync("migrations/202701090019_barn_watch_alert_labels.sql", "utf8");
+test("migration 022 files exist and grant service_role", () => {
+  assert.equal(fs.existsSync("migrations/202701090022_barn_watch_alert_labels.sql"), true);
+  assert.equal(fs.existsSync("migrations/202701090022_barn_watch_alert_labels.down.sql"), true);
+  assert.equal(fs.existsSync("db/apply-requests/202701090022_barn_watch_alert_labels.apply"), true);
+  const sql = fs.readFileSync("migrations/202701090022_barn_watch_alert_labels.sql", "utf8");
   assert.match(sql, /create table if not exists public\.barn_watch_alert_labels/);
   assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_alert_labels to service_role/);
   assert.match(sql, /notify pgrst, 'reload schema'/);

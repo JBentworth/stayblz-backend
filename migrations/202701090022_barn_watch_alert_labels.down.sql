@@ -1,4 +1,4 @@
--- Reverses 202701090019. Leaves barn_watch_device_events rows in place.
+-- Reverses 202701090022. Leaves barn_watch_device_events rows in place.
 
 drop table if exists public.barn_watch_alert_labels;
 

@@ -590,7 +590,7 @@ const MIGRATIONS = [
   // Stall pause, first-tap quieting, rollup windows, and alert-action audit.
   "202701090017_barn_watch_alert_control.sql",
   // False-alarm labels for detector backtesting.
-  "202701090019_barn_watch_alert_labels.sql",
+  "202701090022_barn_watch_alert_labels.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

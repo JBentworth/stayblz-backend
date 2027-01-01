@@ -1,5 +1,5 @@
 -- Barn Watch false-alarm labels for detector backtesting.
--- Additive. Independent of 017 and reserved 018/021. Deploy does not apply this file.
+-- Additive. Independent of 017 and reserved 018, 019, 020, and 021. Deploy does not apply this file.
 -- Until it is applied, labels stay in process memory and a restart loses them.
 
 begin;
