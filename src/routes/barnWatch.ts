@@ -129,27 +129,36 @@ import express from "express";
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
+const previewGateLimit = rateLimit({
+  windowMs: 60_000,
+  max: process.env.NODE_ENV === "test" ? 10_000 : 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 router.use((req, res, next) => {
   if (barnWatchOn()) {
     next();
     return;
   }
-  optionalAuth(req, res, () => {
-    const user = (req as Partial<AuthenticatedRequest>).user;
-    if (barnWatchPreviewAllowed(user)) {
-      next();
-      return;
-    }
-    const token = typeof req.query.t === "string" ? req.query.t : "";
-    const parsed = token ? readBarnWatchToken(token) : null;
-    if (!parsed) {
-      hidden(res);
-      return;
-    }
-    void loadUser(parsed.userId).then((tokenUser) => {
-      if (barnWatchPreviewAllowed(tokenUser)) next();
-      else hidden(res);
-    }).catch(() => hidden(res));
+  previewGateLimit(req, res, () => {
+    optionalAuth(req, res, () => {
+      const user = (req as Partial<AuthenticatedRequest>).user;
+      if (barnWatchPreviewAllowed(user)) {
+        next();
+        return;
+      }
+      const token = typeof req.query.t === "string" ? req.query.t : "";
+      const parsed = token ? readBarnWatchToken(token) : null;
+      if (!parsed) {
+        hidden(res);
+        return;
+      }
+      void loadUser(parsed.userId).then((tokenUser) => {
+        if (barnWatchPreviewAllowed(tokenUser)) next();
+        else hidden(res);
+      }).catch(() => hidden(res));
+    });
   });
 });
 

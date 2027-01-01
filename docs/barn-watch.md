@@ -67,9 +67,9 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | `BARN_WATCH_SMS_REPEAT_SECONDS` | After call rounds, SMS repeats this often until acked. Default 180. |
 | `TELNYX_VOICE_API_KEY` | Call Control API key. Falls back to `TELNYX_API_KEY`. |
 | `TELNYX_VOICE_FROM_NUMBER` | Dedicated Barn Watch voice number. Falls back to `TELNYX_FROM_NUMBER`. This number is not used for SMS. |
-| `TELNYX_CONNECTION_ID` | Telnyx Call Control connection. |
-| `TELNYX_OUTBOUND_VOICE_PROFILE_ID` | Optional outbound voice profile for Barn Watch calls. |
-| `TELNYX_PUBLIC_KEY` | Webhook signature key for Call Control and SMS. |
+| `TELNYX_CONNECTION_ID` | Telnyx Call Control connection. `TELNYX_VOICE_CONNECTION_ID` is used first when set. |
+| `TELNYX_OUTBOUND_VOICE_PROFILE_ID` | Optional outbound voice profile for Barn Watch calls. `TELNYX_VOICE_OUTBOUND_PROFILE_ID` is also accepted. |
+| `TELNYX_PUBLIC_KEY` | Webhook signature key for Call Control and SMS. `TELNYX_VOICE_PUBLIC_KEY` is used first when set. |
 | `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_MESSAGING_PROFILE_ID` | Existing Stayblz SMS config. Barn Watch texts use this 10DLC sender, not the voice number. `FEATURE_SMS` still gates the older barn texting path. Missing Telnyx settings log `provider not configured` and do not crash. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push for Barn Watch. Falls back to `PUSH_VAPID_PUBLIC_KEY` / `PUSH_VAPID_PRIVATE_KEY`. Missing keys skip push and keep the SMS timer. |
 | `FEATURE_SMS` | Legacy foaling texts send only when this is exactly `on` |

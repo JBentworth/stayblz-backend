@@ -9,6 +9,10 @@
 # It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
 # The server checkout, .env, and flags are left as they are. The API is not reloaded.
 # Adding this workflow does not apply the migration.
+#
+# Deploy to EC2 uploads to the home directory because writes under /tmp have failed with
+# "scp: write remote: Failure". This workflow uses that same upload path.
+# It prints df -h and does not delete files on the server except the runner archive and work dir.
 name: Apply horse watch groups migration
 
 on:
@@ -55,7 +59,7 @@ jobs:
           fi
           tar -czf "$RUNNER_TEMP/horse-watch-groups-sql.tgz" -C "$stage" .
 
-      - name: Send the SQL runner
+      - name: Report server disk usage
         env:
           HOST: ${{ secrets.EC2_HOST }}
           USER_NAME: ${{ secrets.EC2_USER }}
@@ -65,9 +69,24 @@ jobs:
           key=$(mktemp)
           printf '%s\n' "$KEY" > "$key"
           chmod 600 "$key"
+          ssh -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$USER_NAME@$HOST" 'echo "Disk usage:"; df -h / /tmp "$HOME"'
+          rm -f "$key"
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_TGZ: stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
           scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
             "$RUNNER_TEMP/horse-watch-groups-sql.tgz" \
-            "$USER_NAME@$HOST:/tmp/stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz"
+            "$USER_NAME@$HOST:$REMOTE_TGZ"
           rm -f "$key"
 
       - name: Apply the horse watch groups migration
@@ -80,8 +99,8 @@ jobs:
           script: |
             set -eu
             DIRECTION="${{ inputs.direction }}"
-            archive=/tmp/stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz
-            work=$(mktemp -d /tmp/stayblz-horse-watch-groups-sql.XXXXXX)
+            archive="$HOME/stayblz-horse-watch-groups-sql-${{ github.run_id }}.tgz"
+            work=$(mktemp -d "$HOME/stayblz-horse-watch-groups-sql.XXXXXX")
             cleanup() {
               rm -rf "$work"
               rm -f "$archive"
