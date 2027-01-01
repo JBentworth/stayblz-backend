@@ -61,7 +61,7 @@ import {
   storeBarnWatchEvent,
   watchInviteByToken,
 } from "../lib/barnWatch";
-import { admitSubStream, cachedCameraFetch, cachedSnapshot, noteMainWatch } from "../lib/barnWatchCache";
+import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMainWatch } from "../lib/barnWatchCache";
 import {
   addDiscoveredCamera,
   createPairingCode,
@@ -1138,6 +1138,11 @@ router.get(
       return;
     }
 
+    if (cached.status === 404 && isFmp4Part(target)) {
+      res.setHeader("Retry-After", "1");
+      fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
+      return;
+    }
     if (cached.status === 404) {
       hidden(res);
       return;
