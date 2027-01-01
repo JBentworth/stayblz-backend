@@ -40,9 +40,17 @@ These were checked and are not collected: equibase.com (terms ban scrapers), the
 
 If Stayblz has no stored match, a FormFav stats body already archived is used. FormFav is called live only when both are missing. `/older` does not call FormFav when the race history or the stored profiles already have a match.
 
+## Race card results
+
+`GET /api/stayblz-data/formfav/race` fills the results portion from Stayblz's own stored finish before FormFav is asked. A published Stayblz card with finishing positions is used first. Next is an official finish already in `results_archive_races`. Next is a stored FormFav `/results` body whose status is final or abandoned, or whose placings already have a finishing position. A stored official finish is served with `saved: true`, `stale: false`. When that finish came from `results_archive_races`, `source` is `stayblz`. The payload keys stay the same: `form`, `predictions`, and `results` with `status`, `placings`, and the existing money fields. A runner with no stored finish is left out. A missing margin, price, or claiming price stays null. Nothing is invented.
+
+FormFav `/results` is called only when none of those stored copies has that race. An unfinished stored FormFav results body can still refresh on race day until the finish is official. `GET /api/status` reports `formfavUsage`: live FormFav calls in the last hour and the last 24 hours, answers served from the store in the last 24 hours, and the endpoints that still needed FormFav. The counts live in this process and reset on restart. The API key is not included.
+
+This race-card results path reads `results_archive_races` (`migrations/202612280012_results_archive.sql`). A missing table is an empty answer, and FormFav is then asked only when no other stored copy has the finish. `migrations/202612120001_formfav_archive.sql` and `migrations/202612270002_formfav_archive.sql` are not required for the results-archive read. They are still required to serve a stored FormFav `/form`, `/predictions`, or `/results` body, and the catalog copy of those bodies.
+
 ## What still needs FormFav
 
-United States and Canada entries, scratches, results, and the meeting list, until a published Stayblz card or a licensed North America feed has that day. Predictions, form figures, last-20, speed map, class profile, and badges. Career rates and track bias only when Stayblz has no stored final results and no archived FormFav body. Greyhounds. A day nobody has stored yet.
+United States and Canada entries, scratches, and the meeting list, until a published Stayblz card or a licensed North America feed has that day. A race-card result only when Stayblz has no published finish, no `results_archive_races` finish, and no stored FormFav results body. Predictions, form figures, last-20, speed map, class profile, and badges. Career rates and track bias only when Stayblz has no stored final results and no archived FormFav body. Greyhounds. A day nobody has stored yet.
 
 ## What works without a live FormFav answer
 
@@ -51,7 +59,7 @@ A missing key, a refused key (401), a timeout, a quota response (429), or anothe
 | Feature | Saved source | If nothing is stored |
 |---|---|---|
 | Entries & Results meetings | `formfav_archive` or `formfav_snapshots` for that day, code, and zone; otherwise `formfav_meetings` and `formfav_cards`. A restart does not drop that copy. The in-memory day hold is only a last resort. | 503 `FormFav data isn't available right now.` |
-| Race card, predictions, results | The saved `/form`, `/predictions`, and `/results` bodies. Otherwise `formfav_cards`, `formfav_entries`, and `formfav_predictions`. Otherwise one published `racing_races` card when the date, race, and track match and a second track does not. | 503. A live 404 stays 404. |
+| Race card, predictions, results | The saved `/form`, `/predictions`, and `/results` bodies. Otherwise `formfav_cards`, `formfav_entries`, and `formfav_predictions`. Otherwise one published `racing_races` card when the date, race, and track match and a second track does not. An official finish in `results_archive_races` fills `results` when those copies have no finishing positions. | 503. A live 404 stays 404. |
 | Horses A–Z, horse page, overview, jockey and trainer lists | The index reads the same saved meeting and result bodies. A failed day can be rebuilt from the catalog. Finished days already in the race history and in the private day store stay. | The list is empty and the page says racing is still loading or unavailable. |
 | Jockey and trainer pages | The saved stats body. If that is missing and the person is in the index or the race history, the page shows that record and `noStats`. | 503, or 404 when Stayblz has never stored them. |
 | Search | The saved search body. Otherwise names already in the race history. A history horse has no FormFav id. | 503. |
@@ -65,7 +73,7 @@ Horse Racing Nation still fills an empty purse or claiming price on a US or Cana
 
 `saved: true` and `savedAt` mean the copy came from the database. `stale: true` with `saved: false` means the last copy held in this process. `FORMFAV_SAVED=off` stops the database read. It is not set by this change.
 
-`GET /api/status` keeps `raceData` (`on`, `off`, `checking`, `failing`). `raceDataDetail.reason` is `missing_key`, `refused`, `timeout`, `quota`, or `upstream`. The API key is not logged or returned.
+`GET /api/status` keeps `raceData` (`on`, `off`, `checking`, `failing`). `raceDataDetail.reason` is `missing_key`, `refused`, `timeout`, `quota`, or `upstream`. `formfavUsage` counts live FormFav calls and answers served from the store in this process. The API key is not logged or returned.
 
 ## Why the 18 December 2026 outage looked like a total failure
 
@@ -83,8 +91,9 @@ These are empty unless FormFav sent them and Stayblz kept that response. They ar
 - Harness entries, and any thoroughbred horse that was never on a published Stayblz card or a saved FormFav card.
 - Model predictions, win and place probabilities, and rank.
 - Form figures, last-20, speed map, class profile, and badges.
+- A race-card finish, until a published card, `results_archive_races`, or a stored FormFav results body has it.
 - Jockey and trainer career rates beyond the starts Stayblz counted.
-- A runner's career stats and track bias.
+- A runner's career stats and track bias, when Stayblz has no stored final results and no archived FormFav body.
 - Morning line, owner, breeder, broodmare sire, and surface, unless FormFav sent them or one published racing card matches the date, race, track, and horse. That match already exists. State bred stays empty.
 - Greyhounds. FormFav has no North American greyhound meetings.
 
