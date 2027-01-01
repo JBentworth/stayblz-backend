@@ -636,3 +636,148 @@ test("two concurrent deliveries place one call", async () => {
   await sleep(1200);
   assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
 });
+
+async function armCallEscalation() {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "test-telnyx";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.ESCALATION_SECONDS = "1";
+  process.env.BARN_WATCH_CALL_ROUNDS = "3";
+  delete process.env.PUSH_VAPID_PUBLIC_KEY;
+  delete process.env.PUSH_VAPID_PRIVATE_KEY;
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  assert.equal((await call(`/api/barns/${barnId}/watch-oncall`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { userIds: [owner] },
+  })).status, 200);
+}
+
+test("an unacknowledged alert calls the same person again in rounds 2 and 3", async () => {
+  await armCallEscalation();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-round-" + placed.filter((row) => row.url.endsWith("/v2/calls")).length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-round" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-rounds-1", ts: "2027-01-01T21:00:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-round-1" });
+  await sleep(50);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 2);
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-round-2" });
+  await sleep(50);
+  const calls = placed.filter((row) => row.url.endsWith("/v2/calls"));
+  assert.equal(calls.length, 3);
+  assert.equal(calls.every((row) => row.body.to === "+15555550100"), true);
+});
+
+test("two concurrent workers still place exactly one call per round", async () => {
+  await armCallEscalation();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      await sleep(40);
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-worker-" + placed.filter((row) => row.url.endsWith("/v2/calls")).length } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-worker" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-rounds-concurrent", ts: "2027-01-01T21:10:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+  const state = barnWatchCalls.barnWatchEscalation(created.data.eventId);
+  state.callControlId = null;
+  state.callingUserId = null;
+  await Promise.all([
+    barnWatchCalls.escalate(created.data.eventId),
+    barnWatchCalls.escalate(created.data.eventId),
+  ]);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 2);
+});
+
+test("acknowledging the alert stops later call rounds", async () => {
+  await armCallEscalation();
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")) });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-ack-round" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-ack-round" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "call-rounds-ack", ts: "2027-01-01T21:20:00.000Z", camera: "stall-1", type: "down_long", severity: "critical", details: { seconds: 180 } },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  await sleep(1200);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+  assert.equal((await call(`/api/barns/${barnId}/watch-events/${created.data.eventId}/ack`, {
+    method: "POST",
+    token: ownerToken,
+    body: {},
+  })).status, 200);
+  await barnWatchCalls.handleBarnWatchCallEvent("call.hangup", { call_control_id: "cc-ack-round" });
+  await sleep(1200);
+  assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, 1);
+});
+
+test("watching restored respects the push opt-out", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const keys = webpush.generateVAPIDKeys();
+  process.env.PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+  process.env.PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+  await camerasJson({ [barnId]: [{ id: "stall-1", name: "Foaling stall" }] });
+  assert.equal((await call(`/api/barns/${barnId}/watch-alerts/me`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { inApp: true, push: false, sms: true, email: true, call: true },
+  })).status, 200);
+  const ownerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-online-owner";
+  const managerEndpoint = "https://fcm.googleapis.com/fcm/send/barn-watch-online-manager";
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: ownerToken,
+    body: { endpoint: ownerEndpoint, keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } },
+  })).status, 201);
+  assert.equal((await call("/api/notifications/push/subscribe", {
+    method: "POST",
+    token: managerToken,
+    body: { endpoint: managerEndpoint, keys: { p256dh: "C".repeat(87), auth: "b".repeat(22) } },
+  })).status, 201);
+  const sends = [];
+  const originalSend = barnWatchPush.barnWatchPushSender.send;
+  barnWatchPush.barnWatchPushSender.send = async (target) => {
+    sends.push(target.endpoint);
+  };
+  try {
+    await barnWatchEscalation.notifyCameraBackOnline(barnId, "stall-1", "Foaling stall");
+    assert.equal(sends.includes(ownerEndpoint), false);
+    assert.equal(sends.includes(managerEndpoint), true);
+  } finally {
+    barnWatchPush.barnWatchPushSender.send = originalSend;
+  }
+});

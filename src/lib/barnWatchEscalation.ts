@@ -488,8 +488,9 @@ async function sendSmsStep(state: StagedState, repeat = false) {
   if (state.acknowledged) return;
   const people = await onCallAudience(state.barnId);
   for (const userId of people) {
+    const smsRound = repeat ? state.smsRound : 0;
     if (!repeat && channelAlreadySucceeded(state.barnId, state.eventId, "sms", userId)) continue;
-    if (!repeat && !(await claimBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId))) continue;
+    if (!(await claimBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, smsRound, 0))) continue;
     if (!(await getAlertPrefs(state.barnId, userId)).sms) {
       logAttempt({
         eventId: state.eventId,
@@ -524,7 +525,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
         providerId: sent.id,
         status: sent.status,
       });
-      if (!repeat) await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, sent.sent ? "sent" : "failed");
+      await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, sent.sent ? "sent" : "failed", smsRound, 0);
     } catch (error) {
       console.warn("[barn-watch] sms alert failed", {
         barnId: state.barnId,
@@ -540,7 +541,7 @@ async function sendSmsStep(state: StagedState, repeat = false) {
         providerId: null,
         status: "failed",
       });
-      if (!repeat) await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, "failed");
+      await finishBarnWatchAlertPair(state.barnId, state.eventId, "sms", userId, "failed", smsRound, 0);
     }
   }
 }
@@ -1012,7 +1013,7 @@ export async function notifyCameraBackOnline(barnId: string, cameraId: string, c
       ref: `barn-watch-online:${barnId}:${cameraId}:${Date.now()}:${userId}`,
       push: false,
     });
-    if (barnWatchVapid()) {
+    if (barnWatchVapid() && (await getAlertPrefs(barnId, userId)).push) {
       await sendBarnWatchPush(userId, {
         title: `Barn Watch watching restored for ${cameraName}`,
         body: message,

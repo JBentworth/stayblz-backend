@@ -330,7 +330,7 @@ async function nextCallee(state: EscalationState) {
       if (!prefs.call) continue;
       const phone = await phoneFor(userId);
       if (!phone) continue;
-      return { userId, phone };
+      return { userId, phone, round: state.round, attempt: state.index };
     }
     state.round += 1;
     state.index = 0;
@@ -364,22 +364,35 @@ export async function escalate(eventId: string) {
   if (state.callControlId) return state;
   const next = await nextCallee(state);
   if (!next) return state;
-  const claim = await claimBarnWatchAlertPairResult(state.barnId, state.eventId, "call", next.userId);
-  if (!claim.claimed && !claim.error) return state;
+  const claim = await claimBarnWatchAlertPairResult(state.barnId, state.eventId, "call", next.userId, next.round, next.attempt);
+  if (!claim.claimed && !claim.error) {
+    if (!state.timer) {
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        void escalate(eventId);
+      }, 1_000);
+      if (typeof state.timer.unref === "function") state.timer.unref();
+    }
+    return state;
+  }
   if (claim.error) {
     console.error("[barn-watch] call claim failed; placing the call anyway", {
       barnId: state.barnId,
       eventId: state.eventId,
       userId: next.userId,
+      round: next.round,
+      attempt: next.attempt,
       code: claim.code,
     });
   }
+  state.index = next.attempt + 1;
   const placed = await placeCall(state, next.userId, next.phone);
   if (claim.claimed) {
-    await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", next.userId, placed ? "placed" : "failed");
+    await finishBarnWatchAlertPair(state.barnId, state.eventId, "call", next.userId, placed ? "placed" : "failed", next.round, next.attempt);
   }
   if (!placed) {
     state.timer = setTimeout(() => {
+      state.timer = null;
       void escalate(eventId);
     }, 1_000);
     if (typeof state.timer.unref === "function") state.timer.unref();

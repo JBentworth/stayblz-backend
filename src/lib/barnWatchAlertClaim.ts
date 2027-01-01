@@ -16,12 +16,12 @@ export type AlertClaimResult = {
   code: string | null;
 };
 
-function claimKey(barnId: string, eventId: string, channel: string, userId: string) {
-  return `${barnId}:${eventId}:${channel}:${userId}`;
+function claimKey(barnId: string, eventId: string, channel: string, userId: string, round: number, attempt: number) {
+  return `${barnId}:${eventId}:${channel}:${userId}:${round}:${attempt}`;
 }
 
-function memoryClaim(barnId: string, eventId: string, channel: AlertClaimChannel, userId: string) {
-  const key = claimKey(barnId, eventId, channel, userId);
+function memoryClaim(barnId: string, eventId: string, channel: AlertClaimChannel, userId: string, round: number, attempt: number) {
+  const key = claimKey(barnId, eventId, channel, userId, round, attempt);
   const current = memoryClaims.get(key);
   const now = Date.now();
   if (!current || current.status === "failed" || (current.status === "sending" && now - current.claimedAt > STALE_MS)) {
@@ -31,8 +31,8 @@ function memoryClaim(barnId: string, eventId: string, channel: AlertClaimChannel
   return false;
 }
 
-function memoryFinish(barnId: string, eventId: string, channel: AlertClaimChannel, userId: string, status: "sent" | "placed" | "failed") {
-  const key = claimKey(barnId, eventId, channel, userId);
+function memoryFinish(barnId: string, eventId: string, channel: AlertClaimChannel, userId: string, status: "sent" | "placed" | "failed", round: number, attempt: number) {
+  const key = claimKey(barnId, eventId, channel, userId, round, attempt);
   const current = memoryClaims.get(key);
   if (!current || current.status !== "sending") return false;
   memoryClaims.set(key, { status, claimedAt: current.claimedAt });
@@ -67,6 +67,8 @@ export async function claimBarnWatchAlertPairResult(
   eventId: string,
   channel: AlertClaimChannel,
   userId: string | null,
+  round = 0,
+  attempt = 0,
 ): Promise<AlertClaimResult> {
   const recipient = userId || NIL_USER;
   try {
@@ -75,13 +77,15 @@ export async function claimBarnWatchAlertPairResult(
       p_event: eventId,
       p_channel: channel,
       p_user: recipient,
+      p_round: round,
+      p_attempt: attempt,
     });
     if (!error) return { claimed: data === true, error: false, code: null };
     const code = logClaimError("claim", channel, error);
-    return { claimed: memoryClaim(barnId, eventId, channel, recipient), error: true, code };
+    return { claimed: memoryClaim(barnId, eventId, channel, recipient, round, attempt), error: true, code };
   } catch (error) {
     const code = logClaimError("claim", channel, error);
-    return { claimed: memoryClaim(barnId, eventId, channel, recipient), error: true, code };
+    return { claimed: memoryClaim(barnId, eventId, channel, recipient, round, attempt), error: true, code };
   }
 }
 
@@ -90,8 +94,10 @@ export async function claimBarnWatchAlertPair(
   eventId: string,
   channel: AlertClaimChannel,
   userId: string | null,
+  round = 0,
+  attempt = 0,
 ) {
-  return (await claimBarnWatchAlertPairResult(barnId, eventId, channel, userId)).claimed;
+  return (await claimBarnWatchAlertPairResult(barnId, eventId, channel, userId, round, attempt)).claimed;
 }
 
 export async function finishBarnWatchAlertPair(
@@ -100,6 +106,8 @@ export async function finishBarnWatchAlertPair(
   channel: AlertClaimChannel,
   userId: string | null,
   status: "sent" | "placed" | "failed",
+  round = 0,
+  attempt = 0,
 ) {
   const recipient = userId || NIL_USER;
   try {
@@ -109,13 +117,15 @@ export async function finishBarnWatchAlertPair(
       p_channel: channel,
       p_user: recipient,
       p_status: status,
+      p_round: round,
+      p_attempt: attempt,
     });
     if (!error) return data === true;
     logClaimError("finish", channel, error);
   } catch (error) {
     logClaimError("finish", channel, error);
   }
-  return memoryFinish(barnId, eventId, channel, recipient, status);
+  return memoryFinish(barnId, eventId, channel, recipient, status, round, attempt);
 }
 
 export async function claimBarnWatchDelivery(barnId: string, eventId: string) {
