@@ -529,6 +529,89 @@ test("oversized JPEG snapshots return 413 and no_video critical escalates until 
   assert.equal(barnWatchEscalation.stagedEscalation(lost.data.eventId).acknowledged, true);
 });
 
+test("voice calls use the voice number and SMS stays on the Stayblz sender", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "sms-key";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+  process.env.TELNYX_VOICE_API_KEY = "voice-key";
+  process.env.TELNYX_VOICE_FROM_NUMBER = "+15555550888";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID = "voice-profile";
+  process.env.ESCALATION_SECONDS = "1";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  await call(`/api/barns/${barnId}/watch-oncall`, { method: "PUT", token: ownerToken, body: { userIds: [owner] } });
+  const placed = [];
+  barnWatchEscalation.useBarnWatchEscalationFetch(async (url, init) => {
+    placed.push({
+      url: String(url),
+      auth: String(init.headers?.Authorization || init.headers?.authorization || ""),
+      body: JSON.parse(String(init.body || "{}")),
+    });
+    if (String(url).endsWith("/v2/calls")) {
+      return new Response(JSON.stringify({ data: { call_control_id: "cc-voice" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ data: { id: "msg-sms" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const created = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { id: "evt-split-1", ts: "2027-01-01T16:00:00.000Z", camera: "stall-1", type: "no_video", severity: "critical", details: {} },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await sleep(1200);
+  const sms = placed.find((row) => row.url.endsWith("/v2/messages"));
+  assert.equal(Boolean(sms), true);
+  assert.equal(sms.auth, "Bearer sms-key");
+  assert.equal(sms.body.from, "+15555550999");
+  await sleep(1200);
+  const voice = placed.find((row) => row.url.endsWith("/v2/calls"));
+  assert.equal(Boolean(voice), true);
+  assert.equal(voice.auth, "Bearer voice-key");
+  assert.equal(voice.body.from, "+15555550888");
+  assert.equal(voice.body.outbound_voice_profile_id, "voice-profile");
+  delete process.env.TELNYX_VOICE_API_KEY;
+  delete process.env.TELNYX_VOICE_FROM_NUMBER;
+  delete process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID;
+});
+
+test("owner test call rings only the requesting owner", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  process.env.FEATURE_BARN_WATCH_CALLS = "on";
+  process.env.TELNYX_API_KEY = "sms-key";
+  process.env.TELNYX_FROM_NUMBER = "+15555550999";
+  process.env.TELNYX_VOICE_API_KEY = "voice-key";
+  process.env.TELNYX_VOICE_FROM_NUMBER = "+15555550888";
+  process.env.TELNYX_CONNECTION_ID = "conn-test";
+  camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  await db.query("update accounts set phone_e164=$2 where id=$1", [owner, "+15555550100"]);
+  const placed = [];
+  barnWatchCalls.useBarnWatchCallFetch(async (url, init) => {
+    placed.push({ url: String(url), body: JSON.parse(String(init.body || "{}")), auth: String(init.headers?.Authorization || "") });
+    return new Response(JSON.stringify({ data: { call_control_id: "cc-owner" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  assert.equal((await call(`/api/barns/${barnId}/watch-test-alert?channel=call&to=me`, { method: "POST", token: managerToken })).status, 403);
+  const fired = await call(`/api/barns/${barnId}/watch-test-alert?channel=call&to=me`, { method: "POST", token: ownerToken });
+  assert.equal(fired.status, 201, JSON.stringify(fired.data));
+  assert.equal(fired.data.channel, "call");
+  assert.equal(fired.data.placed, true);
+  assert.equal(placed.length, 1);
+  assert.equal(placed[0].url.endsWith("/v2/calls"), true);
+  assert.equal(placed[0].body.to, "+15555550100");
+  assert.equal(placed[0].body.from, "+15555550888");
+  assert.equal(placed.some((row) => row.url.endsWith("/v2/messages")), false);
+  delete process.env.TELNYX_VOICE_API_KEY;
+  delete process.env.TELNYX_VOICE_FROM_NUMBER;
+});
+
 test("production call webhook URL uses the API host and the #579 path", async () => {
   const previous = process.env.NODE_ENV;
   process.env.NODE_ENV = "production";

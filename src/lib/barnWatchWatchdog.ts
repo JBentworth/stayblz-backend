@@ -238,6 +238,38 @@ export async function fireTestAlert(barnId: string) {
   return { event: stored.event, title, run: testRuns.get(stored.event.id)! };
 }
 
+export async function recordTestAlert(barnId: string) {
+  const cameras = camerasForBarn(barnId);
+  const camera = cameras[0];
+  const cameraId = camera?.id ?? "barn";
+  const { data } = await supabase.from("member_stables").select("name").eq("id", barnId).maybeSingle();
+  const barn = typeof data?.name === "string" && data.name.trim() ? data.name.trim() : "the barn";
+  const title = `TEST: Barn Watch call check for ${barn}. Press 1 to acknowledge.`;
+  const stored = storeDeviceEvent({
+    barnId,
+    cameraId,
+    ts: new Date().toISOString(),
+    type: "test_alert",
+    severity: "critical",
+    details: { test: true, channel: "call" },
+    snapshotJpeg: null,
+    snapshotUrl: null,
+    test: true,
+    title,
+  });
+  stored.event.test = true;
+  stored.event.title = title;
+  testRuns.set(stored.event.id, {
+    barnId,
+    eventId: stored.event.id,
+    startedAt: stored.event.receivedAt,
+    acked: false,
+    ackedBy: null,
+    ackedAt: null,
+  });
+  return { event: stored.event, title, run: testRuns.get(stored.event.id)!, cameraName: camera?.name ?? cameraId, barnName: barn };
+}
+
 export async function tickBarnWatchWatchdog(now = Date.now()) {
   if (!barnWatchOn()) return { offline: 0, resolved: 0, tests: 0 };
   await seedSupremeQ();

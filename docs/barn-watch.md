@@ -65,7 +65,12 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | `ESCALATION_SECONDS` | Seconds to wait for an acknowledgement before the next step. Default 120. |
 | `BARN_WATCH_CALL_ROUNDS` | How many times to walk the on-call list. Default 3. |
 | `BARN_WATCH_SMS_REPEAT_SECONDS` | After call rounds, SMS repeats this often until acked. Default 180. |
-| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_CONNECTION_ID`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_PUBLIC_KEY` | Voice calls, SMS escalation, and webhook signatures. Missing Telnyx settings log `provider not configured` and do not crash. |
+| `TELNYX_VOICE_API_KEY` | Call Control API key. Falls back to `TELNYX_API_KEY`. |
+| `TELNYX_VOICE_FROM_NUMBER` | Dedicated Barn Watch voice number. Falls back to `TELNYX_FROM_NUMBER`. This number is not used for SMS. |
+| `TELNYX_CONNECTION_ID` | Telnyx Call Control connection. |
+| `TELNYX_OUTBOUND_VOICE_PROFILE_ID` | Optional outbound voice profile for Barn Watch calls. |
+| `TELNYX_PUBLIC_KEY` | Webhook signature key for Call Control and SMS. |
+| `TELNYX_API_KEY`, `TELNYX_FROM_NUMBER`, `TELNYX_MESSAGING_PROFILE_ID` | Existing Stayblz SMS config. Barn Watch texts use this 10DLC sender, not the voice number. `FEATURE_SMS` still gates the older barn texting path. Missing Telnyx settings log `provider not configured` and do not crash. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push for Barn Watch. Falls back to `PUSH_VAPID_PUBLIC_KEY` / `PUSH_VAPID_PRIVATE_KEY`. Missing keys skip push and keep the SMS timer. |
 | `FEATURE_SMS` | Legacy foaling texts send only when this is exactly `on` |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | Invite and alert email |
@@ -147,6 +152,8 @@ Monitoring may set `severityOverrides`, for example `{"up_down":"warning","down_
 `GET/PUT /api/barns/:barnId/watch-test-schedule` owner only. `{enabled, time:"HH:MM", timezone}`. Default `20:00` `America/Denver`, disabled. Supreme Q can get a disabled default row. The daily test does not run until the owner turns it on.
 
 `POST /api/barns/:barnId/watch-test-alert` owner only. Sends the same chain marked `TEST: Barn Watch daily check for <barn name>. Reply SEEN`.
+
+`POST /api/barns/:barnId/watch-test-alert?channel=call&to=me` owner only. Places one TEST call to the requesting owner. Press 1 to acknowledge. It does not SMS or call anyone else.
 
 `POST /api/me/push-subscriptions` `{endpoint, keys:{p256dh, auth}}`. `DELETE /api/me/push-subscriptions` `{endpoint}`.
 

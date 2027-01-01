@@ -90,6 +90,7 @@ import { fanOutBarnWatchEvent, sendWatchInviteNotice } from "../lib/barnWatchAle
 import {
   acknowledgeBarnWatchEvent,
   handleBarnWatchCallEvent,
+  placeOwnerTestCall,
   verifyBarnWatchCallWebhook,
 } from "../lib/barnWatchCalls";
 import {
@@ -109,6 +110,7 @@ import {
 } from "../lib/barnWatchEscalation";
 import {
   fireTestAlert,
+  recordTestAlert,
   getTestSchedule,
   markTestAcked,
   parseTestSchedule,
@@ -609,6 +611,35 @@ router.post(
       return;
     }
     if (!(await requireOwner(req, res, barnId))) return;
+    const channel = String(req.query.channel ?? "").trim().toLowerCase();
+    const to = String(req.query.to ?? "").trim().toLowerCase();
+    if (channel === "call") {
+      if (to !== "me") {
+        fail(res, 400, "A test call can only go to the requesting owner.", "barn_watch_test_call_invalid");
+        return;
+      }
+      const fired = await recordTestAlert(barnId);
+      const ownerId = (req as AuthenticatedRequest).user.id;
+      const placed = await placeOwnerTestCall({
+        eventId: fired.event.id,
+        barnId,
+        cameraId: fired.event.cameraId,
+        cameraName: fired.cameraName,
+        barnName: fired.barnName,
+        userId: ownerId,
+      });
+      res.status(201).json({
+        eventId: fired.event.id,
+        test: true,
+        channel: "call",
+        to: "me",
+        title: fired.title,
+        placed: placed.ok,
+        reason: placed.ok ? null : placed.reason,
+        acked: fired.run.acked,
+      });
+      return;
+    }
     const fired = await fireTestAlert(barnId);
     res.status(201).json({
       eventId: fired.event.id,

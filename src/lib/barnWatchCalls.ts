@@ -67,11 +67,19 @@ export function barnWatchCallWebhookUrl() {
   return `${siteOrigin()}/api/barns/watch-calls/webhook`;
 }
 
+export function voiceApiKey() {
+  return (process.env.TELNYX_VOICE_API_KEY || process.env.TELNYX_API_KEY || "").trim();
+}
+
+export function voiceFromNumber() {
+  return (process.env.TELNYX_VOICE_FROM_NUMBER || process.env.TELNYX_FROM_NUMBER || "").trim();
+}
+
 export function callsConfigured() {
   return (
     barnWatchCallsOn() &&
-    !!(process.env.TELNYX_API_KEY ?? "").trim() &&
-    !!(process.env.TELNYX_FROM_NUMBER ?? "").trim() &&
+    !!voiceApiKey() &&
+    !!voiceFromNumber() &&
     !!(process.env.TELNYX_CONNECTION_ID ?? "").trim()
   );
 }
@@ -100,7 +108,7 @@ async function telnyx(path: string, body: Record<string, unknown>) {
   const response = await fetchImpl(`https://api.telnyx.com/v2${path}`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${(process.env.TELNYX_API_KEY ?? "").trim()}`,
+      Authorization: `Bearer ${voiceApiKey()}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
@@ -235,13 +243,15 @@ async function nextCallee(state: EscalationState) {
 
 async function placeCall(state: EscalationState, userId: string, phone: string) {
   if (!callsConfigured() || state.acknowledged) return false;
+  const profile = (process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID ?? "").trim();
   const placed = await telnyx("/calls", {
     connection_id: (process.env.TELNYX_CONNECTION_ID ?? "").trim(),
     to: phone,
-    from: normalizePhoneE164(process.env.TELNYX_FROM_NUMBER ?? "") ?? process.env.TELNYX_FROM_NUMBER,
+    from: normalizePhoneE164(voiceFromNumber()) ?? voiceFromNumber(),
     webhook_url: barnWatchCallWebhookUrl(),
     webhook_url_method: "POST",
     client_state: Buffer.from(JSON.stringify({ eventId: state.eventId, userId })).toString("base64"),
+    ...(profile ? { outbound_voice_profile_id: profile } : {}),
   });
   if (!placed.ok || !placed.callControlId) return false;
   state.callingUserId = userId;
@@ -332,6 +342,36 @@ export function verifyBarnWatchCallWebhook(body: Buffer, signature: string, time
     return false;
   }
   return verifyTelnyxSignature(body, signature, timestamp, process.env.TELNYX_PUBLIC_KEY ?? "");
+}
+
+export async function placeOwnerTestCall(input: {
+  eventId: string;
+  barnId: string;
+  cameraId: string;
+  cameraName: string;
+  barnName: string;
+  userId: string;
+}) {
+  const phone = await phoneFor(input.userId);
+  if (!phone) return { ok: false as const, reason: "no_phone" };
+  const speak = `TEST: Barn Watch call check for ${input.barnName}. Press 1 to acknowledge.`;
+  startEscalation({
+    eventId: input.eventId,
+    barnId: input.barnId,
+    cameraId: input.cameraId,
+    cameraName: input.cameraName,
+    barnName: input.barnName,
+    type: "watch",
+    test: true,
+    speak,
+  });
+  if (!callsConfigured()) return { ok: false as const, reason: "provider not configured", phone };
+  const state = escalations.get(input.eventId);
+  if (!state) return { ok: false as const, reason: "missing_state", phone };
+  const placed = await placeCall(state, input.userId, phone);
+  return placed
+    ? { ok: true as const, phone, callControlId: state.callControlId }
+    : { ok: false as const, reason: "failed", phone };
 }
 
 export function barnWatchCallsReady() {
