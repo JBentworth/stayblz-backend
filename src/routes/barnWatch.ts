@@ -1655,6 +1655,8 @@ async function refreshAllowlist(
       seen.add(href);
       try {
         const playlistUrl = new URL(href);
+        // The camera master URL has no session id. Fetching it opens a new go2rtc session.
+        if (!playlistUrl.searchParams.has("id")) continue;
         const cached = await cachedCameraFetch({
           barnId,
           camera,

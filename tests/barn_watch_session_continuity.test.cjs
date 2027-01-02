@@ -30,7 +30,10 @@ let masterHits = 0;
 let playlistHits = 0;
 let hangPlaylist = false;
 let playlistSegments = 1;
-const openSessions = new Set();
+let mintSessionIds = false;
+let masterSerial = 0;
+let upstreamDiscontinuity = false;
+const liveSessions = new Set();
 
 function sequenceOf(text) {
   const match = String(text).match(/MEDIA-SEQUENCE:(\d+)/);
@@ -43,7 +46,7 @@ function discontinuitySequenceOf(text) {
 }
 
 function liveIds() {
-  return new Set([session, "sess-stall2", "sess-barn2"]);
+  return liveSessions;
 }
 
 async function camerasJson(map) {
@@ -90,8 +93,13 @@ before(async () => {
     const masterMatch = url.match(/^\/api\/stream\.m3u8\?src=(foalingstall1|stall2|barn2cam)$/);
     if (masterMatch) {
       masterHits += 1;
-      const id = masterMatch[1] === "stall2" ? "sess-stall2" : masterMatch[1] === "barn2cam" ? "sess-barn2" : session;
-      openSessions.add(id);
+      let id = masterMatch[1] === "stall2" ? "sess-stall2" : masterMatch[1] === "barn2cam" ? "sess-barn2" : session;
+      if (mintSessionIds && masterMatch[1] === "foalingstall1") {
+        masterSerial += 1;
+        id = "open-" + masterSerial;
+        session = id;
+      }
+      liveSessions.add(id);
       res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
       res.end("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nhls/playlist.m3u8?id=" + id + "\n");
       return;
@@ -100,13 +108,14 @@ before(async () => {
       playlistHits += 1;
       if (hangPlaylist) return;
       const requested = new URL(url, "http://go2rtc.local").searchParams.get("id");
-      if (Date.now() < playlistReadyAt || !liveIds().has(requested) || !openSessions.has(requested)) {
+      if (Date.now() < playlistReadyAt || !liveIds().has(requested)) {
         res.writeHead(404);
         res.end("missing");
         return;
       }
       const sequence = requested === session ? mediaSequence : 4;
       let body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:" + sequence + "\n";
+      if (upstreamDiscontinuity) body += "#EXT-X-DISCONTINUITY\n";
       for (let i = 0; i < playlistSegments; i++) body += "#EXTINF:0.5,\nsegment.ts?id=" + requested + "\n";
       res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
       res.end(body);
@@ -137,7 +146,9 @@ before(async () => {
 afterEach(() => {
   hangPlaylist = false;
   playlistSegments = 1;
-  openSessions.clear();
+  mintSessionIds = false;
+  upstreamDiscontinuity = false;
+  liveSessions.clear();
   barnWatchCache.resetBarnWatchCache();
 });
 
@@ -168,7 +179,7 @@ test("a go2rtc session expiry mid-playback reopens without a client 410", async 
 
   session = "sess-b";
   mediaSequence = 1;
-  openSessions.delete("sess-a");
+  liveSessions.delete("sess-a");
   const continued = await call(variantPath, { token: ownerToken });
   assert.equal(continued.status, 200, continued.text);
   assert.equal(continued.text.includes("barn_watch_session_gone"), false);
@@ -181,8 +192,7 @@ test("a go2rtc session expiry mid-playback reopens without a client 410", async 
   });
   assert.equal(segment.status, 200);
   assert.equal(await segment.text(), "segment-sess-b");
-  assert.equal(openSessions.size, 1);
-  assert.equal(openSessions.has("sess-b"), true);
+  assert.equal(masterHits, 2);
 });
 
 test("a slow producer start is retried server-side before the client sees a failure", async () => {
@@ -318,6 +328,7 @@ test("discontinuity stays on repeated polls until the window slides past it", as
   mediaSequence = 7;
   playlistReadyAt = 0;
   playlistSegments = 2;
+  masterHits = 0;
   await camerasJson({
     [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + "/api/stream.m3u8?src=foalingstall1" }],
   });
@@ -328,7 +339,7 @@ test("discontinuity stays on repeated polls until the window slides past it", as
 
   session = "sess-disc-b";
   mediaSequence = 1;
-  openSessions.delete("sess-disc-a");
+  liveSessions.delete("sess-disc-a");
   const reopened = await call(variantPath, { token: ownerToken });
   assert.equal(reopened.status, 200, reopened.text);
   assert.equal(sequenceOf(reopened.text), 9);
@@ -357,7 +368,44 @@ test("discontinuity stays on repeated polls until the window slides past it", as
   assert.equal(sequenceOf(slid.text), 11);
   assert.equal(/#EXT-X-DISCONTINUITY(?:\n|$)/.test(slid.text), false);
   assert.equal(discontinuitySequenceOf(slid.text), held + 1);
-  assert.equal(openSessions.size, 1);
+  assert.equal(masterHits, 2);
+});
+
+test("upstream discontinuity tags pass through", async () => {
+  session = "sess-pass";
+  mediaSequence = 4;
+  playlistReadyAt = 0;
+  upstreamDiscontinuity = true;
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + "/api/stream.m3u8?src=foalingstall1" }],
+  });
+  const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
+  const variantPath = master.text.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+  const variant = await call(variantPath, { token: ownerToken });
+  assert.equal(variant.status, 200, variant.text);
+  assert.match(variant.text, /EXT-X-DISCONTINUITY/);
+});
+
+test("a reopen counts upstream opens and does not open an extra master session", async () => {
+  mintSessionIds = true;
+  masterSerial = 0;
+  masterHits = 0;
+  mediaSequence = 7;
+  playlistReadyAt = 0;
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + "/api/stream.m3u8?src=foalingstall1" }],
+  });
+  const master = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`, { token: ownerToken });
+  assert.equal(master.status, 200, master.text);
+  assert.equal(masterHits, 1);
+  const variantPath = master.text.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+  const first = await call(variantPath, { token: ownerToken });
+  assert.equal(first.status, 200, first.text);
+  liveSessions.delete(session);
+  mediaSequence = 1;
+  const continued = await call(variantPath, { token: ownerToken });
+  assert.equal(continued.status, 200, continued.text);
+  assert.equal(masterHits, 2);
 });
 
 test("a hung upstream playlist is bounded to about 4 seconds", async () => {
