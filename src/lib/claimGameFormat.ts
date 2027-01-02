@@ -142,7 +142,180 @@ export function withoutRepeatedSaleText(value: unknown, salesText: unknown): str
   return kept.length ? kept.join(" ") : null;
 }
 
+export type AuctionSaleRow = {
+  name: string | null;
+  date: string | null;
+  hip: string | null;
+  price: string | null;
+  status: string | null;
+  text: string;
+};
+
+const SALE_MONTHS: Record<string, string> = {
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", sept: "09", oct: "10", nov: "11", dec: "12",
+  january: "01", february: "02", march: "03", april: "04", june: "06",
+  july: "07", august: "08", september: "09", october: "10", november: "11", december: "12",
+};
+
+const SALE_VENUES: [RegExp, string][] = [
+  [/keeneland|\bkee(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b/i, "keeneland"],
+  [/saratoga|\bsar(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|new york bred|ny[- ]bred/i, "saratoga"],
+  [/\bobs(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|ocala/i, "obs"],
+  [/fasig(?:-|\s)?tipton|\bfasig\b|\bft[a-z]{1,3}\b/i, "fasig"],
+  [/barretts|\bbar(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "barretts"],
+  [/\btexas\b|\btex(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "texas"],
+  [/ruidoso|\brui(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "ruidoso"],
+  [/heritage(?:\s+place)?|\bher(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "heritage"],
+  [/los alamitos|\blrc\b/i, "alamitos"],
+];
+
+function saleVenue(value: string | null | undefined) {
+  const raw = value ?? "";
+  for (const [pattern, venue] of SALE_VENUES) {
+    if (pattern.test(raw)) return venue;
+  }
+  return null;
+}
+
+function saleMonthYear(value: string | null | undefined) {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  const iso = raw.match(/\b(20\d{2})-(\d{2})(?:-\d{2})?\b/);
+  if (iso) return `${iso[1]}-${iso[2]}`;
+  const named = raw.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+(20\d{2}|\d{2})\b/i);
+  if (named) {
+    const month = SALE_MONTHS[named[1]!.toLowerCase()];
+    const year = named[2]!.length === 2 ? `20${named[2]}` : named[2]!;
+    return month ? `${year}-${month}` : null;
+  }
+  const code = raw.toUpperCase().match(/\b([A-Z]{2,5})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)(?:'?|\s+)?(\d{2}|\d{4})?\b/);
+  if (!code) return null;
+  const month = SALE_MONTHS[code[2]!.toLowerCase()];
+  if (!month) return null;
+  const year = code[3] ? (code[3].length === 2 ? `20${code[3]}` : code[3]) : "";
+  return year ? `${year}-${month}` : `-${month}`;
+}
+
+function saleIdentity(row: AuctionSaleRow) {
+  const blob = [row.name, row.date, row.text].filter(Boolean).join(" ");
+  const venue = saleVenue(row.name) ?? saleVenue(blob);
+  const when = saleMonthYear(row.date) ?? saleMonthYear(blob);
+  return { hip: (row.hip ?? "").toLowerCase(), venue, when };
+}
+
+function saleCodeOf(row: AuctionSaleRow) {
+  const blob = `${row.name ?? ""} ${row.text ?? ""}`.toUpperCase();
+  const match = blob.match(/\b([A-Z]{2,5}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)'?\d{0,4})\b/);
+  return match ? match[1]!.replace(/'/g, "") : null;
+}
+
+function sameRecognizedMonth(left: string, right: string) {
+  if (left.slice(-2) !== right.slice(-2)) return false;
+  const yearA = left.startsWith("-") ? "" : left.slice(0, 4);
+  const yearB = right.startsWith("-") ? "" : right.slice(0, 4);
+  return !yearA || !yearB || yearA === yearB;
+}
+
+function sameDistinctSale(left: AuctionSaleRow, right: AuctionSaleRow) {
+  const codeA = saleCodeOf(left);
+  const codeB = saleCodeOf(right);
+  if (codeA && codeB && codeA === codeB) return true;
+  const a = saleIdentity(left);
+  const b = saleIdentity(right);
+  if (!a.venue || !b.venue || a.venue !== b.venue || !a.when || !b.when) return false;
+  if (!sameRecognizedMonth(a.when, b.when)) return false;
+  if (a.hip && b.hip && a.hip !== b.hip) return false;
+  return true;
+}
+
+function saleCodeOnly(value: string | null) {
+  return !!value && /^[A-Z]{2,5}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)'?\d{0,4}$/i.test(value.trim());
+}
+
+function rowText(row: Omit<AuctionSaleRow, "text">) {
+  return [row.name, row.hip ? `Hip ${row.hip}` : null, row.date, row.price ?? row.status].filter(Boolean).join(" · ");
+}
+
+function rowFromCatalog(value: unknown): AuctionSaleRow | null {
+  const sale = parseCatalogSale(value);
+  if (!sale) {
+    const line = formatCatalogSale(value);
+    if (!line) return null;
+    const hip = line.match(/\bhip\s*#?\s*([A-Za-z0-9-]+)/i)?.[1] ?? null;
+    return { name: line, date: null, hip, price: null, status: null, text: line };
+  }
+  const price = sale.price && !/^not shown$/i.test(sale.price) ? sale.price : null;
+  const status = sale.price && /^not shown$/i.test(sale.price) ? "price not shown" : null;
+  const row = { name: sale.sale, date: sale.date, hip: sale.hip, price, status };
+  const textLine = rowText(row);
+  return textLine ? { ...row, text: textLine } : null;
+}
+
+function rowFromSalesPq(value: unknown): AuctionSaleRow | null {
+  const line = text(value);
+  if (!line) return null;
+  const price = line.match(/\$\s?[\d,.]+(?:\s?[kKmM])?/)?.[0]?.replace(/\s+/g, "") ?? null;
+  const hip = line.match(/\bhip\s*#?\s*([A-Za-z0-9-]+)/i)?.[1] ?? null;
+  const name = line.replace(/\$\s?[\d,.]+(?:\s?[kKmM])?/g, "").replace(/\bhip\s*#?\s*[A-Za-z0-9-]+/ig, "").replace(/\s+/g, " ").trim() || line;
+  const row = { name, date: null, hip, price, status: price ? null : line };
+  return { ...row, text: line };
+}
+
+/** One row per auction sale, merged across sales-pq, catalog, and comps. */
+export function auctionSaleRows(history: unknown, comps?: unknown): AuctionSaleRow[] {
+  const sales = formatSalesHistory(history);
+  const rows: AuctionSaleRow[] = [];
+  const push = (row: AuctionSaleRow | null) => {
+    if (!row?.text) return;
+    const existing = rows.findIndex((item) => sameDistinctSale(item, row));
+    if (existing >= 0) {
+      const prior = rows[existing]!;
+      const priced = row.price ? row : prior.price ? prior : row;
+      const other = priced === row ? prior : row;
+      const merged = {
+        name: other.name && !saleCodeOnly(other.name) ? other.name : (priced.name || other.name),
+        date: other.date || priced.date,
+        hip: other.hip || priced.hip,
+        price: priced.price || other.price,
+        status: priced.price || other.price ? null : (priced.status || other.status),
+        text: "",
+      };
+      merged.text = rowText(merged) || prior.text;
+      rows[existing] = merged;
+      return;
+    }
+    rows.push(row);
+  };
+  if (sales?.catalogSale || sales?.catalogSales) push(rowFromCatalog(sales.catalogSale ?? sales.catalogSales));
+  if (sales?.salesPq) {
+    for (const part of sales.salesPq.split(/\s*;\s*/)) push(rowFromSalesPq(part));
+  } else if (typeof history === "string") {
+    push(rowFromCatalog(history) ?? rowFromSalesPq(history));
+  }
+  if (Array.isArray(comps)) {
+    for (const comp of comps) {
+      if (!comp || typeof comp !== "object") continue;
+      const item = comp as { text?: unknown; priceUsd?: unknown; hip?: unknown; sale?: unknown; date?: unknown };
+      const price = typeof item.priceUsd === "number" ? `$${Math.round(item.priceUsd).toLocaleString("en-US")}` : text(item.priceUsd);
+      const row = {
+        name: text(item.sale) ?? text(item.text),
+        date: text(item.date),
+        hip: text(item.hip),
+        price,
+        status: null,
+        text: "",
+      };
+      row.text = rowText(row) || text(item.text) || "";
+      push(row.text ? row : null);
+    }
+  }
+  return rows;
+}
+
 export function salesHistoryTextFor(history: unknown): string | null {
+  const rows = auctionSaleRows(history);
+  if (rows.length) return rows.map((row) => row.text).join("; ");
   const sales = formatSalesHistory(history);
   if (!sales) return dedupeSaleLines(typeof history === "string" ? history : null);
   return dedupeSaleLines([sales.salesPq, sales.catalogSales].filter(Boolean).join(" · "));
@@ -288,7 +461,7 @@ export function slimTargetItem(item: Record<string, unknown>) {
   }
   const damRecord = item.firstDamText ?? item.damBlackTypeText;
   next.firstDamLine = item.firstDamLine ?? firstDamLine(damRecord, item.dam);
-  next.firstDamText = firstDamLine(damRecord, item.dam) ?? item.firstDamText ?? null;
+  next.firstDamText = stripDamLabel(damRecord) ?? item.firstDamText ?? null;
   next.damBlackTypeText = stripDamLabel(item.damBlackTypeText) ?? stripDamLabel(damRecord);
   if (next.salesHistoryText) next.salesHistoryText = dedupeSaleLines(next.salesHistoryText);
   if (typeof next.whySummary === "string") next.whySummary = withoutRepeatedSaleText(next.whySummary, next.salesHistoryText) ?? next.whySummary;

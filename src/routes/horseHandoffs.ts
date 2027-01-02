@@ -62,13 +62,40 @@ const router = Router();
 router.use(requireAuth);
 const sendLimit = authLimit("horse-handoff-send", 30, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 
+const handoffListCache = new Map<string, { at: number; handoffs: unknown }>();
+
 router.get("/", asyncRoute(async (req, res) => {
+  const userId = me(req).id;
+  const cached = handoffListCache.get(userId);
   try {
-    res.json({ handoffs: await rememberUser(me(req).id, "horse-handoffs", () => listSent(me(req).id)) });
+    const handoffs = await Promise.race([
+      rememberUser(userId, "horse-handoffs", () => listSent(userId)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+    ]);
+    if (handoffs) {
+      handoffListCache.set(userId, { at: Date.now(), handoffs });
+      res.json({ handoffs });
+      return;
+    }
+    if (cached) {
+      res.json({ handoffs: cached.handoffs, stale: true });
+      return;
+    }
+    res.json({ handoffs: [], stale: true });
   } catch (error) {
+    if (isSchemaPending(error)) {
+      fail(res, error, "list");
+      return;
+    }
     try {
-      res.json({ handoffs: await listSent(me(req).id) });
+      const handoffs = await listSent(userId);
+      handoffListCache.set(userId, { at: Date.now(), handoffs });
+      res.json({ handoffs });
     } catch (retryError) {
+      if (cached && !isSchemaPending(retryError)) {
+        res.json({ handoffs: cached.handoffs, stale: true });
+        return;
+      }
       fail(res, retryError, "list");
     }
   }

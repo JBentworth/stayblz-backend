@@ -38,6 +38,7 @@ import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
 import { hydrateTargetsPage, loadTargetDetail, persistTargetSnapshot } from "../lib/claimGameTargets";
 import { slimTargetItem } from "../lib/claimGameFormat";
 import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
+import { allLimited } from "../lib/limitConcurrency";
 
 const router = Router();
 router.use(requireAuth);
@@ -211,13 +212,13 @@ router.get(
           res.status(400).json({ error: "Name the track.", code: "track_required" });
           return;
         }
-        const loaded = await Promise.all(tracks.map(async (track) => {
-        try {
-          return await withStayblzTrainerMatches(await loadTrackTrainers(track));
-        } catch {
-          return { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
-        }
-      }));
+        const loaded = await allLimited(2, tracks.map((track) => async () => {
+          try {
+            return await withStayblzTrainerMatches(await loadTrackTrainers(track));
+          } catch {
+            return { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
+          }
+        }));
         res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
         res.json({ tracks: loaded });
         return;
@@ -229,7 +230,13 @@ router.get(
       }
       let body;
       try {
-        body = await withStayblzTrainerMatches(await loadTrackTrainers(track));
+        const loaded = await loadTrackTrainers(track);
+        body = await Promise.race([
+          withStayblzTrainerMatches(loaded),
+          new Promise<typeof loaded & { stale: true }>((resolve) => {
+            setTimeout(() => resolve({ ...loaded, stale: true }), process.env.NODE_ENV === "test" ? 2_500 : 3_000);
+          }),
+        ]);
       } catch {
         body = { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
       }
@@ -261,7 +268,13 @@ const sendBoard = asyncRoute(async (req, res) => {
     }
     const started = Date.now();
     assertUnlocked(await statusFor(user));
-    const body = await enrichBoardTrainerMeta(await loadBoard(user.id, filters));
+    const loaded = await loadBoard(user.id, filters);
+    const body = await Promise.race([
+      enrichBoardTrainerMeta(loaded),
+      new Promise<typeof loaded>((resolve) => {
+        setTimeout(() => resolve(loaded), process.env.NODE_ENV === "test" ? 400 : 400);
+      }),
+    ]);
     res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
     res.json(body);
   } catch (error) {
@@ -350,7 +363,7 @@ const sendTargets = asyncRoute(async (req, res) => {
       const page = await Promise.race([
         hydrateTargetsPage(loaded.page),
         new Promise<typeof loaded.page>((resolve) => {
-          setTimeout(() => resolve(loaded.page), process.env.NODE_ENV === "test" ? 2_000 : 800);
+          setTimeout(() => resolve(loaded.page), process.env.NODE_ENV === "test" ? 800 : 400);
         }),
       ]);
       const slim = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => slimTargetItem(row as Record<string, unknown>)) : rows);

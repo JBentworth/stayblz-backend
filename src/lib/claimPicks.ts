@@ -9,7 +9,6 @@ import {
   onClaimPicksForget,
   overlayClaimEntries,
   peekClaimBoardEntries,
-  restoreClaimBoardSnapshot,
   startStillUpcoming,
   type BoardEntry,
 } from "./claimGame";
@@ -20,7 +19,7 @@ import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, re
 import { aggregateStakesCredentials } from "./claimPickStakes";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
-import { blackTypeNotesWithoutDam, cleanWatchOuts, compsStatusFor, dedupeSaleComps, dedupeSaleLines, firstDamLine, formatSalesHistory, salesHistoryTextFor, stripDamLabel } from "./claimGameFormat";
+import { auctionSaleRows, blackTypeNotesWithoutDam, cleanWatchOuts, compsStatusFor, dedupeSaleComps, dedupeSaleLines, firstDamLine, formatSalesHistory, salesHistoryTextFor, stripDamLabel } from "./claimGameFormat";
 import { utahToday } from "./appTime";
 import {
   DEFAULT_SCOUT_RULES,
@@ -115,6 +114,7 @@ export type ClaimPick = {
   firstDamText: string | null;
   firstDamLine: string | null;
   salesHistoryText: string | null;
+  auctionRows?: { name: string | null; date: string | null; hip: string | null; price: string | null; status: string | null; text: string }[];
   salesHistory: { salesPq: string | null; catalogSales: string | null; catalogSale?: { sale: string | null; hip: string | null; date: string | null; price: string | null; source: string | null } | null; maxSalePriceUsd: number | null } | null;
   compsStatus: "ready" | "none" | "pending";
   earningsUsd: number | null;
@@ -383,7 +383,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
   const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
   const damRecord = labelDamBlackType(rawDam ?? damFromOwn, damName);
   const labeledDam = firstDamLine(damRecord, damName);
-  const firstDamText = labeledDam ?? damRecord;
+  const firstDamText = damRecord;
   const formattedSales = formatSalesHistory({
     salesPq: saleInput.salesPq,
     catalogSales: saleInput.catalogSales,
@@ -651,9 +651,10 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
     damBlackTypeText: stripDamLabel(scored.facts.firstDamText),
-    firstDamText: scored.facts.firstDamText,
+    firstDamText: stripDamLabel(scored.facts.firstDamText),
     firstDamLine: scored.facts.firstDamLine,
     salesHistoryText: scored.facts.salesHistoryText,
+    auctionRows: auctionSaleRows(scored.facts.salesHistory),
     salesHistory: scored.facts.salesHistory,
     earningsUsd: scored.facts.earningsUsd,
     salePriceUsd: scored.facts.salePrice,
@@ -955,7 +956,7 @@ const PICKS_MEMO_MS = 10 * 60_000;
 const picksFast = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_FAST_MS = 60_000;
 export const PICKS_STALE_MS = 10 * 60_000;
-const PICKS_WAIT_MS = process.env.NODE_ENV === "test" ? 2_500 : 2_500;
+const PICKS_WAIT_MS = process.env.NODE_ENV === "test" ? 2_500 : 800;
 let lastPicksOkAt = 0;
 let lastPicksErrorAt = 0;
 let lastSharedPicks: PicksBody | null = null;
@@ -1317,7 +1318,7 @@ async function withPicksDeadline<T>(work: Promise<T>, fallback: () => T | null):
 
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
-  await restoreClaimBoardSnapshot().catch(() => false);
+  await peekClaimBoardEntries().catch(() => []);
   const disk = await loadDiskPicks();
   const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
   if (peekedRules && picksFastOn()) {
@@ -1517,9 +1518,12 @@ export async function listMyTargets(userId: string, includePast = false) {
     const match = matchTargetEntry(item, entries);
     return !match || (!(match.salesHistory?.salesPq || match.value?.salesHistory?.salesPq) && (match.earningsUsd ?? match.value?.earningsUsd) == null);
   });
-  if (needsCareer) {
+  if (needsCareer && !entries.length) {
     try {
-      careerRows = await loadRecentCareerRows(utahToday());
+      careerRows = await Promise.race([
+        loadRecentCareerRows(utahToday()),
+        new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 400)),
+      ]);
     } catch {
       careerRows = [];
     }
