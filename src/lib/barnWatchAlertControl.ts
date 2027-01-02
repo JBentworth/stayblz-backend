@@ -755,9 +755,9 @@ export async function decideBarnWatchDelivery(event: BarnWatchEvent): Promise<De
   return { notify: true, mode: "full", suppressedReason: null, rollupParentId: null };
 }
 
-function eventHasSnapshot(event: BarnWatchEvent) {
-  const { snapshotForEvent } = require("./barnWatchIngest") as typeof import("./barnWatchIngest");
-  return Boolean(snapshotForEvent(event.id) || event.snapshotUrl);
+async function eventHasSnapshot(event: BarnWatchEvent) {
+  const { eventHasDurableSnapshot } = require("./barnWatchFeedback") as typeof import("./barnWatchFeedback");
+  return eventHasDurableSnapshot(event.barnId, event.id);
 }
 
 function stampLabelOnEvent(row: AlertLabelRow) {
@@ -938,7 +938,7 @@ export async function applyAlertAction(input: {
       note: input.note ?? null,
       userId: input.userId,
       at: event.alertActionAt || nowIso(),
-      hasSnapshot: eventHasSnapshot(event),
+      hasSnapshot: await eventHasSnapshot(event),
     });
   }
 

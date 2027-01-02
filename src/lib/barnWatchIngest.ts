@@ -243,6 +243,10 @@ export function snapshotForEvent(eventId: string) {
   return snapshots.get(eventId) ?? null;
 }
 
+export function forgetBarnWatchIngestSnapshots() {
+  snapshots.clear();
+}
+
 export function rememberNoVideo(barnId: string, cameraId: string, eventId: string) {
   openNoVideo.set(cameraKey(barnId, cameraId), eventId);
 }

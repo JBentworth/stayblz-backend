@@ -71,8 +71,13 @@ const snapshots = new Map<string, { barnId: string; cameraId: string; jpeg: Buff
 const DEFAULT_FEEDBACK_SNAPSHOT_MAX = 500;
 const DEFAULT_FEEDBACK_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
 const FEEDBACK_SNAPSHOT_TTL_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_ID_CHUNK = 500;
+const OFFLINE_EVENT_TYPES = new Set(["no_video", "foal_watch_offline"]);
 const hydratedBarns = new Set<string>();
 let testClear: Promise<void> | null = null;
+let forcedSnapshotWriteError: { code?: string; message: string } | null = null;
+let forcedSnapshotWriteFailures = 0;
+let snapshotWriteAttempts = 0;
 
 function cameraKey(barnId: string, cameraId: string) {
   return `${barnId}:${cameraId}`;
@@ -85,11 +90,18 @@ function missingTable(error: { code?: string; message?: string } | null | undefi
   return ["42P01", "PGRST205", "PGRST204", "42703"].includes(code) || /does not exist|schema cache/i.test(message);
 }
 
-export function resetBarnWatchFeedback() {
+export function forgetBarnWatchFeedbackMemory() {
   feedbackRows.length = 0;
   resetAt.clear();
   snapshots.clear();
   hydratedBarns.clear();
+}
+
+export function resetBarnWatchFeedback() {
+  forgetBarnWatchFeedbackMemory();
+  forcedSnapshotWriteError = null;
+  forcedSnapshotWriteFailures = 0;
+  snapshotWriteAttempts = 0;
   if (process.env.NODE_ENV === "test") {
     testClear = Promise.all([
       supabase.from("barn_watch_event_feedback").delete().gte("created_at", "1970-01-01"),
@@ -98,6 +110,16 @@ export function resetBarnWatchFeedback() {
       supabase.from("barn_watch_device_events").delete().gte("created_at", "1970-01-01"),
     ]).then(() => undefined);
   }
+}
+
+export function forceBarnWatchSnapshotWriteError(error: { code?: string; message: string } | null, failures = Number.POSITIVE_INFINITY) {
+  if (process.env.NODE_ENV !== "test") return;
+  forcedSnapshotWriteError = error;
+  forcedSnapshotWriteFailures = error ? failures : 0;
+}
+
+export function barnWatchSnapshotWriteAttempts() {
+  return snapshotWriteAttempts;
 }
 
 export function isSafetyEventType(type: string) {
@@ -157,6 +179,19 @@ export function pruneBarnWatchFeedbackSnapshots(now = Date.now()) {
 export function rememberEventSnapshot(eventId: string, barnId: string, cameraId: string, jpeg: Buffer) {
   snapshots.set(eventId, { barnId, cameraId, jpeg, at: Date.now() });
   pruneBarnWatchFeedbackSnapshots();
+}
+
+export function memoryHasEventSnapshot(barnId: string, eventId: string) {
+  pruneBarnWatchFeedbackSnapshots();
+  const memory = snapshots.get(eventId);
+  if (memory && memory.barnId === barnId) return true;
+  return Boolean(snapshotForEvent(eventId));
+}
+
+export function snapshotStatusForEvent(type: string, hasSnapshot: boolean): "available" | "offline" | "none" {
+  if (hasSnapshot) return "available";
+  if (OFFLINE_EVENT_TYPES.has(type)) return "offline";
+  return "none";
 }
 
 export function cameraTimezone(barnId: string, cameraId: string) {
@@ -404,20 +439,32 @@ export async function persistEventRecord(event: BarnWatchEvent, jpeg: Buffer | n
   return runAsBarnWatch(() => persistEventRecordInner(event, jpeg, clientEventId));
 }
 
+async function writeSnapshotRow(event: BarnWatchEvent, jpeg: Buffer) {
+  const row = {
+    event_id: event.id,
+    stable_id: event.barnId,
+    camera_id: event.cameraId,
+    jpeg_base64: jpeg.toString("base64"),
+  };
+  const write = async () => {
+    snapshotWriteAttempts += 1;
+    if (forcedSnapshotWriteError && forcedSnapshotWriteFailures > 0) {
+      forcedSnapshotWriteFailures -= 1;
+      return { error: forcedSnapshotWriteError };
+    }
+    return supabase.from("barn_watch_event_snapshots").upsert(row, { onConflict: "event_id" });
+  };
+  let snap = await write();
+  if (snap.error && !missingTable(snap.error)) {
+    snap = await write();
+  }
+  return snap;
+}
+
 async function persistEventRecordInner(event: BarnWatchEvent, jpeg: Buffer | null, clientEventId?: string | null) {
   if (testClear) await testClear;
   if (jpeg) rememberEventSnapshot(event.id, event.barnId, event.cameraId, jpeg);
-  const snapshotWrite = jpeg
-    ? supabase.from("barn_watch_event_snapshots").upsert(
-        {
-          event_id: event.id,
-          stable_id: event.barnId,
-          camera_id: event.cameraId,
-          jpeg_base64: jpeg.toString("base64"),
-        },
-        { onConflict: "event_id" },
-      )
-    : Promise.resolve({ error: null });
+  const snapshotWrite = jpeg ? writeSnapshotRow(event, jpeg) : Promise.resolve({ error: null });
   const eventRow = {
     id: event.id,
     client_event_id: clientEventId ?? null,
@@ -485,6 +532,68 @@ function decodeJpeg(value: unknown): Buffer | null {
     return null;
   }
   return null;
+}
+
+export async function persistCapturedEventSnapshot(event: BarnWatchEvent, jpeg: Buffer) {
+  return runAsBarnWatch(async () => {
+    if (testClear) await testClear;
+    if (memoryHasEventSnapshot(event.barnId, event.id)) return true;
+    const existing = await supabase
+      .from("barn_watch_event_snapshots")
+      .select("event_id")
+      .eq("event_id", event.id)
+      .eq("stable_id", event.barnId)
+      .maybeSingle();
+    if (!existing.error && existing.data) return true;
+    rememberEventSnapshot(event.id, event.barnId, event.cameraId, jpeg);
+    const snap = await writeSnapshotRow(event, jpeg);
+    if (snap.error && !missingTable(snap.error)) {
+      console.error("[barn-watch] captured snapshot persist failed", snap.error.message);
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function storedSnapshotEventIds(barnId: string, eventIds: string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  const ids = [...new Set(eventIds.filter(Boolean))];
+  for (let i = 0; i < ids.length; i += SNAPSHOT_ID_CHUNK) {
+    const chunk = ids.slice(i, i + SNAPSHOT_ID_CHUNK);
+    const stored = await supabase
+      .from("barn_watch_event_snapshots")
+      .select("event_id")
+      .eq("stable_id", barnId)
+      .in("event_id", chunk);
+    if (stored.error) {
+      if (!missingTable(stored.error)) {
+        console.error("[barn-watch] snapshot listing lookup failed", stored.error.message);
+      }
+      return new Set<string>();
+    }
+    for (const row of stored.data ?? []) {
+      const id = String(row.event_id ?? "");
+      if (id) found.add(id);
+    }
+  }
+  return found;
+}
+
+export async function eventHasDurableSnapshot(barnId: string, eventId: string) {
+  if (memoryHasEventSnapshot(barnId, eventId)) return true;
+  const stored = await supabase
+    .from("barn_watch_event_snapshots")
+    .select("event_id")
+    .eq("event_id", eventId)
+    .eq("stable_id", barnId)
+    .maybeSingle();
+  if (stored.error) {
+    if (!missingTable(stored.error)) {
+      console.error("[barn-watch] snapshot presence lookup failed", stored.error.message);
+    }
+    return false;
+  }
+  return Boolean(stored.data);
 }
 
 export async function loadEventSnapshot(barnId: string, eventId: string) {
@@ -636,10 +745,11 @@ export async function resetCameraTraining(barnId: string, cameraId: string, user
   return deriveCameraTuning(barnId, cameraId, cameraForBarn(barnId, cameraId)?.name ?? cameraId);
 }
 
-export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
+export function publicWatchEvent(barnId: string, event: BarnWatchEvent, storedIds?: Set<string>) {
   const camera = cameraForBarn(barnId, event.cameraId);
   const feedback = latestFeedbackForEvent(event.id);
   const jpeg = snapshots.get(event.id)?.jpeg ?? snapshotForEvent(event.id);
+  const hasSnapshot = Boolean(jpeg) || Boolean(storedIds?.has(event.id));
   return {
     id: event.id,
     cameraId: event.cameraId,
@@ -651,9 +761,10 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
     receivedAt: event.receivedAt,
     timezone: cameraTimezone(barnId, event.cameraId),
     test: Boolean(event.test),
-    hasSnapshot: Boolean(jpeg),
-    snapshotPath: jpeg ? snapshotPathForEvent(barnId, event.id) : null,
-    snapshotUrl: jpeg ? snapshotPathForEvent(barnId, event.id) : null,
+    hasSnapshot,
+    snapshotStatus: snapshotStatusForEvent(event.type, hasSnapshot),
+    snapshotPath: hasSnapshot ? snapshotPathForEvent(barnId, event.id) : null,
+    snapshotUrl: hasSnapshot ? snapshotPathForEvent(barnId, event.id) : null,
     feedback: feedback?.label ?? null,
     feedbackReason: event.feedbackReason ?? feedback?.reason ?? null,
     acknowledged: Boolean(event.acknowledgedAt || event.resolvedAt),
@@ -674,9 +785,15 @@ export function publicWatchEvent(barnId: string, event: BarnWatchEvent) {
   };
 }
 
-export function listedWatchEvents(barnId: string, activeOnly: boolean) {
+export async function listedWatchEvents(barnId: string, activeOnly: boolean) {
   pruneBarnWatchFeedbackSnapshots();
-  return barnWatchEventsForBarn(barnId)
-    .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt && !event.suppressedReason : true))
-    .map((event) => publicWatchEvent(barnId, event));
+  const events = barnWatchEventsForBarn(barnId)
+    .filter((event) => (activeOnly ? !event.acknowledgedAt && !event.resolvedAt && !event.suppressedReason : true));
+  let storedIds: Set<string> = new Set();
+  try {
+    storedIds = await storedSnapshotEventIds(barnId, events.map((event) => event.id));
+  } catch (error) {
+    console.error("[barn-watch] snapshot listing lookup failed", error instanceof Error ? error.message : error);
+  }
+  return events.map((event) => publicWatchEvent(barnId, event, storedIds));
 }

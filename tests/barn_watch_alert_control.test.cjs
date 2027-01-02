@@ -684,7 +684,10 @@ test("false_alarm requires a reason and rejects a long note", async () => {
 for (const reason of FALSE_ALARM_REASONS) {
   test(`false_alarm ${reason} acks a non-critical alert and quiets later events of that type`, async () => {
     await arm();
-    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+    const jpeg = Buffer.from(
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+      "base64",
+    ).toString("base64");
     const first = await postEvent({ type: "restless", severity: "warning", snapshot: jpeg });
     assert.equal(first.status, 200, JSON.stringify(first.data));
     const tapped = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
@@ -756,7 +759,10 @@ test("false_alarm on a warning foaling event acks and does not quiet later foali
 
 test("alert labels are manager-only and include snapshot URLs", async () => {
   await arm();
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const jpeg = Buffer.from(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+    "base64",
+  ).toString("base64");
   const event = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
   const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
     method: "POST",
