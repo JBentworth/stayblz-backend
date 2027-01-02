@@ -160,7 +160,10 @@ test("owner search finds Stayblz members without private fields", async () => {
   assert.equal(found.handle, null);
   assert.equal(found.status, "none");
   assert.equal(found.canInvite, true);
-  assert.deepEqual(Object.keys(found).sort(), ["avatar", "avatarUrl", "canInvite", "displayName", "handle", "id", "status", "username"]);
+  assert.deepEqual(Object.keys(found).sort(), ["avatar", "avatarUrl", "canInvite", "displayName", "handle", "id", "inOwnBarn", "inOwnerBarn", "rank", "status", "username"]);
+  assert.equal(found.inOwnBarn, false);
+  assert.equal(found.inOwnerBarn, false);
+  assert.equal(found.rank, 1);
   assertNoPrivateFields(ownerSearch.data);
   assert.equal(ownerSearch.data.people.some((row) => row.id === owner), false);
   assert.equal(ownerSearch.data.people.length <= 10, true);
@@ -186,6 +189,96 @@ test("owner search finds Stayblz members without private fields", async () => {
   const memberRow = memberStatus.data.people.find((row) => row.id === member);
   assert.equal(memberRow.status, "member");
   assert.equal(memberRow.canInvite, false);
+});
+
+test("name search stays platform-wide, ranks barn people first, and exact contact lookup stays private", async () => {
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+    [otherBarnId]: [{ id: "stall-2", name: "Other stall" }],
+  });
+  const alexBarn = "c1111111-1111-4111-8111-111111111191";
+  const alexAway = "c2222222-2222-4222-8222-222222222292";
+  const alexClient = "c3333333-3333-4333-8333-333333333393";
+  const optedOut = "c4444444-4444-4444-8444-444444444494";
+  for (const [id, email, first, last] of [
+    [alexBarn, "alex.barn@example.test", "Alex", "Barn"],
+    [alexAway, "alex.away@example.test", "Alex", "Away"],
+    [alexClient, "alex.client@example.test", "Alex", "Client"],
+    [optedOut, "opted.out@example.test", "Alex", "Quiet"],
+  ]) {
+    await db.query("insert into auth.users(id, email) values ($1, $2)", [id, email]);
+    await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [id, email, first, last]);
+  }
+  await db.query(
+    "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Alex Barn','member')",
+    [barnId, alexBarn],
+  );
+  await db.query(
+    "insert into billing_clients(stable_id, name, email, linked_user_id) values ($1, 'Alex Client', 'alex.client@example.test', $2)",
+    [barnId, alexClient],
+  );
+  await db.query("insert into chat_profiles(user_id, discoverable, show_active) values ($1, false, true)", [optedOut]);
+  await db.query("update accounts set phone_e164=$2 where id=$1", [groom, "+15555550166"]);
+
+  const ranked = await call(`/api/barns/${barnId}/watch-people?q=Alex`, { token: ownerToken });
+  assert.equal(ranked.status, 200, JSON.stringify(ranked.data));
+  const rankedIds = ranked.data.people.map((row) => row.id);
+  assert.equal(rankedIds.includes(alexBarn), true, JSON.stringify(ranked.data));
+  assert.equal(rankedIds.includes(alexClient), true, JSON.stringify(ranked.data));
+  assert.equal(rankedIds.includes(alexAway), true, JSON.stringify(ranked.data));
+  assert.equal(rankedIds.includes(optedOut), false, JSON.stringify(ranked.data));
+  assert.ok(rankedIds.indexOf(alexBarn) < rankedIds.indexOf(alexAway), JSON.stringify(rankedIds));
+  assert.ok(rankedIds.indexOf(alexClient) < rankedIds.indexOf(alexAway), JSON.stringify(rankedIds));
+  assert.equal(ranked.data.people.find((row) => row.id === alexBarn).inOwnBarn, true);
+  assert.equal(ranked.data.people.find((row) => row.id === alexBarn).inOwnerBarn, true);
+  assert.equal(ranked.data.people.find((row) => row.id === alexBarn).rank, 0);
+  assert.equal(ranked.data.people.find((row) => row.id === alexClient).inOwnBarn, true);
+  assert.equal(ranked.data.people.find((row) => row.id === alexAway).inOwnBarn, false);
+  assert.equal(ranked.data.people.find((row) => row.id === alexAway).rank, 1);
+  assertNoPrivateFields(ranked.data);
+
+  const awayOnly = await call(`/api/barns/${barnId}/watch-people?q=Away`, { token: ownerToken });
+  assert.equal(awayOnly.data.people.some((row) => row.id === alexAway), true);
+
+  const mixedEmail = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("  Groom@Example.TEST  ")}`, { token: ownerToken });
+  assert.equal(mixedEmail.status, 200, JSON.stringify(mixedEmail.data));
+  assert.equal(mixedEmail.data.people.length, 1);
+  assert.equal(mixedEmail.data.people[0].id, groom);
+  assertNoPrivateFields(mixedEmail.data);
+
+  const unknownEmail = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("nobody@example.test")}`, { token: ownerToken });
+  assert.equal(unknownEmail.status, 200, JSON.stringify(unknownEmail.data));
+  assert.deepEqual(unknownEmail.data.people, []);
+
+  const phoneSearch = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("+1 (555) 555-0166")}`, { token: ownerToken });
+  assert.equal(phoneSearch.status, 200, JSON.stringify(phoneSearch.data));
+  assert.equal(phoneSearch.data.people.length, 1);
+  assert.equal(phoneSearch.data.people[0].id, groom);
+  assert.equal(JSON.stringify(phoneSearch.data).includes("555"), false);
+  assert.equal(JSON.stringify(phoneSearch.data).includes("+1555"), false);
+  assertNoPrivateFields(phoneSearch.data);
+
+  const nationalPhone = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("5555550166")}`, { token: ownerToken });
+  assert.equal(nationalPhone.status, 200, JSON.stringify(nationalPhone.data));
+  assert.equal(nationalPhone.data.people.length, 1);
+  assert.equal(nationalPhone.data.people[0].id, groom);
+  assertNoPrivateFields(nationalPhone.data);
+
+  const partialPhone = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("555-016")}`, { token: ownerToken });
+  assert.equal(partialPhone.status, 200, JSON.stringify(partialPhone.data));
+  assert.equal(partialPhone.data.people.some((row) => row.id === groom), false);
+
+  const unknownPhone = await call(`/api/barns/${barnId}/watch-people?q=${encodeURIComponent("+15555550999")}`, { token: ownerToken });
+  assert.equal(unknownPhone.status, 200, JSON.stringify(unknownPhone.data));
+  assert.deepEqual(unknownPhone.data.people, []);
+
+  const quietSearch = await call(`/api/barns/${barnId}/watch-people?q=Quiet`, { token: ownerToken });
+  assert.equal(quietSearch.data.people.some((row) => row.id === optedOut), false);
+  const blockedSearch = await call(`/api/barns/${barnId}/watch-people?q=Blocked`, { token: ownerToken });
+  assert.equal(blockedSearch.data.people.some((row) => row.id === blocked), false);
+  assert.equal((await call(`/api/barns/${barnId}/watch-people?q=Alex`, { token: managerToken })).status, 403);
+  assert.equal((await call(`/api/barns/${barnId}/watch-people?q=Alex`, { token: memberToken })).status, 403);
+  assert.equal((await call(`/api/barns/${barnId}/watch-people?q=Alex`, { token: strangerToken })).status, 403);
 });
 
 test("invite by userId notifies in-app, grants that barn only, and revoke removes access", async () => {

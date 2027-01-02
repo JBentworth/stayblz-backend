@@ -540,7 +540,7 @@ router.get(
     if (!(await requireOwner(req, res, barnId))) return;
     const q = typeof req.query.q === "string" ? req.query.q : "";
     if (q.replace(/\s+/g, " ").trim().replace(/\\/g, "").length < 2) {
-      fail(res, 400, "Type at least 2 characters of a name or the full email.", "barn_watch_search_query");
+      fail(res, 400, "Type at least 2 characters of a name, the full email, or the full phone number.", "barn_watch_search_query");
       return;
     }
     res.json({ people: await searchBarnWatchMembers((req as AuthenticatedRequest).user.id, q, barnId) });
