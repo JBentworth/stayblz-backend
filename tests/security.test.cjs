@@ -60,6 +60,8 @@ const PUBLIC_ROUTES = [
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
   'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
+  'POST /api/ai/credits/webhook', // Stripe webhook for Stayblz AI run packs; signature-checked. 404 while FEATURE_AI_PAID_RUNS is not exactly on.
+  'POST /api/ai/credits/apple/notifications', // App Store Server Notifications V2 for AI run packs. Signed payload only. 404 while FEATURE_AI_PAID_RUNS is not exactly on.
   'POST /api/auth/login',
   'POST /api/auth/signup',
   'POST /api/auth/resend',

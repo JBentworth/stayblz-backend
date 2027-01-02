@@ -582,13 +582,23 @@ export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   );
   const paywallsOff = settings.enforcePaywalls !== true;
   const free = complimentary || paywallsOff;
+  const periodUsage = usageFrom(usage.rows, free, pricing.includedCredits);
+  const { aiPaidRunsOn } = await import("./aiPaidRunsConfig.js");
+  if (aiPaidRunsOn() && !complimentary) {
+    try {
+      const { ledgerBalance } = await import("./aiCreditLedger.js");
+      periodUsage.creditsRemaining = await ledgerBalance(user.id);
+    } catch {
+      /* Flag on but the ledger migration is not applied: keep the usage-log remainder. */
+    }
+  }
   return statusFrom({
     available: !missing && !usage.failed && !consents.failed,
     complimentary,
     paywallsOff,
     consented,
     hasPaymentMethod: payment.hasPaymentMethod,
-    usage: usageFrom(usage.rows, free, pricing.includedCredits),
+    usage: periodUsage,
     billingDown: payment.billingDown,
     byFeature: byFeature(usage.rows),
   });
@@ -957,11 +967,21 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
   const prior = await periodRows(user.id);
   if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
   const used = prior.rows.reduce((sum, row) => sum + Number(row.credits_used ?? 0), 0);
-  const overage = !complimentary && used >= pricing.includedCredits;
+  const { aiPaidRunsOn, aiRunWeight } = await import("./aiPaidRunsConfig.js");
+  const paid = aiPaidRunsOn();
+  const weight = paid ? aiRunWeight(feature) : 1;
+  const overage = !paid && !complimentary && used >= pricing.includedCredits;
+  if (paid && !complimentary && weight > 0) {
+    const { settleAiReservation, chargeAiRuns } = await import("./aiCreditLedger.js");
+    const reserved = await settleAiReservation(user, feature);
+    if (!reserved) {
+      await chargeAiRuns(user.id, weight, feature, `usage:${user.id}:${feature}:${Date.now()}:${Math.random().toString(16).slice(2)}`);
+    }
+  }
   const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
     user_id: user.id,
     feature,
-    credits_used: 1,
+    credits_used: Math.max(1, weight),
     overage_cents: overage ? pricing.overageCents : 0,
     input_tokens: tokens.inputTokens,
     output_tokens: tokens.outputTokens,
@@ -975,10 +995,18 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
   }
   const again = await periodRows(user.id);
   const period = usageFrom(again.rows, complimentary, pricing.includedCredits);
+  if (paid && !complimentary) {
+    try {
+      const { ledgerBalance } = await import("./aiCreditLedger.js");
+      period.creditsRemaining = await ledgerBalance(user.id);
+    } catch {
+      /* Keep the usage-log remainder if the ledger is unavailable. */
+    }
+  }
   const usage: RunUsage = {
     ...period,
     feature,
-    creditsUsedThisRun: 1,
+    creditsUsedThisRun: paid ? weight : 1,
     overageCents: overage ? pricing.overageCents : 0,
     inputTokens: tokens.inputTokens,
     outputTokens: tokens.outputTokens,
@@ -997,10 +1025,23 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
 export async function usageSnapshot(user: User, feature: StayblzAiFeature): Promise<RunUsage> {
   const status = await loadStatus(user);
   assertAccess(status);
+  const { aiPaidRunsOn } = await import("./aiPaidRunsConfig.js");
+  if (aiPaidRunsOn()) {
+    const { releaseAiReservation } = await import("./aiCreditLedger.js");
+    await releaseAiReservation(user, feature);
+  }
   const pricing = stayblzAiPricing();
   const prior = await periodRows(user.id);
   if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
   const period = usageFrom(prior.rows, status.complimentary || status.paywallsOff, pricing.includedCredits);
+  if (aiPaidRunsOn() && !status.complimentary) {
+    try {
+      const { ledgerBalance } = await import("./aiCreditLedger.js");
+      period.creditsRemaining = await ledgerBalance(user.id);
+    } catch {
+      /* Keep the usage-log remainder if the ledger is unavailable. */
+    }
+  }
   return {
     ...period,
     feature,
@@ -1054,29 +1095,51 @@ export async function runStayblzAi(
 ) {
   const status = await loadStatus(user);
   assertAccess(status);
+  const { aiPaidRunsOn, aiRunWeight } = await import("./aiPaidRunsConfig.js");
+  const paid = aiPaidRunsOn();
+  if (paid) {
+    const { assertPaidAiRunAllowed, reserveAiRuns } = await import("./aiCreditLedger.js");
+    const weight = aiRunWeight(feature);
+    await assertPaidAiRunAllowed(user, feature, weight);
+    await reserveAiRuns(user, feature, weight);
+  }
   const timeoutMs = options?.timeoutMs ?? 25000;
   const gemini = stayblzAiGeminiFirst(feature) ? geminiFlashConnection() : null;
   const { takeAiDailyBudget, AI_BUDGET_CODE, AI_BUDGET_MESSAGE } = await import("./aiSpendGuard.js");
   const budget = takeAiDailyBudget(user.id);
   if (!budget.ok) throw new StayblzAiUnavailable(AI_BUDGET_CODE, AI_BUDGET_MESSAGE);
   const connection = aiConnection();
-  if (!gemini && !connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
+  if (!gemini && !connection) {
+    if (paid) {
+      const { releaseAiReservation } = await import("./aiCreditLedger.js");
+      await releaseAiReservation(user, feature);
+    }
+    throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
+  }
   let completed: { json: Record<string, unknown>; inputTokens: number; outputTokens: number };
   let model: string;
-  if (gemini) {
-    const modeled = await geminiJson(gemini, instructions, facts, timeoutMs, feature);
-    if (modeled.ok) {
-      completed = modeled;
-      model = modeled.model;
-    } else if (connection && geminiShouldFallback(modeled.status, modeled.timeout)) {
-      completed = await chat(connection, instructions, facts, timeoutMs, feature);
-      model = connection.model;
+  try {
+    if (gemini) {
+      const modeled = await geminiJson(gemini, instructions, facts, timeoutMs, feature);
+      if (modeled.ok) {
+        completed = modeled;
+        model = modeled.model;
+      } else if (connection && geminiShouldFallback(modeled.status, modeled.timeout)) {
+        completed = await chat(connection, instructions, facts, timeoutMs, feature);
+        model = connection.model;
+      } else {
+        throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+      }
     } else {
-      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+      completed = await chat(connection!, instructions, facts, timeoutMs, feature);
+      model = connection!.model;
     }
-  } else {
-    completed = await chat(connection!, instructions, facts, timeoutMs, feature);
-    model = connection!.model;
+  } catch (error) {
+    if (paid) {
+      const { releaseAiReservation } = await import("./aiCreditLedger.js");
+      await releaseAiReservation(user, feature);
+    }
+    throw error;
   }
   if (options?.meter === false) {
     return {

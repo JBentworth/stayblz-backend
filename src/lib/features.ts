@@ -103,7 +103,13 @@ export function featureFlags() {
     catalogBreedingStatus: catalogBreedingStatusOn(),
     pregnancyCheckedOpen: pregnancyCheckedOpenOn(),
     horseWatchGroups: horseWatchGroupsOn(),
+    aiPaidRuns: aiPaidRunsOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Paid Stayblz AI runs stay hidden otherwise. */
+export function aiPaidRunsOn() {
+  return (process.env.FEATURE_AI_PAID_RUNS ?? "").trim() === "on";
 }
 
 /** Unset means on. Set FEATURE_HORSE_WATCH_GROUPS to off, false, 0, or no to hide shared horse groups. */

@@ -87,6 +87,7 @@ import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortl
 import claimGameRoutes from "./routes/claimGame";
 import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import aiCreditsRoutes from "./routes/aiCredits";
 import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
@@ -223,6 +224,7 @@ app.use((req, res, next) => {
   if (req.method === "POST" && /^\/api\/barns\/[^/]+\/cameras\/[^/]+\/clips$/.test(req.path)) return next();
   if (req.method === "POST" && req.path === "/api/barn-watch/device/events") return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
+  if (req.path === "/api/ai/credits/webhook") return next();
   if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
   // Saved drawn signatures and inbound registry mail with PDF attachments are larger than 32 KB.
@@ -446,6 +448,7 @@ app.use("/api/challenge", challengeRoutes);
 app.use("/api", hipAiPaywallRoutes);
 // Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
 app.use("/api/ai/assistant", globalAssistantRoutes);
+app.use("/api/ai/credits", aiCreditsRoutes);
 app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", raceVideoSearch);
