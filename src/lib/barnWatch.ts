@@ -61,6 +61,8 @@ export type { BarnWatchAlertPrefs, BarnWatchInvite, BarnWatchInviteStatus };
 
 export const BARN_WATCH_TEST_HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
 export const BARN_WATCH_TOKEN_TTL_MS = 10 * 60 * 1000;
+/** Cast-to-TV tokens last long enough for a TV to keep pulling HLS without the phone reminting. */
+export const BARN_WATCH_CAST_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
 export const BARN_WATCH_PROBE_TIMEOUT_MS = 3_000;
 export const BARN_WATCH_PROBE_CACHE_MS = 30_000;
 export const BARN_WATCH_PLAYLIST_TIMEOUT_MS = 8_000;
