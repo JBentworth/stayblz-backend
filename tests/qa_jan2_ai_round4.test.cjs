@@ -30,6 +30,14 @@ function denverToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
+function geminiHost(url) {
+  try {
+    return new URL(String(url)).hostname === "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
 before(async () => {
   database = await installDatabase(supabase);
   db = database.db;
@@ -131,7 +139,7 @@ test("admin chat replies include provider and model meta", async () => {
   process.env.STAYBLZ_AI_PROVIDER = "gemini";
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiHost(url)) {
       const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
       return {
         ok: true,
@@ -165,7 +173,7 @@ test("quota reads stay consistent between chat and /api/ai/status", async () => 
   process.env.STAYBLZ_AI_PROVIDER = "gemini";
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiHost(url)) {
       const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
       return {
         ok: true,
@@ -209,7 +217,7 @@ test("successful Gemini chat updates /api/status provider outcome after an earli
   process.env.STAYBLZ_AI_PROVIDER = "gemini";
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiHost(url)) {
       const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
       return {
         ok: true,
@@ -300,7 +308,7 @@ test("a timed-out live stakes stream keeps a usable partial answer", async () =>
   process.env.ASSISTANT_MODEL_TIMEOUT_MS = "80";
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiHost(url)) {
       const text = "Here are the stored-looking futurities from the live search: Los Alamitos Golden State Juvenile on Saturday.";
       const encoder = new TextEncoder();
       const body = new ReadableStream({
