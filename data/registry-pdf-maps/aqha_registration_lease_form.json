@@ -20,10 +20,11 @@
   "checks": [
     { "acroform": "CHECK", "source": "payment.method", "when": "check" },
     { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" },
-    { "acroform": "LEASE FEE", "source": "choice.fees", "when": "lease" }
+    { "acroform": "LEASE FEE", "source": "choice.fees", "when": "lease" },
+    { "acroform": "LEASE FEE", "source": "payment.method", "when": "*" }
   ],
   "signatures": [
-    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 292, "width": 250, "height": 22, "field": "Owner signature" },
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 292, "width": 250, "height": 22, "field": "Owner signature" },
     { "id": "lessee", "who": "Lessee", "owner": false, "page": 1, "x": 60, "y": 258, "width": 250, "height": 22, "field": "Lessee signature" },
     { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.6, "y": 95.4, "width": 169.2, "height": 13.6, "field": "Cardholder signature" }
   ]

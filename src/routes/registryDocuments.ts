@@ -148,6 +148,7 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
     category: doc.category,
     purpose: doc.purpose,
     officialPageUrl: doc.official_page_url,
+    officialFormUrl: doc.pdf_url || doc.official_page_url,
     onlineUrl: doc.online_option_url,
     pdfUrl: doc.pdf_url,
     fillable: !!pdfAsset(doc.key),
@@ -461,6 +462,7 @@ export function mountRegistryDocuments(router: Router) {
           res.setHeader("X-Content-Type-Options", "nosniff");
           res.setHeader("Cache-Control", "private, no-store");
           res.setHeader("X-Stayblz-Form-Mode", "values");
+          res.setHeader("X-Stayblz-Pdf-Final", "1");
           return res.end(pdf);
         }
         return res.json({
@@ -478,6 +480,7 @@ export function mountRegistryDocuments(router: Router) {
       res.setHeader("Content-Disposition", contentDisposition("attachment", `${doc.key}.pdf`));
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Stayblz-Pdf-Final", "1");
       res.end(pdf);
     }),
   );

@@ -17,7 +17,17 @@
     { "acroform": "EMAIL", "source": "owner.email", "label": "Owner email" },
     { "acroform": "Color of Horse", "source": "horse.color", "label": "Color" },
     { "acroform": "Microchip number place manufacturer label HERE if possible", "source": "horse.microchip", "label": "Microchip" },
-    { "acroform": "PERMIT NO", "source": "breeding.permit", "label": "Permit number" }
+    { "acroform": "PERMIT NO", "source": "breeding.permit", "label": "Permit number" },
+    { "acroform": "Head", "source": "horse.markings_head", "label": "Head" },
+    { "acroform": "Left Fore Leg", "source": "horse.markings_lf", "label": "Left fore" },
+    { "acroform": "Right Fore Leg", "source": "horse.markings_rf", "label": "Right fore" },
+    { "acroform": "Left Hind Leg", "source": "horse.markings_lh", "label": "Left hind" },
+    { "acroform": "Right Hind Leg", "source": "horse.markings_rh", "label": "Right hind" },
+    { "acroform": "Color of Mane and Tail", "source": "horse.mane_tail", "label": "Mane and tail" },
+    { "acroform": "Left Eye Color", "source": "horse.left_eye", "label": "Left eye" },
+    { "acroform": "Right Eye Color", "source": "horse.right_eye", "label": "Right eye" },
+    { "acroform": "Scars andor brands  list location on horse", "source": "horse.brands", "label": "Scars and brands" },
+    { "acroform": "Other unusual markings or color", "source": "horse.marks_notes", "label": "Other markings" }
   ],
   "checks": [
     { "acroform": "Stallion", "source": "horse.sex", "when": "stallion" },
@@ -37,11 +47,25 @@
     { "acroform": "Frozen Semen", "source": "breeding.method", "when": "frozen" },
     { "acroform": "Fresh Semen", "source": "breeding.method", "when": "fresh" },
     { "acroform": "ICSI Frozen Semen", "source": "breeding.method", "when": "icsi frozen" },
-    { "acroform": "ICSI Fresh Semen", "source": "breeding.method", "when": "icsi fresh" }
+    { "acroform": "ICSI Fresh Semen", "source": "breeding.method", "when": "icsi fresh" },
+    { "acroform": "DNAPV  GENETIC HEALTH PANEL", "source": "choice.genetic", "when": "dna/pv" },
+    { "acroform": "DNA  PARENTAGE VERIFICATION", "source": "choice.genetic", "when": "parentage" },
+    { "acroform": "GENETIC HEALTH PANEL", "source": "choice.genetic", "when": "panel" },
+    { "acroform": "HYPP TEST", "source": "choice.genetic", "when": "hypp" },
+    { "acroform": "COAT COLOR PANEL", "source": "choice.genetic", "when": "coat" },
+    { "acroform": "Racing", "source": "choice.demographics", "when": "racing" },
+    { "acroform": "RanchingRodeo", "source": "choice.demographics", "when": "ranch" },
+    { "acroform": "Showing", "source": "choice.demographics", "when": "showing" },
+    { "acroform": "Horse has NO MARKINGS", "source": "choice.markings", "when": "none" },
+    { "acroform": "Horse has a dorsal stripe", "source": "choice.markings", "when": "dorsal" },
+    { "acroform": "Horse has excessive white markings", "source": "choice.markings", "when": "excessive" },
+    { "acroform": "Left Nuchal Ligament", "source": "horse.microchip_location", "when": "left" },
+    { "acroform": "Right Nuchal Ligament", "source": "horse.microchip_location", "when": "right" },
+    { "acroform": "Upper Lip", "source": "horse.microchip_location", "when": "lip" }
   ],
   "signatures": [
-    { "id": "dam-foaling", "who": "You", "owner": true, "page": 1, "x": 36, "y": 568, "width": 250, "height": 20, "field": "Dam owner foaling signature" },
+    { "id": "dam-foaling", "who": "Owner", "owner": true, "page": 1, "x": 36, "y": 568, "width": 250, "height": 20, "field": "Dam owner foaling signature" },
     { "id": "stallion-breeding", "who": "Stallion owner", "owner": false, "page": 1, "x": 318, "y": 500, "width": 250, "height": 20, "field": "Stallion owner breeding signature" },
-    { "id": "dam-breeding", "who": "Mare owner at breeding", "owner": false, "page": 1, "x": 318, "y": 400, "width": 250, "height": 20, "field": "Dam owner breeding signature" }
+    { "id": "dam-breeding", "who": "Dam owner", "owner": false, "page": 1, "x": 318, "y": 400, "width": 250, "height": 20, "field": "Dam owner breeding signature" }
   ]
 }

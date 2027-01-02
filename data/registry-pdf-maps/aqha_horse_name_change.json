@@ -23,6 +23,6 @@
     { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
   ],
   "signatures": [
-    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 36.2, "y": 377.6, "width": 388.8, "height": 21.4, "field": "Signature1_es_:signer:signature" }
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 36.2, "y": 377.6, "width": 250, "height": 21.4, "field": "Signature1_es_:signer:signature" }
   ]
 }

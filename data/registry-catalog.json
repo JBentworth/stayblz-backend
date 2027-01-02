@@ -2466,12 +2466,12 @@
       },
       {
         "label": "COLOR - correct horse color",
-        "stayblz_source": "horse.color",
+        "stayblz_source": "correction.color",
         "required": null
       },
       {
         "label": "GENDER - correct horse gender",
-        "stayblz_source": "horse.sex",
+        "stayblz_source": "correction.gender",
         "required": null
       },
       {
