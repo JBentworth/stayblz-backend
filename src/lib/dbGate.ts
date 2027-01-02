@@ -23,6 +23,7 @@ import type { NextFunction, Request, Response } from "express";
 type Fetch = typeof globalThis.fetch;
 
 const deadlines = new AsyncLocalStorage<number>();
+const acquireWaits = new AsyncLocalStorage<number>();
 const httpRequests = new AsyncLocalStorage<boolean>();
 const backgroundJobs = new AsyncLocalStorage<boolean>();
 const barnWatchJobs = new AsyncLocalStorage<boolean>();
@@ -112,6 +113,11 @@ export function withDatabaseDeadline<T>(ms: number, work: () => Promise<T>): Pro
   return deadlines.run(outer === undefined ? cap : Math.min(outer, cap), work);
 }
 
+/** AI Fill and other optional reads skip a full pool instead of waiting the default 2 seconds. */
+export function withAcquireTimeout<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  return acquireWaits.run(Math.max(1, ms), work);
+}
+
 function limit() {
   const raw = (process.env.DB_REQUEST_GATE ?? "").trim();
   if (raw === "off" || (raw !== "" && raw !== "on")) return 0;
@@ -185,7 +191,7 @@ function acquire(): Promise<void> {
       const index = waiters.indexOf(waiter);
       if (index >= 0) waiters.splice(index, 1);
       reject(new DatabaseBusyError());
-    }, barnWatch ? BARN_WATCH_QUEUE_MS : QUEUE_MS);
+    }, acquireWaits.getStore() ?? (barnWatch ? BARN_WATCH_QUEUE_MS : QUEUE_MS));
     waiters.push(waiter);
   });
 }

@@ -1,3 +1,9 @@
+# AI Fill live smoke login and lookup budget
+
+Pre-merge `main` is `425be2bd`. The live AI Fill smoke signs in the same way as stayblz-app.com: `POST /api/auth/login` returns `{ user }` and sets HttpOnly session cookies. The smoke keeps those cookies and checks `GET /api/auth/me` for a non-null user before the golden checks. AI Fill and lookup-public run stored records, public search, and the LLM together under an 8s budget, skip a busy database after a short wait, and return partial results instead of a 25s 503. No migration.
+
+To roll this back, revert the squash-merge, or deploy `425be2bd`. Rollback SHA: `425be2bd`.
+
 # Claim Game cold snapshot and filtered board budget
 
 Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.
