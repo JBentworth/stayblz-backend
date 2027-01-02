@@ -1363,7 +1363,7 @@ async function lookupHorseAiFillXai(input: HorseAiFillRequest): Promise<{
   }
 }
 
-async function storedHorseAiFill(input: HorseAiFillRequest): Promise<HorseAiFillProfile | null> {
+async function storedHorseAiFill(input: HorseAiFillRequest, actorId?: string | null): Promise<HorseAiFillProfile | null> {
   if (input.mode !== "registered" || !input.name) return null;
   try {
     const found = await loadPublicHorseFacts({
@@ -1372,6 +1372,7 @@ async function storedHorseAiFill(input: HorseAiFillRequest): Promise<HorseAiFill
       dam: input.dam || null,
       year: input.foaledYear,
       breed: input.breed,
+      userId: actorId,
     });
     const fields = found.profileFields;
     const sire = typeof fields.sire === "string" ? fields.sire : null;
@@ -1390,8 +1391,11 @@ async function storedHorseAiFill(input: HorseAiFillRequest): Promise<HorseAiFill
       location: typeof fields.location === "string" ? fields.location : null,
       stateBred: typeof fields.stateBred === "string" ? fields.stateBred : null,
       description: typeof fields.description === "string" ? fields.description : null,
-      registrationNumber: typeof fields.registrationNumber === "string" ? normalizeHorseAiFillRegistrationNumber(fields.registrationNumber) : null,
+      registrationNumber: fields.registrationNumber != null ? normalizeHorseAiFillRegistrationNumber(fields.registrationNumber) : null,
     };
+    if (typeof fields.stateBred !== "string" && typeof found.suggestions.stateBred?.value === "string") {
+      profile.stateBred = found.suggestions.stateBred.value;
+    }
     return filledAndMissing(profile, input).filledFields.length ? profile : null;
   } catch (error) {
     console.warn("[horse-ai-fill] stored public records failed", error instanceof Error ? error.message : "unknown");
@@ -1399,8 +1403,95 @@ async function storedHorseAiFill(input: HorseAiFillRequest): Promise<HorseAiFill
   }
 }
 
+type ProviderHealth = {
+  keyPresent: boolean;
+  model: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  lastLatencyMs: number | null;
+  lastOkAt: string | null;
+};
+
+const providerHealth: Record<"gemini" | "xai" | "stored", ProviderHealth> = {
+  gemini: { keyPresent: false, model: null, lastErrorCode: null, lastErrorMessage: null, lastLatencyMs: null, lastOkAt: null },
+  xai: { keyPresent: false, model: null, lastErrorCode: null, lastErrorMessage: null, lastLatencyMs: null, lastOkAt: null },
+  stored: { keyPresent: true, model: null, lastErrorCode: null, lastErrorMessage: null, lastLatencyMs: null, lastOkAt: null },
+};
+
+function redactSecret(value: string) {
+  return value
+    .replace(/(?:api[_-]?key|token|bearer|secret)[=: ]+[A-Za-z0-9._\-]{8,}/gi, "[redacted]")
+    .replace(/AIza[0-9A-Za-z_\-]{10,}/g, "[redacted]")
+    .slice(0, 240);
+}
+
+function noteProvider(provider: "gemini" | "xai" | "stored", ok: boolean, latencyMs: number, error?: string | null) {
+  const row = providerHealth[provider];
+  row.lastLatencyMs = latencyMs;
+  if (ok) {
+    row.lastOkAt = new Date().toISOString();
+    row.lastErrorCode = null;
+    row.lastErrorMessage = null;
+    return;
+  }
+  const message = redactSecret(error || "failed");
+  row.lastErrorMessage = message;
+  const code = /HTTP\s+(\d+)/i.exec(message)?.[1] ?? (/timed out/i.test(message) ? "timeout" : /not set|off/i.test(message) ? "unconfigured" : "error");
+  row.lastErrorCode = code;
+}
+
 function logFillOutcome(entry: Record<string, unknown>) {
-  console.log("[horse-ai-fill]", JSON.stringify(entry));
+  console.log("[horse-ai-fill]", JSON.stringify({ ...entry, providerFailures: entry.providerFailures ?? entry.failures ?? [] }));
+}
+
+export function horseAiFillHealthSnapshot() {
+  const connection = aiConnection();
+  providerHealth.gemini.keyPresent = !!geminiKey();
+  providerHealth.gemini.model = geminiModel();
+  providerHealth.xai.keyPresent = !!connection;
+  providerHealth.xai.model = connection
+    ? ((process.env.STAYBLZ_AI_WEB_SEARCH_MODEL ?? "").trim() || (connection.model.startsWith("grok-3") ? "grok-4-fast-non-reasoning" : connection.model))
+    : null;
+  return {
+    gemini: { ...providerHealth.gemini, explicitModel: !!explicitGeminiModel() },
+    xai: { ...providerHealth.xai, webSearchEnabled: webSearchEnabled() },
+    stored: { ...providerHealth.stored },
+  };
+}
+
+export async function probeHorseAiFillProviders() {
+  const startedGemini = Date.now();
+  if (!geminiKey()) {
+    noteProvider("gemini", false, 0, "GEMINI_API_KEY is not set.");
+  } else {
+    try {
+      const send = fetcher ?? fetch;
+      const response = await send(`${GEMINI_HOST}/v1beta/models/${encodeURIComponent(geminiModel())}`, {
+        method: "GET",
+        headers: { "x-goog-api-key": geminiKey() as string, "User-Agent": "StayblzAI/1.0" },
+      });
+      noteProvider("gemini", response.ok, Date.now() - startedGemini, response.ok ? null : `Gemini returned HTTP ${response.status}.`);
+    } catch (error) {
+      noteProvider("gemini", false, Date.now() - startedGemini, error instanceof Error ? error.message : "Gemini probe failed.");
+    }
+  }
+  const startedXai = Date.now();
+  const connection = aiConnection();
+  if (!webSearchEnabled() || !connection) {
+    noteProvider("xai", false, 0, !connection ? "xAI key is not set." : "xAI web search is off.");
+  } else {
+    try {
+      const send = fetcher ?? fetch;
+      const response = await send(`${connection.baseUrl}/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${connection.apiKey}`, "User-Agent": "StayblzAI/1.0" },
+      });
+      noteProvider("xai", response.ok, Date.now() - startedXai, response.ok ? null : `xAI returned HTTP ${response.status}.`);
+    } catch (error) {
+      noteProvider("xai", false, Date.now() - startedXai, error instanceof Error ? error.message : "xAI probe failed.");
+    }
+  }
+  return horseAiFillHealthSnapshot();
 }
 
 export async function fillHorseWithGemini(input: {
@@ -1460,17 +1551,23 @@ export async function fillHorseWithGemini(input: {
     });
   };
 
+  const storedStarted = Date.now();
+  const stored = await storedHorseAiFill(input.request, input.actor.id);
+  noteProvider("stored", !!stored, Date.now() - storedStarted, stored ? null : "No verified stored public records matched.");
+  if (stored) return finishMatch(stored, ["Stayblz records"], "stored");
+  failures.push({ provider: "stored", reason: "No verified stored public records matched." });
+
   if (geminiAllowed) {
+    const geminiStarted = Date.now();
     const lookup = await lookupHorseAiFill(input.request);
+    noteProvider("gemini", !!lookup.profile, Date.now() - geminiStarted, lookup.profile ? null : lookup.reason);
     if (lookup.profile) return finishMatch(lookup.profile, lookup.grounded, "gemini");
     failures.push({ provider: "gemini", reason: lookup.reason ?? (lookup.transient ? "Gemini lookup failed." : "No verified horse details were found.") });
   }
 
-  const stored = await storedHorseAiFill(input.request);
-  if (stored) return finishMatch(stored, ["Stayblz public records"], "stored");
-  failures.push({ provider: "stored", reason: "No verified stored public records matched." });
-
+  const xaiStarted = Date.now();
   const xai = await lookupHorseAiFillXai(input.request);
+  noteProvider("xai", !!xai.profile, Date.now() - xaiStarted, xai.profile ? null : xai.reason);
   if (xai.profile) return finishMatch(xai.profile, xai.grounded, "xai");
   failures.push({ provider: "xai", reason: xai.reason ?? "xAI lookup failed." });
 
@@ -1494,7 +1591,7 @@ export async function fillHorseWithGemini(input: {
     (row.provider === "gemini" || row.provider === "xai") &&
     /HTTP|timed out|request failed|lookup failed|not set/i.test(row.reason),
   );
-  logFillOutcome({ matched: false, transient, provider: "none", failures, horse: input.request.name || chargeName(input.request) });
+  logFillOutcome({ matched: false, transient, provider: "none", failures, providerFailures: failures, horse: input.request.name || chargeName(input.request) });
   if (transient) {
     return resultOf({
       request: input.request,

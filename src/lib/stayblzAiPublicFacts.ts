@@ -27,6 +27,7 @@ export type PublicFactsQuery = {
   breed?: string | null;
   formfavName?: string | null;
   formfavCode?: string | null;
+  userId?: string | null;
 };
 
 export type FieldSuggestion = {
@@ -73,7 +74,7 @@ export type PublicFactsResult = {
   webLookupBilling: HorseWebBillingMeta | null;
 };
 
-const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location"] as const;
+const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location", "registrationNumber"] as const;
 
 function text(value: unknown, max = 160) {
   if (typeof value === "number" && Number.isFinite(value)) value = String(value);
@@ -332,6 +333,62 @@ async function loadFormFav(ask: PublicFactsQuery, facts: PublicFact[], bag: Reco
   }
 }
 
+function horseVisibleTo(viewer: string | null | undefined, horse: { owner_id?: unknown; visibility?: unknown }) {
+  if (viewer && horse.owner_id === viewer) return true;
+  const visibility = typeof horse.visibility === "string" ? horse.visibility : "";
+  return visibility === "members" || visibility === "public";
+}
+
+async function loadStayblzHorses(
+  ask: PublicFactsQuery,
+  facts: PublicFact[],
+  bag: Record<string, { value: string | number; source: string; conflict: boolean }>,
+) {
+  const found = await rows(() =>
+    supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,state_bred,status,trainer,location,description,visibility,registration_number,registry")
+      .ilike("name", ask.name)
+      .limit(12),
+  );
+  const named = found.filter((row) => nameAgrees(ask.name, row.name) && horseVisibleTo(ask.userId, row));
+  const agreed = named.filter((row) => parentsAgree(ask, row));
+  const own = agreed.filter((row) => ask.userId && row.owner_id === ask.userId);
+  const horse = own.length === 1 ? own[0] : agreed.length === 1 ? agreed[0] : own[0] ?? null;
+  if (!horse) return;
+  const source = horse.owner_id === ask.userId ? "Your Stayblz horse" : "Stayblz community horse";
+  const fill = (field: string, label: string, value: unknown) => {
+    if (bag[field]) return;
+    addFact(facts, label, value, source);
+    suggest(bag, field, value, source);
+  };
+  addFact(facts, "Horse", horse.name, source);
+  fill("breed", "Breed", breedLabel(horse.breed) ?? horse.breed);
+  fill("sex", "Sex", horse.sex);
+  fill("foalYear", "Foaled year", horse.foaled_year);
+  fill("color", "Color", horse.color);
+  fill("sire", "Sire", horse.sire);
+  fill("dam", "Dam", horse.dam);
+  fill("damSire", "Broodmare sire", horse.dam_sire);
+  fill("trainer", "Trainer", horse.trainer);
+  fill("location", "Location", horse.location);
+  fill("registrationNumber", "Registration", horse.registration_number);
+  if (!horse.registration_number && horse.id) {
+    const evidence = await rows(() =>
+      supabase
+        .from("registry_evidence")
+        .select("registration_number,registry")
+        .eq("owner_horse_id", horse.id)
+        .limit(4),
+    );
+    const number = evidence.map((row) => text(row.registration_number, 40)).find(Boolean);
+    if (number && !bag.registrationNumber) {
+      addFact(facts, "Registration", number, "Stayblz registry record");
+      suggest(bag, "registrationNumber", number, "Stayblz registry record");
+    }
+  }
+}
+
 async function loadRacing(ask: PublicFactsQuery, facts: PublicFact[], bag: Record<string, { value: string | number; source: string; conflict: boolean }>, records: PublicRaceRecord[]) {
   const found = await rows(() =>
     supabase.from("racing_horses").select("id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,country").ilike("name", ask.name).limit(8),
@@ -583,11 +640,17 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     breed: text(query.breed, 60),
     formfavName: text(query.formfavName, 120),
     formfavCode: text(query.formfavCode, 20),
+    userId: text(query.userId, 80),
   };
   const facts: PublicFact[] = [];
   const records: PublicRaceRecord[] = [];
   const bag: Record<string, { value: string | number; source: string; conflict: boolean }> = {};
-  await Promise.all([loadFormFav(ask, facts, bag, records), loadRacing(ask, facts, bag, records), loadSales(ask, facts, bag)]);
+  await Promise.all([
+    loadFormFav(ask, facts, bag, records),
+    loadRacing(ask, facts, bag, records),
+    loadSales(ask, facts, bag),
+    loadStayblzHorses(ask, facts, bag),
+  ]);
   const suggestions: PublicFactsResult["suggestions"] = {};
   for (const field of PROFILE_FIELDS) {
     const found = bag[field];
@@ -701,7 +764,7 @@ function profileFieldsFrom(suggestions: PublicFactsResult["suggestions"], web: H
     location: suggestions.location?.value ?? null,
     stateBred: stateCodeFromFoaledIn(web?.foaledIn),
     description: web?.suggestedBio ?? null,
-    registrationNumber: web?.registrationNumber ?? null,
+    registrationNumber: suggestions.registrationNumber?.value ?? web?.registrationNumber ?? null,
   };
   return fields;
 }
@@ -728,7 +791,7 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
   billing?: "require" | "skip";
   returnTo?: string | null;
 }): Promise<PublicFactsResult> {
-  const found = await loadPublicHorseFacts(query);
+  const found = await loadPublicHorseFacts({ ...query, userId: query.userId ?? query.actor?.id ?? null });
   const web = await searchPublicHorseProfile(
     {
       name: query.name,
