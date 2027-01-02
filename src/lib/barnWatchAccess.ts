@@ -774,12 +774,12 @@ export async function barnWatchInviteTargets(viewer: { id: string }, targetUserI
     .from("stable_memberships")
     .select("stable_id,role")
     .eq("user_id", viewer.id)
-    .in("role", ["owner", "manager"]);
+    .eq("role", "owner");
   if (error) throw error;
   const barns: BarnWatchInviteTargetBarn[] = [];
   for (const row of memberships ?? []) {
     const barnId = String(row.stable_id);
-    const role = String(row.role) === "manager" ? "manager" : "owner";
+    const role = "owner" as const;
     const { data: stable } = await supabase.from("member_stables").select("name").eq("id", barnId).maybeSingle();
     const maps = await barnInviteStatusMap(barnId);
     const flags = statusForUser(targetUserId, maps);

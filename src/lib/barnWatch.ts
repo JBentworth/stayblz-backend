@@ -572,6 +572,53 @@ export async function barnWatchMemberAccess(user: User, barnId: string): Promise
   }
 }
 
+/** Owner, manager, or barn member. Granted viewers are read-only. */
+export async function barnWatchCanHandleAlerts(user: User, barnId: string): Promise<"ok" | "denied" | "unavailable"> {
+  if (user.passwordSetupRequired) return "denied";
+  if (isPlatformAdmin(user)) return "ok";
+  try {
+    const role = await barnMembershipRole(user.id, barnId);
+    return role ? "ok" : "denied";
+  } catch {
+    return "unavailable";
+  }
+}
+
+async function barnWatchUserNotifiedOfEvent(userId: string, barnId: string, eventId: string) {
+  const event = barnWatchEventById(eventId);
+  const refs = [`barn-watch:${barnId}:${eventId}:${userId}`];
+  if (event && event.barnId === barnId) {
+    refs.push(`barn-watch:${barnId}:${event.cameraId}:${event.type}:${event.at}:${userId}`);
+  }
+  const alerts = await supabase.from("chat_alerts").select("id,ref,link").eq("user_id", userId).limit(50);
+  if (alerts.error) throw alerts.error;
+  if ((alerts.data ?? []).some((row) => refs.includes(String(row.ref ?? "")) || String(row.link ?? "").includes(eventId))) {
+    return true;
+  }
+  const attempts = await supabase
+    .from("barn_watch_alert_attempts")
+    .select("id,status")
+    .eq("event_id", eventId)
+    .eq("recipient_user_id", userId)
+    .limit(20);
+  if (attempts.error) throw attempts.error;
+  return (attempts.data ?? []).some((row) => ["sent", "delivered"].includes(String(row.status)));
+}
+
+/** On-call viewers may ack only an alert they were notified about. */
+export async function barnWatchViewerMayAck(user: User, barnId: string, eventId: string) {
+  if (user.passwordSetupRequired) return false;
+  try {
+    const viewers = await barnWatchViewerIds(barnId);
+    if (!viewers.has(user.id)) return false;
+    const onCall = await getOnCallList(barnId);
+    if (!onCall.includes(user.id)) return false;
+    return barnWatchUserNotifiedOfEvent(user.id, barnId, eventId);
+  } catch {
+    return false;
+  }
+}
+
 export function barnIdForDeviceKey(sent: string) {
   if (!sent) return null;
   const { deviceForKey } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");

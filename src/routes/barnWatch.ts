@@ -22,6 +22,8 @@ import {
   acceptWatchInviteById,
   barnWatchAccess,
   barnWatchMemberAccess,
+  barnWatchCanHandleAlerts,
+  barnWatchViewerMayAck,
   barnWatchIsOwner,
   barnWatchCanConfigure,
   barnWatchUserHasAccess,
@@ -410,9 +412,15 @@ async function requireOwner(req: Request, res: Response, barnId: string) {
   return true;
 }
 
-async function requireOwnerOrManager(req: Request, res: Response, barnId: string) {
-  if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
-    fail(res, 403, "Only this barn's owner or a manager can search Stayblz members.", "barn_watch_owner_only");
+async function requireBarnAlertHandler(req: Request, res: Response, barnId: string) {
+  const user = (req as AuthenticatedRequest).user;
+  const access = await barnWatchCanHandleAlerts(user, barnId);
+  if (access === "unavailable") {
+    fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+    return false;
+  }
+  if (access !== "ok") {
+    fail(res, 403, "Only this barn's owner, managers, and members can do that.", "barn_watch_staff_only");
     return false;
   }
   return true;
@@ -619,7 +627,7 @@ router.get(
       hidden(res);
       return;
     }
-    if (!(await requireOwnerOrManager(req, res, barnId))) return;
+    if (!(await requireOwner(req, res, barnId))) return;
     const q = typeof req.query.q === "string" ? req.query.q : "";
     if (q.replace(/\s+/g, " ").trim().replace(/\\/g, "").length < 2) {
       fail(res, 400, "Type at least 2 characters of a name or the full email.", "barn_watch_search_query");
@@ -647,11 +655,7 @@ router.post(
     const invitedUserId = userIdRaw && isUuid(userIdRaw) ? userIdRaw : "";
     const channelRaw = typeof req.body?.channel === "string" ? req.body.channel.trim().toLowerCase() : "";
     const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 80) : "";
-    if (invitedUserId) {
-      if (!(await requireOwnerOrManager(req, res, barnId))) return;
-    } else if (!(await requireOwner(req, res, barnId))) {
-      return;
-    }
+    if (!(await requireOwner(req, res, barnId))) return;
     if (emailRaw && !email) {
       fail(res, 400, "That email could not be used.", "barn_watch_invite_contact");
       return;
@@ -990,7 +994,16 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    const user = (req as AuthenticatedRequest).user;
+    const canHandle = await barnWatchCanHandleAlerts(user, barnId);
+    if (canHandle === "unavailable") {
+      fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+      return;
+    }
+    if (canHandle !== "ok" && !(await barnWatchViewerMayAck(user, barnId, eventId))) {
+      fail(res, 403, "You do not have access to this barn's cameras.", "barn_watch_forbidden");
+      return;
+    }
     await runAsBarnWatch(async () => {
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchEscalations();
@@ -999,7 +1012,7 @@ router.post(
       hidden(res);
       return;
     }
-    const userId = (req as AuthenticatedRequest).user.id;
+    const userId = user.id;
     const state = await acknowledgeStagedEvent(eventId, "app", userId);
     markTestAcked(eventId, userId);
     res.json({
@@ -1262,7 +1275,7 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     await hydrateBarnWatchMonitor();
     const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
     if (!barnWatchMonitorLoaded()) {
