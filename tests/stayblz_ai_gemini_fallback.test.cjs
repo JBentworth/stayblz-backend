@@ -201,8 +201,8 @@ test("invoice draft falls back to xAI after a Gemini 402", async () => {
     const drafted = await call("/api/ai/note-to-invoice", { method: "POST", body: { note: "Farrier reset, $40." } });
     assert.equal(drafted.status, 200, JSON.stringify(drafted.data));
     assert.equal(drafted.data.items[0].unitPriceCents, 4000);
-    assert.equal(mocked.calls.some((row) => row.url.includes("generativelanguage.googleapis.com")), true);
-    assert.equal(mocked.calls.some((row) => row.url.includes("api.x.ai")), true);
+    assert.equal(mocked.calls.some((row) => new URL(row.url).hostname === "generativelanguage.googleapis.com"), true);
+    assert.equal(mocked.calls.some((row) => new URL(row.url).hostname === "api.x.ai"), true);
     const health = await call("/api/status");
     assert.equal(health.data.stayblzAi.gemini, "payment_required");
     assert.equal(health.data.stayblzAi.geminiHttpStatus, 402);
