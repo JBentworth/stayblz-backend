@@ -15,7 +15,6 @@ import { roleRank } from "../lib/accounts";
 import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { rememberHorseMedia } from "../lib/horseMediaCache";
 import { dropMediaLookup, rememberMediaLookup } from "../lib/mediaLookupCache";
-import { allLimited } from "../lib/limitConcurrency";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
@@ -112,7 +111,7 @@ router.use((req, res, next) => {
     return void res.status(403).json({ error: "Complete password setup before posting or adding horses." });
   if (req.method !== "GET" && req.method !== "HEAD") {
     forgetUserPrefix(user.id, "people-horses:");
-    dropMediaLookup("horse-media");
+    dropMediaLookup("horse-media:");
   }
   next();
 });
@@ -2683,32 +2682,32 @@ async function visibleHorseMedia(req: Request, res: Response) {
   const imageId = String(req.params.image);
   try {
     const image = await rememberMediaLookup(`horse-media:${viewer}:${imageId}`, async () => {
-      const row = await rememberMediaLookup(`horse-media-row:${imageId}`, async () => {
-        const { data, error } = await supabase
-          .from("owner_horse_images")
-          .select("path,kind,content_type,size_bytes,poster_path,horse_id,owner_id")
-          .eq("id", imageId)
-          .maybeSingle();
-        if (error) throw error;
-        return data;
-      });
-      if (!row) return null;
+      const { data, error } = await supabase
+        .from("owner_horse_images")
+        .select("path,kind,content_type,size_bytes,poster_path,horse_id,owner_id")
+        .eq("id", imageId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
       // Image rows stay under the lead owner, so the owner can skip the horse visibility round-trip.
-      if (viewer === row.owner_id) return row;
-      const [horseRead, access, active, ctx] = await allLimited(2, [
-        () => supabase.from("owner_horses").select("owner_id,visibility").eq("id", row.horse_id).maybeSingle(),
-        () => horseAccess({ id: row.horse_id, owner_id: row.owner_id }, viewer),
-        () => accountActive(row.owner_id),
-        () => ownerContext(viewer, row.owner_id),
+      if (viewer === data.owner_id) return data;
+      const horsePromise = supabase.from("owner_horses").select("owner_id,visibility").eq("id", data.horse_id).maybeSingle();
+      const accessPromise = horseAccess({ id: data.horse_id, owner_id: data.owner_id }, viewer);
+      const activePromise = accountActive(data.owner_id);
+      const ctxPromise = ownerContext(viewer, data.owner_id);
+      const [{ data: horse, error: horseError }, access, active, ctx] = await Promise.all([
+        horsePromise,
+        accessPromise,
+        activePromise,
+        ctxPromise,
       ]);
-      const { data: horse, error: horseError } = horseRead;
       if (horseError) throw horseError;
       if (!horse) return null;
-      if (viewer === horse.owner_id) return row;
-      if (access) return row;
+      if (viewer === horse.owner_id) return data;
+      if (access) return data;
       if (!active) return null;
       if (!canSeeHorse(viewer, horse, ctx, false)) return null;
-      return row;
+      return data;
     });
     if (!image) return void notFound(res, "That photo");
     return image;

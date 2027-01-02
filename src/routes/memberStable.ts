@@ -28,7 +28,6 @@ import {
 import { mergeTrainer, papersLabel } from "../lib/inventoryTrainer";
 import { barnTrainingStatus } from "../lib/barnStatus";
 import { withDatabaseDeadline } from "../lib/dbGate";
-import { rememberUser } from "../lib/userCache";
 import { parentForDisplay } from "../lib/parentage";
 import {
   LINK_MY_HORSES_CAP,
@@ -251,15 +250,10 @@ memberInventory.get(
   asyncRoute(async (req, res) => {
     const { stable, user } = scope(req);
     try {
-      const body = await rememberUser(user.id, `my-horses:${stable.id}`, () =>
-        withDatabaseDeadline(2_500, async () => {
-          const [horses, linked] = await Promise.all([loadPersonalHorses(user.id), linkedMemberHorses(stable.id)]);
-          return {
-            horses: horses.map((horse) => personalHorseCard(horse, linked.get(horse.id.toLowerCase()) ?? null)),
-          };
-        }),
-      );
-      res.json(body);
+      const [horses, linked] = await Promise.all([loadPersonalHorses(user.id), linkedMemberHorses(stable.id)]);
+      res.json({
+        horses: horses.map((horse) => personalHorseCard(horse, linked.get(horse.id.toLowerCase()) ?? null)),
+      });
     } catch {
       unavailable(res);
     }
