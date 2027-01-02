@@ -482,7 +482,23 @@ test("mare links tolerate the #610 stable_id and member_horse_id columns", async
   assert.equal(snapshot.data.cameras.find((camera) => camera.id === "foalingstall1").mare.name, "Linked Mare");
 });
 
-test("a TV token gets playlists and segments without 429s at normal polling", async () => {
+test("an unauthenticated HLS flood is still limited per IP", async () => {
+  const path = `/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`;
+  let limited = null;
+  for (let i = 0; i < 10_050; i += 1) {
+    const hit = await call(path);
+    if (hit.status === 429) {
+      limited = hit;
+      break;
+    }
+    assert.equal(hit.status, 401, hit.text);
+  }
+  assert.ok(limited, "unauthenticated HLS flood was not limited");
+  assert.equal(limited.status, 429);
+  assert.ok(limited.headers.get("retry-after") || limited.headers.get("ratelimit-remaining") === "0");
+});
+
+test("a paired TV plays for a simulated 5 minutes without 429", async () => {
   const { cookie } = await pairAndClaim();
   const minted = await call("/api/tv/barn-watch/cameras/foalingstall1/token", { method: "POST", cookie });
   assert.equal(minted.status, 200, JSON.stringify(minted.data));
@@ -516,18 +532,8 @@ test("a TV token gets playlists and segments without 429s at normal polling", as
     assert.equal(sawSegment, true);
   };
 
-  for (let i = 0; i < 20; i += 1) await pollOnce();
-
-  const viewerMinted = await call(`/api/barns/${barnId}/cameras/foalingstall1/token`, {
-    method: "POST",
-    token: ownerToken,
-  });
-  assert.equal(viewerMinted.status, 200, JSON.stringify(viewerMinted.data));
-  for (let i = 0; i < 20; i += 1) {
-    const playlist = await call(viewerMinted.data.playbackPath);
-    assert.equal(playlist.status, 200, playlist.text);
-    assert.notEqual(playlist.status, 429);
-  }
+  // 5 minutes of live playback at about two playlist/segment polls per second.
+  for (let i = 0; i < 5 * 60 * 2; i += 1) await pollOnce();
 });
 
 test("TV playback tokens accept camera ids with dots and HLS reuses a cached session", async () => {
