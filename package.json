@@ -15,6 +15,7 @@
     "catalog:index": "npm run build && node scripts/catalog-hip-index.cjs",
     "catalog:keeneland": "npm run build && node scripts/keeneland-catalog-load.cjs",
     "horses:backfill": "npm run build && node scripts/horse-public-backfill.cjs",
+    "race-videos:index": "npm run build && node scripts/race-video-index.cjs",
     "catalog:qa": "npm run build && node scripts/catalog-accuracy.cjs",
     "qh:index": "npm run build && node scripts/qh-catalog-index.cjs",
     "qh:spotcheck": "npm run build && node scripts/qh-catalog-spotcheck.cjs",

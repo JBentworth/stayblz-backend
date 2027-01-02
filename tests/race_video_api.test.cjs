@@ -103,6 +103,8 @@ test("Sneak Preview's Gulfstream Race 6 gets the official per-race video after t
   assert.equal(start.video.embedUrl, "https://www.youtube-nocookie.com/embed/k_YhG8gPzZA");
   assert.equal(start.raceId, "gallops:2027-01-01:gulfstream:6");
   assert.equal(start.racePath, "/api/public/racing-horses/races/gallops%3A2027-01-01%3Agulfstream%3A6");
+  assert.equal(start.hasVideo, true);
+  assert.equal(start.hasDetail, true);
 
   const byId = await call("/api/public/racing-horses/past-races?id=" + encodeURIComponent(formfavShareId({ code: "gallops", name: "Sneak Preview" })));
   assert.equal(byId.status, 200, JSON.stringify(byId.data));
@@ -144,11 +146,60 @@ test("Sneak Preview's Gulfstream Race 6 gets the official per-race video after t
   assert.equal(scratched.scratched, true);
   assert.equal(scratched.finish, null);
   assert.equal(view.data.runners.filter((row) => !row.scratched).length, 5);
+  assert.equal(view.data.hasField, true);
+  assert.equal(view.data.hasDetail, true);
+  assert.equal(view.data.hasVideo, true);
+  assert.equal(view.data.field.length, view.data.runners.length);
 
   const byRaceId = await call("/api/public/racing-horses/races/" + encodeURIComponent(start.raceId));
   assert.equal(byRaceId.status, 200, JSON.stringify(byRaceId.data));
   assert.equal(byRaceId.data.runners.length, view.data.runners.length);
   assert.equal(byRaceId.data.video.videoId, "k_YhG8gPzZA");
+});
+
+test("race view uses the results archive when FormFav has not stored today's card", async () => {
+  await db.query(
+    `insert into results_archive_races
+      (race_date, track_slug, track_name, country, code, race_number, distance, surface, race_class, purse, starters, finishing_order, scratches, source, search_text)
+     values
+      ('2027-01-01', 'gulfstream-park', 'Gulfstream Park', 'us', 'gallops', 7, '1m', 'dirt', 'Starter Optional Claiming', '$25,850', 2,
+       '[{"finish":1,"name":"Dune Road","post":4,"program":"4","jockey":"Jose Morelos","trainer":"Mark Passley"},{"finish":2,"name":"Sneak Preview","post":9,"program":"9","jockey":"Leonel Reyes","trainer":"Mark Passley"}]'::jsonb,
+       '["Pioneer Prince"]'::jsonb, 'turfarchive', 'gulfstream park race 7')`,
+  );
+  const view = await call("/api/public/racing-horses/races/" + encodeURIComponent("gallops:2027-01-01:gulfstream:7"));
+  assert.equal(view.status, 200, JSON.stringify(view.data));
+  assert.equal(view.data.track, "Gulfstream Park");
+  assert.equal(view.data.raceNumber, 7);
+  assert.equal(view.data.hasDetail, true);
+  assert.equal(view.data.hasField, true);
+  assert.equal(view.data.field.length, 3);
+  const sneak = view.data.field.find((row) => row.horseName === "Sneak Preview");
+  assert.equal(sneak.finish, 2);
+  assert.equal(sneak.postPosition, 9);
+  const scratched = view.data.field.find((row) => row.horseName === "Pioneer Prince");
+  assert.equal(scratched.scratched, true);
+});
+
+test("race view returns the header when only a career start is on file", async () => {
+  await db.query(
+    `insert into horse_career_starts
+      (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, distance, surface, finish_position, field_size, jockey, trainer, post_position)
+     values
+      ('gallops|sneak preview', 'Sneak Preview', 'sporting_life', '2026-10-11', 'Gulfstream', 'gulfstream', 4, 'Starter Optional Claiming', '1m', 'dirt', 1, 5, 'Leonel Reyes', 'Mark Passley', 3)`,
+  );
+  const view = await call("/api/public/racing-horses/races/" + encodeURIComponent("gallops:2026-10-11:gulfstream:4"));
+  assert.equal(view.status, 200, JSON.stringify(view.data));
+  assert.equal(view.data.raceType, "Starter Optional Claiming");
+  assert.equal(view.data.hasDetail, true);
+  assert.equal(view.data.hasField, true);
+  assert.equal(view.data.field[0].horseName, "Sneak Preview");
+  const missing = await call("/api/public/racing-horses/races/" + encodeURIComponent("gallops:2026-10-11:gulfstream:9"));
+  assert.equal(missing.status, 404);
+});
+
+test("race video index admin route stays admin-only", async () => {
+  const denied = await fetch(origin + "/api/admin/race-videos/index", { method: "POST" });
+  assert.equal(denied.status, 401);
 });
 
 test("past-race search paginates and rejects an empty query", async () => {

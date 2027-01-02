@@ -93,6 +93,9 @@ raceVideoAdmin.post(
   asyncRoute(async (_req: Request, res: Response) => {
     if (raceVideoIndexBusy()) return res.status(409).json({ error: "A race-video index run is already going." });
     const result = await runRaceVideoIndex();
+    if (result.skipped === "schema_pending") {
+      return res.status(503).json({ error: "Race video index tables are missing. Apply migrations/202701090023_race_videos.sql.", ...result });
+    }
     res.json({ ...result, channels: raceVideoChannels().map((channel) => ({ id: channel.id, name: channel.name, track: channel.track })) });
   }),
 );

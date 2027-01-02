@@ -9,7 +9,7 @@ import { loadPublicHorseHistory } from "./publicHorseHistory";
 import { publicHorseRaceRef } from "./horseShare";
 import { canonicalTrackKey } from "./raceVideoChannels";
 import { findVideo, loadVideosForDates, type RaceVideoRef, type VideoRow } from "./raceVideoLookup";
-import { makeRaceId, racePathFor } from "./raceView";
+import { knownRaceSlots, makeRaceId, racePathFor, raceSlotKey } from "./raceView";
 
 export type { RaceVideoRef };
 
@@ -26,6 +26,8 @@ export type PastRace = {
   raceId: string | null;
   racePath: string | null;
   video: RaceVideoRef | null;
+  hasDetail: boolean;
+  hasVideo: boolean;
 };
 
 export function resolveHorseQuery(input: { id?: string; code?: string; name?: string }): { code: "gallops" | "harness"; name: string } | null {
@@ -67,21 +69,29 @@ export async function horsePastRaces(input: {
         trainer: start.trainer,
         purse: start.purse ?? null,
       }));
-  const videos = await loadVideosForDates([...new Set(races.map((race) => race.date))]).catch(() => [] as VideoRow[]);
-  const page = races.slice(offset, offset + limit).map((race) => ({
-    date: race.date,
-    track: race.track,
-    raceNumber: race.raceNumber,
-    race: race.race ?? null,
-    finish: race.finishPosition ?? null,
-    fieldSize: race.fieldSize ?? null,
-    jockey: race.jockey ?? null,
-    trainer: race.trainer ?? null,
-    purse: race.purse ?? null,
-    raceId: race.track && race.raceNumber ? makeRaceId(horse.code, race.date, race.track, race.raceNumber) : null,
-    racePath: race.track && race.raceNumber ? racePathFor(makeRaceId(horse.code, race.date, race.track, race.raceNumber)) : null,
-    video: findVideo(videos, race.track, race.date, race.raceNumber),
-  }));
+  const dates = [...new Set(races.map((race) => race.date))];
+  const videos = await loadVideosForDates(dates).catch(() => [] as VideoRow[]);
+  const known = await knownRaceSlots(dates).catch(() => new Set<string>());
+  const page = races.slice(offset, offset + limit).map((race) => {
+    const video = findVideo(videos, race.track, race.date, race.raceNumber);
+    const slot = raceSlotKey(race.date, race.track, race.raceNumber);
+    return {
+      date: race.date,
+      track: race.track,
+      raceNumber: race.raceNumber,
+      race: race.race ?? null,
+      finish: race.finishPosition ?? null,
+      fieldSize: race.fieldSize ?? null,
+      jockey: race.jockey ?? null,
+      trainer: race.trainer ?? null,
+      purse: race.purse ?? null,
+      raceId: race.track && race.raceNumber ? makeRaceId(horse.code, race.date, race.track, race.raceNumber) : null,
+      racePath: race.track && race.raceNumber ? racePathFor(makeRaceId(horse.code, race.date, race.track, race.raceNumber)) : null,
+      video,
+      hasDetail: !!(slot && known.has(slot)),
+      hasVideo: !!video,
+    };
+  });
   return {
     horse: {
       code: horse.code,
