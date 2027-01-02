@@ -151,13 +151,80 @@ export type AuctionSaleRow = {
   text: string;
 };
 
+const SALE_MONTHS: Record<string, string> = {
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", sept: "09", oct: "10", nov: "11", dec: "12",
+  january: "01", february: "02", march: "03", april: "04", june: "06",
+  july: "07", august: "08", september: "09", october: "10", november: "11", december: "12",
+};
+
+const SALE_VENUES: [RegExp, string][] = [
+  [/keeneland|\bkee(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b/i, "keeneland"],
+  [/saratoga|\bsar(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|new york bred|ny[- ]bred/i, "saratoga"],
+  [/\bobs(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|ocala/i, "obs"],
+  [/fasig|\bft[a-z]{0,3}\b/i, "fasig"],
+];
+
+function saleVenue(value: string | null | undefined) {
+  const raw = value ?? "";
+  for (const [pattern, venue] of SALE_VENUES) {
+    if (pattern.test(raw)) return venue;
+  }
+  return null;
+}
+
+function saleMonthYear(value: string | null | undefined) {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  const iso = raw.match(/\b(20\d{2})-(\d{2})(?:-\d{2})?\b/);
+  if (iso) return `${iso[1]}-${iso[2]}`;
+  const named = raw.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+(20\d{2}|\d{2})\b/i);
+  if (named) {
+    const month = SALE_MONTHS[named[1]!.toLowerCase()];
+    const year = named[2]!.length === 2 ? `20${named[2]}` : named[2]!;
+    return month ? `${year}-${month}` : null;
+  }
+  const code = raw.toUpperCase().match(/\b([A-Z]{2,5})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)(?:'?|\s+)?(\d{2}|\d{4})?\b/);
+  if (!code) return null;
+  const month = SALE_MONTHS[code[2]!.toLowerCase()];
+  if (!month) return null;
+  const year = code[3] ? (code[3].length === 2 ? `20${code[3]}` : code[3]) : "";
+  return year ? `${year}-${month}` : `-${month}`;
+}
+
+function saleIdentity(row: AuctionSaleRow) {
+  const blob = [row.name, row.date, row.text].filter(Boolean).join(" ");
+  const venue = saleVenue(row.name) ?? saleVenue(blob);
+  const when = saleMonthYear(row.date) ?? saleMonthYear(blob);
+  return { hip: (row.hip ?? "").toLowerCase(), venue, when };
+}
+
+function sameDistinctSale(left: AuctionSaleRow, right: AuctionSaleRow) {
+  const a = saleIdentity(left);
+  const b = saleIdentity(right);
+  if (a.hip && b.hip) return a.hip === b.hip;
+  if (!a.venue || !b.venue || a.venue !== b.venue || !a.when || !b.when) return false;
+  const monthA = a.when.slice(-2);
+  const monthB = b.when.slice(-2);
+  if (monthA !== monthB) return false;
+  const yearA = a.when.startsWith("-") ? "" : a.when.slice(0, 4);
+  const yearB = b.when.startsWith("-") ? "" : b.when.slice(0, 4);
+  return !yearA || !yearB || yearA === yearB;
+}
+
 function saleKey(row: AuctionSaleRow) {
   const hip = (row.hip ?? "").toLowerCase();
+  if (hip) return `hip:${hip}`;
+  const identity = saleIdentity(row);
+  if (identity.venue && identity.when) return `sale:${identity.venue}|${identity.when}`;
   const price = (row.price ?? "").toLowerCase().replace(/[^a-z0-9$]+/g, "");
   const name = (row.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (hip) return `hip:${hip}|${price}`;
   if (price) return `price:${price}|${name}`;
   return `text:${row.text.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim()}`;
+}
+
+function saleCodeOnly(value: string | null) {
+  return !!value && /^[A-Z]{2,5}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)'?\d{0,4}$/i.test(value.trim());
 }
 
 function rowText(row: Omit<AuctionSaleRow, "text">) {
@@ -182,8 +249,9 @@ function rowFromSalesPq(value: unknown): AuctionSaleRow | null {
   const line = text(value);
   if (!line) return null;
   const price = line.match(/\$\s?[\d,.]+(?:\s?[kKmM])?/)?.[0]?.replace(/\s+/g, "") ?? null;
-  const name = line.replace(/\$\s?[\d,.]+(?:\s?[kKmM])?/g, "").replace(/\s+/g, " ").trim() || line;
-  const row = { name, date: null, hip: null, price, status: price ? null : line };
+  const hip = line.match(/\bhip\s*#?\s*([A-Za-z0-9-]+)/i)?.[1] ?? null;
+  const name = line.replace(/\$\s?[\d,.]+(?:\s?[kKmM])?/g, "").replace(/\bhip\s*#?\s*[A-Za-z0-9-]+/ig, "").replace(/\s+/g, " ").trim() || line;
+  const row = { name, date: null, hip, price, status: price ? null : line };
   return { ...row, text: line };
 }
 
@@ -194,15 +262,17 @@ export function auctionSaleRows(history: unknown, comps?: unknown): AuctionSaleR
   const push = (row: AuctionSaleRow | null) => {
     if (!row?.text) return;
     const key = saleKey(row);
-    const existing = rows.findIndex((item) => saleKey(item) === key || (row.price && item.price && row.price === item.price && (!row.hip || !item.hip || row.hip === item.hip)));
+    const existing = rows.findIndex((item) => sameDistinctSale(item, row) || saleKey(item) === key);
     if (existing >= 0) {
       const prior = rows[existing]!;
+      const priced = row.price ? row : prior.price ? prior : row;
+      const other = priced === row ? prior : row;
       const merged = {
-        name: prior.name || row.name,
-        date: prior.date || row.date,
-        hip: prior.hip || row.hip,
-        price: prior.price || row.price,
-        status: prior.price || row.price ? null : (prior.status || row.status),
+        name: other.name && !saleCodeOnly(other.name) ? other.name : (priced.name || other.name),
+        date: other.date || priced.date,
+        hip: other.hip || priced.hip,
+        price: priced.price || other.price,
+        status: priced.price || other.price ? null : (priced.status || other.status),
         text: "",
       };
       merged.text = rowText(merged) || prior.text;

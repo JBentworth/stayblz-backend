@@ -140,14 +140,29 @@ async function seedBoard(count = 2) {
 }
 
 test("auction rows keep one sale per source and the first-dam line is labeled once", () => {
-  const rows = format.auctionSaleRows({
+  const promise = {
     salesPq: "SARAUG'24 $230K",
     catalogSales: "{'sale': 'New York Bred Yearlings', 'hip': '373', 'date': '2024-08-11', 'price': 'not shown'}",
     maxSalePriceUsd: 230000,
-  });
-  assert.equal(rows.length, 2);
-  assert.equal(rows.some((row) => row.hip === "373" && row.name === "New York Bred Yearlings"), true);
-  assert.equal(rows.some((row) => /SARAUG'24/.test(row.text) && row.price === "$230K"), true);
+  };
+  const raging = {
+    salesPq: "OBSAPR'25 $190K",
+    catalogSales: "{'sale': 'Keeneland k424', 'hip': '211', 'date': 'January 2024', 'price': 'not shown'}",
+    maxSalePriceUsd: 190000,
+  };
+  const promiseRows = format.auctionSaleRows(promise);
+  assert.equal(promiseRows.length, 1);
+  assert.equal(promiseRows[0].hip, "373");
+  assert.equal(promiseRows[0].price, "$230K");
+  assert.equal(promiseRows[0].name, "New York Bred Yearlings");
+  assert.equal(format.salesHistoryTextFor(promise), promiseRows[0].text);
+  assert.equal(format.salesHistoryTextFor(promise).includes(";"), false);
+  const ragingRows = format.auctionSaleRows(raging);
+  assert.equal(ragingRows.length, 2);
+  assert.equal(ragingRows.some((row) => row.hip === "211" && /Keeneland/.test(row.name || "")), true);
+  assert.equal(ragingRows.some((row) => row.price === "$190K" && /OBSAPR'25/.test(row.name || row.text)), true);
+  assert.equal(new Set(ragingRows.map((row) => row.text)).size, 2);
+  assert.equal(format.salesHistoryTextFor(raging).split(";").length, 2);
   assert.equal(format.firstDamLine("At 3: 1st GP Seleccion", "Acqua Fresh"), "First dam (Acqua Fresh): At 3: 1st GP Seleccion");
 });
 
@@ -235,13 +250,14 @@ test("dam-filtered cards show the first-dam line once and one auction row per sa
   assert.match(String(horse.firstDamText || ""), /1st GP Seleccion/);
   assert.match(String(horse.damBlackTypeText || ""), /1st GP Seleccion/);
   assert.equal(String(horse.firstDamText || "").includes("First dam"), false);
-  assert.match(String(horse.salesHistoryText || ""), /SARAUG'24 \$230K/);
+  assert.match(String(horse.salesHistoryText || ""), /\$230K/);
   assert.match(String(horse.salesHistory?.salesPq || ""), /SARAUG'24/);
   assert.match(String(horse.salesHistory?.catalogSales || ""), /Hip 373/);
   assert.equal(String(horse.blackTypeNotes || "").includes("1st GP Seleccion"), false);
   assert.equal(Array.isArray(horse.auctionRows), true);
-  assert.equal(horse.auctionRows.length, 2);
-  const texts = horse.auctionRows.map((row) => row.text);
-  assert.equal(new Set(texts).size, texts.length);
-  assert.equal(String(horse.salesHistoryText || "").includes("SARAUG'24 $230K; SARAUG'24"), false);
+  assert.equal(horse.auctionRows.length, 1);
+  assert.equal(horse.auctionRows[0].price, "$230K");
+  assert.equal(horse.auctionRows[0].hip, "373");
+  assert.equal(String(horse.salesHistoryText || "").includes(";"), false);
+  assert.match(String(horse.salesHistoryText || ""), /\$230K/);
 });
