@@ -162,7 +162,12 @@ const SALE_VENUES: [RegExp, string][] = [
   [/keeneland|\bkee(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b/i, "keeneland"],
   [/saratoga|\bsar(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|new york bred|ny[- ]bred/i, "saratoga"],
   [/\bobs(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b|ocala/i, "obs"],
-  [/fasig|\bft[a-z]{0,3}\b/i, "fasig"],
+  [/fasig(?:-|\s)?tipton|\bfasig\b|\bft[a-z]{1,3}\b/i, "fasig"],
+  [/barretts|\bbar(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "barretts"],
+  [/\btexas\b|\btex(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "texas"],
+  [/ruidoso|\brui(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "ruidoso"],
+  [/heritage(?:\s+place)?|\bher(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i, "heritage"],
+  [/los alamitos|\blrc\b/i, "alamitos"],
 ];
 
 function saleVenue(value: string | null | undefined) {
@@ -199,28 +204,29 @@ function saleIdentity(row: AuctionSaleRow) {
   return { hip: (row.hip ?? "").toLowerCase(), venue, when };
 }
 
-function sameDistinctSale(left: AuctionSaleRow, right: AuctionSaleRow) {
-  const a = saleIdentity(left);
-  const b = saleIdentity(right);
-  if (a.hip && b.hip) return a.hip === b.hip;
-  if (!a.venue || !b.venue || a.venue !== b.venue || !a.when || !b.when) return false;
-  const monthA = a.when.slice(-2);
-  const monthB = b.when.slice(-2);
-  if (monthA !== monthB) return false;
-  const yearA = a.when.startsWith("-") ? "" : a.when.slice(0, 4);
-  const yearB = b.when.startsWith("-") ? "" : b.when.slice(0, 4);
+function saleCodeOf(row: AuctionSaleRow) {
+  const blob = `${row.name ?? ""} ${row.text ?? ""}`.toUpperCase();
+  const match = blob.match(/\b([A-Z]{2,5}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)'?\d{0,4})\b/);
+  return match ? match[1]!.replace(/'/g, "") : null;
+}
+
+function sameRecognizedMonth(left: string, right: string) {
+  if (left.slice(-2) !== right.slice(-2)) return false;
+  const yearA = left.startsWith("-") ? "" : left.slice(0, 4);
+  const yearB = right.startsWith("-") ? "" : right.slice(0, 4);
   return !yearA || !yearB || yearA === yearB;
 }
 
-function saleKey(row: AuctionSaleRow) {
-  const hip = (row.hip ?? "").toLowerCase();
-  if (hip) return `hip:${hip}`;
-  const identity = saleIdentity(row);
-  if (identity.venue && identity.when) return `sale:${identity.venue}|${identity.when}`;
-  const price = (row.price ?? "").toLowerCase().replace(/[^a-z0-9$]+/g, "");
-  const name = (row.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (price) return `price:${price}|${name}`;
-  return `text:${row.text.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim()}`;
+function sameDistinctSale(left: AuctionSaleRow, right: AuctionSaleRow) {
+  const codeA = saleCodeOf(left);
+  const codeB = saleCodeOf(right);
+  if (codeA && codeB && codeA === codeB) return true;
+  const a = saleIdentity(left);
+  const b = saleIdentity(right);
+  if (!a.venue || !b.venue || a.venue !== b.venue || !a.when || !b.when) return false;
+  if (!sameRecognizedMonth(a.when, b.when)) return false;
+  if (a.hip && b.hip && a.hip !== b.hip) return false;
+  return true;
 }
 
 function saleCodeOnly(value: string | null) {
@@ -236,7 +242,8 @@ function rowFromCatalog(value: unknown): AuctionSaleRow | null {
   if (!sale) {
     const line = formatCatalogSale(value);
     if (!line) return null;
-    return { name: line, date: null, hip: null, price: null, status: null, text: line };
+    const hip = line.match(/\bhip\s*#?\s*([A-Za-z0-9-]+)/i)?.[1] ?? null;
+    return { name: line, date: null, hip, price: null, status: null, text: line };
   }
   const price = sale.price && !/^not shown$/i.test(sale.price) ? sale.price : null;
   const status = sale.price && /^not shown$/i.test(sale.price) ? "price not shown" : null;
@@ -261,8 +268,7 @@ export function auctionSaleRows(history: unknown, comps?: unknown): AuctionSaleR
   const rows: AuctionSaleRow[] = [];
   const push = (row: AuctionSaleRow | null) => {
     if (!row?.text) return;
-    const key = saleKey(row);
-    const existing = rows.findIndex((item) => sameDistinctSale(item, row) || saleKey(item) === key);
+    const existing = rows.findIndex((item) => sameDistinctSale(item, row));
     if (existing >= 0) {
       const prior = rows[existing]!;
       const priced = row.price ? row : prior.price ? prior : row;

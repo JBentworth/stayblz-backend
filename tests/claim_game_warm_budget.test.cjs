@@ -163,6 +163,20 @@ test("auction rows keep one sale per source and the first-dam line is labeled on
   assert.equal(ragingRows.some((row) => row.price === "$190K" && /OBSAPR'25/.test(row.name || row.text)), true);
   assert.equal(new Set(ragingRows.map((row) => row.text)).size, 2);
   assert.equal(format.salesHistoryTextFor(raging).split(";").length, 2);
+  const sharedHip = format.auctionSaleRows({
+    salesPq: "Fasig-Tipton July 2024 · Hip 12 · $120,000; Barretts January 2025 · Hip 12 · $50,000",
+  });
+  assert.equal(sharedHip.length, 2);
+  assert.equal(format.salesHistoryTextFor({
+    salesPq: "Fasig-Tipton July 2024 · Hip 12 · $120,000; Barretts January 2025 · Hip 12 · $50,000",
+  }).split(";").length, 2);
+  const sameMonth = format.auctionSaleRows({
+    salesPq: "Keeneland September 2024 · Hip 12; Keeneland September 2024 · Hip 99",
+  });
+  assert.equal(sameMonth.length, 2);
+  assert.equal(format.salesHistoryTextFor({
+    salesPq: "Keeneland September 2024 · Hip 12; Keeneland September 2024 · Hip 99",
+  }).split(";").length, 2);
   assert.equal(format.firstDamLine("At 3: 1st GP Seleccion", "Acqua Fresh"), "First dam (Acqua Fresh): At 3: 1st GP Seleccion");
 });
 
