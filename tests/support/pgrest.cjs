@@ -601,6 +601,8 @@ const MIGRATIONS = [
   "202701090021_barn_watch_tv.sql",
   // Optional notes on every Barn Watch alert action.
   "202701090024_barn_watch_alert_notes.sql",
+  // Not applied to production. Paid Stayblz AI run ledger waits for Jason's approval.
+  "202701100001_ai_credit_ledger.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
