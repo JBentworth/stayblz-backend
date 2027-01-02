@@ -102,13 +102,18 @@ function looksLikePcm(mime: string) {
   return /audio\/l16/i.test(mime) || /codec\s*=\s*pcm/i.test(mime) || /audio\/pcm/i.test(mime);
 }
 
-function audioFromGeminiPart(mime: string, data: string): AssistantSpeechAudio | null {
-  let bytes: Buffer;
+function decodeGeminiAudio(data: string) {
+  const cleaned = data.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
   try {
-    bytes = Buffer.from(data, "base64");
+    return Buffer.from(cleaned, "base64");
   } catch {
     return null;
   }
+}
+
+function audioFromGeminiPart(mime: string, data: string): AssistantSpeechAudio | null {
+  const bytes = decodeGeminiAudio(data);
+  if (!bytes) return null;
   if (!bytes.length) return null;
   if (isWav(bytes) || /audio\/wav/i.test(mime)) return { bytes, contentType: "audio/wav" };
   if (isMpeg(bytes) || /audio\/mpeg|audio\/mp3/i.test(mime)) return { bytes, contentType: "audio/mpeg" };
@@ -148,7 +153,13 @@ async function geminiSpeechOnce(text: string, key: string, model: string, voice:
         },
       }),
     });
-    if (!response.ok) return { audio: null, status: response.status, timeout: false };
+    if (!response.ok) {
+      const errBody = await readJson(response);
+      const providerError = errBody?.error && typeof errBody.error === "object" ? (errBody.error as Record<string, unknown>) : null;
+      const message = typeof providerError?.message === "string" ? providerError.message.replace(/\s+/g, " ").slice(0, 180) : "";
+      console.warn(`[assistant-speech] gemini tts failed model=${model} status=${response.status}${message ? ` message=${message}` : ""}`);
+      return { audio: null, status: response.status, timeout: false };
+    }
     const body = await readJson(response);
     const candidates = Array.isArray(body?.candidates) ? body.candidates : [];
     const first = candidates[0] && typeof candidates[0] === "object" ? (candidates[0] as Record<string, unknown>) : null;
@@ -164,9 +175,14 @@ async function geminiSpeechOnce(text: string, key: string, model: string, voice:
       const audio = data ? audioFromGeminiPart(mime, data) : null;
       if (audio) return { audio, status: response.status, timeout: false };
     }
+    const top = typeof body?.audio === "string" ? body.audio : "";
+    const topAudio = top ? audioFromGeminiPart("", top) : null;
+    if (topAudio) return { audio: topAudio, status: response.status, timeout: false };
+    console.warn(`[assistant-speech] gemini tts returned no audio model=${model} status=${response.status}`);
     return { audio: null, status: response.status, timeout: false };
   } catch (error) {
     const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
+    if (name === "AbortError") console.warn(`[assistant-speech] gemini tts timeout model=${model}`);
     return { audio: null, status: null, timeout: name === "AbortError" };
   } finally {
     clearTimeout(timer);
@@ -184,14 +200,14 @@ async function geminiSpeech(text: string, key: string, deadline: number): Promis
       timedOut = true;
       break;
     }
-    const attempt = await geminiSpeechOnce(text, key, model, voice, callTimeoutMs(deadline));
+    const attempt = await geminiSpeechOnce(text, key, model, voice, Math.min(4_000, callTimeoutMs(deadline)));
     lastStatus = attempt.status;
     timedOut = attempt.timeout;
     if (attempt.audio) {
       noteStayblzAiProvider("gemini", "ok", attempt.status);
       return attempt.audio;
     }
-    if (attempt.status !== 404) break;
+    if (attempt.timeout) break;
   }
   noteStayblzAiProvider("gemini", timedOut ? "timeout" : lastStatus == null ? "error" : outcomeFromHttp(lastStatus), lastStatus);
   return null;

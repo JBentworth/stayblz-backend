@@ -808,6 +808,7 @@ async function geminiJson(
   facts: unknown,
   timeoutMs: number,
   feature: string,
+  jsonSchema?: Record<string, unknown>,
 ): Promise<
   | { ok: true; json: Record<string, unknown>; inputTokens: number; outputTokens: number; model: string }
   | { ok: false; status: number | null; timeout: boolean }
@@ -821,8 +822,13 @@ async function geminiJson(
       const generationConfig: Record<string, unknown> = {
         temperature: 0,
         responseMimeType: "application/json",
-        thinkingConfig: geminiThinkingConfig(model),
       };
+      if (jsonSchema) {
+        generationConfig.responseSchema = jsonSchema;
+        generationConfig.maxOutputTokens = 512;
+      } else {
+        generationConfig.thinkingConfig = geminiThinkingConfig(model);
+      }
       const post = (config: Record<string, unknown>) =>
         fetch(`https://${GEMINI_HOST_NAME}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
           method: "POST",
@@ -833,7 +839,7 @@ async function geminiJson(
             "User-Agent": "StayblzAI/1.0",
           },
           body: JSON.stringify({
-            systemInstruction: { parts: [{ text: `${GUARDRAILS} ${instructions}` }] },
+            systemInstruction: { parts: [{ text: jsonSchema ? instructions : `${GUARDRAILS} ${instructions}` }] },
             contents: [{ role: "user", parts: [{ text: JSON.stringify(facts) }] }],
             generationConfig: config,
           }),
@@ -1077,21 +1083,21 @@ export async function runStayblzAi(
   feature: StayblzAiFeature,
   instructions: string,
   facts: unknown,
-  options: { timeoutMs?: number; meter: false },
+  options: { timeoutMs?: number; meter: false; jsonSchema?: Record<string, unknown> },
 ): Promise<{ json: Record<string, unknown>; usage: null; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
 export async function runStayblzAi(
   user: User,
   feature: StayblzAiFeature,
   instructions: string,
   facts: unknown,
-  options?: { timeoutMs?: number; meter?: true },
+  options?: { timeoutMs?: number; meter?: true; jsonSchema?: Record<string, unknown> },
 ): Promise<{ json: Record<string, unknown>; usage: RunUsage; tokens: { inputTokens: number; outputTokens: number }; model: string }>;
 export async function runStayblzAi(
   user: User,
   feature: StayblzAiFeature,
   instructions: string,
   facts: unknown,
-  options?: { timeoutMs?: number; meter?: boolean },
+  options?: { timeoutMs?: number; meter?: boolean; jsonSchema?: Record<string, unknown> },
 ) {
   const status = await loadStatus(user);
   assertAccess(status);
@@ -1120,7 +1126,7 @@ export async function runStayblzAi(
   let model: string;
   try {
     if (gemini) {
-      const modeled = await geminiJson(gemini, instructions, facts, timeoutMs, feature);
+      const modeled = await geminiJson(gemini, instructions, facts, timeoutMs, feature, options?.jsonSchema);
       if (modeled.ok) {
         completed = modeled;
         model = modeled.model;

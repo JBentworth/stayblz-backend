@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
+import { readOptionalStableId } from "../middleware/stable";
 import { FEATURE_HANDLERS, hipAnalysisJobStatus, listAiMares } from "../lib/stayblzAiFeatures";
 import { WORKFLOW_PATHS, normalizeWorkflowBody, workflowFeature } from "../lib/stayblzAiWorkflows";
 import {
@@ -120,6 +121,10 @@ async function runFeature(
   res: { status: (code: number) => { json: (body: unknown) => unknown } },
 ) {
   const body = normalizeWorkflowBody(feature, (req.body ?? {}) as Record<string, unknown>);
+  if (feature === "invoice_draft") {
+    const stableId = readOptionalStableId(req);
+    if (stableId) body.stableId = stableId;
+  }
   const result = await FEATURE_HANDLERS[feature](me(req), body);
   res.status(result.status).json(result.body);
 }

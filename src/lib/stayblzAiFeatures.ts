@@ -31,6 +31,7 @@ import {
   loadStoredRace,
   loadUpcomingEntries,
   matchNamed,
+  suggestedBillToName,
 } from "./stayblzAiGrounding";
 import {
   assembleHipAnalysis,
@@ -78,6 +79,27 @@ type Row = Record<string, any>;
 type Answer = { status: number; body: Record<string, unknown> };
 
 const INVOICE_CATEGORIES = ["training", "board", "vet", "farrier", "transport", "race_fees", "jockey", "supplies", "breeding", "sale", "other", "credit"] as const;
+const INVOICE_DRAFT_SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          description: { type: "string" },
+          quantity: { type: "number" },
+          unitPriceCents: { type: "integer" },
+          category: { type: "string" },
+        },
+        required: ["description", "quantity", "unitPriceCents"],
+      },
+    },
+    clientMessageDraft: { type: "string" },
+    notChecked: { type: "array", items: { type: "string" } },
+  },
+  required: ["items"],
+};
 
 const BAD = (error: string, code: string, status = 400): Answer => ({ status, body: { error, code } });
 
@@ -1480,24 +1502,33 @@ function sanitizeForm(value: unknown) {
   return Object.keys(out).length ? out : null;
 }
 
+function invoiceStableId(body: Row, memberships: string[]) {
+  const requested = typeof body.stableId === "string" && isUuid(body.stableId) ? body.stableId : null;
+  if (requested) return memberships.includes(requested) ? requested : null;
+  return memberships.length === 1 ? memberships[0] : null;
+}
+
 export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
   const note = text(body.note, 4000);
   if (!note) return BAD("Add the barn note to turn into a draft.", "note_required");
   const clientName = optionalText(body.clientName, 120);
   const horseName = optionalText(body.horseName, 80);
   const bundle = await loadHorses(user.id);
+  const stableId = invoiceStableId(body, bundle.stableIds);
   const horses = [...bundle.horses, ...bundle.stableHorses].map((horse) => ({ id: horse.id, name: horse.name }));
-  const clients = await loadBarnClients(bundle.stableIds);
+  const clients = stableId ? await loadBarnClients([stableId]) : [];
   const horse = matchNamed(horses, horseName, note);
-  const client = matchNamed(clients, clientName, note);
+  const suggested = clientName ?? suggestedBillToName(note);
+  const client = matchNamed(clients, suggested, note);
   let json: Record<string, unknown>;
   let usage: RunUsage;
   try {
     const completed = await runStayblzAi(
       user,
       "invoice_draft",
-      "Turn the note into a draft invoice. Use a price only when the note states it. Integer cents only. Do not create or send an invoice. JSON: { items: [{ description: string, quantity: number, unitCents: integer, unitPriceCents: integer, category: string }], clientMessageDraft: string, notChecked: string[] }. category is one of training, board, vet, farrier, transport, race_fees, jockey, supplies, breeding, sale, other, credit.",
-      { note, clientName: client?.name ?? clientName, horseName: horse?.name ?? horseName, horsesOnFile: horses, clientsOnFile: clients },
+      "Draft invoice lines from the note. Integer cents only. Do not invent prices. JSON only.",
+      { note },
+      { timeoutMs: 8000, jsonSchema: INVOICE_DRAFT_SCHEMA },
     );
     json = completed.json;
     usage = completed.usage;
@@ -1535,7 +1566,8 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
       horseId: horse?.id ?? null,
       horseName: horse?.name ?? horseName,
       clientId: client?.id ?? null,
-      clientName: client?.name ?? clientName,
+      clientName: client?.name ?? null,
+      suggestedClientName: client ? null : suggested,
       draft: true,
       sent: false,
       requiresOwnerApproval: true,
