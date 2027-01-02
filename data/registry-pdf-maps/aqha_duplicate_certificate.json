@@ -41,7 +41,7 @@
     { "acroform": "DUPLICATE FEE", "source": "choice.fees", "when": "duplicate" }
   ],
   "signatures": [
-    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 340, "width": 190, "height": 24, "field": "Record owner signature" },
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 318, "width": 190, "height": 16, "field": "Record owner signature" },
     { "id": "secondary", "who": "Secondary party", "owner": false, "page": 1, "x": 60, "y": 100, "width": 190, "height": 24, "field": "Secondary party signature" }
   ]
 }

@@ -37,6 +37,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "buyer aqha member id": "buyer.member_id",
   "buyer address": "buyer.address",
   "buyer city, state": "buyer.city_state",
+  "buyer city": "buyer.city",
   "buyer state": "buyer.state",
   "buyer zip code": "buyer.zip",
   "buyer phone number": "buyer.phone",
@@ -70,6 +71,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "name of owner": "owner.full_name",
   "name of lessee": "lease.lessee_name",
   "lessee aqha member id": "lease.lessee_member_id",
+  "owner aqha member id": "owner.member_id",
   "lessee address": "lease.lessee_address",
   "lessee city, state": "lease.lessee_city_state",
   "lessee zip code": "lease.lessee_zip",
@@ -149,8 +151,11 @@ export function applyAnswerAliases(values: Record<string, string>) {
       if (!values[alias]) values[alias] = value;
     }
   }
-  if (values["buyer.city"] && values["buyer.state"] && !values["buyer.city_state"]) {
-    values["buyer.city_state"] = `${values["buyer.city"]}, ${values["buyer.state"]}`;
+  if (values["buyer.city"] && values["buyer.state"]) {
+    const combined = `${values["buyer.city"].replace(/,\s*[A-Z]{2}$/i, "").trim()}, ${values["buyer.state"]}`;
+    if (!values["buyer.city_state"] || !values["buyer.city_state"].includes(values["buyer.state"]) || values["buyer.city_state"] === values["buyer.city"]) {
+      values["buyer.city_state"] = combined;
+    }
   }
   if (values["buyer.city_state"] && !values["buyer.city"]) values["buyer.city"] = values["buyer.city_state"];
   if (values["horse.sire_name"] && values["horse.sire_reg"]) {

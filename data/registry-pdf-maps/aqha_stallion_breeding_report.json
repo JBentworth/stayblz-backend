@@ -25,7 +25,7 @@
     { "acroform": "Check Box126", "source": "choice.fees", "when": "membership" }
   ],
   "signatures": [
-    { "id": "owner", "who": "Stallion owner", "owner": true, "page": 1, "x": 24, "y": 148, "width": 230, "height": 22, "field": "Stallion owner signature" },
-    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 706.1, "y": 72.7, "width": 180.7, "height": 14.3, "field": "Signature23_es_:signer:signature" }
+    { "id": "owner", "who": "Stallion owner", "owner": true, "page": 1, "x": 28, "y": 128, "width": 230, "height": 16, "field": "Stallion owner signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": false, "page": 1, "x": 706.1, "y": 72.7, "width": 180.7, "height": 14.3, "field": "Signature23_es_:signer:signature" }
   ]
 }

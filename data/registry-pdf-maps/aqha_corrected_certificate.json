@@ -31,10 +31,14 @@
     { "acroform": "BRAND", "source": "correction.brand", "when": "*" },
     { "acroform": "MICROCHIP", "source": "correction.microchip", "when": "*" },
     { "acroform": "MARKINGS", "source": "correction.markings", "when": "*" },
-    { "acroform": "OTHER", "source": "correction.other", "when": "*" }
+    { "acroform": "OTHER", "source": "correction.other", "when": "*" },
+    { "acroform": "Left Nuchal Ligament", "source": "horse.microchip_location", "when": "left" },
+    { "acroform": "Right Nuchal Ligament", "source": "horse.microchip_location", "when": "right" },
+    { "acroform": "Upper Lip", "source": "horse.microchip_location", "when": "lip" },
+    { "acroform": "Other", "source": "horse.microchip_location", "when": "other" }
   ],
   "signatures": [
-    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 240, "width": 240, "height": 22, "field": "Owner signature" },
-    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.4, "y": 90.4, "width": 169.6, "height": 13.6, "field": "Signature1_es_:signer:signature" }
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 222, "width": 220, "height": 16, "field": "Owner signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": false, "page": 1, "x": 306.4, "y": 90.4, "width": 169.6, "height": 13.6, "field": "Signature1_es_:signer:signature" }
   ]
 }

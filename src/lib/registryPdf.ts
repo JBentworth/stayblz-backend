@@ -41,6 +41,9 @@ export type FillOptions = {
   fillDate?: boolean;
   signature?: FillSignature | null;
   payment?: FillPayment | null;
+  signedRoles?: string[];
+  signedSpotIds?: string[];
+  roleSignatures?: { who: string; signature: FillSignature }[];
 };
 
 const assets = JSON.parse(readFileSync(path.resolve(__dirname, "../../data/registry-pdf-assets.json"), "utf8")) as Record<
@@ -86,13 +89,64 @@ function spotsOverlap(a: MapSignature, b: MapSignature) {
 }
 
 export function signatureSpots(key: string): MapSignature[] {
-  const spots = pdfMap(key)?.signatures ?? (key === "aqha_international_registration_application" ? INTERNATIONAL_SIGNATURE_SPOTS : []);
+  const spots = [...(pdfMap(key)?.signatures ?? (key === "aqha_international_registration_application" ? INTERNATIONAL_SIGNATURE_SPOTS : []))];
+  if (key === "aqha_transfer_report" && !spots.some((spot) => spot.id === "buyer")) {
+    spots.push({ id: "buyer", who: "Buyer", owner: false, page: 1, x: 330, y: 382, width: 200, height: 16 });
+  }
   const kept: MapSignature[] = [];
   for (const spot of spots) {
     if (kept.some((prior) => prior.id === spot.id || spotsOverlap(prior, spot))) continue;
     kept.push(spot);
   }
   return kept;
+}
+
+function roleKey(value: string) {
+  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ");
+}
+
+function ownerish(value: string) {
+  return /^(owner|payer|record owner|person agreeing to pay expenses|stallion owner)$/.test(roleKey(value));
+}
+
+function rolesMatch(left: string, right: string) {
+  const a = roleKey(left);
+  const b = roleKey(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return ownerish(a) && ownerish(b);
+}
+
+function roleSigned(options: FillOptions, who: string, id: string) {
+  if (!options.signature) return false;
+  const roles = (options.signedRoles ?? []).map((item) => item.trim()).filter(Boolean);
+  const ids = new Set((options.signedSpotIds ?? []).map((item) => item.trim()).filter(Boolean));
+  if (ids.size || roles.length) return ids.has(id) || roles.some((role) => rolesMatch(role, who) || rolesMatch(role, id));
+  return id === "owner" || id === "seller" || id === "payer";
+}
+
+function spotWasSigned(spot: MapSignature, options: FillOptions, payment?: string | null) {
+  const cardholder = /cardholder/i.test(spot.who) || /cardholder/i.test(spot.id);
+  if (cardholder && payment !== "card") return false;
+  const roles = (options.signedRoles ?? []).map((item) => item.trim()).filter(Boolean);
+  const ids = new Set((options.signedSpotIds ?? []).map((id) => id.trim()).filter(Boolean));
+  if (ids.size || roles.length) {
+    if (ids.has(spot.id)) return true;
+    return roles.some((role) => rolesMatch(role, spot.who) || rolesMatch(role, spot.id));
+  }
+  if (cardholder) return payment === "card";
+  return spot.owner;
+}
+
+export function signerNameFor(key: string, values: Resolved, options: FillOptions = {}) {
+  const payment = options.payment?.method || values["payment.method"];
+  const signed = signatureSpots(key).filter((spot) => spotWasSigned(spot, options, payment) && !/cardholder/i.test(spot.who));
+  const spot = signed[0];
+  if (!spot) return values["owner.full_name"] || "";
+  if (/lessee/i.test(spot.who) || spot.id === "lessee") return values["lease.lessee_name"] || values["buyer.full_name"] || "";
+  if (/buyer/i.test(spot.who) || spot.id === "buyer") return values["buyer.full_name"] || "";
+  if (/secondary/i.test(spot.who)) return values["duplicate.secondary_name"] || "";
+  return values["owner.full_name"] || "";
 }
 
 function lookup(values: Resolved, source: string) {
@@ -283,6 +337,29 @@ async function paintSelectedColor(pdf: PDFDocument, color: string) {
   }
 }
 
+async function paintCheckedBoxes(pdf: PDFDocument, names: string[]) {
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const form = pdf.getForm();
+  for (const name of names) {
+    try {
+      const field = form.getCheckBox(name);
+      for (const widget of field.acroField.getWidgets()) {
+        const rect = widget.getRectangle();
+        const page = pdf.getPages().find((item) => item.ref === widget.P()) ?? pdf.getPages()[0];
+        page.drawText("X", {
+          x: rect.x + 1,
+          y: rect.y + 0.5,
+          size: Math.max(6, Math.min(8, rect.height)),
+          font,
+          color: rgb(0.05, 0.05, 0.08),
+        });
+      }
+    } catch {
+      // A missing box stays blank.
+    }
+  }
+}
+
 async function paintForm(pdf: PDFDocument) {
   const form = pdf.getForm();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -292,19 +369,35 @@ async function paintForm(pdf: PDFDocument) {
       const rect = widget.getRectangle();
       const page = pages.find((item) => item.ref === widget.P()) ?? pages[0];
       if (field instanceof PDFTextField) {
-        const value = (field.getText() ?? "").replace(/\s+/g, " ").trim();
+        if (/signature/i.test(field.getName()) && !/visa|master|amex|discover/i.test(field.getName())) continue;
+        const value = (field.getText() ?? "").replace(/[^\S\n]+/g, " ").trim();
         if (!value) continue;
         const size = Math.max(7, Math.min(10, rect.height - 4));
+        const y = rect.y + Math.max(2, (rect.height - size) / 2);
+        if (field.isCombed() && field.getMaxLength()) {
+          const cells = field.getMaxLength() ?? value.length;
+          const cell = rect.width / cells;
+          for (let index = 0; index < Math.min(value.length, cells); index += 1) {
+            page.drawText(value[index], {
+              x: rect.x + index * cell + Math.max(1, (cell - size * 0.6) / 2),
+              y,
+              size,
+              font,
+              color: rgb(0.05, 0.05, 0.08),
+            });
+          }
+          continue;
+        }
         page.drawText(value.slice(0, 90), {
           x: rect.x + 2,
-          y: rect.y + Math.max(2, (rect.height - size) / 2),
+          y,
           size,
           font,
           color: rgb(0.05, 0.05, 0.08),
         });
-      } else if (field instanceof PDFCheckBox) {
+      } else if (field instanceof PDFCheckBox && field.isChecked()) {
         const state = widget.getAppearanceState()?.toString() ?? "";
-        if (!state || state === "/Off") continue;
+        if (field.acroField.getWidgets().length > 1 && (!state || state === "/Off")) continue;
         page.drawText("X", {
           x: rect.x + 1,
           y: rect.y + 0.5,
@@ -324,9 +417,9 @@ async function paintTransferInterests(pdf: PDFDocument, values: Resolved) {
   if (!page) return;
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const marks: { when: string; x: number; y: number }[] = [
-    { when: "racing", x: 60, y: 898 },
-    { when: "showing", x: 60, y: 873 },
-    { when: "ranch", x: 60, y: 903 },
+    { when: "racing", x: 60, y: 886 },
+    { when: "showing", x: 60, y: 871 },
+    { when: "ranch", x: 60, y: 901 },
   ];
   for (const mark of marks) {
     if (!current.includes(mark.when)) continue;
@@ -353,17 +446,11 @@ async function stampSpot(pdf: PDFDocument, spot: MapSignature, signature: FillSi
     const font = await pdf.embedFont(StandardFonts.TimesRomanItalic);
     page.drawText(signature.typedName.slice(0, 80), {
       x: spot.x + 4,
-      y: spot.y + 4,
-      size: Math.min(14, Math.max(9, spot.height - 4)),
+      y: spot.y + 3,
+      size: Math.min(12, Math.max(9, spot.height - 4)),
       font,
       color: rgb(0.08, 0.12, 0.2),
     });
-    try {
-      const field = pdf.getForm().getField(spot.field || `${spot.who} signature`);
-      if (field instanceof PDFTextField) field.setText(signature.typedName.slice(0, 80));
-    } catch {
-      // Drawn ink is enough when the widget cannot hold text.
-    }
     return;
   }
   if (signature.method !== "drawn" || !signature.png?.length) return;
@@ -379,10 +466,20 @@ async function stampSpot(pdf: PDFDocument, spot: MapSignature, signature: FillSi
   });
 }
 
-async function applySignature(pdf: PDFDocument, key: string, signature: FillSignature, paymentMethod?: string | null) {
-  const spots = signatureSpots(key).filter((spot) => spot.owner || (paymentMethod === "card" && /cardholder/i.test(spot.who)));
+async function applySignature(pdf: PDFDocument, key: string, signature: FillSignature, paymentMethod: string | null | undefined, options: FillOptions) {
+  const seen = new Set<string>();
+  const spots = signatureSpots(key).filter((spot) => {
+    if (!spotWasSigned(spot, options, paymentMethod)) return false;
+    const stampKey = `${spot.page}:${spot.id}`;
+    if (seen.has(stampKey)) return false;
+    seen.add(stampKey);
+    return true;
+  });
   if (spots.length) {
-    for (const spot of spots) await stampSpot(pdf, spot, signature);
+    for (const spot of spots) {
+      const role = (options.roleSignatures ?? []).find((row) => rolesMatch(row.who, spot.who) || rolesMatch(row.who, spot.id));
+      await stampSpot(pdf, spot, role?.signature ?? signature);
+    }
     return;
   }
   const form = pdf.getForm();
@@ -483,6 +580,10 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
   for (const row of map.text) {
     if (BLOCKED.test(row.acroform)) continue;
     if (DATE_FIELD.test(row.acroform) && !row.part && !confirmed.has(row.source) && !dateReady && row.source === "form.date") continue;
+    if (key === "aqha_registration_lease_form" && row.acroform === "DATE" && !roleSigned(options, "Owner", "owner")) continue;
+    if (key === "aqha_registration_lease_form" && row.acroform === "DATE_2" && !roleSigned(options, "Lessee", "lessee")) continue;
+    if (key === "aqha_embryo_transfer_enrollment" && row.acroform === "DATE" && !roleSigned(options, "Person agreeing to pay expenses", "payer")) continue;
+    if (key === "aqha_embryo_transfer_enrollment" && row.acroform === "Breeding Year" && values["embryo.lifetime"] === "lifetime" && !values["embryo.year"]) continue;
     const value = lookup(values, row.source);
     if (!value) continue;
     try {
@@ -492,12 +593,25 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
     }
   }
   fillSplitDates(key, form, values);
+  if (key === "aqha_registration_lease_form") {
+    const ownerId = lookup(values, "owner.member_id");
+    const lesseeId = lookup(values, "lease.lessee_member_id");
+    setText(form, "AQHA MEMBER ID", ownerId);
+    setText(form, "AQHA MEMBER ID_3", ownerId);
+    setText(form, "AQHA MEMBER ID_2", lesseeId);
+    setText(form, "AQHA MEMBER ID_4", lesseeId);
+  }
+  if (key === "aqha_embryo_transfer_enrollment" && values["embryo.year"] && !(values["embryo.lifetime"] === "lifetime" && !lookup(values, "embryo.year"))) {
+    const year = String(values["embryo.year"]).replace(/\D/g, "").slice(0, 4);
+    if (year.length === 4) setText(form, "Breeding Year", year);
+  }
   for (const [answerKey, answerValue] of Object.entries(values)) {
     if (!answerKey.startsWith("field:")) continue;
     const name = answerKey.slice("field:".length);
     if (BLOCKED.test(name) || !answerValue) continue;
     setText(form, name, answerValue);
   }
+  const checkedBoxes: string[] = [];
   for (const row of map.checks) {
     if (BLOCKED.test(row.acroform)) continue;
     let field;
@@ -507,7 +621,10 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
       continue;
     }
     if (!(field instanceof PDFCheckBox)) continue;
-    if (chosenCheck(values, row)) field.check();
+    if (chosenCheck(values, row)) {
+      field.check();
+      checkedBoxes.push(row.acroform);
+    }
   }
   const payment = options.payment?.method || values["payment.method"];
   if (payment === "card" && options.payment?.card) fillCard(form, options.payment.card);
@@ -519,7 +636,7 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
       // The fee box is optional on older copies of the form.
     }
   }
-  if (options.signature) await applySignature(pdf, key, options.signature, payment);
+  if (options.signature) await applySignature(pdf, key, options.signature, payment, options);
   try {
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     form.updateFieldAppearances(font);
@@ -527,6 +644,13 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
     // Appearance streams are optional; painted text below is what the download shows.
   }
   await paintForm(pdf);
+  await paintCheckedBoxes(pdf, checkedBoxes.filter((name) => {
+    try {
+      return !pdf.getForm().getCheckBox(name).isChecked();
+    } catch {
+      return true;
+    }
+  }));
   if (key === "aqha_registration_application") await paintSelectedColor(pdf, values["horse.color"] ?? "");
   if (key === "aqha_transfer_report") await paintTransferInterests(pdf, values);
   return finalPdf(pdf);

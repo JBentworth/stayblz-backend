@@ -27,6 +27,7 @@
     { "acroform": "TRANSFER FEE", "source": "choice.fees", "when": "transfer" }
   ],
   "signatures": [
-    { "id": "seller", "who": "Seller", "owner": true, "page": 1, "x": 60, "y": 400, "width": 240, "height": 22, "field": "Seller signature" }
+    { "id": "seller", "who": "Seller", "owner": true, "page": 1, "x": 60, "y": 374, "width": 240, "height": 14, "field": "Seller signature" },
+    { "id": "buyer", "who": "Buyer", "owner": false, "page": 1, "x": 330, "y": 382, "width": 200, "height": 16 }
   ]
 }

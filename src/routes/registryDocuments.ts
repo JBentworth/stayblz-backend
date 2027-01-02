@@ -22,6 +22,7 @@ import {
   documentsForHorseBreed,
   originalCertificateHint,
   mailOnly,
+  officialFormUrl,
   paymentRequired,
   prefillCoverage,
   publicFees,
@@ -32,7 +33,7 @@ import {
   wizardFields,
   type CatalogDocument,
 } from "../lib/registryCatalog";
-import { fillRegistryPdf, pdfAsset, signatureSpots, valuesPdf, type FillSignature } from "../lib/registryPdf";
+import { fillRegistryPdf, pdfAsset, pdfMap, signatureSpots, signerNameFor, valuesPdf, type FillSignature } from "../lib/registryPdf";
 import { prefillValues, proposedNameList, type PrefillBody, type PrefillCard, type PrefillOwner } from "../lib/registryPrefill";
 import { loadOwnerContact } from "../lib/registryOwner";
 import { loadSignature, pngFromPayload } from "../lib/registrySignature";
@@ -148,7 +149,7 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
     category: doc.category,
     purpose: doc.purpose,
     officialPageUrl: doc.official_page_url,
-    officialFormUrl: doc.pdf_url || doc.official_page_url,
+    officialFormUrl: officialFormUrl(doc),
     onlineUrl: doc.online_option_url,
     pdfUrl: doc.pdf_url,
     fillable: !!pdfAsset(doc.key),
@@ -172,7 +173,10 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
     originalCertificateRule: certificate.rule,
     fees: fees.fees,
     feeNote: fees.feeNote,
-    rush: doc.rush_option?.amount_usd ? { amountUsd: doc.rush_option.amount_usd, label: doc.rush_option.label ?? "", sourceUrl: doc.rush_option.source_url ?? null, verifiedOn: doc.verified_on } : null,
+    rush: doc.rush_option?.amount_usd && (pdfMap(doc.key)?.checks ?? []).some((row) => row.source === "choice.rush") ? { amountUsd: doc.rush_option.amount_usd, label: doc.rush_option.label ?? "", sourceUrl: doc.rush_option.source_url ?? null, verifiedOn: doc.verified_on } : null,
+    rushAvailable: (pdfMap(doc.key)?.checks ?? []).some((row) => row.source === "choice.rush"),
+    mareOnly: doc.key === "aqha_embryo_transfer_enrollment",
+    signerName: values["owner.full_name"] || null,
     cardSurcharge: cardSurcharge(doc),
     prefill: coverage,
     filing: filing ? filingView(filing) : null,
@@ -345,9 +349,16 @@ function readBody(req: Request): PrefillBody {
     fillDate: body.fillDate === true,
     answers: readAnswers(body.answers),
     owners: readOwners(body.owners),
-    paymentMethod: payment === "card" || payment === "general_account" || payment === "aqha_account" || payment === "check" || payment === "money_order" ? payment : null,
+    paymentMethod: payment === "card" || payment === "general_account" || payment === "aqha_account" || payment === "check" || payment === "money_order" || payment === "hand" ? payment : null,
     card: payment === "card" ? readCard(body.card) : undefined,
     applySignature: body.applySignature === true || body.sign === true,
+    signedRoles: Array.isArray(body.signedRoles) && body.signedRoles.length
+      ? body.signedRoles.filter((item) => typeof item === "string").slice(0, 8)
+      : Array.isArray(body.signatures)
+        ? body.signatures.flatMap((item) => (item && typeof item === "object" && typeof (item as { who?: unknown }).who === "string" ? [(item as { who: string }).who] : [])).slice(0, 8)
+        : [],
+    signedSpotIds: Array.isArray(body.signedSpotIds) ? body.signedSpotIds.filter((item) => typeof item === "string").slice(0, 8) : [],
+    signatures: readRoleSignatures(body.signatures),
     breeding: body.breeding as PrefillBody["breeding"],
     lease: body.lease as PrefillBody["lease"],
   };
@@ -374,12 +385,44 @@ async function signatureFor(userId: string, body: PrefillBody, raw: Record<strin
   }
 }
 
+function readRoleSignatures(value: unknown): NonNullable<PrefillBody["signatures"]> {
+  if (!Array.isArray(value)) return [];
+  const rows: NonNullable<PrefillBody["signatures"]> = [];
+  for (const item of value.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.who !== "string" || !row.who.trim()) continue;
+    if (row.method === "typed" && typeof row.typedName === "string" && row.typedName.trim()) {
+      rows.push({ who: row.who.trim(), method: "typed", typedName: row.typedName.trim() });
+    } else if (row.method === "drawn" && typeof row.pngBase64 === "string" && row.pngBase64) {
+      rows.push({ who: row.who.trim(), method: "drawn", pngBase64: row.pngBase64 });
+    }
+  }
+  return rows;
+}
+
+function roleSignaturesOf(body: PrefillBody): { who: string; signature: FillSignature }[] {
+  const rows: { who: string; signature: FillSignature }[] = [];
+  for (const row of body.signatures ?? []) {
+    if (row.method === "typed" && row.typedName) rows.push({ who: row.who, signature: { method: "typed", typedName: row.typedName } });
+    else if (row.method === "drawn") {
+      const png = pngFromPayload(row.pngBase64);
+      if (png) rows.push({ who: row.who, signature: { method: "drawn", png } });
+    }
+  }
+  return rows;
+}
+
 async function filledPdf(key: string, values: Record<string, string>, body: PrefillBody, req: Request, userId: string) {
-  const signature = await signatureFor(userId, body, (req.body ?? {}) as Record<string, unknown>);
+  const roleSignatures = roleSignaturesOf(body);
+  const signature = (await signatureFor(userId, body, (req.body ?? {}) as Record<string, unknown>)) ?? roleSignatures[0]?.signature ?? null;
   return fillRegistryPdf(key, values, body.confirmedDates ?? [], {
     fillDate: body.confirmDate === true || body.fillDate === true,
     signature,
     payment: { method: body.paymentMethod, card: body.card },
+    signedRoles: body.signedRoles,
+    signedSpotIds: body.signedSpotIds,
+    roleSignatures,
   });
 }
 
@@ -444,6 +487,9 @@ export function mountRegistryDocuments(router: Router) {
       const doc = catalogDocument(req.params.key);
       const code = breedCode(opened.horse.breed);
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
+      if (doc.key === "aqha_embryo_transfer_enrollment" && !/^(mare|filly)$/i.test(opened.horse.sex ?? "")) {
+        return res.status(422).json({ error: "Embryo Transfer Enrollment is only for a mare.", code: "mare_required" });
+      }
       const body = readBody(req);
       const values = await contextFor(opened.horse, body);
       await remember(opened.horse.id, doc.key, me(req).id, "downloaded");
@@ -462,12 +508,15 @@ export function mountRegistryDocuments(router: Router) {
           res.setHeader("X-Content-Type-Options", "nosniff");
           res.setHeader("Cache-Control", "private, no-store");
           res.setHeader("X-Stayblz-Form-Mode", "values");
-          res.setHeader("X-Stayblz-Pdf-Final", "1");
+          res.setHeader("X-Stayblz-Pdf-Final", signature ? "1" : "0");
+          res.setHeader("X-Stayblz-Official-Form-Url", officialFormUrl(doc) ?? "");
+          res.setHeader("X-Stayblz-Signer-Name", signerNameFor(doc.key, values, { signature, signedRoles: body.signedRoles, signedSpotIds: body.signedSpotIds, payment: { method: body.paymentMethod } }));
           return res.end(pdf);
         }
         return res.json({
           mode: "values",
-          officialUrl: doc.online_option_url || doc.official_page_url,
+          officialUrl: officialFormUrl(doc),
+          officialFormUrl: officialFormUrl(doc),
           pdfUrl: doc.pdf_url,
           values: valueRows(doc, values),
           missing: prefillCoverage(doc, values).missing,
@@ -480,7 +529,9 @@ export function mountRegistryDocuments(router: Router) {
       res.setHeader("Content-Disposition", contentDisposition("attachment", `${doc.key}.pdf`));
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "private, no-store");
-      res.setHeader("X-Stayblz-Pdf-Final", "1");
+      res.setHeader("X-Stayblz-Pdf-Final", body.applySignature ? "1" : "0");
+      res.setHeader("X-Stayblz-Official-Form-Url", officialFormUrl(doc) ?? "");
+      res.setHeader("X-Stayblz-Signer-Name", signerNameFor(doc.key, values, { signature: body.applySignature ? { method: "typed", typedName: values["owner.full_name"] } : null, signedRoles: body.signedRoles, signedSpotIds: body.signedSpotIds, payment: { method: body.paymentMethod } }));
       res.end(pdf);
     }),
   );
@@ -497,6 +548,9 @@ export function mountRegistryDocuments(router: Router) {
       const doc = catalogDocument(documentKey);
       const code = breedCode(opened.horse.breed);
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
+      if (doc.key === "aqha_embryo_transfer_enrollment" && !/^(mare|filly)$/i.test(opened.horse.sex ?? "")) {
+        return res.status(422).json({ error: "Embryo Transfer Enrollment is only for a mare.", code: "mare_required" });
+      }
       const email = submissionMethods(doc, opened.horse.name).find((method) => method.type === "email");
       if (!email?.to) return res.status(422).json({ error: "That form is not sent by email.", code: "method_not_allowed" });
       const body = readBody(req);
@@ -593,6 +647,8 @@ export function mountRegistryDocuments(router: Router) {
         originalCertificateRequired: certificate.originalCertificateRequired,
         originalCertificateHint: certificate.hint,
         filing: filing ? filingView(filing as Record<string, unknown>) : null,
+        officialFormUrl: officialFormUrl(doc),
+        signerName: signerNameFor(doc.key, values, { signature: { method: "typed", typedName: values["owner.full_name"] }, signedRoles: body.signedRoles, signedSpotIds: body.signedSpotIds, payment: { method: body.paymentMethod } }),
       });
     }),
   );
