@@ -26,7 +26,7 @@ import {
 } from "./horseWebBilling";
 import { estimateLookupUsd, type DamGeminiUsage } from "./claimGameDamGemini";
 import { HORSE_STATUSES } from "./communityInput";
-import { loadPublicHorseFacts, normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { listStayblzHorseCandidates, loadPublicHorseFacts, normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
 import { aiConnection } from "./stayblzAiEngine";
 import { webSearchEnabled } from "./stayblzAiSearch";
 import {
@@ -124,9 +124,18 @@ export type HorseAiFillResult = {
   transient: boolean;
   provider: HorseAiFillProvider;
   providerFailures: HorseAiFillProviderFailure[];
-  code: "matched" | "not_found" | "unavailable" | "live_lookup_unavailable";
+  code: "matched" | "not_found" | "unavailable" | "live_lookup_unavailable" | "candidates";
   liveLookupUnavailable: boolean;
   source: LiveLookupSource;
+  candidates: HorseAiFillCandidate[];
+  fieldConfidence: { registrationNumber: "stored" | "provider" | null };
+};
+
+export type HorseAiFillCandidate = {
+  name: string;
+  sire: string | null;
+  dam: string | null;
+  registrationNumber: string | null;
 };
 
 type DayCount = { day: string; count: number };
@@ -557,8 +566,8 @@ export function parseHorseAiFillBody(body: unknown): { ok: true; value: HorseAiF
     if (!sire || !dam) {
       return { ok: false, error: "Enter the sire and dam to look up an unregistered horse." };
     }
-  } else if (!name || !sire) {
-    return { ok: false, error: "Enter the horse's name and sire to look up a registered horse." };
+  } else if (!name) {
+    return { ok: false, error: "Enter the horse's registered name to look up a registered horse." };
   }
   return {
     ok: true,
@@ -797,11 +806,11 @@ function parseRegisteredRecord(
   const returnedName = registeredNameOf(record);
   const returnedSire = registeredSireOf(record);
   if (returnedName && !horseNamesMatch(returnedName, input.name)) return { profile: null, reason: "name_mismatch" };
-  if (returnedSire && !horseSireNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
+  if (input.sire && returnedSire && !horseSireNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
   const name = returnedName ?? (input.name || null);
   const sire = returnedSire ?? (input.sire || null);
   if (!name) return { profile: null, reason: "name_mismatch" };
-  if (!sire) return { profile: null, reason: "sire_mismatch" };
+  if (input.sire && !sire) return { profile: null, reason: "sire_mismatch" };
   if (input.dam) {
     const dam = registeredDamOf(record);
     if (dam && !horseNamesMatch(dam, input.dam)) return { profile: null, reason: "name_mismatch" };
@@ -937,7 +946,9 @@ function promptFor(input: HorseAiFillRequest) {
       .join(" ");
   }
   return [
-    `Find the verified public profile of the registered horse named ${input.name} whose sire is ${input.sire}.`,
+    input.sire
+      ? `Find the verified public profile of the registered horse named ${input.name} whose sire is ${input.sire}.`
+      : `Find the verified public profile of the registered horse named ${input.name}.`,
     "This includes broodmares, stallions, and AQHA/Quarter Horses sired by Thoroughbreds, even when the horse has no public race record.",
     input.dam ? `Dam hint: ${input.dam}.` : "",
     input.breed ? `Breed hint: ${input.breed}.` : "",
@@ -971,7 +982,9 @@ function nameOnlyPrompt(input: HorseAiFillRequest) {
   return [
     `Find the verified public profile of the registered horse named ${input.name}.`,
     "This includes broodmares, stallions, and AQHA/Quarter Horses sired by Thoroughbreds, even when the horse has no public race record.",
-    `The user typed the sire as ${input.sire}. Identify the official published sire from public pages.`,
+    input.sire
+      ? `The user typed the sire as ${input.sire}. Identify the official published sire from public pages.`
+      : "Identify the official published sire from public pages.",
     "Minor spelling variations or typos in that typed sire still count as the same horse. Return the official published sire spelling.",
     input.dam ? `Dam hint: ${input.dam}.` : "",
     input.breed ? `Breed hint: ${input.breed}.` : "",
@@ -1263,6 +1276,8 @@ function resultOf(input: {
   code?: HorseAiFillResult["code"];
   liveLookupUnavailable?: boolean;
   source?: LiveLookupSource;
+  candidates?: HorseAiFillCandidate[];
+  fieldConfidence?: HorseAiFillResult["fieldConfidence"];
 }): HorseAiFillResult {
   const { filledFields, missingFields } = filledAndMissing(input.profile, input.request);
   const partial = input.matched && (input.request.mode === "unregistered" || registeredPartial(input.profile));
@@ -1282,6 +1297,10 @@ function resultOf(input: {
     code: input.code ?? (input.matched ? "matched" : transient ? "live_lookup_unavailable" : "not_found"),
     liveLookupUnavailable: input.liveLookupUnavailable === true,
     source: input.source ?? (input.matched ? (input.provider === "stored" ? "stayblz_records" : "public_records") : "none"),
+    candidates: input.candidates ?? [],
+    fieldConfidence: input.fieldConfidence ?? {
+      registrationNumber: input.profile.registrationNumber ? (input.provider === "stored" ? "stored" : "provider") : null,
+    },
   };
 }
 
@@ -1381,6 +1400,98 @@ async function lookupHorseAiFillXai(input: HorseAiFillRequest): Promise<{
   } finally {
     clearTimeout(timer);
   }
+}
+
+function aqhaRegistrationNumber(value: unknown, breed: string | null) {
+  const normalized = normalizeHorseAiFillRegistrationNumber(value);
+  if (!normalized) return null;
+  if (breed && /quarter horse|^qh$/i.test(breed) && !/^[0-9]{7}$/.test(normalized)) return null;
+  return normalized;
+}
+
+function registrationPrompt(input: HorseAiFillRequest, profile: HorseAiFillProfile) {
+  const sire = profile.sire || input.sire;
+  const dam = profile.dam || input.dam;
+  return [
+    `Find the published AQHA registration number of the horse named ${input.name || profile.name}.`,
+    sire ? `Sire: ${sire}.` : "",
+    dam ? `Dam: ${dam}.` : "",
+    "Ask for the AQHA registration number of this horse by name, sire, and dam.",
+    "Return JSON only with key registrationNumber.",
+    "registrationNumber is the published 7-digit AQHA number only, such as 4847210. Omit labels such as AQHA, QH, or #.",
+    "Return null when the number is not published. Do not invent a registration number.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+async function lookupRegistrationNumber(input: HorseAiFillRequest, profile: HorseAiFillProfile): Promise<string | null> {
+  const prompt = registrationPrompt(input, profile);
+  const key = geminiKey();
+  if (key && !(process.env.NODE_ENV === "test" && !fetcher)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs());
+    try {
+      const response = await callGemini(geminiModel(), prompt, key, controller.signal, false);
+      if (response.ok) {
+        const body = (await response.json()) as Record<string, unknown>;
+        const text = geminiTexts(body, true).join("\n");
+        const record = readFillRecords(text)[0] ?? {};
+        const number = aqhaRegistrationNumber(record.registrationNumber ?? record.registration_number, profile.breed);
+        if (number) return number;
+      }
+    } catch {
+      // Fall through to xAI.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (!webSearchEnabled()) return null;
+  const connection = aiConnection();
+  if (!connection) return null;
+  const send = fetcher ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), xaiTimeoutMs());
+  try {
+    const response = await send(`${connection.baseUrl}/responses`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzAI/1.0",
+      },
+      body: JSON.stringify({
+        model: (process.env.STAYBLZ_AI_WEB_SEARCH_MODEL ?? "").trim() || (connection.model.startsWith("grok-3") ? "grok-4-fast-non-reasoning" : connection.model),
+        input: prompt,
+        tools: [{ type: "web_search" }],
+      }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as Record<string, unknown>;
+    const record = readFillRecords(xaiOutputText(body))[0] ?? {};
+    return aqhaRegistrationNumber(record.registrationNumber ?? record.registration_number, profile.breed);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withRegistration(profile: HorseAiFillProfile, input: HorseAiFillRequest, provider: HorseAiFillProvider) {
+  if (profile.registrationNumber) {
+    return {
+      profile,
+      fieldConfidence: { registrationNumber: provider === "stored" ? "stored" as const : "provider" as const },
+    };
+  }
+  if (provider !== "stored") return { profile, fieldConfidence: { registrationNumber: null } };
+  const found = await lookupRegistrationNumber(input, profile);
+  if (!found) return { profile, fieldConfidence: { registrationNumber: null } };
+  return {
+    profile: { ...profile, registrationNumber: found },
+    fieldConfidence: { registrationNumber: "provider" as const },
+  };
 }
 
 async function storedHorseAiFill(input: HorseAiFillRequest, actorId?: string | null): Promise<HorseAiFillProfile | null> {
@@ -1541,6 +1652,23 @@ export async function fillHorseWithGemini(input: {
       code: "unavailable",
     });
   }
+  if (input.request.mode === "registered" && input.request.name && !input.request.sire) {
+    const candidates = await listStayblzHorseCandidates({ name: input.request.name, userId: input.actor.id });
+    if (candidates.length > 1) {
+      return resultOf({
+        request: input.request,
+        matched: false,
+        profile: empty,
+        sources: [],
+        note: "More than one horse with this name is in Stayblz. Choose the matching sire.",
+        billing: billingMeta({ cached: false, complimentary, priceCents }),
+        code: "candidates",
+        candidates,
+        source: "stayblz_records",
+      });
+    }
+  }
+
   const failures: HorseAiFillProviderFailure[] = [];
   const geminiAllowed = takeProvider();
   if (!geminiAllowed) failures.push(failureOf("gemini", "AI Fill Gemini daily cap reached."));
@@ -1551,6 +1679,8 @@ export async function fillHorseWithGemini(input: {
     provider: HorseAiFillProvider,
     fallback = false,
   ) => {
+    const registered = await withRegistration(profile, input.request, provider);
+    profile = registered.profile;
     const filledFields = filledAndMissing(profile, input.request).filledFields;
     let billed = false;
     if (!complimentary && filledFields.length && (provider === "gemini" || provider === "xai")) {
@@ -1582,6 +1712,7 @@ export async function fillHorseWithGemini(input: {
       code: "matched",
       liveLookupUnavailable: liveDown,
       source: provider === "stored" ? "stayblz_records" : "public_records",
+      fieldConfidence: registered.fieldConfidence,
     });
   };
 
