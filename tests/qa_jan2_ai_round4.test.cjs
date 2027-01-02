@@ -250,6 +250,7 @@ test("race briefing tries Gemini first and still returns stored Gulfstream facts
   process.env.STAYBLZ_AI_API_KEY = "test-stayblz-key";
   process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
   process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+  process.env.STAYBLZ_AI_TOOLS_GEMINI = "on";
   const originalFetch = global.fetch;
   let geminiCalls = 0;
   global.fetch = async (url, init) => {
@@ -294,6 +295,7 @@ test("race briefing tries Gemini first and still returns stored Gulfstream facts
   } finally {
     global.fetch = originalFetch;
     delete process.env.GEMINI_API_KEY;
+    delete process.env.STAYBLZ_AI_TOOLS_GEMINI;
     delete process.env.STAYBLZ_AI_API_KEY;
     delete process.env.STAYBLZ_AI_BASE_URL;
     delete process.env.STAYBLZ_AI_MODEL;
