@@ -71,6 +71,7 @@ const outstandingApply = [
   "202612310006_reproduction_hybrid",
   "202612310007_challenge_drawn_signature_size",
   "202701010001_session_avatar_catalog_reads",
+  "202701020001_registry_markings_confirmed",
 ];
 
 test("outstanding production apply requests name a matching SQL pair and an approver", () => {
