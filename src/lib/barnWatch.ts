@@ -53,6 +53,9 @@ export {
   watchInviteByIdOnly,
   barnWatchGrantedViewerRows,
   accountPublic,
+  barnWatchBlockedBetween,
+  barnWatchInviteAccount,
+  barnWatchInviteTargets,
 } from "./barnWatchAccess";
 export type { BarnWatchAlertPrefs, BarnWatchInvite, BarnWatchInviteStatus };
 

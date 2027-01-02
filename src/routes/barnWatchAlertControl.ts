@@ -14,7 +14,9 @@ import {
   cameraForBarn,
   hydrateBarnWatchEventLog,
   isBarnWatchCameraId,
+  barnWatchInviteTargets,
 } from "../lib/barnWatch";
+import { authLimit } from "../middleware/authLimits";
 import { hydrateBarnWatchEscalations } from "../lib/barnWatchEscalation";
 import { hydrateBarnWatchFeedback } from "../lib/barnWatchFeedback";
 import { hydrateBarnWatchMonitor } from "../lib/barnWatchMonitor";
@@ -47,6 +49,22 @@ router.use((req, res, next) => {
   }
   next();
 });
+
+const inviteTargetsLimit = authLimit("barn-watch-invite-targets", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+
+router.get(
+  "/invite-targets",
+  requireAuth,
+  inviteTargetsLimit,
+  asyncRoute(async (req, res) => {
+    const userId = typeof req.query.userId === "string" ? req.query.userId : "";
+    if (!isUuid(userId)) {
+      fail(res, 400, "Send the Stayblz member id.", "barn_watch_invite_user");
+      return;
+    }
+    res.json(await barnWatchInviteTargets((req as AuthenticatedRequest).user, userId));
+  }),
+);
 
 async function requireBarnMember(req: Request, res: Response, barnId: string) {
   const user = (req as AuthenticatedRequest).user;

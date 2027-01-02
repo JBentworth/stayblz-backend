@@ -75,6 +75,8 @@ import {
   barnWatchGrantedViewerRows,
   accountPublic,
   barnMembershipRole,
+  barnWatchBlockedBetween,
+  barnWatchInviteAccount,
 } from "../lib/barnWatch";
 import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMainWatch } from "../lib/barnWatchCache";
 import {
@@ -352,6 +354,7 @@ const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+const peopleSearchLimit = authLimit("barn-watch-people-search", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 // CodeQL only recognizes express-rate-limit. Key by a validated viewer; anything
 // else uses the visitor address and the original 600/min IP ceiling.
 const hlsCodeqlLimit = rateLimit({
@@ -407,6 +410,14 @@ async function requireOwner(req: Request, res: Response, barnId: string) {
   return true;
 }
 
+async function requireOwnerOrManager(req: Request, res: Response, barnId: string) {
+  if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
+    fail(res, 403, "Only this barn's owner or a manager can search Stayblz members.", "barn_watch_owner_only");
+    return false;
+  }
+  return true;
+}
+
 function inviteOut(invite: Awaited<ReturnType<typeof createWatchInvite>>, includeLink = false) {
   return {
     id: invite.id,
@@ -414,6 +425,7 @@ function inviteOut(invite: Awaited<ReturnType<typeof createWatchInvite>>, includ
     phone: invite.phone,
     name: invite.name,
     invitedUserId: invite.invitedUserId,
+    userId: invite.invitedUserId,
     status: watchInviteStatus(invite),
     inviteUrl: includeLink && invite.token ? inviteLink(invite.token) : undefined,
     createdAt: invite.createdAt,
@@ -600,15 +612,20 @@ router.get(
 router.get(
   "/:barnId/watch-people",
   requireAuth,
+  peopleSearchLimit,
   asyncRoute(async (req, res) => {
     const barnId = String(req.params.barnId ?? "");
     if (!isUuid(barnId)) {
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
+    if (!(await requireOwnerOrManager(req, res, barnId))) return;
     const q = typeof req.query.q === "string" ? req.query.q : "";
-    res.json({ people: await searchBarnWatchMembers((req as AuthenticatedRequest).user.id, q) });
+    if (q.replace(/\s+/g, " ").trim().replace(/\\/g, "").length < 2) {
+      fail(res, 400, "Type at least 2 characters of a name or the full email.", "barn_watch_search_query");
+      return;
+    }
+    res.json({ people: await searchBarnWatchMembers((req as AuthenticatedRequest).user.id, q, barnId) });
   }),
 );
 
@@ -622,14 +639,19 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
     const emailRaw = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const phoneRaw = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
     const email = emailRaw && looksLikeEmail(emailRaw) ? emailRaw : "";
     const phone = phoneRaw ? normalizePhoneE164(phoneRaw) : null;
-    const invitedUserId = typeof req.body?.invitedUserId === "string" && isUuid(req.body.invitedUserId) ? req.body.invitedUserId : "";
+    const userIdRaw = typeof req.body?.userId === "string" ? req.body.userId : typeof req.body?.invitedUserId === "string" ? req.body.invitedUserId : "";
+    const invitedUserId = userIdRaw && isUuid(userIdRaw) ? userIdRaw : "";
     const channelRaw = typeof req.body?.channel === "string" ? req.body.channel.trim().toLowerCase() : "";
     const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 80) : "";
+    if (invitedUserId) {
+      if (!(await requireOwnerOrManager(req, res, barnId))) return;
+    } else if (!(await requireOwner(req, res, barnId))) {
+      return;
+    }
     if (emailRaw && !email) {
       fail(res, 400, "That email could not be used.", "barn_watch_invite_contact");
       return;
@@ -642,9 +664,27 @@ router.post(
       fail(res, 400, "Send a name, a Stayblz member, an email, or a phone number.", "barn_watch_invite_contact");
       return;
     }
+    const owner = (req as AuthenticatedRequest).user;
+    let inviteName = name || null;
+    let pushEnabled = false;
     if (invitedUserId) {
+      if (invitedUserId === owner.id) {
+        fail(res, 400, "You already have access to this barn.", "barn_watch_invite_already");
+        return;
+      }
+      if (await barnWatchBlockedBetween(owner.id, invitedUserId)) {
+        fail(res, 403, "That person can't be invited.", "barn_watch_invite_blocked");
+        return;
+      }
+      const account = await barnWatchInviteAccount(invitedUserId);
+      if (!account) {
+        fail(res, 400, "That Stayblz member could not be invited.", "barn_watch_invite_user");
+        return;
+      }
+      inviteName = inviteName || account.displayName;
+      pushEnabled = account.pushEnabled;
       const role = await barnMembershipRole(invitedUserId, barnId);
-      if (role === "owner" || role === "manager") {
+      if (role) {
         fail(res, 400, "That person already has access to this barn.", "barn_watch_invite_already");
         return;
       }
@@ -652,14 +692,20 @@ router.post(
         fail(res, 400, "That person already has access to this barn.", "barn_watch_invite_already");
         return;
       }
+      const pending = (await listWatchInvites(barnId)).some(
+        (invite) => invite.invitedUserId === invitedUserId && watchInviteStatus(invite) === "pending",
+      );
+      if (pending) {
+        fail(res, 400, "That person already has a pending invite.", "barn_watch_invite_pending");
+        return;
+      }
     }
-    const owner = (req as AuthenticatedRequest).user;
     const invite = await createWatchInvite({
       barnId,
       invitedBy: owner.id,
-      email: email || null,
-      phone,
-      name: name || null,
+      email: invitedUserId ? null : email || null,
+      phone: invitedUserId ? null : phone,
+      name: inviteName,
       invitedUserId: invitedUserId || null,
     });
     const linkOnly = channelRaw === "link" || (!email && !phone && !invitedUserId);
@@ -676,6 +722,7 @@ router.post(
         body: `${owner.displayName || "The barn owner"} invited you to watch ${barnName} live. Accept or decline this invite.`,
         link: memberInvitePath(invite.id),
         ref: `barn-watch-invite:${invite.id}`,
+        push: pushEnabled,
       });
       notified = saved.saved > 0;
       await markInviteSent(invite, "in_app", notified ? "sent" : "saved");
@@ -695,12 +742,15 @@ router.post(
       await markInviteSent(invite, "link", "link_only");
     }
     res.status(201).json({
-      ...inviteOut(invite, true),
+      ...inviteOut(invite, !invitedUserId),
       delivered: emailSent || smsSent || notified,
       emailSent,
       smsSent,
       notified,
-      copyableLink: inviteLink(invite.token),
+      copyableLink: invitedUserId ? undefined : inviteLink(invite.token),
+      acceptPath: invitedUserId ? `/api/barns/watch-invites/id/${invite.id}/accept` : undefined,
+      declinePath: invitedUserId ? `/api/barns/watch-invites/id/${invite.id}/decline` : undefined,
+      invitePath: invitedUserId ? memberInvitePath(invite.id) : undefined,
     });
   }),
 );

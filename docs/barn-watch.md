@@ -91,15 +91,17 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`. A missing or malformed `confidence` (`false`, `[]`, whitespace, `null`, `NaN`, or a non-numeric string) is stored as `null` and does not 400 or suppress. `foaling`, `foaling_suspected`, and `mare_down_prolonged` bypass threshold, zone, schedule, and profile gating on this path. `down_long` on a foaling-mode camera bypasses schedule and profile gating.
 
-`POST /api/barns/:barnId/watch-invites` owner only. `{invitedUserId}` invites a Stayblz member and writes an in-app notification. `{name}` with no email or phone creates a link and sends nothing. `{email or phone, name?}` sends email/SMS only on this call. `{channel:"link"}` creates a link without sending.
+`POST /api/barns/:barnId/watch-invites` `{userId}` (or `{invitedUserId}`) invites a Stayblz member. Owner or manager. Writes an in-app notification and, when that member has push enabled, a device push. No SMS or email. `{name}` with no email or phone creates a link and sends nothing. `{email or phone, name?}` is owner only and sends email/SMS only on this call. `{channel:"link"}` creates a link without sending.
 
 `GET /api/barns/:barnId/watch-invites` and `GET /api/barns/:barnId/watch-access` owner only. Returns owner, managers, accepted viewers, pending invites, and declined, expired, or revoked invites.
 
-`GET /api/barns/:barnId/watch-people?q=` owner only. Minimal member search: id, display name, avatar, stable name.
+`GET /api/barns/:barnId/watch-people?q=` owner or manager. `q` needs at least 2 characters. Matches display name, or an exact email. Never a partial email. Up to 10 people: `id`, `displayName`, `username`, `handle`, `avatarUrl`, `status` (`none`, `invited`, `viewer`, `member`), `canInvite`. No email, phone, or other private fields. Blocked people, either direction, are omitted. Stayblz accounts have no public handle, so `username` and `handle` are null.
+
+`GET /api/barn-watch/invite-targets?userId=` signed-in owner or manager of at least one barn. Returns that member and each of the viewer's barns with `status` `none`, `invited`, `viewer`, or `member`. Anyone else, a blocked pair, or an unknown member gets `{user:null, barns:[]}`.
 
 `GET /api/me/barn-watch/invites` pending member invites for the signed-in account.
 
-`POST /api/barns/watch-invites/id/:inviteId/accept` and `.../decline` for the invited member.
+`POST /api/barns/watch-invites/id/:inviteId/accept` and `.../decline` for the invited member. The notification link is `/barn-watch/invite/member/:inviteId`.
 
 `DELETE /api/barns/:barnId/watch-invites/:inviteId` owner only.
 
