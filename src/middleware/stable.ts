@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { runAsAuth, withDatabaseDeadline } from "../lib/dbGate";
 import { supabase } from "../lib/supabase";
 import type { AuthenticatedRequest } from "./auth";
 
@@ -115,12 +116,16 @@ export async function requireStable(
     let role: "owner" | "manager" | "member" | null =
       cached && Date.now() - cached.at < MEMBERSHIP_TTL_MS ? cached.role : null;
     if (!role) {
-      const { data, error } = await supabase
-        .from("stable_memberships")
-        .select("role,display_name")
-        .eq("stable_id", id)
-        .eq("user_id", user.id)
-        .maybeSingle();
+      const { data, error } = await runAsAuth(() =>
+        withDatabaseDeadline(2_500, async () =>
+          supabase
+            .from("stable_memberships")
+            .select("role,display_name")
+            .eq("stable_id", id)
+            .eq("user_id", user.id)
+            .maybeSingle(),
+        ),
+      );
       if (error) throw error;
       if (!data || !["owner", "manager", "member"].includes(data.role)) {
         membershipCache.delete(cacheKey);

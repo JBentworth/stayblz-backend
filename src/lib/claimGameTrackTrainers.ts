@@ -13,8 +13,9 @@
  * spaced surnames, and a reversed particle surname. Different full first names
  * and disagreeing middle initials stay separate.
  * Each track keeps one stored list per America/Denver calendar month. The first
- * request after the month rolls over rebuilds that list. A failed or empty
- * rebuild keeps the last good list. A missing snapshot table reads the cards live.
+ * request after the month rolls over serves the last stored list and rebuilds
+ * that list in the background. A failed or empty rebuild keeps the last good
+ * list. A missing snapshot table reads the cards live.
  * Trainer phone, email, and website are not on file, so those fields stay empty.
  * Track websites come from the nominations hub seed when that seed stores an
  * official URL, or from a verified official track site.
@@ -27,6 +28,7 @@ import { utahToday } from "./appTime";
 import { canonicalTrack, trackLookupAliases } from "./trackNames";
 import { listAheadCards } from "./entriesAhead";
 import { yieldLoop } from "./yieldLoop";
+import { runAsBackground } from "./dbGate";
 
 type Row = Record<string, unknown>;
 
@@ -460,7 +462,6 @@ export async function loadTrackTrainers(track: string): Promise<TrackTrainersPay
 }
 
 async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPayload> {
-  if (trainerHold) await trainerHold;
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
   const aliases = trackLookupAliases(requested);
   const hub = hubTrackByName(aliases?.names[0] ?? requested) ?? hubTrackByName(requested);
@@ -474,15 +475,28 @@ async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPa
   if (stored && stored !== "missing" && stored.month === month) {
     return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
   }
+  // A month rollover used to rebuild every card on the request. Serve the last
+  // stored list now and rebuild off the live PostgREST lane.
+  if (stored && stored !== "missing") {
+    const stale = payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
+    if (trackKey.length >= 2) {
+      void runAsBackground(async () => {
+        const live = await buildLiveTrainers(needles, slugs, requested, aliases?.key ?? null);
+        if (!live.ok || !live.trainers.length) return;
+        const payload = payloadFrom(requested, hubName, website, live.trainers, now().toISOString());
+        await writeSnapshot(trackKey, payload, month);
+        trainerMemory.set(requested.toLowerCase(), { at: Date.now(), payload });
+      }).catch(() => undefined);
+    }
+    return { ...stale, stale: true };
+  }
+  if (trainerHold) await trainerHold;
   const live = await buildLiveTrainers(needles, slugs, requested, aliases?.key ?? null);
   const updatedAt = now().toISOString();
   if (live.ok && live.trainers.length) {
     const payload = payloadFrom(requested, hubName, website, live.trainers, updatedAt);
     if (stored !== "missing" && trackKey.length >= 2) await writeSnapshot(trackKey, payload, month);
     return payload;
-  }
-  if (stored && stored !== "missing") {
-    return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
   }
   return payloadFrom(requested, hubName, website, live.trainers, updatedAt);
 }

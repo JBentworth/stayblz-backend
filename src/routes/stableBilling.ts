@@ -140,34 +140,42 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const [data, name] = await Promise.all([
-      rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
-      stableName(st(req).id),
-    ]);
-    const original = (data.balance ?? {}) as Record<string, unknown>;
-    let balance: Record<string, unknown> = original;
-    try {
-      balance = mergeOverviewBalance(original as never, await presentStableBalance(st(req).id)) as unknown as Record<string, unknown>;
-    } catch {
-      balance = original;
-    }
-    const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>) } : null;
-    if (invoices) {
-      const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-      try {
-        const payments = await rpc<Array<Record<string, unknown>>>(supabase, "billing_stable_payments", {
-          p_stable: st(req).id,
-          p_limit: 5000,
-          p_from: from,
-          p_to: null,
-        });
-        invoices.paid30 = paid30NetCents(Array.isArray(payments) ? (payments as never) : [], from);
-      } catch {
-        const recent = Array.isArray(data.recentPayments) ? (data.recentPayments as never[]) : [];
-        invoices.paid30 = paid30NetCents(recent, from);
-      }
-    }
-    res.json({ ...data, invoices: invoices ?? data.invoices, balance, role: st(req).role, stableName: name });
+    const started = Date.now();
+    const stableId = st(req).id;
+    const body = await rememberUser(me(req).id, `billing-overview:${stableId}`, () =>
+      withDatabaseDeadline(2_500, async () => {
+        const [data, name] = await Promise.all([
+          rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: stableId }),
+          stableName(stableId),
+        ]);
+        const original = (data.balance ?? {}) as Record<string, unknown>;
+        let balance: Record<string, unknown> = original;
+        try {
+          balance = mergeOverviewBalance(original as never, await presentStableBalance(stableId)) as unknown as Record<string, unknown>;
+        } catch {
+          balance = original;
+        }
+        const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>) } : null;
+        if (invoices) {
+          const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+          try {
+            const payments = await rpc<Array<Record<string, unknown>>>(supabase, "billing_stable_payments", {
+              p_stable: stableId,
+              p_limit: 5000,
+              p_from: from,
+              p_to: null,
+            });
+            invoices.paid30 = paid30NetCents(Array.isArray(payments) ? (payments as never) : [], from);
+          } catch {
+            const recent = Array.isArray(data.recentPayments) ? (data.recentPayments as never[]) : [];
+            invoices.paid30 = paid30NetCents(recent, from);
+          }
+        }
+        return { ...data, invoices: invoices ?? data.invoices, balance, role: st(req).role, stableName: name };
+      }),
+    );
+    res.set("Server-Timing", `billing-overview;dur=${Date.now() - started}`);
+    res.json(body);
   }),
 );
 

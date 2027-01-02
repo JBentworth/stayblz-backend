@@ -6,6 +6,8 @@ import { isUuid } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { approveCareBill, listCareApprovals, loadCareThreshold, saveCareThreshold } from "../lib/barnCareApproval";
+import { isTransientDbFailure } from "../lib/dbBusy";
+import { withDatabaseDeadline } from "../lib/dbGate";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -22,12 +24,19 @@ router.use((req, res, next) => {
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   console.error("[care-approval]", error);
+  if (isTransientDbFailure(error)) {
+    res.status(503).json({ error: "Care approvals are busy. Try again in a moment.", code: "care_approval_unavailable" });
+    return;
+  }
   res.status(500).json({ error: "Care approvals are unavailable right now.", code: "care_approval_unavailable" });
 }
 
 router.get("/", asyncRoute(async (req, res) => {
   try {
-    res.json({ thresholdCents: await loadCareThreshold(st(req).id), approvals: await listCareApprovals(st(req).id) });
+    const [thresholdCents, approvals] = await withDatabaseDeadline(2_500, () =>
+      Promise.all([loadCareThreshold(st(req).id), listCareApprovals(st(req).id)]),
+    );
+    res.json({ thresholdCents, approvals });
   } catch (error) {
     fail(res, error);
   }

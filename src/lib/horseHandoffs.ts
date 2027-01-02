@@ -16,7 +16,6 @@ import { normalizeUsPhoneE164, normalizePhoneE164, sendSms, smsAvailable } from 
 import { sendAlertSms, alertSmsConfigured } from "./alertSms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml, transactionalEmailConfigured } from "./transactionalEmail";
 import { communityStorage } from "./communityStorage";
-import { withBusyBackoff } from "./dbBusy";
 
 export const HANDOFF_ROLES = ["trainer", "breeding_farm"] as const;
 export type HandoffRole = "trainer" | "breeding_farm" | "sale" | "auction_consignment";
@@ -465,11 +464,9 @@ export async function createHandoff(userId: string, body: Row, idempotencyKey?: 
 }
 
 export async function listSent(userId: string) {
-  return withBusyBackoff(async () => {
-    const { data, error } = await supabase.from("horse_handoffs").select("*").eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
-    if (error) throw error;
-    return ownerViews((data ?? []) as Row[]);
-  });
+  const { data, error } = await supabase.from("horse_handoffs").select("*").eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
+  if (error) throw error;
+  return ownerViews((data ?? []) as Row[]);
 }
 
 async function ownedHandoff(userId: string, id: string) {
