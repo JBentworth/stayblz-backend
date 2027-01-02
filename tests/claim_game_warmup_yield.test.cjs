@@ -136,6 +136,7 @@ test("event-loop lag monitor logs the active boot warm-up job", async () => {
     }
     const warning = lastEventLoopLagWarning();
     assert.match(warning, /\[boot\] event-loop lag \d+ms/);
+    assert.match(warning, /live=\d+/);
     assert.match(warning, /job=claim-board/);
   } finally {
     setActiveWarmJobForTest(null);

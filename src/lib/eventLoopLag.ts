@@ -4,6 +4,7 @@
  */
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { activeWarmJob } from "./bootQueue";
+import { liveHttpCount } from "./dbGate";
 
 const LAG_WARN_MS = 500;
 const CHECK_MS = 250;
@@ -29,7 +30,7 @@ export function startEventLoopLagMonitor() {
     if (now - lastWarnAt < THROTTLE_MS) return;
     lastWarnAt = now;
     const job = activeWarmJob();
-    lastWarning = `[boot] event-loop lag ${lagMs}ms${job ? ` job=${job}` : ""}`;
+    lastWarning = `[boot] event-loop lag ${lagMs}ms live=${liveHttpCount()}${job ? ` job=${job}` : ""}`;
     console.warn(lastWarning);
   }, CHECK_MS);
   return true;

@@ -6,7 +6,7 @@
  * Lightweight start jobs run before the Claim Game board rebuild so a 4-minute
  * Claim Game pass cannot starve catalog, racing, and Challenge warm-ups.
  */
-import { runAsBackground } from "./dbGate";
+import { runAsBackground, waitWhileRequestsRun } from "./dbGate";
 import { yieldLoop } from "./yieldLoop";
 
 const DEFAULT_PAUSE_MS = 350;
@@ -107,6 +107,7 @@ async function pump() {
       if (!job) break;
       activeJob = job.name;
       try {
+        await waitWhileRequestsRun();
         await runAsBackground(async () => {
           await yieldLoop();
           await job.work();

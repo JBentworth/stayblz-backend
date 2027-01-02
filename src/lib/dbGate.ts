@@ -42,6 +42,17 @@ export function liveHttpCount() {
   return liveHttp;
 }
 
+/**
+ * Background jobs share the one API thread. Wait briefly for live requests to finish
+ * before starting more CPU or database work. After maxMs the job still runs.
+ */
+export async function waitWhileRequestsRun(maxMs = 8_000) {
+  const started = Date.now();
+  while (liveHttp > 0 && Date.now() - started < maxMs) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+  }
+}
+
 /** Live HTTP work keeps the full PostgREST cap. Background jobs share the rest. */
 export function markHttpRequest(_req: Request, res: Response, next: NextFunction) {
   liveHttp += 1;
