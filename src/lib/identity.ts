@@ -8,26 +8,32 @@ import { supabase } from "./supabase";
 import type { User } from "../types";
 import { effectiveRole, toApiRole, type AccountRow } from "./accounts";
 
+let identityClient: ReturnType<typeof createClient> | null = null;
+
 export const identity = {
-  client: () =>
-    createClient(
-      process.env.SUPABASE_URL!,
-      process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_SECRET_KEY!,
-      {
-        global: {
-          fetch: (input, init) =>
-            fetch(input, {
-              ...init,
-              signal: init?.signal ?? AbortSignal.timeout(15000),
-            }),
+  client: () => {
+    if (!identityClient) {
+      identityClient = createClient(
+        process.env.SUPABASE_URL!,
+        process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_SECRET_KEY!,
+        {
+          global: {
+            fetch: (input, init) =>
+              fetch(input, {
+                ...init,
+                signal: init?.signal ?? AbortSignal.timeout(15000),
+              }),
+          },
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
         },
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-        },
-      },
-    ),
+      );
+    }
+    return identityClient;
+  },
   user: (token: string) => supabase.auth.getUser(token),
   /** Calls the provider's user-scoped auth API (2-step login) with the caller's own token. */
   async gotrue(
@@ -189,21 +195,27 @@ export function sessionCookies(res: Response, session: Session, persistent = tru
       ? { maxAge: Math.min(session.expires_in || 3600, 3600) * 1000 }
       : {}),
   });
+  // Path /api so a signed-in route can renew an expired access cookie. Older
+  // cookies were scoped to /api/auth; clear that path on every issue and logout.
+  res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api/auth" });
   res.cookie("stayblz_refresh", session.refresh_token, {
     ...baseCookie(),
-    path: "/api/auth",
+    path: "/api",
     ...(persistent ? { maxAge: 30 * 24 * 60 * 60 * 1000 } : {}),
   });
+  res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
   if (persistent)
-    res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
+    res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api" });
   else
-    res.cookie("stayblz_session_only", "1", { ...baseCookie(), path: "/api/auth" });
+    res.cookie("stayblz_session_only", "1", { ...baseCookie(), path: "/api" });
 }
 export const persistentSession = (req: Request) =>
   cookie(req, "stayblz_session_only") !== "1";
 export function clearSession(res: Response) {
   res.clearCookie("stayblz_access", { ...baseCookie(), path: "/api" });
+  res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api" });
   res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api/auth" });
+  res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api" });
   res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
 }
 

@@ -857,7 +857,7 @@ router.post(
         const again = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", horseId).maybeSingle();
         if (again.data) horse = again.data;
       } else {
-        void backfill().catch(() => undefined);
+        void import("../lib/dbGate.js").then(({ runAsBackground }) => runAsBackground(() => backfill())).catch(() => undefined);
       }
     }
     const { enqueueHorseLookup } = await import("../lib/horseCareerStore.js");

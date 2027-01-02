@@ -6,6 +6,7 @@ import { isUuid } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { listShareChanges, listSplitRules, saveShareChange, saveSplitRule } from "../lib/barnSplitRules";
+import { isDatabaseBusy } from "../lib/dbBusy";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -22,7 +23,11 @@ router.use((req, res, next) => {
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   console.error("[split-rules]", error);
-  res.status(500).json({ error: "Split rules are unavailable right now.", code: "split_rules_unavailable" });
+  // A PostgREST or gate failure is a thrown error object, not a BillingError.
+  // Billing routes already map that to 503 billing_unavailable. Split rules used
+  // to fall through to 500 split_rules_unavailable for the same busy read.
+  const busy = isDatabaseBusy(error) || (error !== null && typeof error === "object");
+  res.status(busy ? 503 : 500).json({ error: "Split rules are unavailable right now.", code: "split_rules_unavailable" });
 }
 
 router.get("/", asyncRoute(async (req, res) => {

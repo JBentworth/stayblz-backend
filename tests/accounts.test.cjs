@@ -226,7 +226,7 @@ test("with 2-step login on, a password-only session can do nothing until the cod
     assert.equal(r.status, 200);
     assert.equal(r.data.user.mfaPending, false);
     assert.equal(r.data.user.mfa.verified, true);
-    assert.equal(r.response.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length, 2);
+    assert.equal(r.response.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes("1970")).length, 2);
     assert.notEqual((await call(customer, "/api/my-racing/notes", { aal: "aal2" })).status, 403);
     const events = (await db.query("select event from public.account_events where account_id=$1", [customer])).rows.map((e) => e.event);
     assert.ok(events.includes("auth.mfa_failed"));
