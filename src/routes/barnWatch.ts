@@ -3,10 +3,12 @@
  * Mounted at /api/barns. Upstream camera URLs never leave the server.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { type ClientRateLimitInfo, type Options, type Store } from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { checkSession, getSessionUser, optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
+import { visitorAddress } from "../lib/clientAddress";
+import { accessToken } from "../lib/identity";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
@@ -20,6 +22,8 @@ import {
   acceptWatchInviteById,
   barnWatchAccess,
   barnWatchMemberAccess,
+  barnWatchCanHandleAlerts,
+  barnWatchViewerMayAck,
   barnWatchIsOwner,
   barnWatchCanConfigure,
   barnWatchUserHasAccess,
@@ -73,6 +77,8 @@ import {
   barnWatchGrantedViewerRows,
   accountPublic,
   barnMembershipRole,
+  barnWatchBlockedBetween,
+  barnWatchInviteAccount,
 } from "../lib/barnWatch";
 import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMainWatch } from "../lib/barnWatchCache";
 import {
@@ -206,6 +212,143 @@ router.use((req, res, next) => {
 
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+
+const HLS_RATE_WINDOW_MS = 60_000;
+const DEFAULT_HLS_STORE_MAX = 10_000;
+
+function hlsStoreMax() {
+  const raw = Number(process.env.BARN_WATCH_HLS_STORE_MAX);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_HLS_STORE_MAX;
+}
+
+/** In-memory HLS limiter store with a hard entry cap and window TTL. */
+class BoundedHlsRateStore implements Store {
+  windowMs = HLS_RATE_WINDOW_MS;
+  localKeys = true;
+  private hits = new Map<string, { totalHits: number; resetTime: Date }>();
+
+  init(options: Options) {
+    this.windowMs = options.windowMs;
+  }
+
+  private sweep(now = Date.now()) {
+    for (const [key, entry] of this.hits) {
+      if (entry.resetTime.getTime() <= now) this.hits.delete(key);
+    }
+  }
+
+  private evictOldest() {
+    const oldest = this.hits.keys().next().value;
+    if (oldest) this.hits.delete(oldest);
+  }
+
+  get(key: string): ClientRateLimitInfo | undefined {
+    this.sweep();
+    const entry = this.hits.get(key);
+    if (!entry) return undefined;
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  increment(key: string) {
+    const now = Date.now();
+    this.sweep(now);
+    let entry = this.hits.get(key);
+    if (!entry || entry.resetTime.getTime() <= now) {
+      if (!entry && this.hits.size >= hlsStoreMax()) this.evictOldest();
+      entry = { totalHits: 0, resetTime: new Date(now + this.windowMs) };
+    } else {
+      this.hits.delete(key);
+    }
+    entry.totalHits += 1;
+    this.hits.set(key, entry);
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  decrement(key: string) {
+    const entry = this.hits.get(key);
+    if (entry && entry.totalHits > 0) entry.totalHits -= 1;
+  }
+
+  resetKey(key: string) {
+    this.hits.delete(key);
+  }
+
+  resetAll() {
+    this.hits.clear();
+  }
+
+  size() {
+    this.sweep();
+    return this.hits.size;
+  }
+}
+
+const hlsCodeqlStore = new BoundedHlsRateStore();
+
+export function barnWatchHlsRateStoreSize() {
+  return hlsCodeqlStore.size();
+}
+
+export function barnWatchHlsRateStoreMax() {
+  return hlsStoreMax();
+}
+
+export function resetBarnWatchHlsRateStore() {
+  hlsCodeqlStore.resetAll();
+}
+
+export function noteBarnWatchHlsRateHit(key: string) {
+  return hlsCodeqlStore.increment(key);
+}
+
+function validatedHlsUserKey(userId: string, barnId: string, cameraId: string) {
+  return `user:${userId}:${barnId}:${cameraId}`;
+}
+
+const hlsViewerKeyCache = new WeakMap<Request, string>();
+
+async function hlsViewerKey(req: Request) {
+  const cached = hlsViewerKeyCache.get(req);
+  if (cached) return cached;
+  const barnId = String(req.params.barnId ?? "");
+  const cameraId = String(req.params.cameraId ?? "");
+  const token = typeof req.query.t === "string" ? req.query.t : "";
+  let key = "";
+  if (token) {
+    const parsed = readBarnWatchToken(token);
+    if (parsed && parsed.barnId === barnId && parsed.cameraId === cameraId) {
+      key = validatedHlsUserKey(parsed.userId, barnId, cameraId);
+    }
+  }
+  if (!key) {
+    const signedIn = (req as Partial<AuthenticatedRequest>).user?.id;
+    if (signedIn) key = validatedHlsUserKey(signedIn, barnId, cameraId);
+  }
+  if (!key) {
+    const access = accessToken(req);
+    const demo = getSessionUser(access);
+    if (demo) key = validatedHlsUserKey(demo.id, barnId, cameraId);
+    else if (access) {
+      try {
+        const checked = await checkSession(req, false);
+        if (checked.ok) key = validatedHlsUserKey(checked.user.id, barnId, cameraId);
+      } catch {
+        // Unvalidated credentials share the visitor-address bucket.
+      }
+    }
+  }
+  if (!key) key = `ip:${visitorAddress(req)}`;
+  hlsViewerKeyCache.set(req, key);
+  return key;
+}
+
+function hlsCodeqlMax() {
+  const configured = Number(process.env.BARN_WATCH_HLS_RATE_MAX);
+  if (Number.isFinite(configured) && configured > 0) return Math.floor(configured);
+  if (process.env.NODE_ENV === "test") return 10_000;
+  return 600;
+}
+
 const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
   const user = (req as Partial<AuthenticatedRequest>).user?.id;
   const tokenUser = typeof req.query.t === "string" ? readBarnWatchToken(req.query.t)?.userId : null;
@@ -213,11 +356,17 @@ const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+const peopleSearchLimit = authLimit("barn-watch-people-search", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+// CodeQL only recognizes express-rate-limit. Key by a validated viewer; anything
+// else uses the visitor address and the original 600/min IP ceiling.
 const hlsCodeqlLimit = rateLimit({
-  windowMs: 60_000,
-  max: process.env.NODE_ENV === "test" ? 10_000 : 600,
+  windowMs: HLS_RATE_WINDOW_MS,
+  max: hlsCodeqlMax,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: hlsViewerKey,
+  store: hlsCodeqlStore,
+  validate: { trustProxy: false, xForwardedForHeader: false },
 });
 
 function singleQuery(value: unknown) {
@@ -263,6 +412,20 @@ async function requireOwner(req: Request, res: Response, barnId: string) {
   return true;
 }
 
+async function requireBarnAlertHandler(req: Request, res: Response, barnId: string) {
+  const user = (req as AuthenticatedRequest).user;
+  const access = await barnWatchCanHandleAlerts(user, barnId);
+  if (access === "unavailable") {
+    fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+    return false;
+  }
+  if (access !== "ok") {
+    fail(res, 403, "Only this barn's owner, managers, and members can do that.", "barn_watch_staff_only");
+    return false;
+  }
+  return true;
+}
+
 function inviteOut(invite: Awaited<ReturnType<typeof createWatchInvite>>, includeLink = false) {
   return {
     id: invite.id,
@@ -270,6 +433,7 @@ function inviteOut(invite: Awaited<ReturnType<typeof createWatchInvite>>, includ
     phone: invite.phone,
     name: invite.name,
     invitedUserId: invite.invitedUserId,
+    userId: invite.invitedUserId,
     status: watchInviteStatus(invite),
     inviteUrl: includeLink && invite.token ? inviteLink(invite.token) : undefined,
     createdAt: invite.createdAt,
@@ -456,6 +620,7 @@ router.get(
 router.get(
   "/:barnId/watch-people",
   requireAuth,
+  peopleSearchLimit,
   asyncRoute(async (req, res) => {
     const barnId = String(req.params.barnId ?? "");
     if (!isUuid(barnId)) {
@@ -464,7 +629,11 @@ router.get(
     }
     if (!(await requireOwner(req, res, barnId))) return;
     const q = typeof req.query.q === "string" ? req.query.q : "";
-    res.json({ people: await searchBarnWatchMembers((req as AuthenticatedRequest).user.id, q) });
+    if (q.replace(/\s+/g, " ").trim().replace(/\\/g, "").length < 2) {
+      fail(res, 400, "Type at least 2 characters of a name or the full email.", "barn_watch_search_query");
+      return;
+    }
+    res.json({ people: await searchBarnWatchMembers((req as AuthenticatedRequest).user.id, q, barnId) });
   }),
 );
 
@@ -478,14 +647,15 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
     const emailRaw = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const phoneRaw = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
     const email = emailRaw && looksLikeEmail(emailRaw) ? emailRaw : "";
     const phone = phoneRaw ? normalizePhoneE164(phoneRaw) : null;
-    const invitedUserId = typeof req.body?.invitedUserId === "string" && isUuid(req.body.invitedUserId) ? req.body.invitedUserId : "";
+    const userIdRaw = typeof req.body?.userId === "string" ? req.body.userId : typeof req.body?.invitedUserId === "string" ? req.body.invitedUserId : "";
+    const invitedUserId = userIdRaw && isUuid(userIdRaw) ? userIdRaw : "";
     const channelRaw = typeof req.body?.channel === "string" ? req.body.channel.trim().toLowerCase() : "";
     const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 80) : "";
+    if (!(await requireOwner(req, res, barnId))) return;
     if (emailRaw && !email) {
       fail(res, 400, "That email could not be used.", "barn_watch_invite_contact");
       return;
@@ -498,9 +668,27 @@ router.post(
       fail(res, 400, "Send a name, a Stayblz member, an email, or a phone number.", "barn_watch_invite_contact");
       return;
     }
+    const owner = (req as AuthenticatedRequest).user;
+    let inviteName = name || null;
+    let pushEnabled = false;
     if (invitedUserId) {
+      if (invitedUserId === owner.id) {
+        fail(res, 400, "You already have access to this barn.", "barn_watch_invite_already");
+        return;
+      }
+      if (await barnWatchBlockedBetween(owner.id, invitedUserId)) {
+        fail(res, 403, "That person can't be invited.", "barn_watch_invite_blocked");
+        return;
+      }
+      const account = await barnWatchInviteAccount(invitedUserId);
+      if (!account) {
+        fail(res, 400, "That Stayblz member could not be invited.", "barn_watch_invite_user");
+        return;
+      }
+      inviteName = inviteName || account.displayName;
+      pushEnabled = account.pushEnabled;
       const role = await barnMembershipRole(invitedUserId, barnId);
-      if (role === "owner" || role === "manager") {
+      if (role) {
         fail(res, 400, "That person already has access to this barn.", "barn_watch_invite_already");
         return;
       }
@@ -508,14 +696,20 @@ router.post(
         fail(res, 400, "That person already has access to this barn.", "barn_watch_invite_already");
         return;
       }
+      const pending = (await listWatchInvites(barnId)).some(
+        (invite) => invite.invitedUserId === invitedUserId && watchInviteStatus(invite) === "pending",
+      );
+      if (pending) {
+        fail(res, 400, "That person already has a pending invite.", "barn_watch_invite_pending");
+        return;
+      }
     }
-    const owner = (req as AuthenticatedRequest).user;
     const invite = await createWatchInvite({
       barnId,
       invitedBy: owner.id,
-      email: email || null,
-      phone,
-      name: name || null,
+      email: invitedUserId ? null : email || null,
+      phone: invitedUserId ? null : phone,
+      name: inviteName,
       invitedUserId: invitedUserId || null,
     });
     const linkOnly = channelRaw === "link" || (!email && !phone && !invitedUserId);
@@ -532,6 +726,7 @@ router.post(
         body: `${owner.displayName || "The barn owner"} invited you to watch ${barnName} live. Accept or decline this invite.`,
         link: memberInvitePath(invite.id),
         ref: `barn-watch-invite:${invite.id}`,
+        push: pushEnabled,
       });
       notified = saved.saved > 0;
       await markInviteSent(invite, "in_app", notified ? "sent" : "saved");
@@ -551,12 +746,15 @@ router.post(
       await markInviteSent(invite, "link", "link_only");
     }
     res.status(201).json({
-      ...inviteOut(invite, true),
+      ...inviteOut(invite, !invitedUserId),
       delivered: emailSent || smsSent || notified,
       emailSent,
       smsSent,
       notified,
-      copyableLink: inviteLink(invite.token),
+      copyableLink: invitedUserId ? undefined : inviteLink(invite.token),
+      acceptPath: invitedUserId ? `/api/barns/watch-invites/id/${invite.id}/accept` : undefined,
+      declinePath: invitedUserId ? `/api/barns/watch-invites/id/${invite.id}/decline` : undefined,
+      invitePath: invitedUserId ? memberInvitePath(invite.id) : undefined,
     });
   }),
 );
@@ -796,7 +994,16 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    const user = (req as AuthenticatedRequest).user;
+    const canHandle = await barnWatchCanHandleAlerts(user, barnId);
+    if (canHandle === "unavailable") {
+      fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+      return;
+    }
+    if (canHandle !== "ok" && !(await barnWatchViewerMayAck(user, barnId, eventId))) {
+      fail(res, 403, "You do not have access to this barn's cameras.", "barn_watch_forbidden");
+      return;
+    }
     await runAsBarnWatch(async () => {
     await hydrateBarnWatchEventLog();
     await hydrateBarnWatchEscalations();
@@ -805,7 +1012,7 @@ router.post(
       hidden(res);
       return;
     }
-    const userId = (req as AuthenticatedRequest).user.id;
+    const userId = user.id;
     const state = await acknowledgeStagedEvent(eventId, "app", userId);
     markTestAcked(eventId, userId);
     res.json({
@@ -1068,7 +1275,7 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     await hydrateBarnWatchMonitor();
     const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
     if (!barnWatchMonitorLoaded()) {
@@ -1519,6 +1726,66 @@ router.post(
   }),
 );
 
+function sendLivePlaylist(res: Response, body: string) {
+  res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+  res.setHeader("Cache-Control", "no-store");
+  res.send(body);
+}
+
+async function freshMasterPlaylist(
+  barnId: string,
+  camera: NonNullable<ReturnType<typeof cameraForBarn>>,
+  token: string | null,
+  quality: "sub" | "main",
+) {
+  const splat = quality === "main" ? "main/index.m3u8" : "index.m3u8";
+  const masterTarget = resolveProxyTarget(camera, splat, new URLSearchParams(), "");
+  if (!masterTarget) return null;
+  const cached = await cachedCameraFetch({
+    barnId,
+    camera,
+    quality,
+    target: masterTarget,
+    playlist: true,
+    bypassCache: true,
+  });
+  if (cached.status < 200 || cached.status >= 300) return null;
+  const text = cached.body.toString("utf8");
+  if (!text.includes("#EXTM3U")) return null;
+  return rewritePlaylist({
+    text,
+    playlistUrl: masterTarget,
+    barnId,
+    cameraId: camera.id,
+    camera,
+    token,
+    quality,
+  });
+}
+
+async function recoverExpiredSession(
+  res: Response,
+  input: {
+    barnId: string;
+    camera: NonNullable<ReturnType<typeof cameraForBarn>>;
+    token: string | null;
+    quality: "sub" | "main";
+    playlistGuess: boolean;
+  },
+) {
+  const rewritten = await freshMasterPlaylist(input.barnId, input.camera, input.token, input.quality);
+  if (!rewritten) return false;
+  if (input.playlistGuess) {
+    sendLivePlaylist(res, rewritten);
+    return true;
+  }
+  const path = playbackPath(input.barnId, input.camera.id, input.quality);
+  const location = input.token ? `${path}?t=${encodeURIComponent(input.token)}` : path;
+  res.setHeader("Cache-Control", "no-store");
+  res.redirect(302, location);
+  return true;
+}
+
 async function refreshAllowlist(
   barnId: string,
   camera: NonNullable<ReturnType<typeof cameraForBarn>>,
@@ -1644,16 +1911,37 @@ router.get(
       return;
     }
 
+    if ((cached.status === 404 || cached.status === 410) && sessionBound) {
+      if (cached.status === 404 && isFmp4Part(target)) {
+        const sessionPlaylist = new URL("playlist.m3u8", target);
+        sessionPlaylist.search = target.search;
+        try {
+          const sessionState = await cachedCameraFetch({
+            barnId,
+            camera,
+            quality,
+            target: sessionPlaylist,
+            playlist: true,
+          });
+          if (sessionState.status >= 200 && sessionState.status < 300) {
+            res.setHeader("Retry-After", "1");
+            fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
+            return;
+          }
+        } catch {
+          // Fall through to session recovery when the session playlist cannot be read.
+        }
+      }
+      if (await recoverExpiredSession(res, { barnId, camera, token, quality, playlistGuess })) return;
+      fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
+      return;
+    }
     if (cached.status === 404 && isFmp4Part(target)) {
       res.setHeader("Retry-After", "1");
       fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
       return;
     }
     if (cached.status === 404) {
-      if (sessionBound) {
-        fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
-        return;
-      }
       hidden(res);
       return;
     }
@@ -1681,9 +1969,7 @@ router.get(
           token,
           quality,
         });
-        res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-        res.setHeader("Cache-Control", "no-store");
-        res.send(rewritten);
+        sendLivePlaylist(res, rewritten);
         return;
       }
       res.setHeader("Content-Type", contentTypeFor(target, cached.contentType));
