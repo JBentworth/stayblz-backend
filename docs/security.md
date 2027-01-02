@@ -156,14 +156,14 @@ sees a Vercel address that many visitors share. On EC2 set `TRUST_PROXY=1` (ngin
 
 Ordered by impact. None of these can be done from code.
 
-1. **2-step login on every owner account**: GitHub, Vercel, AWS, Render, Supabase, Cloudflare, the domain registrar and the
+1. **2-step login on every owner account**: GitHub, Vercel, AWS, Supabase, Cloudflare, the domain registrar and the
    email inboxes behind them. Whoever gets into one of these gets Stayblz.
 2. **Public repos.** Both GitHub repos are public (since 2026-11-27, so Vercel deploys the co-dev's commits). No secrets were
    found, but code, docs and notes are readable by anyone. Making them private needs the co-dev handled another way
    (e.g. a Vercel seat for them, or deploying from the owner account). Decision for the user/boss.
-3. **Delete the old Render services** (`stayblz-backend-gope` and `stayblz-backend-461a`): since the move to AWS they
-   still hold every secret, `gope` still answers with older code, and if either wakes up its scheduled jobs (billing
-   renewals, racing pulls, scheduled chat notes) run against the live database alongside AWS's.
+3. **Confirm the old Render services are gone** (`stayblz-backend-gope` and `stayblz-backend-461a`): after the move to AWS they
+   could still hold secrets, and if either woke up its scheduled jobs (billing
+   renewals, racing pulls, scheduled chat notes) would run against the live database alongside AWS.
 4. **Web Push keys on EC2** (`PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_CONTACT`): missing since the host
    move on 2026-11-27, so no phone/computer notification has been sent since. Copy the same pair from the local `.env`
    (steps in `docs/notifications.md`); `/api/status` then says `"pushAlerts": "on"`.

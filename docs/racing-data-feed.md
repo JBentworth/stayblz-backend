@@ -45,8 +45,7 @@ spotlights, tips, verdicts, bookmaker odds, silks images, links back to the sour
 
 - **Schedule** (`startRacingSchedule`, started in `index.ts` when the login is set; `RACING_FEED_AUTO=off` stops it):
   every 20 minutes while the server is awake — today (cards, changes, results), the 120 horses most due for earlier
-  starts; tomorrow every 3 hours; yesterday once a day. Render's free plan sleeps, so pulls happen when the site is used.
-  For guaranteed updates, keep the backend awake or move to a paid instance.
+  starts; tomorrow every 3 hours; yesterday once a day. The EC2 API stays awake, so the schedule runs while the process is up.
 - **Pull now** (`POST /api/admin/racing/feed/pull {date, days ≤31, histories ≤300}`, admin+, audited `racing.feed_pull`):
   one job at a time in the background; `GET /api/admin/racing/feed` shows progress and the last jobs (memory only).
 - **Command line:** `npm run racing:pull -- --dry --date 2026-11-19 --days 2 --histories 40` (offline database) or
@@ -67,7 +66,7 @@ spotlights, tips, verdicts, bookmaker odds, silks images, links back to the sour
 
 ## Next
 
-1. Add `RACING_API_USERNAME` / `RACING_API_PASSWORD` on Render so the schedule runs in production.
+1. Add `RACING_API_USERNAME` / `RACING_API_PASSWORD` on the EC2 `.env` so the schedule runs in production.
 2. US/Canada: The Racing API's North America add-on (if the vendor still sells it) or a real Equibase data contract.
    The Equibase adapter would be `lib/racingFeed/equibase.ts` → the same cards → `importCards`.
 3. Link `owner_horses` and Marketplace listings to racing records (auto-fill pedigree + live race record).

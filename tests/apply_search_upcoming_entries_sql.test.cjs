@@ -53,7 +53,7 @@ test("the search migration runner applies both files and checks the horse table"
 });
 
 test("the search migration workflow runs on push and does not reload the API", () => {
-  const text = fs.readFileSync(path.join(root, ".github/workflows/apply-search-upcoming-entries-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(root, ".github/archived-workflows/apply-search-upcoming-entries-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
   assert.match(text, /\n\s+push:/);
   assert.doesNotMatch(text, /\bpsql\b/);

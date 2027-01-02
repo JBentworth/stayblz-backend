@@ -29,7 +29,7 @@ test("index checks require the five SB-079 indexes after apply and none after ro
 });
 
 test("the SB-079 indexes apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-sb079-indexes-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-sb079-indexes-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202701010004_sb079_billing_clients_indexes\.sql/);

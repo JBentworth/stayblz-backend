@@ -14,7 +14,7 @@ Stayblz stores files in Cloudflare R2, using **Suprah's R2 account, buckets and 
 Otherwise, or when R2 fails, they go to the Supabase bucket exactly as before. Reads try R2 first,
 then Supabase, so files saved before R2 was switched on keep working. Nothing needs copying, and the
 `path` stored in the database is the same either way, so SQL checks on paths (chat) are untouched.
-Deletes go to both places. **While Render has no `R2_*` settings, production behaves exactly as before.**
+Deletes go to both places. **While the EC2 `.env` has no `R2_*` settings, production behaves exactly as before.**
 
 ## Where things are
 
@@ -92,17 +92,16 @@ map if the database is slow. The frontend batches lookups
 - **Frontend Content-Security-Policy:** `stayblz-frontend/vercel.json` only allows images and media from
   `'self'`. Files served through `/api/...` work as they are. Public links or signed links need their host
   added to `img-src`/`media-src` first.
-- **Render isn't set up yet:** production has no `R2_*` settings, so live files still go to Supabase
-  (nothing breaks; R2 starts with the next upload once the settings are added). Request size limits and
-  Render free-tier memory still apply: stream big files with `open()`. Don't load them with `get()`.
+- **If EC2 has no `R2_*` settings:** production files still go to Supabase
+  (nothing breaks; R2 starts with the next upload once the settings are added). Stream big files with `open()`. Don't load them with `get()`.
 - **Local development uses the production database.** With R2 set up locally, photos you upload from
-  your computer go to R2, and the live site only finds them once Render has the R2 settings too.
+  your computer go to R2, and the live site only finds them once EC2 has the R2 settings too.
 - **Same keys as Suprah:** a leak of Stayblz's server settings exposes Suprah's files too. The safer end
   state is below.
 
-## Production (Render), when a release is approved
+## Production (EC2), when a release is approved
 
-1. Render → stayblz-backend → Environment: add `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`,
+1. On the EC2 API server, add to `~/stayblz-backend/.env`: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`,
    `R2_BUCKET_PRIVATE`, `R2_BUCKET_PUBLIC` (and `R2_PUBLIC_URL` once known). Copy them from Suprah's settings.
    Never paste them into chat, notes or git.
 2. After the deploy, sign in as an admin and open `https://stayblz-app.com/api/admin/storage/check`
@@ -116,5 +115,5 @@ Needs someone with access to Suprah's Cloudflare account (about 10 minutes, no c
 2. For `stayblz-public`: Settings → Custom domain, for example `media.stayblz-app.com` (better than r2.dev, which
    is rate-limited and meant for testing).
 3. R2 → Manage API tokens → Create token: **Object Read & Write**, limited to those two buckets only.
-4. Put the new token's keys and bucket names in Stayblz's `.env` and Render, then run `npm run r2:check -- --write`.
+4. Put the new token's keys and bucket names in Stayblz's local `.env` and the EC2 `.env`, then run `npm run r2:check -- --write`.
    Copy any files already under `stayblz/` across first, for example with `rclone`.

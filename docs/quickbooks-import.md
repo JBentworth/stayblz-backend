@@ -63,7 +63,7 @@ Confirming an import that would create nothing is refused. A second import of th
 
 ## Migration
 
-`migrations/202612290024_quickbooks_import.sql` with down file `migrations/202612290024_quickbooks_import.down.sql`. Deploy does not apply it. Apply it by hand with Actions → "Apply Anna migrations". Sheets-friendly preview and import reuse `quickbooks_import_batches.summary` and `quickbooks_import_rows`. No new migration.
+`migrations/202612290024_quickbooks_import.sql` with down file `migrations/202612290024_quickbooks_import.down.sql`. Deploy does not apply it. Apply it by hand with Actions → "Apply migration". Sheets-friendly preview and import reuse `quickbooks_import_batches.summary` and `quickbooks_import_rows`. No new migration.
 
 ## Routes
 

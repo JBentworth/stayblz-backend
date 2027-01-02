@@ -20,7 +20,7 @@ test("schema checks require send to allow a missing merchant", () => {
 });
 
 test("the invoice send migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-invoice-send-without-payments-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-invoice-send-without-payments-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701080009_invoice_send_without_payments\.sql/);

@@ -24,8 +24,10 @@ test("schema checks require close_own_account after apply, and none after rollba
 });
 
 test("the account deletion apply and flag workflows are manual and do not run on push", () => {
+  const archived = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows", "apply-account-deletion-migration.yml"), "utf8");
+  assert.match(archived, /workflow_dispatch/);
+  assert.equal(archived.includes("push:"), false, "apply-account-deletion-migration.yml");
   for (const file of [
-    "apply-account-deletion-migration.yml",
     "account-deletion-flag-on.yml",
     "account-deletion-flag-off.yml",
   ]) {

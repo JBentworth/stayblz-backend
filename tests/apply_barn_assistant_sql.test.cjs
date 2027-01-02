@@ -47,7 +47,7 @@ test("schema checks require the Anna tables after apply and none after rollback"
 });
 
 test("the Anna apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-barn-assistant-migrations.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-barn-assistant-migrations.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202612290021_barn_assistant\.sql/);

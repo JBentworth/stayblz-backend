@@ -122,7 +122,7 @@ test("a refused run does not print the database password", () => {
 });
 
 test("the workflow is manual, has no inputs, and does not change the server", () => {
-  const text = fs.readFileSync(path.join(root, ".github/workflows/claim-game-black-type-db.yml"), "utf8");
+  const text = fs.readFileSync(path.join(root, ".github/archived-workflows/claim-game-black-type-db.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /\n\s+push:/);
   assert.doesNotMatch(text, /\n\s+inputs:/);

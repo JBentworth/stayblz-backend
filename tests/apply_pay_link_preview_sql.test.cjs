@@ -42,7 +42,7 @@ test("the short pay-link migration does not redefine billing_invoice_send", () =
 });
 
 test("the pay-link preview apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-pay-link-preview-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-pay-link-preview-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202701010006_short_pay_links\.sql/);

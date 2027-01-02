@@ -20,7 +20,7 @@ test("schema checks require the race recap table", () => {
 });
 
 test("the race recap migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-barn-race-recap-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-barn-race-recap-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701080007_barn_race_recap\.sql/);

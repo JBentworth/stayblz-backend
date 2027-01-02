@@ -25,7 +25,7 @@ test("schema checks require the purse tables and credit column after apply", () 
 });
 
 test("the purse migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-barn-purse-migrations.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-barn-purse-migrations.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701080005_barn_purse_ledger\.sql/);

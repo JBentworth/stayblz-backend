@@ -68,7 +68,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Signed-in account deletion (`docs/account-deletion.md`, `docs/account-deletion-api.md`) stays off unless `FEATURE_ACCOUNT_DELETION` is exactly `on`. The person confirms with `DELETE` and a password or a session from the last 15 minutes. The account row is closed and anonymized; shared barns, horses in someone else's care, other people's messages, and billing records stay.
 - Optional 2-step login (TOTP authenticator apps). When it's on, a password-only session can only enter the
   code or sign out. Turning it off requires a fresh code and signs out every session.
-- `REQUIRE_STAFF_MFA=true` (Render env) makes 2-step login mandatory before admins open Administration.
+- `REQUIRE_STAFF_MFA=true` (EC2 `.env`) makes 2-step login mandatory before admins open Administration.
   It's **off** for now by the user's choice (2026-11-09).
 
 **Database**
@@ -94,7 +94,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 
 Do these in the Supabase dashboard. They protect accounts beyond our code:
 
-1. **Owner account**: turn on 2-step login for your own Supabase (and GitHub, Vercel, Render) logins. Whoever
+1. **Owner account**: turn on 2-step login for your own Supabase (and GitHub, Vercel, AWS) logins. Whoever
    controls these controls Stayblz.
 2. **Auth → Providers → Email**: "Confirm email" may stay on (sign-up then waits for the emailed link) or be turned off (a new confirmed account is signed in at once). Duplicate emails still get the same generic check-your-email answer.
    Set minimum password length to 12.
@@ -102,18 +102,18 @@ Do these in the Supabase dashboard. They protect accounts beyond our code:
 4. **Auth → Attack protection**: enable CAPTCHA (hCaptcha/Turnstile) once the frontend supports it; enable
    leaked-password protection if your plan offers it.
 5. **Auth → Multi-factor**: TOTP enabled (it is by default).
-6. **Project settings → API keys**: if the secret key was ever pasted anywhere outside Render/.env, rotate it.
+6. **Project settings → API keys**: if the secret key was ever pasted anywhere outside the server `.env`, rotate it.
 7. **Database → Backups**: the free tier keeps limited backups. Export important data before big changes.
 
 ## Known limits (honest list)
 
-- Rate limits live in the server's memory: they reset when Render restarts, and they are per server instance.
+- Rate limits live in the server's memory: they reset when the EC2 API process restarts, and they are per server instance.
 - Behind the Vercel proxy, the API sees Vercel's address instead of the visitor's, so per-IP limits can be
   shared between visitors. The API side of the fix (a secret proxy header, `lib/clientAddress.ts`) is built; it switches
-  on when `STAYBLZ_PROXY_SECRET` is set on Render and Vercel (steps in `security.md`). Per-account limits already apply.
+  on when `STAYBLZ_PROXY_SECRET` is set on EC2 and Vercel (steps in `security.md`). Per-account limits already apply.
 - No CAPTCHA yet on sign-up/login.
 - No "sign out other devices" button or session list yet.
 - Superadmin can't be suspended from the website by design; use the SQL editor if ever needed.
 - The superadmin profile (name, country, racing role) is locked in the website; the API refuses edits
   (`profile_locked`). To change it, update `public.accounts` in the SQL editor. Password and 2-step login stay changeable.
-- The Render free tier sleeps; the first request can be slow or return 503. That isn't an attack or a bug.
+- The EC2 API stays awake. A slow first request after a pm2 reload is startup, not an attack.

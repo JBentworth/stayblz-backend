@@ -16,7 +16,7 @@ test("apply runs the Jameson migration, and rollback runs the down file", () => 
 });
 
 test("the Jameson apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-jameson-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-jameson-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202701070001_jameson_feedback/);

@@ -33,7 +33,7 @@ test("schema checks require the global assistant tables after apply and none aft
 });
 
 test("the global assistant apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-global-assistant-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-global-assistant-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202612300005_global_assistant\.sql/);

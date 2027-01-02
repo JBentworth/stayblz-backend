@@ -63,7 +63,7 @@ test("schema checks require the Challenge tables after apply and none after roll
 });
 
 test("the Challenge apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-challenge-migrations.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-challenge-migrations.yml"), "utf8");
   assert.match(text, /name: Apply Challenge migrations/);
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);

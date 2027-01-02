@@ -106,7 +106,7 @@ The pair is in the local `stayblz-backend/.env` (never print or commit it).
 Check: `https://stayblz-app.com/api/status` → `"pushAlerts": "on"`, the `/status` page ("Alerts while Stayblz is
 closed: Working"), and the server log at start ("Web Push on" / "WARNING: Web Push is OFF").
 
-**2026-11-27 → 12-03:** production ran without these keys after the move off the original Render service (gope, then
+**2026-11-27 → 12-03:** production ran without these keys after the move off the original host (gope, then
 EC2): alerts were saved to the bell but no push was delivered and no new device could register.
 
 On EC2 (nginx + pm2): add the three lines to `~/stayblz-backend/.env` (the file `lib/loadEnv.ts` reads; the deploy

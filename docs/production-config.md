@@ -3,14 +3,14 @@
 Where each Stayblz setting lives, and what it should be. Values are placeholders; real keys live only
 in the hosting dashboards and local `.env` files (never in git, notes or chat).
 
-Website: **https://stayblz-app.com** (Vercel). API: `https://stayblz-backend.onrender.com`, reached by the
+Website: **https://stayblz-app.com** (Vercel). API: `https://api.stayblz-app.com` on AWS EC2, reached by the
 browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`vercel.json`).
 
-## API environment (Render → Environment)
+## API environment (EC2 `~/stayblz-backend/.env`)
 
 | Variable | Production | Local `.env` | Notes |
 | --- | --- | --- | --- |
-| `NODE_ENV` | `production` | `development` | Render also sets `RENDER=true`; the app treats either as production (Secure cookies, HSTS, demo login off). |
+| `NODE_ENV` | `production` | `development` | The app treats `production` as production (Secure cookies, HSTS, demo login off). `RENDER=true` is also treated as production if that leftover flag is still set. |
 | `FRONTEND_URL` | `https://stayblz-app.com` | `http://localhost:5173` | Exact origins, comma-separated. Only these may send sign-in and other write requests. |
 | `AUTH_SITE_URL` | `https://stayblz-app.com` | `http://localhost:5173` | Where email redirects point. Defaults to the first `FRONTEND_URL`. |
 | `SUPABASE_URL` | production project URL | a **development** project URL | Local `.env` currently points at production; see "Risks". |
@@ -19,12 +19,12 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `SUPABASE_PUBLISHABLE_KEY` | publishable key | optional | Used for user-facing auth calls instead of the secret key. |
 | `REQUIRE_STAFF_MFA` | `true` once staff have 2-step login | `false` | |
 | `API_RATE_LIMIT_PER_MINUTE` | unset (1200) | unset | |
-| `TRUST_PROXY` | `1` on EC2 (nginx in front) | unset | Number of proxies whose `X-Forwarded-For` is trusted. Unset = Render behaviour (1 on Render, else none). |
+| `TRUST_PROXY` | `1` on EC2 (nginx in front) | unset | Number of proxies whose `X-Forwarded-For` is trusted. Unset = 1 only when `RENDER=true`, otherwise none. |
 | `STAYBLZ_PROXY_SECRET` | 64 hex characters, **same value in Vercel** | unset | Vercel stamps it on `/api` requests so the API can trust the visitor address. Steps: `docs/security.md`. |
 | `STAYBLZ_PROXY_REQUIRED` | `true` only after the secret works for a day | unset | Refuses calls that skip the website (health/status still answer). |
-| `ENABLE_PUBLIC_DEMO`, `DEMO_ADMIN_PASSWORD` | **unset** | unset | Ignored on Render anyway. |
+| `ENABLE_PUBLIC_DEMO`, `DEMO_ADMIN_PASSWORD` | **unset** | unset | Ignored in production. |
 | `DATABASE_URL` | **unset** | release tooling only | Not read by the API. |
-| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`, `R2_BUCKET_PRIVATE`, `R2_BUCKET_PUBLIC` | Suprah's values (not yet on Render) | copied from `suprah-backend/.env` | Cloudflare R2, shared with Suprah; Stayblz only uses keys under `stayblz/`. Unset = R2 off. See `r2-storage.md`. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`, `R2_BUCKET_PRIVATE`, `R2_BUCKET_PUBLIC` | Suprah's values on the EC2 `.env` | copied from `suprah-backend/.env` | Cloudflare R2, shared with Suprah; Stayblz only uses keys under `stayblz/`. Unset = R2 off. See `r2-storage.md`. |
 | `R2_PUBLIC_URL` | unset until Suprah's live public address is known | empty | Suprah's local r2.dev value no longer resolves (2026-11-15). Only public-bucket links need it. |
 | `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_CONTACT` | **MISSING on EC2 (and on gope before it) since 2026-11-27: add the same pair as the local `.env`** — never change them casually; check `/api/status` → `pushAlerts: "on"` (`docs/notifications.md`) | `npm run push:keys -- --write` adds a pair to `.env` | Web Push ("alerts when Stayblz is closed", `lib/push.ts`). Unset = push off; settings say so and alerts still work while Stayblz is open. Changing keys later means every device turns alerts on again. Contact defaults to `mailto:support@stayblz-app.com`. |
 | `PADDOCK_TURN_KEY_ID`, `PADDOCK_TURN_KEY_TOKEN` (or `PADDOCK_TURN_URLS` + `PADDOCK_TURN_USERNAME` + `PADDOCK_TURN_CREDENTIAL`) | **Not set on EC2 (checked 2026-12-04: likely why "Paddock isn't working")** — add a Cloudflare Realtime TURN key; check `/api/status` → `callRelay: "on"` | Cloudflare dashboard → Realtime → TURN Server → Create (free up to 1,000 GB/month) | Stayblz Paddock call relay. Without it, calls between phones on mobile data / strict office Wi-Fi join but never show video or sound ("Couldn't connect" on the tile). Unset = free STUN only. |
@@ -33,7 +33,7 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `TASK_REMINDERS` | optional (`off` stops them) | — | Team tasks due-date alerts every 15 minutes from 8 AM Utah (`lib/teamTaskReminders.ts`). |
 | `PADDOCK_MAX_PEOPLE` | unset (12) | unset | People in one call, 2–16. Calls are browser to browser: video gets lighter as a room fills (`camQualityFor` in the frontend). More than 16 needs a media server (SFU). **If the server still has an old `PADDOCK_MAX_PEOPLE=8`, remove it.** |
 | `AUTH_CACHE_SECONDS` | unset (30) | unset | How long a checked sign-in is remembered in memory (`lib/sessionCache.ts`); max 120, `0` = off. Saves two trips to Supabase on every signed-in request. Log out, account changes under `/api/auth` and admin suspensions clear it at once; a change made in the SQL editor applies within this many seconds. |
-| `RACING_API_USERNAME`, `RACING_API_PASSWORD` | **add on Render** (the login the boss gave; it is The Racing API's, not Equibase's) | in local `.env` since 2026-11-19 | Turns on The Racing API: automatic pulls every 20 min while awake + Publishing → Data feed → Pull now (`lib/racingFeed/pull.ts`). Pro plan; no North America add-on. Never print or commit. |
+| `RACING_API_USERNAME`, `RACING_API_PASSWORD` | set on the EC2 `.env` (the login the boss gave; it is The Racing API's, not Equibase's) | in local `.env` since 2026-11-19 | Turns on The Racing API: automatic pulls every 20 min while the API is awake + Publishing → Data feed → Pull now (`lib/racingFeed/pull.ts`). Pro plan; no North America add-on. Never print or commit. |
 | `FORMFAV_API_KEY` | set on EC2 | set | US/Canada race data (Entries & Results, Virtual Stayblz). `GET /api/status` → `raceData`: `on`, `checking` (not used yet since the start), `failing` (FormFav refuses the key), `off` (no key). Replacing it: "Changing a setting" below. |
 | `RACING_API_REGIONS` | unset (every region on the plan) | unset | Optional comma list of provider regions to import (e.g. `gb,ire,fr,hk`). |
 | `RACING_FEED_AUTO` | unset | unset | `off` stops the automatic pulls (manual pulls still work). |
@@ -84,10 +84,9 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `FEATURE_QUICKBOOKS_IMPORT` | unset (off) | unset | QuickBooks import. On only when exactly `on`. `/api/features` then reports `quickbooksImport: true`. Needs `QUICKBOOKS_CLIENT_ID`, `QUICKBOOKS_CLIENT_SECRET`, `QUICKBOOKS_TOKEN_ENC_KEY`, and optional `QUICKBOOKS_REDIRECT_URI`. Guide: `docs/quickbooks-import.md`. Migration `202612290024_quickbooks_import.sql` is not applied by deploy. |
 | `FEATURE_BARN_ASSISTANT` | unset (off) | unset | Anna, the Barn Office assistant. On only when exactly `on`. `/api/features` then reports `barnAssistant: true`. Prices: `BARN_ASSISTANT_PRICE_CENTS_MONTHLY` (4900), `BARN_ASSISTANT_PRICE_CENTS_YEARLY` (49000), `BARN_ASSISTANT_FOUNDING_PRICE_CENTS_MONTHLY` (2900), `BARN_ASSISTANT_FOUNDING_MONTHS` (3), `BARN_ASSISTANT_PLUS_PRICE_CENTS_MONTHLY` (7900). Caps: `BARN_ASSISTANT_HOURLY_CAP` (40), `BARN_ASSISTANT_DAILY_CAP` (200). Uses the Stayblz AI key. Migration `202612290021_barn_assistant.sql` is not applied by deploy. Guide: `docs/barn-assistant.md`. |
 | `FEATURE_ANNA_PRICING` | unset (off) | unset | Anna pricing and the barn approval gate. On only when exactly `on`. `/api/features` then reports `annaPricing: true`. While off, `barnAssistantOffer()` returns `approved: false` and `pricingHeld: true`, barn_assistant approvals are refused, and Anna writes plus confirm cards skip the 402 gate. No migration. |
-| `PORT`, `RENDER`, `RENDER_GIT_COMMIT` | set by Render | — | |
+| `PORT`, `RENDER_GIT_COMMIT` | `PORT` from pm2 / the host; `RENDER_GIT_COMMIT` is set by deploy to the live SHA | — | Deploy still writes `RENDER_GIT_COMMIT` so `/api/health` can report the running version. |
 
-Render service settings: Node 22.12 or newer; build `npm ci --include=dev && npm run build` (TypeScript is a
-dev dependency, and npm skips those when `NODE_ENV=production`); start `npm start`; health check path `/api/health`.
+EC2 service settings: Node 22.12 or newer; deploy builds on GitHub Actions and reloads pm2 (`ecosystem.config.cjs`); health check path `/api/health`.
 
 ## API server (AWS EC2, nginx in front)
 

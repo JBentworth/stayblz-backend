@@ -78,7 +78,7 @@ test("the first database error stops the migration", async () => {
 });
 
 test("the database workflow is manual and does not reload the API", () => {
-  const text = fs.readFileSync(path.join(root, ".github/workflows/google-passkeys-db.yml"), "utf8");
+  const text = fs.readFileSync(path.join(root, ".github/archived-workflows/google-passkeys-db.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /\n\s+push:/);
   assert.doesNotMatch(text, /\bpsql\b/);

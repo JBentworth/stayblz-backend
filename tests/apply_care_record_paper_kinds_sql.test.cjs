@@ -25,7 +25,7 @@ test("already-allowed paper kinds skip a second apply", () => {
 });
 
 test("the paper kinds migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-care-record-paper-kinds-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-care-record-paper-kinds-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701080003_care_record_paper_kinds\.sql/);

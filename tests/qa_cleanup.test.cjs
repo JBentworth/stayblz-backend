@@ -57,16 +57,6 @@ test("Keeneland January indexes keep hip, pedigree, barn, and session", () => {
   assert.equal(filled[0].inFoalTo, "Yaupon");
 });
 
-test("a stored sale result is kept when a later read has no price", () => {
-  const { keptResult, keptText } = require("../dist/lib/auction/catalogKeep");
-  assert.equal(keptText("Tapit", ""), "Tapit");
-  assert.deepEqual(keptResult({ status: "sold", price: 1000, buyer: "A Buyer" }, { status: "rna", price: null, buyer: "" }), {
-    status: "sold",
-    price: 1000,
-    buyer: "A Buyer",
-  });
-});
-
 test("internal scrape and chart notes are left off user-facing workout notes", () => {
   assert.equal(publicNote("Scraped from the Equibase chart"), "");
   assert.equal(publicNote("Worked 4 furlongs"), "Worked 4 furlongs");

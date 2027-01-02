@@ -59,13 +59,13 @@ Spec: `tests/stallions.spec.ts`.
 ## Setup still needed for production
 
 1. ~~Apply `202611220001_stallions.sql`~~ (applied with the v0.23 release, 2026-11-22).
-2. Optional "Write a draft for me": `ANTHROPIC_API_KEY` on Render (model `claude-haiku-5-5`, well under a cent
+2. Optional "Write a draft for me": `ANTHROPIC_API_KEY` on the EC2 `.env` (model `claude-haiku-5-5`, well under a cent
    per draft; override with `STALLION_AI_MODEL`, e.g. `claude-opus-5-5` at about 2 cents). There's no usable free AI:
    Gemini's free tier allows only about 20 requests a day on its better models and Google may use the text, and
    Chrome's on-device AI only runs on strong desktop computers, not on phones. Without the key the form shows an
    "Under work" line instead of the button.
    Drafts use only the form's facts + Stayblz data; the owner edits before saving. 10 drafts per person per hour.
-3. Photos/videos go to Supabase Storage until Render has `R2_*` (videos up to 50 MB there).
+3. Photos/videos go to Supabase Storage until EC2 has `R2_*` (videos up to 50 MB there).
 4. Boss decides: featuring prices (`stallion_feature_7` $9.99, `stallion_feature_30` $29.99 — placeholders copied from
    Marketplace featuring; Billing admin → Offers) and whether the $25/month Stallion Showcase plan goes on sale
    (draft = listing is free).

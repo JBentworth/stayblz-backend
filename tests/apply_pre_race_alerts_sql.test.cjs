@@ -32,7 +32,7 @@ test("schema checks require the receipts table, kinds, and claim function after 
 });
 
 test("the pre-race alerts apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-pre-race-alerts-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-pre-race-alerts-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202612300008_pre_race_alerts\.sql/);
