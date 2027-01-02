@@ -50,6 +50,36 @@ function moneyCents(text: string) {
   return Math.round(Number(match[1]) * 100);
 }
 
+const LATE_FEE_NAME_STOP = /^(my|our|the|this|that|most|a|an|latest|last|recent|unpaid|open|current)$/i;
+const LATE_FEE_INVOICE_TAIL = "(?:['’]s)?\\s+(?:(?:latest|last|most\\s+recent|unpaid|open|current)\\s+)*invoices?";
+
+function cleanLateFeeClientName(value: string) {
+  return value
+    .replace(/[''`´’]s\b/gi, "")
+    .replace(/[?!.,;:]+$/g, "")
+    .replace(/\b(?:latest|last|most recent|unpaid|open|current)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Pull the billed client out of a late-fee invoice ask, including possessives and "latest invoice". */
+export function extractLateFeeClientName(raw: string): string | null {
+  const text = String(raw ?? "").replace(/[?!.,;:]+$/g, "").trim();
+  if (!text) return null;
+  const patterns = [
+    new RegExp(String.raw`\b(?:to|for|on)\s+([A-Za-z][A-Za-z0-9 .'-]{0,60}?)${LATE_FEE_INVOICE_TAIL}\b`, "i"),
+    new RegExp(String.raw`\b([A-Za-z][A-Za-z0-9 .'-]{1,60}?)${LATE_FEE_INVOICE_TAIL}\b`, "i"),
+    /\binvoices?\s+(?:for|of)\s+([A-Za-z][A-Za-z0-9 .'-]{1,60})/i,
+    /\b(?:to|for|on)\s+([A-Za-z][A-Za-z .'-]{1,60}?)(?:[''`´’]s)?(?:\s*[?!.,;:]*)?$/i,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    const name = match ? cleanLateFeeClientName(match[1]) : "";
+    if (name && !LATE_FEE_NAME_STOP.test(name) && /[A-Za-z]/.test(name)) return name;
+  }
+  return null;
+}
+
 function isoDate(text: string) {
   const match = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
   return match ? match[1] : null;
@@ -141,10 +171,7 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   if (/\blate fees?\b/.test(text)) {
     const ruleAsk = /\bafter\s+\d{1,3}\s*\+?\s*days?\b/.test(text) || /\blate[- ]fee rule\b/.test(text) || /\bstanding late fee\b/.test(text);
     const invoiceAsk = !ruleAsk && (/\binvoice\b/.test(text) || /\bmost recent unpaid\b/.test(text));
-    const clientMatch =
-      String(raw).match(/\b(?:to|for|on)\s+([A-Za-z][A-Za-z0-9 .'-]{0,60}?)(?:[''`´’]s)\s+invoice\b/i) ??
-      String(raw).match(/\b([A-Za-z][A-Za-z0-9 .'-]{1,60}?)(?:[''`´’]s)\s+invoice\b/i);
-    const clientName = clientMatch && !/^(my|our|the|this|that|most|a|an)$/i.test(clientMatch[1].trim()) ? clientMatch[1].trim() : null;
+    const clientName = extractLateFeeClientName(String(raw));
     return {
       kind: "late_fee",
       apply: /\b(apply|charge|bill|add)\b/.test(text) || /\binvoice\b/.test(text),

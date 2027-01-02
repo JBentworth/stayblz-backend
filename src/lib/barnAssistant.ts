@@ -525,7 +525,18 @@ async function sentInvoiceEditable(invoiceId: string) {
 }
 
 function foldClientName(value: string) {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
+  return value
+    .trim()
+    .replace(/[''`´’]s\b/gi, "")
+    .replace(/[''`´’]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function clientNameTokens(value: string) {
+  return foldClientName(value).split(" ").filter(Boolean);
 }
 
 async function clientsInStable(stableId: string) {
@@ -538,12 +549,27 @@ function clientClarifyReply(asked: string | null, clients: { name: string }[], r
   const names = clients.map((row) => row.name).filter(Boolean).slice(0, 12);
   const listed = names.length ? names.join(", ") : "none on file";
   if (reason === "ambiguous") {
+    const unique = [...new Set(names)];
+    if (unique.length === 2) return `${unique[0]} or ${unique[1]}?`;
     return `More than one client matches ${asked}. Which client did you mean: ${listed}?`;
   }
   if (reason === "unnamed") {
     return `Name the client on the invoice. Clients in this barn: ${listed}.`;
   }
-  return `I couldn't find a client named ${asked} in this barn. Clients in this barn: ${listed}.`;
+  return `No client named ${asked} in this barn.`;
+}
+
+function partialClientMatches(clients: { id: string; name: string }[], asked: string) {
+  const needle = foldClientName(asked);
+  const tokens = clientNameTokens(asked);
+  if (!needle) return [] as { id: string; name: string }[];
+  return clients.filter((row) => {
+    const folded = foldClientName(row.name);
+    const parts = clientNameTokens(row.name);
+    if (folded === needle) return true;
+    if (folded.includes(needle) || needle.includes(folded)) return true;
+    return tokens.length > 0 && tokens.every((token) => parts.includes(token) || folded.includes(token));
+  });
 }
 
 async function resolveInvoiceClient(stableId: string, asked: string | null) {
@@ -553,8 +579,10 @@ async function resolveInvoiceClient(stableId: string, asked: string | null) {
   const matches = clients.filter((row) => foldClientName(row.name) === needle);
   if (matches.length === 1) return { client: matches[0], reply: null as string | null };
   if (matches.length > 1) return { client: null, reply: clientClarifyReply(asked, matches, "ambiguous") };
-  const partial = clients.filter((row) => foldClientName(row.name).includes(needle) || needle.includes(foldClientName(row.name)));
-  return { client: null, reply: clientClarifyReply(asked, partial.length ? partial : clients, "missing") };
+  const partial = partialClientMatches(clients, asked);
+  if (partial.length === 1) return { client: partial[0], reply: null as string | null };
+  if (partial.length > 1) return { client: null, reply: clientClarifyReply(asked, partial, "ambiguous") };
+  return { client: null, reply: clientClarifyReply(asked, [], "missing") };
 }
 
 async function mostRecentUnpaidInvoice(stableId: string, clientId: string) {

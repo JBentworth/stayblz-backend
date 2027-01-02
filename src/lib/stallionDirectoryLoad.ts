@@ -31,10 +31,9 @@ export function clearStallionDirectoryTables() {
   directoryTablesLoad = null;
 }
 
-/** Warm published Stallion Directory rows, or null when the cache is cold. */
+/** Published Stallion Directory rows already loaded for /api/status, including a stale cache. */
 export function peekPublishedStallionRows() {
   if (!directoryTables) return null;
-  if (Date.now() - directoryTables.at >= DIRECTORY_TABLE_TTL_MS) return null;
   return directoryTables.stallions;
 }
 

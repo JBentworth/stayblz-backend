@@ -10,9 +10,11 @@ import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { requirePaidFeatureConsent } from "./paidFeatures";
-import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, billingPeriod, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
+import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, bumpUnloggedAssistantRun, geminiAssistantConnection, loadStatus, resetAssistantChatUsageMemory as resetEngineAssistantChatUsageMemory, visionModelFor } from "./stayblzAiEngine";
+import { forgetUserKey } from "./userCache";
+import { noteAiProviderHttp, noteAiProviderOutcome } from "./aiProviderOutcomes";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
-import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, stallionComparisonAsk, stakesWindowForMessage, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantNowFacts, emptyLiveStayblzFacts, emptyStakesReply, filterWeekendStakesForMessage, foldStallionName, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, parseStallionComparisonNames, stallionComparisonAsk, stallionNamesMatch, stakesWindowForMessage, type LiveStayblzFacts } from "./globalAssistantGrounding";
 import { assistantAnswerCacheKey, assistantAnswerIsPublicCacheable, readAssistantAnswerCache, STAKES_ANSWER_TTL_MS, STALLION_COMPARISON_TTL_MS, writeAssistantAnswerCache } from "./aiAnswerCache";
 import { AI_BUDGET_MESSAGE, takeAiDailyBudget } from "./aiSpendGuard";
 import { stripAssistantMarkdownFences } from "./globalAssistantStream";
@@ -70,6 +72,8 @@ import {
   modelUserPayload,
   sanitizeAssistantReply,
   spokenAssistantText,
+  stripAssistantRoutePaths,
+  normalizeAssistantTableCells,
   type AssistantReplyMode,
 } from "./globalAssistantPrompt";
 import { normalizeAssistantSpeech } from "./globalAssistantVoice";
@@ -135,6 +139,8 @@ export type GlobalChatTurn = {
   usage: { used: number; included: number; remaining: number | null; creditsUsed: number; creditsRemaining: number | null } | null;
   degraded: boolean;
   notice: string | null;
+  partial?: boolean;
+  meta?: { provider: string; model: string } | null;
 };
 
 export const LIVE_SEARCH_UNAVAILABLE_NOTICE = "Live search unavailable — showing Stayblz data";
@@ -682,13 +688,14 @@ async function callGlobalModelOnce(input: {
   now?: unknown;
   gemini?: boolean;
   search?: boolean;
-}): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean; sources: GeminiGroundingSource[] }> {
+}): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean; sources: GeminiGroundingSource[]; partial: string; model: string }> {
   const streaming = !!input.stream?.onDelta;
   const spokenTurn = isSpokenAssistantTurn(input);
   const attachments = input.attachments ?? [];
   const mode: AssistantReplyMode = { liveVision: input.liveVision, voiceMode: input.voiceMode, hasImages: attachments.length > 0 };
   const controller = new AbortController();
   let timedOut = false;
+  let partialText = "";
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -738,6 +745,7 @@ async function callGlobalModelOnce(input: {
               seen = next.emitted;
               if (next.delta) {
                 emitted = true;
+                partialText = next.emitted;
                 input.stream?.onDelta?.(next.delta);
               }
             }
@@ -753,10 +761,12 @@ async function callGlobalModelOnce(input: {
           },
           emitted,
           sources: [],
+          partial: partialText || "",
+          model: gemini.model,
         };
       }
       const modeled = modeledReply(gemini.raw, input.spoken, input.context, mode);
-      if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: gemini.sources ?? [] };
+      if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: gemini.sources ?? [], partial: gemini.raw || partialText, model: gemini.model };
       return {
         reply: {
           ...modeled,
@@ -765,6 +775,8 @@ async function callGlobalModelOnce(input: {
         failure: null,
         emitted,
         sources: gemini.sources ?? [],
+        partial: modeled.reply,
+        model: gemini.model,
       };
     }
     const response = await fetch(`${input.connection.baseUrl}/chat/completions`, {
@@ -785,13 +797,17 @@ async function callGlobalModelOnce(input: {
       }),
     });
     if (!response.ok) {
+      noteAiProviderHttp(input.gemini ? "gemini" : "xai", response.status);
       return {
         reply: null,
         failure: { errorType: "non-2xx", status: response.status, retryable: isRetryableStatus(response.status) },
         emitted,
         sources: [],
+        partial: "",
+        model: input.model ?? input.connection.model,
       };
     }
+    noteAiProviderHttp(input.gemini ? "gemini" : "xai", response.status);
     let raw = "";
     try {
       if (streaming) {
@@ -803,6 +819,7 @@ async function callGlobalModelOnce(input: {
             seen = next.emitted;
             if (next.delta) {
               emitted = true;
+              partialText = next.emitted;
               input.stream?.onDelta?.(next.delta);
             }
           },
@@ -815,20 +832,22 @@ async function callGlobalModelOnce(input: {
     } catch (error) {
       if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw error;
       if (timedOut || (error instanceof Error && error.name === "AbortError")) {
-        return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [] };
+        noteAiProviderOutcome(input.gemini ? "gemini" : "xai", "timeout", 408);
+        return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [], partial: partialText || raw, model: input.model ?? input.connection.model };
       }
-      return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted, sources: [] };
+      return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted, sources: [], partial: partialText || raw, model: input.model ?? input.connection.model };
     }
-    if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [] };
+    if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [], partial: partialText, model: input.model ?? input.connection.model };
     const modeled = modeledReply(raw, input.spoken, input.context, mode);
-    if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [] };
-    return { reply: modeled, failure: null, emitted, sources: [] };
+    if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [], partial: raw, model: input.model ?? input.connection.model };
+    return { reply: modeled, failure: null, emitted, sources: [], partial: modeled.reply, model: input.model ?? input.connection.model };
   } catch (error) {
     if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw new AssistantStreamAborted();
     if (timedOut || (error instanceof Error && error.name === "AbortError")) {
-      return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [] };
+      noteAiProviderOutcome(input.gemini ? "gemini" : "xai", "timeout", 408);
+      return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [], partial: partialText, model: input.model ?? input.connection.model };
     }
-    return { reply: null, failure: { errorType: "network", retryable: true }, emitted, sources: [] };
+    return { reply: null, failure: { errorType: "network", retryable: true }, emitted, sources: [], partial: partialText, model: input.model ?? input.connection.model };
   } finally {
     clearTimeout(timer);
     input.stream?.signal?.removeEventListener("abort", onParentAbort);
@@ -863,22 +882,25 @@ async function callGlobalModel(input: {
   const visionModel = gemini ? gemini.model : attachments.length ? visionModelFor(connection) : connection.model;
   const search = assistantQuestionNeedsWebSearch(input.message);
   const first = await callGlobalModelOnce({ ...input, connection, model: visionModel, gemini: !!gemini, search });
-  if (first.reply) return first.reply;
+  if (first.reply) return { ...first.reply, provider: gemini ? "gemini" : "xai", model: first.model };
   if (first.failure) logModelFailure("warn", first.failure, host, visionModel);
   if (!gemini && attachments.length && first.failure?.errorType === "non-2xx" && visionModel !== connection.model) {
     console.warn(`[global-assistant] vision model rejected host=${host} model=${visionModel} status=${first.failure.status ?? "none"}`);
     const fallback = await callGlobalModelOnce({ ...input, connection, model: connection.model, search });
-    if (fallback.reply) return fallback.reply;
+    if (fallback.reply) return { ...fallback.reply, provider: "xai", model: fallback.model };
     if (fallback.failure) logModelFailure("error", fallback.failure, host, connection.model);
+    if (usablePartialReply(fallback.partial)) return { reply: fallback.partial, navigateTo: null, highlight: null, chips: [], unanswered: false, partial: true, provider: "xai", model: fallback.model };
     return null;
   }
   if (first.failure?.retryable && first.failure.errorType !== "timeout" && !first.emitted && !input.stream?.signal?.aborted) {
     const second = await callGlobalModelOnce({ ...input, connection, model: visionModel, gemini: !!gemini, search });
-    if (second.reply) return second.reply;
+    if (second.reply) return { ...second.reply, provider: gemini ? "gemini" : "xai", model: second.model };
     if (second.failure) logModelFailure("error", second.failure, host, visionModel);
+    if (usablePartialReply(second.partial)) return { reply: second.partial, navigateTo: null, highlight: null, chips: [], unanswered: false, partial: true, provider: gemini ? "gemini" : "xai", model: second.model };
     return null;
   }
   if (first.failure) logModelFailure("error", first.failure, host, visionModel);
+  if (usablePartialReply(first.partial)) return { reply: first.partial, navigateTo: null, highlight: null, chips: [], unanswered: false, partial: true, provider: gemini ? "gemini" : "xai", model: first.model };
   return null;
 }
 
@@ -924,27 +946,8 @@ function reinforceGroundedReply(reply: string, message: string, facts: LiveStayb
   return next;
 }
 
-const unloggedAssistantRuns = new Map<string, { period: string; count: number }>();
-
 export function resetAssistantChatUsageMemory() {
-  unloggedAssistantRuns.clear();
-}
-
-function assistantUsagePeriod() {
-  return billingPeriod().start;
-}
-
-function bumpUnloggedAssistantRun(userId: string) {
-  const period = assistantUsagePeriod();
-  const current = unloggedAssistantRuns.get(userId);
-  if (!current || current.period !== period) unloggedAssistantRuns.set(userId, { period, count: 1 });
-  else current.count += 1;
-}
-
-function unloggedAssistantRunCount(userId: string) {
-  const current = unloggedAssistantRuns.get(userId);
-  if (!current || current.period !== assistantUsagePeriod()) return 0;
-  return current.count;
+  resetEngineAssistantChatUsageMemory();
 }
 
 async function recordAssistantChatUsage(user: User, model: string, creditsUsed = 1) {
@@ -959,13 +962,18 @@ async function recordAssistantChatUsage(user: User, model: string, creditsUsed =
       model: model.slice(0, 80) || "global-assistant",
       status: "succeeded",
     });
-    if (!error) return;
+    if (!error) {
+      forgetUserKey(user.id, "ai-status");
+      return;
+    }
     // Production still rejects feature=global_assistant until a later migration.
     // Count the successful chat in this process so remaining quota still decrements.
     bumpUnloggedAssistantRun(user.id);
+    forgetUserKey(user.id, "ai-status");
     if (!schemaMissing(error)) console.warn("[stayblz-ai] assistant chat usage log skipped");
   } catch {
     bumpUnloggedAssistantRun(user.id);
+    forgetUserKey(user.id, "ai-status");
     console.warn("[stayblz-ai] assistant chat usage log skipped");
   }
 }
@@ -973,18 +981,32 @@ async function recordAssistantChatUsage(user: User, model: string, creditsUsed =
 async function assistantUsageSnapshot(user: User) {
   try {
     const status = await loadStatus(user);
-    const used = status.creditsUsed + unloggedAssistantRunCount(user.id);
-    const remaining = status.complimentary ? null : status.creditsRemaining ?? Math.max(0, status.includedCredits - used);
+    const remaining = status.complimentary ? null : status.creditsRemaining ?? Math.max(0, status.includedCredits - status.creditsUsed);
     return {
-      used,
+      used: status.creditsUsed,
       included: status.includedCredits,
       remaining,
-      creditsUsed: used,
+      creditsUsed: status.creditsUsed,
       creditsRemaining: remaining,
     };
   } catch {
     return null;
   }
+}
+
+function assistantDebugMeta(user: User, provider: string | null, model: string | null) {
+  const admin = user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin";
+  const debug = process.env.RACING_FEED_DEBUG === "1" || process.env.STAYBLZ_AI_DEBUG === "1";
+  if (!admin && !debug) return null;
+  if (!provider && !model) return null;
+  return { provider: provider || "unknown", model: model || "unknown" };
+}
+
+function usablePartialReply(text: string) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length < 40) return false;
+  if (/couldn't reach the AI service|Live search unavailable/i.test(clean)) return false;
+  return true;
 }
 
 function stakesQuestion(message: string) {
@@ -994,7 +1016,7 @@ function stakesQuestion(message: string) {
 function degradedStakesReply(facts: LiveStayblzFacts, todayLabel: string, message: string) {
   const weekendStakes = filterWeekendStakesForMessage(facts.weekendStakes, message);
   const card = groundedWeekendStakesReply({ ...facts, weekendStakes }, todayLabel, message);
-  const body = card || "No stored stakes are on the Stayblz card for that window.";
+  const body = card || emptyStakesReply(message);
   return `${LIVE_SEARCH_UNAVAILABLE_NOTICE}\n\n${body}`;
 }
 
@@ -1012,16 +1034,13 @@ function comparisonColumns(spoken: string) {
 
 function namedComparisonRows(spoken: string, facts: LiveStayblzFacts) {
   const rows = facts.stallions.length ? facts.stallions : facts.publicStallions;
-  const names = spoken
-    .split(/,|\/|\band\b/i)
-    .map((part) => part.replace(/\b(pros?|cons?|compare|comparison|versus|vs\.?)\b/gi, "").trim())
-    .filter((part) => part.length >= 3);
+  const names = parseStallionComparisonNames(spoken);
   const ordered: Record<string, unknown>[] = [];
   for (const name of names) {
-    const found = rows.find((row) => String(row.name ?? "").toLowerCase() === name.toLowerCase() || String(row.name ?? "").toLowerCase().includes(name.toLowerCase()));
-    if (found && !ordered.some((row) => String(row.name ?? "") === String(found.name ?? ""))) ordered.push(found);
+    const found = rows.find((row) => stallionNamesMatch(String(row.name ?? ""), name) || foldStallionName(String(row.name ?? "")) === foldStallionName(name));
+    if (found && !ordered.some((row) => foldStallionName(String(row.name ?? "")) === foldStallionName(String(found.name ?? "")))) ordered.push(found);
   }
-  return ordered.length ? ordered : rows;
+  return ordered.length ? ordered : names.length ? [] : rows;
 }
 
 function degradedStallionComparisonReply(spoken: string, facts: LiveStayblzFacts) {
@@ -1251,6 +1270,9 @@ export async function runGlobalChat(input: {
   let degraded = false;
   let notice: string | null = null;
   let modelSucceeded = false;
+  let partial = false;
+  let modelProvider: string | null = null;
+  let modelName: string | null = null;
   let liveStayblzFacts = emptyLiveStayblzFacts();
   let migrationPending = !ready;
   let emittedDelta = false;
@@ -1536,7 +1558,7 @@ export async function runGlobalChat(input: {
                 signal: stream?.signal,
               }),
             emptyLiveStayblzFacts(),
-            parseStallionAsk(spoken).directory ? assistantDirectoryLookupMs() : lookupMs,
+            parseStallionAsk(spoken).directory || stallionComparisonAsk(spoken) || stallionComparisonAsk(message) ? assistantDirectoryLookupMs() : lookupMs,
           ),
           needsSearch
             ? boundLookup(() => searchPublicAssistantContext(spoken), null as string | null, Math.min(lookupMs, 2_500))
@@ -1568,26 +1590,31 @@ export async function runGlobalChat(input: {
           : undefined,
       }));
       if (modeled) {
-        modelSucceeded = true;
+        modelSucceeded = !modeled.partial;
+        partial = modeled.partial === true;
+        modelProvider = modeled.provider ?? null;
+        modelName = modeled.model ?? null;
         reply = modeled.reply;
         navigateTo = modeled.navigateTo;
         highlight = modeled.highlight;
         chips = relevantAssistantChips(spoken, modeled.chips);
         unanswered = modeled.unanswered;
-        reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
-        reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts);
-        if (cacheKey && reply && assistantAnswerIsPublicCacheable({
-          historyLength: history.length,
-          followUp,
-          attachmentCount: attachments.length,
-          liveVision,
-          accountHorseCount: context.horses.length,
-          accountStallionCount: context.stallions.length,
-          ownedStallionCount: liveStayblzFacts.ownedStallions.length,
-          barnPresent: !!liveStayblzFacts.barn || !!context.selectedStableId || context.stables.length > 0,
-          stableId: cacheStableId,
-        })) {
-          writeAssistantAnswerCache(cacheKey, reply, cacheKind === "stallion" ? STALLION_COMPARISON_TTL_MS : STAKES_ANSWER_TTL_MS);
+        if (!partial) {
+          reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
+          reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts);
+          if (cacheKey && reply && assistantAnswerIsPublicCacheable({
+            historyLength: history.length,
+            followUp,
+            attachmentCount: attachments.length,
+            liveVision,
+            accountHorseCount: context.horses.length,
+            accountStallionCount: context.stallions.length,
+            ownedStallionCount: liveStayblzFacts.ownedStallions.length,
+            barnPresent: !!liveStayblzFacts.barn || !!context.selectedStableId || context.stables.length > 0,
+            stableId: cacheStableId,
+          })) {
+            writeAssistantAnswerCache(cacheKey, reply, cacheKind === "stallion" ? STALLION_COMPARISON_TTL_MS : STAKES_ANSWER_TTL_MS);
+          }
         }
       } else {
         const formatAsk = parseAssistantFormatAsk(spoken);
@@ -1641,9 +1668,12 @@ export async function runGlobalChat(input: {
 
   throwIfAborted(stream?.signal);
   if (reply) reply = stripAssistantMarkdownFences(reply) || reply;
+  if (reply) reply = normalizeAssistantTableCells(reply) || reply;
+  if (reply) reply = stripAssistantRoutePaths(reply) || reply;
   if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
   if (reply) reply = applyAssistantFormat(reply, spoken) || reply;
   if (reply) reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts) || reply;
+  if (reply) reply = normalizeAssistantTableCells(reply) || reply;
   if (!askedToNavigate(spoken) && !askedToNavigate(message)) {
     navigateTo = null;
     highlight = null;
@@ -1729,6 +1759,8 @@ export async function runGlobalChat(input: {
     usage,
     degraded,
     notice,
+    partial,
+    meta: assistantDebugMeta(input.user, modelProvider, modelName),
   };
 }
 

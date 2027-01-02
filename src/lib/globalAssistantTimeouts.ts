@@ -6,7 +6,8 @@
 export const ASSISTANT_LOOKUP_MS = 2_500;
 export const ASSISTANT_DIRECTORY_LOOKUP_MS = 2_000;
 export const ASSISTANT_MODEL_TIMEOUT_MS = 18_000;
-export const ASSISTANT_REQUEST_DEADLINE_MS = 26_000;
+export const ASSISTANT_LIVE_SEARCH_TIMEOUT_MS = 18_000;
+export const ASSISTANT_REQUEST_DEADLINE_MS = 22_000;
 export const ASSISTANT_SSE_KEEPALIVE_MS = 4_500;
 
 function envMs(name: string, fallback: number, max: number) {
@@ -28,7 +29,7 @@ export function assistantModelTimeoutMs() {
 }
 
 export function assistantRequestDeadlineMs() {
-  return envMs("ASSISTANT_REQUEST_DEADLINE_MS", ASSISTANT_REQUEST_DEADLINE_MS, 28_000);
+  return envMs("ASSISTANT_REQUEST_DEADLINE_MS", ASSISTANT_REQUEST_DEADLINE_MS, 22_000);
 }
 
 export function assistantSseKeepaliveMs() {
