@@ -1,0 +1,87 @@
+# Sheet1
+sheetRow,Column A (no header),Foaling Date,Dam,Sire,Recip / Mare ID,Breed Date,Status / Pregnancy,Source / Group,Location,Vet Checks / Accreditation Notes,Comments / Vaccination Details,Mare Type
+9,,2027-02-19,Remember Mia Rose,Open me a corona,573 (#22),2026-03-14,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+10,,2027-02-24,Attribute,Kempton,163,2026-03-19,Pregnant,SVE Embryo,-,-,"Vaccines: 8/18/26, 10/17/26, 12/14/26, Full 1/17/27",Recip Mare
+11,,2027-02-26,Jess Sass This Diva,Open me a Corona,,2026-03-23,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+12,,2027-02-27,Royal Post,Kiss My Hocks,1123,2026-03-22,Pregnant,SVE Embryo,-,-,"Vaccines: 8/21/26, 10/20/26, 12/17/26, Full 1/20/27",Recip Mare
+13,,2027-02-28,Runaway Witch,Kiss My Hocks,Recipient,2026-03-23,Aborted,SVE Embryo,-,-,"Vaccines: 8/22/26, 10/21/26, 12/18/26, Full 1/21/27",Recip Mare
+14,,2027-03-02,Santa Monica MV,Open Me a Corona,,2026-03-27,Pregnant,Farm Mare,Wyoming Ranch,Done,WY Acc: Submitted - Paid,Primary Mare
+15,,2027-03-03,One Famous Star,Kiss My Hocks,485 (SVE Emb),2026-03-26,Aborted,SVE Emb / Farm,Wyoming Ranch,Done,WY Acc: Submitted,
+16,,2027-03-03,Lune Lake,Panther Island,,2026-03-28,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+17,,2027-03-03,You Da Favorite,Open Me a Corona,,2026-03-28,Open,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+18,Good,2027-03-12,Attribute,B The One,-,2026-04-04,Pregnant,SVE Embryo,-,-,"Vaccines: 9/3/26, 11/2/26, 12/30/26, Full 2/2/27",Primary Mare
+19,,2027-03-12,Mayas Queen Neete,Avant Glory,,2026-04-06,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+20,,2027-03-13,Royal Post,B The One,Out,2026-04-05,Pregnant,SVE Embryo,-,-,"Vaccines: 9/4/26, 11/3/26, 12/31/26, Full 2/3/27",Recip Mare
+21,Good,2027-03-13,Runaway Witch,Apollitical Blood,B642,2026-04-05,Pregnant,SVE Embryo,-,-,"Vaccines: 9/4/26, 11/3/26, 12/31/26, Full 2/3/27",Recip Mare
+22,,2027-03-13,Sense You Left,Panther Island,,2026-04-07,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+23,,2027-03-14,Odd Gal,Avant Glory,,2026-04-06,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid,Primary Mare
+24,Good,2027-04-26,Runaway Witch,Dulce Sin Tacha,Y47 Yellow 6,2026-21-26,Pregnant,SVE Embryo,-,-,"Vaccines: 9/10/26, 11/9/26, 1/6/27, Full 2/9/27",Recip Mare
+25,,2027-03-26,Miss Carousell,Panther Island,,2026-04-20,Pregnant,Farm Mare,Utah,Done,WY Acc: Submitted - Paid,Primary Mare
+26,,2027-03-26,Monicas Favorite,Open Me a Corona,,2026-04-20,Pregnant,Farm Mare,Utah,Done,WY Acc: Current - Paid,Primary Mare
+27,,2027-03-30,Miss Motsaball,Panther Island,,2026-04-24,Pregnant,Farm Mare,Utah,Check 5/19,WY Acc: Submitted - Paid,Primary Mare
+28,,2027-03-30,Kaleigh Mac,Open Me a Corona,,2026-04-24,Open,Farm Mare,Utah,Done,WY Acc: Current - Paid,
+29,,2027-04-04,Perfect Practice,Open Me a Corona,B70 (#25),2026-04-27,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+30,,2027-04-05,Perfect Practice,Open me a corona,560 (#23),2026-04-28,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+31,,2027-04-10,Swayzee,Panthers Island,,2026-05-05,Pregnant,Farm Mare,Confirmed Pregnant 5/19,Check May 30th 2026,WY Acc: Submitted - Paid,Primary Mare
+32,,2027-04-12,Perfect Practice,Open me a Corona,431 (#19),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+33,,2027-04-12,Perfect Practice,Tempting Dash,474 (#20),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+34,,2027-04-12,Perfect Practice,Dulce Sin Tacha,R589 (#24),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+35,,2027-04-12,Quezon,Panther Island,,2026-05-07,Pregnant,Farm Mare,-,Preg Check 05/21/2026,WY Acc: Submitted - Paid,Primary Mare
+36,,2027-04-12,Delaware Destiny,Panther Island,,2026-05-07,Pregnant,Farm Mare,-,Confirmed 19 days pregnant,WY Acc: Submitted - Paid,Primary Mare
+37,,2027-04-16,Perfect Practice,Flying Cowboy 123,615 (#21),2026-05-09,Pregnant,Farm Mare,-,Done,WY Acc: Submitted,Recip Mare
+38,,2027-04-24,Jeyran,Panther Island,,2026-05-19,Pregnant,Farm Mare,-,"Preg Check June 2, 2026",WY Acc: Current - Paid,Primary Mare
+39,,2027-04-28,Runaway Witch,B The One,,2026-05-21,Pregnant,SVE Embryo,-,-,"Vaccines: 10/20/26, 12/19/26, 2/15/27, Full 3/21/27",Recip Mare
+40,Good,2027-04-28,Runaway Witch,B The One,,2026-05-21,Pregnant,SVE Embryo,-,-,"Vaccines: 10/20/26, 12/19/26, 2/15/27, Full 3/21/27",Primary Mare
+41,,2027-05-01,Bundle Doe,Open Me a Corona,,2026-05-22,Open,Farm Mare,-,5/21 DFL Breed tomorrow,WY Acc: Current,
+42,,2027-05-11,One Famous Star,Open Me a Corona,503 (#27),2026-06-03,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+43,,2027-05-22,Perfect Practice,Electrifying Cowboy,497 (#29),2026-06-14,Pregnant,Farm Mare,-,-,WY Acc: Submitted,Recip Mare
+44,,2027-06-03,Kayson Turner,Panther Island,,2026-06-25,Pregnant,Farm Mare,-,Check 5/24/2026,-,Primary Mare
+45,,2027-06-08,Practicality,Panther Island,,2026-07-01,Pregnant,Farm Mare,-,Done,WY Acc: Submitted - Paid,Primary Mare
+46,,2027-06-22,Ebo Special,Panther Island,,2026-07-16,Died,Farm Mare,-,Done,WY Acc: Submitted - Paid,
+47,Good,2027-03-19,prearranged weding,B The One,,2026-04-11,Pregnant,Farm Mare,,,,Primary Mare
+48,Good,2027-04-15,Jkh No change needed ,Jess paint me,,2026-05-11,Pregnant,Farm Mare,,,,Primary Mare
+
+# Copy of Sheet1
+sheetRow,Column A (no header),Foaling Date,Dam,Sire,Recip / Mare ID,Breed Date,Status / Pregnancy,Source / Group,Location,Vet Checks / Accreditation Notes,Comments / Vaccination Details
+7,,2027-02-19,Remember Mia Rose,Open me a corona,573 (#22),2026-03-14,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+9,,2027-02-22,MS Flaming Finish,B TheOne,978,2026-03-17,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 8/16/26, 10/15/26, 12/12/26, Full 1/15/27"
+10,,2027-02-24,Attribute,Kempton,163,2026-03-19,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 8/18/26, 10/17/26, 12/14/26, Full 1/17/27"
+11,,2027-02-26,Jess Sass This Diva,Open me a Corona,#11,2026-03-23,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+12,,2027-02-27,Royal Post,Kiss My Hocks,1123,2026-03-22,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 8/21/26, 10/20/26, 12/17/26, Full 1/20/27"
+13,,2027-02-28,Runaway Witch,Kiss My Hocks,Y47,2026-03-23,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 8/22/26, 10/21/26, 12/18/26, Full 1/21/27"
+14,,2027-03-02,Santa Monica MV,Open Me a Corona,#7,2026-03-27,Pregnant,Farm Mare,Wyoming Ranch,Done,WY Acc: Submitted - Paid
+15,,2027-03-03,One Famous Star,Kiss My Hocks,485 (SVE Emb),2026-03-26,Pregnant,SVE Emb / Farm,Wyoming Ranch,Done,WY Acc: Submitted
+16,,2027-03-03,Lune Lake,Panther Island,#3,2026-03-28,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+17,,2027-03-03,You Da Favorite,Open Me a Corona,#6,2026-03-28,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+18,,2027-03-12,Attribute,B The One,-,2026-04-04,Pregnant (Bred),SVE Embryo,-,-,"Vaccines: 9/3/26, 11/2/26, 12/30/26, Full 2/2/27"
+19,,2027-03-12,Mayas Queen Neete,Avant Glory,104? (#9),2026-04-06,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+20,,2027-03-13,Royal Post,B The One,1675,2026-04-05,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 9/4/26, 11/3/26, 12/31/26, Full 2/3/27"
+21,,2027-03-13,Runaway Witch,Apollitical Blood,B642,2026-04-05,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 9/4/26, 11/3/26, 12/31/26, Full 2/3/27"
+22,,2027-03-13,Sense You Left,Panther Island,#8,2026-04-07,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+23,,2027-03-14,MS Flaming Finish,Dulce Sin Tacha,490,2026-04-06,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 9/5/26, 11/4/26, 1/1/27, Full 2/4/27"
+24,,2027-03-14,Odd Gal,Avant Glory,#1,2026-04-06,Pregnant,Farm Mare,Transport,Done,WY Acc: Submitted - Paid
+25,,2027-03-19,Runaway Witch,Dulce Sin Tacha,R12,2026-04-11,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 9/10/26, 11/9/26, 1/6/27, Full 2/9/27"
+26,,2027-03-26,Miss Carousell,Panther Island,#2,2026-04-20,Pregnant,Farm Mare,Utah,Done,WY Acc: Submitted - Paid
+27,,2027-03-26,Monicas Favorite,Open Me a Corona,#4,2026-04-20,Pregnant,Farm Mare,Utah,Done,WY Acc: Current - Paid
+28,,2027-03-30,Miss Motsaball,Panther Island,#5,2026-04-24,Pregnant,Farm Mare,Utah,Check 5/19,WY Acc: Submitted - Paid
+29,,2027-03-30,Kaleigh Mac,Open Me a Corona,#10,2026-04-24,Pregnant,Farm Mare,Utah,Done,WY Acc: Current - Paid
+30,,2027-04-04,Perfect Practice,Open Me a Corona,B70 (#25),2026-04-27,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+31,,2027-04-05,Perfect Practice,Open me a corona,560 (#23),2026-04-28,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+32,,2027-04-10,Swayzee,Panthers Island,#14,2026-05-05,Pregnant,Farm Mare,Confirmed Pregnant 5/19,Check May 30th 2026,WY Acc: Submitted - Paid
+33,,2027-04-12,Perfect Practice,Open me a Corona,431 (#19),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+34,,2027-04-12,Perfect Practice,Tempting Dash,474 (#20),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+35,,2027-04-12,Perfect Practice,Dulce Sin Tacha,R589 (#24),2026-05-05,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+36,,2027-04-12,Quezon,Panther Island,#12,2026-05-07,Pregnant,Farm Mare,-,Preg Check 05/21/2026,WY Acc: Submitted - Paid
+37,,2027-04-12,Delaware Destiny,Panther Island,#16,2026-05-07,Pregnant,Farm Mare,-,Confirmed 19 days pregnant,WY Acc: Submitted - Paid
+38,,2027-04-16,Perfect Practice,Flying Cowboy 123,615 (#21),2026-05-09,Pregnant,Farm Mare,-,Done,WY Acc: Submitted
+39,,2027-04-24,Jeyran,Panther Island,#15,2026-05-19,Pregnant,Farm Mare,-,"Preg Check June 2, 2026",WY Acc: Current - Paid
+40,,2027-04-28,Runaway Witch,B The One,319,2026-05-21,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 10/20/26, 12/19/26, 2/15/27, Full 3/21/27"
+41,,2027-04-28,Runaway Witch,B The One,226,2026-05-21,Pregnant (Fresh Embryo),SVE Embryo,-,-,"Vaccines: 10/20/26, 12/19/26, 2/15/27, Full 3/21/27"
+42,,2027-05-01,Bundle Doe,Open Me a Corona,#26,2026-05-22,Pregnant,Farm Mare,-,5/21 DFL Breed tomorrow,WY Acc: Current
+43,,2027-05-02,MS Flaming Finish,Good Reason SA,471,2026-05-25,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 10/24/26, 12/23/26, 2/19/27, Full 3/25/27"
+44,,2027-05-02,MS Flaming Finish,Good Reason SA,152,2026-05-25,Pregnant (ICSI Embryo),SVE Embryo,-,-,"Vaccines: 10/24/26, 12/23/26, 2/19/27, Full 3/25/27"
+45,,2027-05-11,One Famous Star,Open Me a Corona,503 (#27),2026-06-03,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+46,,2027-05-22,Perfect Practice,Electrifying Cowboy,497 (#29),2026-06-14,Pregnant,Farm Mare,-,-,WY Acc: Submitted
+47,,2027-06-03,Kayson Turner,Panther Island,-,2026-06-25,Pregnant 14 days,Farm Mare,-,Check 5/24/2026,-
+48,,2027-06-08,Practicality,Panther Island,#17,2026-07-01,Pregnant,Farm Mare,-,Done,WY Acc: Submitted - Paid
+49,,2027-06-22,Ebo Special,Panther Island,#18,2026-07-16,Pregnant,Farm Mare,-,Done,WY Acc: Submitted - Paid
