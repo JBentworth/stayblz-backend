@@ -1,6 +1,6 @@
 # Backend QA HO-SB-043 through SB-119
 
-Pre-merge `main` is `f842242d`. Race briefing 202/poll, status AI health, meetings cache and track merge, barn billing reads, briefing fallback copy, and Claim Game local today are on `cursor/qa-jan2-backend-2130`. No migration. To roll back the API, redeploy `f842242d`.
+Pre-merge `main` is `0b58b790`. Race briefing 202/poll, status AI health, meetings cache and track merge, barn billing reads, briefing fallback copy, and Claim Game local today are on `cursor/qa-jan2-backend-2130`. No migration. To roll back the API, redeploy `0b58b790`.
 
 # AI Fill stored records and provider health
 
