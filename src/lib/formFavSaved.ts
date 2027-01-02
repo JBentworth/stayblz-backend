@@ -26,6 +26,7 @@ const RACE_SOURCE_MS = 30_000;
 const RACE_SOURCE_MAX = 200;
 const catalogRaceCache = new Map<string, { at: number; value: SavedRace | null }>();
 const racingRaceCache = new Map<string, { at: number; value: SavedRace | null }>();
+const archiveResultsCache = new Map<string, { at: number; value: ArchiveRaceResults | null }>();
 
 function sourceCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
@@ -53,6 +54,7 @@ export function clearSavedReadCache() {
   publishedDays.clear();
   catalogRaceCache.clear();
   racingRaceCache.clear();
+  archiveResultsCache.clear();
   meetingsRangeCache = null;
 }
 
@@ -764,6 +766,147 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   };
   if (sourceCacheOn()) rememberSource(racingRaceCache, key, saved, RACE_SOURCE_MAX);
   return saved;
+}
+
+export interface ArchiveRaceResults {
+  results: Record<string, unknown>;
+  savedAt: string | null;
+}
+
+function finishOf(value: unknown) {
+  const position = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isInteger(position) && position >= 1 ? position : null;
+}
+
+function programOf(value: unknown) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1) return value;
+  if (typeof value !== "string") return null;
+  const program = Number(value.replace(/[^0-9].*$/, ""));
+  return Number.isInteger(program) && program >= 1 ? program : null;
+}
+
+function priceOf(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const price = Number(trimmed);
+  return Number.isFinite(price) ? price : null;
+}
+
+function archiveTrackMatch(row: Record<string, unknown>, w: RaceWhere) {
+  const slug = text(row.track_slug, 80);
+  if (slug && slug === w.track) return true;
+  const want = foldTrack(w.track);
+  const wantKey = canonicalTrack(w.track)?.key ?? "";
+  const name = foldTrack(String(row.track_name ?? ""));
+  const slugFold = foldTrack(slug ?? "");
+  if (want && (want === name || want === slugFold)) return true;
+  const nameKey = canonicalTrack(String(row.track_name ?? ""))?.key ?? "";
+  const slugKey = canonicalTrack(slug ?? "")?.key ?? "";
+  return !!wantKey && (wantKey === nameKey || wantKey === slugKey);
+}
+
+/**
+ * Official finish Stayblz already stored in results_archive_races.
+ * Null when that race has no stored finish. A missing table is an empty answer.
+ * Nothing here calls FormFav or invents a horse, a finish, or a price.
+ */
+export async function archiveRaceResults(w: RaceWhere): Promise<ArchiveRaceResults | null> {
+  if (!savedReadsEnabled() || !DAY.test(w.date)) return null;
+  const key = raceSourceKey(w);
+  const cached = cachedSource(archiveResultsCache, key, RACE_SOURCE_MS);
+  if (cached !== undefined) return cached;
+  const rows = await quiet<Record<string, unknown>[]>("archive-race-results", async () =>
+    supabase
+      .from("results_archive_races")
+      .select("race_date,track_slug,track_name,country,code,race_number,race_class,purse,finishing_order,scratches,updated_at")
+      .eq("race_date", w.date)
+      .eq("code", w.raceCode)
+      .eq("race_number", w.race)
+      .limit(8),
+  );
+  const matched = (rows ?? []).filter((row) => {
+    const country = text(row.country, 8);
+    if (country && country !== w.country) return false;
+    return archiveTrackMatch(row, w);
+  });
+  if (matched.length !== 1) {
+    if (sourceCacheOn()) rememberSource(archiveResultsCache, key, null, RACE_SOURCE_MAX);
+    return null;
+  }
+  const row = matched[0];
+  const order = Array.isArray(row.finishing_order) ? row.finishing_order : [];
+  const placings: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const item of order) {
+    const runner = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    if (!runner) continue;
+    const name = text(runner.name, 120);
+    const position = finishOf(runner.finish);
+    if (!name || position == null) continue;
+    seen.add(name.toLowerCase());
+    placings.push({
+      number: programOf(runner.program),
+      name,
+      jockey: text(runner.jockey, 120),
+      trainer: text(runner.trainer, 120),
+      barrier: programOf(runner.post),
+      position,
+      margin: text(runner.margin, 40),
+      scratched: false,
+      startingPrice: priceOf(runner.odds),
+      claimingPrice: null,
+    });
+  }
+  if (!placings.length) {
+    if (sourceCacheOn()) rememberSource(archiveResultsCache, key, null, RACE_SOURCE_MAX);
+    return null;
+  }
+  const scratches = Array.isArray(row.scratches) ? row.scratches : [];
+  for (const item of scratches) {
+    const name = text(item, 120);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    placings.push({
+      number: null,
+      name,
+      jockey: null,
+      trainer: null,
+      barrier: null,
+      position: null,
+      margin: null,
+      scratched: true,
+      startingPrice: null,
+      claimingPrice: null,
+    });
+  }
+  const country = text(row.country, 8) ?? w.country;
+  const saved = {
+    results: {
+      status: "final",
+      updatedAt: iso(row.updated_at),
+      revised: false,
+      ...moneyFields(row.purse, country, row.race_class, null),
+      placings,
+    },
+    savedAt: iso(row.updated_at),
+  };
+  if (sourceCacheOn()) rememberSource(archiveResultsCache, key, saved, RACE_SOURCE_MAX);
+  return saved;
+}
+
+/** True when a stored FormFav /results body already has an official finish. */
+export function storedResultsAreOfficial(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const root = body as Record<string, unknown>;
+  const status = String(root.resultStatus ?? root.status ?? "").toLowerCase();
+  if (status === "final" || status === "abandoned") return true;
+  const placings = Array.isArray(root.placings) ? root.placings : [];
+  return placings.some((item) => {
+    const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    return !!row && finishOf(row.position) != null;
+  });
 }
 
 const COUNTRY_CODE: Record<string, string> = {

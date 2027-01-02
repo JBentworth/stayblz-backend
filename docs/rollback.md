@@ -1,3 +1,11 @@
+# Race-card form from Stayblz's stored finishes
+
+Built on #619. Empty runner form is filled from stored finals. FormFav `/form` is still called when no stored card has that race. No migration. To roll back this step, keep #619 and drop `cursor/own-race-form-70d9`. Merge after #619.
+
+# Race-card results from Stayblz's stored finish
+
+Pre-merge `main` is `30bc2dda` after #614. Opening a race card reads an official finish from `results_archive_races` or a stored FormFav results body before FormFav `/results`. `GET /api/status` reports in-process `formfavUsage`. No new migration. The results-archive read needs `results_archive_races`; a missing table is an empty answer. `202612120001_formfav_archive.sql` and `202612270002_formfav_archive.sql` are still required for stored FormFav bodies. To roll back, redeploy `30bc2dda`.
+
 # Barn Watch cast tokens
 
 Before merge, main was `41d9f74f624ca824ac6d985ad657a6d2059d191f`. After a squash-merge, git revert removes `POST .../cast-token`. The 10-minute playback token and HLS `?t=` auth stay. No schema or production data change.
