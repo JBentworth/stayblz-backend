@@ -15,6 +15,7 @@ export const BARN_WATCH_SESSION_IDLE_MS = 15_000;
 export const BARN_WATCH_KEEPALIVE_MS = 2_000;
 export const BARN_WATCH_REQUEST_BUDGET_MS = 4_000;
 export const BARN_WATCH_FETCH_TIMEOUT_MS = 1_500;
+export const BARN_WATCH_SEGMENT_FETCH_TIMEOUT_MS = 6_000;
 const SESSION_MAX = 64;
 
 type CameraSession = {
@@ -29,7 +30,8 @@ type CameraSession = {
   lastSequence: number;
   sequenceOffset: number;
   offsetPending: boolean;
-  discontinuity: boolean;
+  pendingDiscontinuity: boolean;
+  discontinuities: number[];
 };
 
 const sessions = new Map<string, CameraSession>();
@@ -151,7 +153,8 @@ async function openSession(
     lastSequence: previous?.lastSequence ?? 0,
     sequenceOffset: previous?.sequenceOffset ?? 0,
     offsetPending: Boolean(previous),
-    discontinuity: Boolean(previous),
+    pendingDiscontinuity: Boolean(previous),
+    discontinuities: previous?.discontinuities ? previous.discontinuities.slice() : [],
   };
   touchSession(key, next);
   capSessions();
@@ -159,12 +162,14 @@ async function openSession(
   return next;
 }
 
-async function sessionAlive(camera: BarnWatchCameraConfig, session: CameraSession, deadlineMs?: number) {
+async function sessionState(camera: BarnWatchCameraConfig, session: CameraSession, deadlineMs?: number) {
   try {
     const playlist = await readPlaylist(camera, new URL(session.mediaUrl), deadlineMs);
-    return playlist.status >= 200 && playlist.status < 300 && playlist.text.includes("#EXTM3U");
+    if (playlist.status === 404 || playlist.status === 410) return "gone";
+    if (playlist.status >= 200 && playlist.status < 300 && playlist.text.includes("#EXTM3U")) return "alive";
+    return "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
@@ -180,10 +185,13 @@ export async function ensureBarnWatchSession(
   if (pending) return pending;
   const work = (async () => {
     const live = sessions.get(key);
-    if (live && (await sessionAlive(camera, live, deadlineMs))) {
-      live.lastViewerAt = Date.now();
-      touchSession(key, live);
-      return live;
+    if (live) {
+      const state = await sessionState(camera, live, deadlineMs);
+      if (state !== "gone") {
+        live.lastViewerAt = Date.now();
+        touchSession(key, live);
+        return live;
+      }
     }
     return openSession(barnId, camera, quality, live?.clientId || clientId || undefined, deadlineMs);
   })().finally(() => {
@@ -234,26 +242,40 @@ export function continueMediaPlaylist(
     session.offsetPending = false;
   }
   const sequence = session.sequenceOffset + upstreamSequence;
-  const lines = text.split(/\r?\n/);
+  if (session.pendingDiscontinuity) {
+    session.discontinuities.push(sequence);
+    session.pendingDiscontinuity = false;
+  }
+  const windowEnd = sequence + Math.max(0, count - 1);
+  const passed = session.discontinuities.filter((value) => value < sequence).length;
+  const startsWithDiscontinuity = session.discontinuities.includes(sequence);
+  const discontinuitySequence = passed + (startsWithDiscontinuity ? 1 : 0);
+  const inWindow = session.discontinuities.some((value) => value >= sequence && value <= windowEnd);
+  const lines = text.split(/\r?\n/).filter((line) => !/^#EXT-X-DISCONTINUITY-SEQUENCE:/i.test(line.trim()));
   const out: string[] = [];
   let wroteSequence = false;
-  let wroteDiscontinuity = false;
+  let segmentIndex = 0;
   for (const line of lines) {
     if (/^#EXT-X-MEDIA-SEQUENCE:/i.test(line.trim())) {
       out.push(`#EXT-X-MEDIA-SEQUENCE:${sequence}`);
       wroteSequence = true;
       continue;
     }
-    if (session.discontinuity && !wroteDiscontinuity && line.trim() && !line.trim().startsWith("#")) {
-      out.push("#EXT-X-DISCONTINUITY");
-      wroteDiscontinuity = true;
-      session.discontinuity = false;
+    if (/^#EXT-X-DISCONTINUITY$/i.test(line.trim())) continue;
+    if (line.trim() && !line.trim().startsWith("#")) {
+      const segmentSequence = sequence + segmentIndex;
+      if (session.discontinuities.includes(segmentSequence)) out.push("#EXT-X-DISCONTINUITY");
+      segmentIndex += 1;
     }
     out.push(line);
   }
   if (!wroteSequence) {
     const header = out.findIndex((line) => line.trim() === "#EXTM3U");
     out.splice(header + 1, 0, `#EXT-X-MEDIA-SEQUENCE:${sequence}`);
+  }
+  if (inWindow || discontinuitySequence > 0) {
+    const sequenceAt = out.findIndex((line) => /^#EXT-X-MEDIA-SEQUENCE:/i.test(line.trim()));
+    out.splice(sequenceAt + 1, 0, `#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuitySequence}`);
   }
   const highest = count > 0 ? sequence + count - 1 : sequence;
   session.lastSequence = Math.max(session.lastSequence, highest);

@@ -181,17 +181,17 @@ function firstMediaUri(playlist: string) {
   return "";
 }
 
-async function primeInit(camera: BarnWatchCameraConfig, target: URL) {
+async function primeInit(camera: BarnWatchCameraConfig, target: URL, deadlineMs?: number) {
   const playlistUrl = new URL("playlist.m3u8", target);
   playlistUrl.search = target.search;
-  const playlist = await fetchUpstream(camera, playlistUrl, BARN_WATCH_PLAYLIST_TIMEOUT_MS);
+  const playlist = await fetchUpstream(camera, playlistUrl, boundedTimeout(BARN_WATCH_PLAYLIST_TIMEOUT_MS, deadlineMs));
   if (!playlist.ok) return;
   const text = Buffer.from(await playlist.arrayBuffer()).toString("utf8");
   const media = firstMediaUri(text);
   if (!media) return;
   const segmentUrl = new URL(media, playlistUrl);
   if (segmentUrl.origin !== target.origin) return;
-  await fetchUpstream(camera, segmentUrl, BARN_WATCH_SEGMENT_TIMEOUT_MS).catch(() => undefined);
+  await fetchUpstream(camera, segmentUrl, boundedTimeout(BARN_WATCH_SEGMENT_TIMEOUT_MS, deadlineMs)).catch(() => undefined);
 }
 
 function boundedTimeout(timeoutMs: number, deadlineMs?: number) {
@@ -209,7 +209,7 @@ async function loadFmp4Part(
   const deadline = Math.min(Date.now() + FMP4_RETRY_MS, deadlineMs ?? Number.POSITIVE_INFINITY);
   let entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, boundedTimeout(timeoutMs, deadline));
   if (entry.status === 404 && isInitTarget(target) && Date.now() < deadline) {
-    await primeInit(camera, target);
+    await primeInit(camera, target, deadline);
   }
   while (entry.status === 404 && Date.now() < deadline) {
     await sleep(FMP4_RETRY_EVERY_MS);

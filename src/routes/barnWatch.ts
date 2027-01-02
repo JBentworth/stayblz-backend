@@ -83,6 +83,7 @@ import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMain
 import {
   BARN_WATCH_FETCH_TIMEOUT_MS,
   BARN_WATCH_REQUEST_BUDGET_MS,
+  BARN_WATCH_SEGMENT_FETCH_TIMEOUT_MS,
   clientSessionId,
   continueMediaPlaylist,
   ensureBarnWatchSession,
@@ -1643,16 +1644,26 @@ async function refreshAllowlist(
   camera: NonNullable<ReturnType<typeof cameraForBarn>>,
   token: string | null,
   quality: "sub" | "main",
+  deadlineMs?: number,
 ) {
   const seen = new Set<string>();
   for (let round = 0; round < 3; round++) {
+    if (deadlineMs && Date.now() >= deadlineMs) return;
     const pending = knownPlaylists(barnId, camera, quality).filter((href) => !seen.has(href));
     if (!pending.length) return;
     for (const href of pending) {
       seen.add(href);
       try {
         const playlistUrl = new URL(href);
-        const cached = await cachedCameraFetch({ barnId, camera, quality, target: playlistUrl, playlist: true });
+        const cached = await cachedCameraFetch({
+          barnId,
+          camera,
+          quality,
+          target: playlistUrl,
+          playlist: true,
+          timeoutMs: BARN_WATCH_FETCH_TIMEOUT_MS,
+          deadlineMs,
+        });
         if (cached.status < 200 || cached.status >= 300) continue;
         const text = cached.body.toString("utf8");
         if (!text.includes("#EXTM3U")) continue;
@@ -1743,11 +1754,12 @@ router.get(
     }
     const token = typeof req.query.t === "string" ? req.query.t : null;
     const clientId = target.searchParams.get("id");
-    const deadlineMs = Date.now() + BARN_WATCH_REQUEST_BUDGET_MS;
+    const playlistGuessEarly = /\.m3u8$/i.test(target.pathname) || splat.endsWith("index.m3u8") || splat.endsWith(".m3u8");
+    const deadlineMs = Date.now() + (playlistGuessEarly ? BARN_WATCH_REQUEST_BUDGET_MS : BARN_WATCH_SEGMENT_FETCH_TIMEOUT_MS);
     let session = await ensureBarnWatchSession(barnId, camera, quality, clientId, deadlineMs);
     let upstreamTarget = mapClientTarget(target, session);
     if (!isAllowedTarget(barnId, camera, upstreamTarget, quality)) {
-      await refreshAllowlist(barnId, camera, token, quality);
+      await refreshAllowlist(barnId, camera, token, quality, deadlineMs);
     }
     const sessionBound = upstreamTarget.searchParams.has("id") || /\.m3u8$/i.test(upstreamTarget.pathname);
     // After a process restart the in-memory allowlist is empty. A signed-in viewer
@@ -1782,7 +1794,7 @@ router.get(
       quality,
       target: upstreamTarget,
       playlist: playlistGuess,
-      timeoutMs: BARN_WATCH_FETCH_TIMEOUT_MS,
+      timeoutMs: playlistGuess ? BARN_WATCH_FETCH_TIMEOUT_MS : BARN_WATCH_SEGMENT_FETCH_TIMEOUT_MS,
       deadlineMs,
     });
     let cached;
