@@ -96,13 +96,16 @@ function statusOn(events: { status: string; started_on: string }[], day: string)
   return current;
 }
 
-export async function explainDayRates(stableId: string) {
-  const rates = await loadDayRates(stableId);
+export function explainLoadedDayRates(rates: { day_rate_cents?: unknown; layup_rate_cents?: unknown } | null) {
   if (!rates) {
     return "No day rate is saved yet. Say the day rate, for example $95 a day. Laid-up days can use a lower rate. Days a horse is shipped out, claimed, or sold are not billed.";
   }
   const layup = rates.layup_rate_cents == null ? "the same day rate" : money(Number(rates.layup_rate_cents));
   return `The day rate is ${money(Number(rates.day_rate_cents))}. Laid-up days bill ${layup}. A horse is billed only for days it is in the barn, laid up, or returned. Shipped out, claimed, and sold days are left off.`;
+}
+
+export async function explainDayRates(stableId: string) {
+  return explainLoadedDayRates(await loadDayRates(stableId));
 }
 
 export async function previewDayRates(stableId: string, from: string, through: string) {

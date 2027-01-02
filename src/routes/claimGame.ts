@@ -38,6 +38,7 @@ import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
 import { hydrateTargetsPage, loadTargetDetail, persistTargetSnapshot } from "../lib/claimGameTargets";
 import { slimTargetItem } from "../lib/claimGameFormat";
 import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
+import { allLimited } from "../lib/limitConcurrency";
 
 const router = Router();
 router.use(requireAuth);
@@ -211,13 +212,13 @@ router.get(
           res.status(400).json({ error: "Name the track.", code: "track_required" });
           return;
         }
-        const loaded = await Promise.all(tracks.map(async (track) => {
-        try {
-          return await withStayblzTrainerMatches(await loadTrackTrainers(track));
-        } catch {
-          return { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
-        }
-      }));
+        const loaded = await allLimited(2, tracks.map((track) => async () => {
+          try {
+            return await withStayblzTrainerMatches(await loadTrackTrainers(track));
+          } catch {
+            return { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
+          }
+        }));
         res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
         res.json({ tracks: loaded });
         return;

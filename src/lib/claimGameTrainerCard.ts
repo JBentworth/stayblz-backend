@@ -12,6 +12,7 @@ import { memberProfilePath } from "./clientInvites";
 import { formfavShareId } from "./horseShare";
 import { PRODUCTION_SITE } from "./site";
 import { addDays, loadPicksBoard, type BoardEntry } from "./claimGame";
+import { runAsBackground } from "./dbGate";
 
 type Row = Record<string, unknown>;
 
@@ -649,7 +650,31 @@ export async function loadTrainerCard(userId: string, trainer: string, track: st
   };
 }
 
+const TRAINER_META_MS = process.env.NODE_ENV === "test" ? 2_000 : 1_500;
+let trainerMetaHold: Promise<void> | null = null;
+
+/** Tests: hold trainer-finish reads so a board or track list can prove it still answers. */
+export function holdTrainerMeta(hold: Promise<void> | null) {
+  trainerMetaHold = hold;
+}
+
+async function settleTrainerMeta<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void work.catch(() => undefined);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), TRAINER_META_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function inlineTrainerMeta(pairs: { trainer: string | null; track: string | null }[]) {
+  if (trainerMetaHold) await trainerMetaHold;
   const names = [...new Set(pairs.map((pair) => trainerLabel(pair.trainer)).filter(Boolean))];
   const [finishes, matches] = await Promise.all([loadTrainerFinishes(names), matchStayblzTrainers(names)]);
   return (trainer: string | null, track: string | null): TrainerInlineMeta => {
@@ -700,7 +725,12 @@ export async function enrichBoardTrainerMeta<T extends {
       ...(board.tiers ?? []).flatMap((tier) => tier.entries ?? []),
       ...(board.valueTiers ?? []).flatMap((tier) => tier.entries ?? []),
     ];
-    const lookup = await inlineTrainerMeta(listed.map((entry) => ({ trainer: entry.trainer ?? null, track: entry.trackName ?? null })));
+    const pending = inlineTrainerMeta(listed.map((entry) => ({ trainer: entry.trainer ?? null, track: entry.trackName ?? null })));
+    const lookup = await settleTrainerMeta(pending, null);
+    if (!lookup) {
+      void runAsBackground(() => pending).catch(() => undefined);
+      return board;
+    }
     return {
       ...board,
       entries: enrichEntries(board.entries, lookup),
@@ -741,7 +771,24 @@ export async function withStayblzTrainerMatches<T extends { track: string; match
   const track = payload.matchedTrack || payload.track;
   try {
     const names = payload.trainers.map((row) => row.name);
-    const [matches, finishes] = await Promise.all([matchStayblzTrainers(names), loadTrainerFinishes(names)]);
+    const pending = Promise.all([matchStayblzTrainers(names), loadTrainerFinishes(names)]);
+    const loaded = await settleTrainerMeta(pending, null);
+    if (!loaded) {
+      void runAsBackground(() => pending).catch(() => undefined);
+      return {
+        ...payload,
+        stayblzActiveCount: 0,
+        trainers: payload.trainers.map((row) => ({
+          ...row,
+          stayblzMatched: false,
+          stayblzActive: false,
+          messageable: false,
+          stayblz: unmatchedStayblz(),
+          trackStats: emptyTrainerStats(),
+        })),
+      };
+    }
+    const [matches, finishes] = loaded;
     const trainers = payload.trainers.map((row) => {
       const stayblz = matches.get(cacheKey(row.name)) ?? unmatchedStayblz();
       const trackStats = statsFrom(trackFinishes(finishes.get(cacheKey(row.name)) ?? [], track));

@@ -63,6 +63,35 @@ test("table checks read the Barn Watch migration tables", () => {
   assert.match(stripTransaction(sql), /create table if not exists public\.barn_watch_monitoring/);
 });
 
+const outstandingApply = [
+  "202612310002_chunk4_read_speed",
+  "202612310003_barn_office_read_indexes",
+  "202612310004_challenge_racing_tasks_speed",
+  "202612310005_remaining_routes_speed",
+  "202612310006_reproduction_hybrid",
+  "202612310007_challenge_drawn_signature_size",
+  "202701010001_session_avatar_catalog_reads",
+  "202701020001_registry_markings_confirmed",
+];
+
+test("outstanding production apply requests name a matching SQL pair and an approver", () => {
+  for (const name of outstandingApply) {
+    const requestPath = path.join(root, "db/apply-requests", name + ".apply");
+    const parsed = readRequest(fs.readFileSync(requestPath, "utf8"));
+    assert.equal(parsed.direction, "apply");
+    assert.equal(parsed.approvedBy, "Jason Berry 2027-01-02 finish all outstanding work");
+    assertPair(migrations, name + ".sql");
+    const sql = fs.readFileSync(path.join(migrations, name + ".sql"), "utf8");
+    const down = fs.readFileSync(path.join(migrations, name + ".down.sql"), "utf8");
+    assert.equal(/create\s+index\s+concurrently/i.test(sql), false);
+    assert.equal(/drop\s+index\s+concurrently/i.test(down), false);
+    assert.equal(/^\s*delete\s+from\s+/im.test(sql), false);
+    assert.equal(/drop\s+table\s+(?!if\s+exists)/i.test(sql), false);
+  }
+  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202612310009_stallion_stud_fee_accuracy.apply")), false);
+  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202612310008_registry_account_signature.apply")), false);
+});
+
 test("the apply migration workflow runs on request files and uploads to the home directory", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/apply-migration.yml"), "utf8");
   assert.match(text, /name: Apply migration/);
