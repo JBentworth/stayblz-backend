@@ -319,6 +319,19 @@ jobs:
             fi
             pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let api=null;for(const p of apps){const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(p.name==="stayblz-api")api=p;}if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}const env=api.pm2_env||{};if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2 stayblz-api is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2 stayblz-api is not 1 instance");process.exit(1);}}catch(e){console.log("PM2 unread")}})'
 
+      - name: Live AI Fill golden-horse smoke
+        env:
+          AI_FILL_SMOKE_BASE_URL: https://stayblz-app.com
+          AI_FILL_SMOKE_TOKEN: ${{ secrets.AI_FILL_SMOKE_TOKEN }}
+          AI_FILL_SMOKE_EMAIL: ${{ secrets.AI_FILL_SMOKE_EMAIL }}
+          AI_FILL_SMOKE_PASSWORD: ${{ secrets.AI_FILL_SMOKE_PASSWORD }}
+        run: |
+          if [ -z "${AI_FILL_SMOKE_TOKEN}" ] && { [ -z "${AI_FILL_SMOKE_EMAIL}" ] || [ -z "${AI_FILL_SMOKE_PASSWORD}" ]; }; then
+            echo "::warning title=AI Fill live smoke skipped::Add GitHub Actions secrets AI_FILL_SMOKE_TOKEN or AI_FILL_SMOKE_EMAIL and AI_FILL_SMOKE_PASSWORD. Deploy continues without the live AI Fill check."
+            exit 0
+          fi
+          node scripts/ai-fill-live-smoke.cjs
+
       - name: Explain a failed deploy
         if: failure()
         env:

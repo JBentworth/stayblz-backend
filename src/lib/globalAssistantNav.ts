@@ -202,9 +202,20 @@ export const ASSISTANT_PAGES: AssistantPage[] = [
     body: "Billing holds Stayblz plans, invoices, and saved cards or bank accounts.",
     chips: [{ label: "Open billing methods", navigateTo: "/billing/methods", highlight: "methods" }],
   },
+  {
+    id: "reproduction",
+    title: "Reproduction",
+    path: "/workspace/reproduction",
+    highlight: "reproduction",
+    match: /^\/workspace\/reproduction(?:\/|$|\?)/,
+    body: "Reproduction is under MY BARN. Foaling Tracker is the Foaling tab.",
+    chips: [{ label: "Open Foaling Tracker", navigateTo: "/workspace/reproduction?tab=foaling", highlight: "foaling" }],
+  },
 ];
 
 const DESTINATIONS: { words: RegExp; path: string; highlight: string; title: string }[] = [
+  { words: /\bfoaling tracker\b/i, path: "/workspace/reproduction?tab=foaling", highlight: "foaling", title: "Foaling Tracker" },
+  { words: /\b(reproduction|foaling)\b/i, path: "/workspace/reproduction", highlight: "reproduction", title: "Reproduction" },
   { words: /\b(dashboard|home)\b/i, path: "/dashboard", highlight: "dashboard", title: "Dashboard" },
   { words: /\b(stayblz data|formfav|entries|results|meetings)\b/i, path: "/stayblz-data", highlight: "stayblz-data", title: "Stayblz Data" },
   { words: /\b(barn office|billing|invoices?|clients?)\b/i, path: "/workspace/billing", highlight: "overview", title: "Barn Office" },
@@ -254,10 +265,81 @@ export function destinationFromMessage(message: string) {
   return null;
 }
 
+export const FOALING_TRACKER_PATH = "/workspace/reproduction?tab=foaling";
+export const INVOICE_PATH = "/workspace/billing/invoices";
+
+export function foalingTrackerHowTo(message: string) {
+  const strict = /\bexactly\s+3\s+bullet/i.test(message) || /\bno other text\b/i.test(message);
+  const link = `[Foaling Tracker](${FOALING_TRACKER_PATH})`;
+  if (strict) {
+    return [
+      "- Open MY BARN in the sidebar.",
+      "- Open Reproduction.",
+      `- Open the Foaling tab for ${link}.`,
+    ].join("\n");
+  }
+  return [
+    "To open the Foaling Tracker:",
+    "",
+    "1. Open MY BARN in the sidebar.",
+    "2. Open Reproduction.",
+    `3. Open the Foaling tab: ${link}.`,
+  ].join("\n");
+}
+
+export function invoiceSendHowTo() {
+  return [
+    "To send an invoice:",
+    "",
+    "1. Open MY BARN in the sidebar.",
+    "2. Open Barn office.",
+    "3. Open Invoices.",
+    "4. Choose New invoice.",
+    "5. Fill in Bill to, the due date, and the invoice lines.",
+    "6. Choose Save and send, or Save draft.",
+    "",
+    "Texting is under Send invoice by text. A saved draft is sent from Invoices, then Drafts, then Send.",
+    "",
+    `[Invoices](${INVOICE_PATH})`,
+  ].join("\n");
+}
+
+export function assistantNavHowTo(message: string) {
+  const text = message.trim();
+  if (/\bfoaling tracker\b/i.test(text) && /\b(how do i|how can i|how to|where do i|open|get to)\b/i.test(text)) {
+    return {
+      reply: foalingTrackerHowTo(text),
+      navigateTo: FOALING_TRACKER_PATH,
+      highlight: "foaling",
+      chips: [{ label: "Open Foaling Tracker", navigateTo: FOALING_TRACKER_PATH, highlight: "foaling" }],
+    };
+  }
+  if (/\b(how do i|how can i|how to|where do i)\b/i.test(text) && /\bsend (?:an |the )?invoice\b/i.test(text)) {
+    return {
+      reply: invoiceSendHowTo(),
+      navigateTo: INVOICE_PATH,
+      highlight: "invoices",
+      chips: [{ label: "Open Invoices", navigateTo: INVOICE_PATH, highlight: "invoices" }],
+    };
+  }
+  return null;
+}
+
+export function assistantNavMapForPrompt() {
+  return [
+    "Real Stayblz navigation. Use these names. Do not invent menus such as Breeding or Stallions & Breeding.",
+    "MY BARN sidebar → Reproduction → Foaling tab is the Foaling Tracker.",
+    "MY BARN sidebar → Barn office → Invoices is barn invoicing.",
+    "Foaling Tracker opens at Reproduction, Foaling tab.",
+  ].join(" ");
+}
+
 export function walkthroughFor(route: string, message: string) {
+  const howTo = assistantNavHowTo(message);
+  if (howTo) return howTo;
   const dest = destinationFromMessage(message);
   if (dest) {
-    const page = pageForRoute(dest.path);
+    const page = pageForRoute(dest.path.split("?")[0] || dest.path);
     return {
       reply: `${dest.title}: ${page.body}`,
       navigateTo: dest.path,

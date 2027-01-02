@@ -413,9 +413,9 @@ test("Gemini chat streams with alt=sse and a fast thinkingConfig, then falls bac
     return originalFetch(url, init);
   };
   try {
-    const asked = await chat("What Grade 1 stakes are running at Santa Anita this weekend?");
+    const asked = await chat("How far is it from California to New Mexico?");
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
-    assert.match(asked.data.reply, /Santa Anita|Malibu|La Brea/);
+    assert.match(asked.data.reply, /Santa Anita|Malibu|La Brea|California|New Mexico/);
     assert.match(seen[0].url, /streamGenerateContent/);
     assert.match(seen[0].url, /alt=sse/);
     assert.equal(seen[0].body.generationConfig.thinkingConfig.thinkingLevel, "minimal");

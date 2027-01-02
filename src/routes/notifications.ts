@@ -108,7 +108,7 @@ router.get(
     const all = req.query.all === "1";
     const racing = req.query.racing === "1" || all;
     const userId = me(req).id;
-    const data = await rememberUser(userId, `alerts:${since ?? ""}:${racing ? 1 : 0}:${all ? 1 : 0}`, async () => {
+    const loadAlerts = async () => {
       const listed = await supabase.rpc("chat_alerts_list", {
         p_user: userId,
         p_since: since,
@@ -118,7 +118,14 @@ router.get(
       });
       if (listed.error) throw listed.error;
       return listed.data;
-    }).catch(() => null);
+    };
+    const data = await rememberUser(userId, `alerts:${since ?? ""}:${racing ? 1 : 0}:${all ? 1 : 0}`, loadAlerts).catch(async () => {
+      try {
+        return await loadAlerts();
+      } catch {
+        return null;
+      }
+    });
     if (data == null) return unavailable(res);
     res.set("Cache-Control", "no-store");
     res.json(maskAlertPayload(data));

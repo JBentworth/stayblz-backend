@@ -115,7 +115,7 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     highlight: "inventory",
     summary: "Inventory is the stable's barn list. Open a barn horse for trainer, status, and billing shares. Tracker is the barn's horse tracker.",
     howTo: "Choose the stable, then open Inventory. Add a barn horse there. Owner shares used by Barn Office come from this list.",
-    keywords: ["inventory", "barn horse", "tracker", "stable horse"],
+    keywords: ["inventory", "barn horse", "barn tracker", "stable horse"],
     routes: ["/inventory", "/tracker", "/workspace"],
   },
   {
@@ -158,7 +158,7 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     path: "/workspace/billing/invoices",
     highlight: "invoices",
     summary: "Invoices start as drafts. Send numbers the invoice and creates a pay link. Email goes out on Send. Texting needs texting turned on for the barn. You can send before card payments are set up. Clients can pay cash or check.",
-    howTo: "Open Barn Office → Invoices. Open a draft, check the horse lines, then Send. Record cash or a cheque on the invoice if they paid outside the link.",
+    howTo: "Open MY BARN → Barn office → Invoices → New invoice. Fill in Bill to, the due date, and the lines. Choose Save and send, or Save draft. Texting is under Send invoice by text. A saved draft is sent from Invoices → Drafts → Send.",
     keywords: ["invoice", "send invoice", "pay link", "email invoice", "sms invoice"],
     routes: ["/workspace/billing/invoices"],
   },
@@ -194,6 +194,17 @@ export const STAYBLZ_KNOWLEDGE: StayblzKnowledgeArticle[] = [
     howTo: "Open Stallions to search. Open a horse for the listing. Owners manage listings at Stallions → Manage.",
     keywords: ["stallion", "directory", "stud fee", "thoroughbred", "quarter horse"],
     routes: ["/stallions"],
+  },
+  {
+    id: "foaling-tracker",
+    section: "Reproduction",
+    title: "Foaling Tracker",
+    path: "/workspace/reproduction?tab=foaling",
+    highlight: "foaling",
+    summary: "Foaling Tracker is MY BARN → Reproduction → Foaling.",
+    howTo: "Open MY BARN in the sidebar, open Reproduction, then open the Foaling tab.",
+    keywords: ["foaling tracker", "foaling", "reproduction", "foal watch"],
+    routes: ["/workspace/reproduction"],
   },
   {
     id: "stallion-breeding",
@@ -445,7 +456,7 @@ export function expertAssistantAnswer(message: string, route: string): {
     };
   }
   if (!best || best.score < 1) return null;
-  if (!/\b(stayblz|horse|stallion|invoice|barn|claim|nominat|auction|marketplace|race|formfav|dashboard|account|inventory|paddock|message|tv)\b/i.test(spoken) && best.score < 3) {
+  if (!/\b(stayblz|horse|stallion|invoice|barn|claim|nominat|auction|marketplace|race|formfav|dashboard|account|inventory|paddock|message|tv|foaling|reproduction)\b/i.test(spoken) && best.score < 3) {
     return null;
   }
   return {

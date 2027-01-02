@@ -8,8 +8,11 @@
  *
  * Uses the same key and model as horse web search: GEMINI_API_KEY, then
  * GEMINI_HORSE_SEARCH_MODEL, else GEMINI_MODEL, else gemini-3.8-flash.
- * A 404 on that default tries gemini-3.5-flash-lite once. Tests stay offline
- * unless a fetch stub is installed.
+ * A 404 on that default tries gemini-3.5-flash-lite once. Grounded search
+ * starts without thinkingConfig. A Gemini miss or failure falls back to xAI
+ * web search, then verified stored public records. Transient failures are
+ * not reported as a true no-match. Tests stay offline unless a fetch stub
+ * is installed.
  */
 import { z } from "zod";
 import {
@@ -23,12 +26,15 @@ import {
 } from "./horseWebBilling";
 import { estimateLookupUsd, type DamGeminiUsage } from "./claimGameDamGemini";
 import { HORSE_STATUSES } from "./communityInput";
-import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { loadPublicHorseFacts, normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { aiConnection } from "./stayblzAiEngine";
+import { webSearchEnabled } from "./stayblzAiSearch";
 
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 40_000;
+const DEFAULT_TIMEOUT_MS = 18_000;
+const DEFAULT_XAI_TIMEOUT_MS = 10_000;
 const DEFAULT_USER_DAILY_CAP = 10;
 const DEFAULT_GEMINI_DAILY_CAP = 200;
 const DEFAULT_RETURN_TO = "/account/horses?edit=new";
@@ -91,6 +97,10 @@ export type HorseAiFillRequest = {
   mode: HorseAiFillMode;
 };
 
+export type HorseAiFillProvider = "gemini" | "xai" | "stored" | "none";
+
+export type HorseAiFillProviderFailure = { provider: HorseAiFillProvider; reason: string };
+
 export type HorseAiFillResult = {
   matched: boolean;
   partial: boolean;
@@ -100,6 +110,10 @@ export type HorseAiFillResult = {
   sources: string[];
   note: string | null;
   billing: HorseWebBillingMeta;
+  transient: boolean;
+  provider: HorseAiFillProvider;
+  providerFailures: HorseAiFillProviderFailure[];
+  code: "matched" | "not_found" | "unavailable";
 };
 
 type DayCount = { day: string; count: number };
@@ -147,6 +161,11 @@ function geminiModel() {
 function timeoutMs() {
   const raw = Number(process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_TIMEOUT_MS;
+}
+
+function xaiTimeoutMs() {
+  const raw = Number(process.env.HORSE_AI_FILL_XAI_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_XAI_TIMEOUT_MS;
 }
 
 function envCount(name: string, fallback: number) {
@@ -344,7 +363,7 @@ function yearOf(value: unknown): number | null {
   const n = typeof value === "number" ? value : dated ? Number(dated[1]) : null;
   if (n == null || !Number.isInteger(n)) return null;
   const thisYear = new Date().getUTCFullYear();
-  return n >= 1980 && n <= thisYear ? n : null;
+  return n >= 1950 && n <= thisYear ? n : null;
 }
 
 function nameOf(value: unknown, max = 80): string | null {
@@ -1097,15 +1116,11 @@ export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
     }
   };
 
-  const runModel = async (chosen: string) => {
-    let next = await run(chosen, true);
-    if (next.status === 400) next = await run(chosen, false);
-    return next;
-  };
-
-  let answer = await runModel(model);
+  // Grounded Gemini 3 can return citations and no final text when thinking is on.
+  let answer = await run(model, false);
+  if (answer.status === 400) answer = await run(model, false);
   if (answer.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
-    answer = await runModel(GEMINI_NOT_FOUND_FALLBACK);
+    answer = await run(GEMINI_NOT_FOUND_FALLBACK, false);
   }
   if (!answer.body) {
     return {
@@ -1227,9 +1242,14 @@ function resultOf(input: {
   sources: string[];
   note: string | null;
   billing: HorseWebBillingMeta;
+  transient?: boolean;
+  provider?: HorseAiFillProvider;
+  providerFailures?: HorseAiFillProviderFailure[];
+  code?: HorseAiFillResult["code"];
 }): HorseAiFillResult {
   const { filledFields, missingFields } = filledAndMissing(input.profile, input.request);
   const partial = input.matched && (input.request.mode === "unregistered" || registeredPartial(input.profile));
+  const transient = input.transient === true;
   return {
     matched: input.matched,
     partial,
@@ -1239,7 +1259,148 @@ function resultOf(input: {
     sources: input.sources,
     note: input.note,
     billing: input.billing,
+    transient,
+    provider: input.provider ?? "none",
+    providerFailures: input.providerFailures ?? [],
+    code: input.code ?? (input.matched ? "matched" : transient ? "unavailable" : "not_found"),
   };
+}
+
+function xaiOutputText(body: Record<string, unknown>) {
+  if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text.trim();
+  const output = Array.isArray(body.output) ? body.output : [];
+  const parts: string[] = [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as { content?: unknown }).content;
+    if (typeof content === "string" && content.trim()) parts.push(content.trim());
+    if (!Array.isArray(content)) continue;
+    for (const piece of content) {
+      if (piece && typeof piece === "object" && typeof (piece as { text?: unknown }).text === "string" && (piece as { text: string }).text.trim()) {
+        parts.push((piece as { text: string }).text.trim());
+      }
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function xaiCitations(body: Record<string, unknown>) {
+  const citations: string[] = [];
+  const output = Array.isArray(body.output) ? body.output : [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const piece of content) {
+      if (!piece || typeof piece !== "object") continue;
+      const annotations = (piece as { annotations?: unknown }).annotations;
+      if (!Array.isArray(annotations)) continue;
+      for (const note of annotations) {
+        if (!note || typeof note !== "object") continue;
+        const url = httpsUrl((note as { url?: unknown }).url);
+        if (url && !citations.includes(url)) citations.push(url);
+      }
+    }
+  }
+  return citations;
+}
+
+async function lookupHorseAiFillXai(input: HorseAiFillRequest): Promise<{
+  profile: HorseAiFillProfile | null;
+  grounded: string[];
+  transient: boolean;
+  reason: string | null;
+}> {
+  if (process.env.NODE_ENV === "test" && !fetcher) {
+    return { profile: null, grounded: [], transient: true, reason: "Tests do not call live xAI." };
+  }
+  if (!webSearchEnabled()) {
+    return { profile: null, grounded: [], transient: false, reason: "xAI web search is off." };
+  }
+  const connection = aiConnection();
+  if (!connection) {
+    return { profile: null, grounded: [], transient: false, reason: "xAI key is not set." };
+  }
+  const send = fetcher ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), xaiTimeoutMs());
+  try {
+    const response = await send(`${connection.baseUrl}/responses`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzAI/1.0",
+      },
+      body: JSON.stringify({
+        model: (process.env.STAYBLZ_AI_WEB_SEARCH_MODEL ?? "").trim() || (connection.model.startsWith("grok-3") ? "grok-4-fast-non-reasoning" : connection.model),
+        input: promptFor(input),
+        tools: [{ type: "web_search" }],
+      }),
+    });
+    if (!response.ok) {
+      console.warn(`[horse-ai-fill] xAI returned HTTP ${response.status}`);
+      return { profile: null, grounded: [], transient: true, reason: `xAI returned HTTP ${response.status}.` };
+    }
+    const body = (await response.json()) as Record<string, unknown>;
+    const text = xaiOutputText(body);
+    const grounded = xaiCitations(body);
+    const parsed = input.mode === "unregistered"
+      ? parseUnregisteredAiFillResult(text, input, grounded)
+      : parseRegisteredAiFillResult(text, input, grounded);
+    if (!parsed.profile) {
+      console.warn("[horse-ai-fill] discarded xAI answer", { reason: parsed.reason ?? "json_parse_failed" });
+      return { profile: null, grounded, transient: false, reason: "No verified horse details were found." };
+    }
+    return { profile: parsed.profile, grounded, transient: false, reason: null };
+  } catch (error) {
+    const timedOut = aborted(error);
+    console.warn(`[horse-ai-fill] xAI ${timedOut ? "timed out" : "request failed"}`);
+    return { profile: null, grounded: [], transient: true, reason: timedOut ? "xAI timed out." : "xAI request failed." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function storedHorseAiFill(input: HorseAiFillRequest): Promise<HorseAiFillProfile | null> {
+  if (input.mode !== "registered" || !input.name) return null;
+  try {
+    const found = await loadPublicHorseFacts({
+      name: input.name,
+      sire: input.sire,
+      dam: input.dam || null,
+      year: input.foaledYear,
+      breed: input.breed,
+    });
+    const fields = found.profileFields;
+    const sire = typeof fields.sire === "string" ? fields.sire : null;
+    if (input.sire && sire && !horseSireNamesMatch(sire, input.sire)) return null;
+    const profile: HorseAiFillProfile = {
+      ...emptyHorseAiFillProfile(),
+      name: input.name,
+      breed: typeof fields.breed === "string" ? fields.breed : null,
+      sex: typeof fields.sex === "string" ? fields.sex : null,
+      foaledYear: typeof fields.foaledYear === "number" ? fields.foaledYear : null,
+      color: typeof fields.color === "string" ? fields.color : null,
+      sire: sire ?? (input.sire || null),
+      dam: typeof fields.dam === "string" ? fields.dam : null,
+      damSire: typeof fields.damSire === "string" ? fields.damSire : null,
+      trainer: typeof fields.trainer === "string" ? fields.trainer : null,
+      location: typeof fields.location === "string" ? fields.location : null,
+      stateBred: typeof fields.stateBred === "string" ? fields.stateBred : null,
+      description: typeof fields.description === "string" ? fields.description : null,
+      registrationNumber: typeof fields.registrationNumber === "string" ? normalizeHorseAiFillRegistrationNumber(fields.registrationNumber) : null,
+    };
+    return filledAndMissing(profile, input).filledFields.length ? profile : null;
+  } catch (error) {
+    console.warn("[horse-ai-fill] stored public records failed", error instanceof Error ? error.message : "unknown");
+    return null;
+  }
+}
+
+function logFillOutcome(entry: Record<string, unknown>) {
+  console.log("[horse-ai-fill]", JSON.stringify(entry));
 }
 
 export async function fillHorseWithGemini(input: {
@@ -1261,9 +1422,60 @@ export async function fillHorseWithGemini(input: {
       sources: [],
       note: "AI Fill is paused until tomorrow.",
       billing: billingMeta({ cached: false, complimentary, priceCents }),
+      code: "unavailable",
     });
   }
-  if (!takeProvider()) {
+  const failures: HorseAiFillProviderFailure[] = [];
+  const geminiAllowed = takeProvider();
+  if (!geminiAllowed) failures.push({ provider: "gemini", reason: "AI Fill Gemini daily cap reached." });
+
+  const finishMatch = async (profile: HorseAiFillProfile, sources: string[], provider: HorseAiFillProvider) => {
+    const filledFields = filledAndMissing(profile, input.request).filledFields;
+    let billed = false;
+    if (!complimentary && filledFields.length && (provider === "gemini" || provider === "xai")) {
+      billed = await recordHorseWebLookupCharge({
+        userId: input.actor.id,
+        stableId: input.stableId ?? null,
+        horseName: chargeName(input.request),
+        provider,
+        priceCents,
+      });
+    }
+    const sireNote = horseSireSpellingCorrected(profile.sire, input.request.sire)
+      ? `Sire spelling was corrected to ${profile.sire}.`
+      : null;
+    const emptyNote = filledFields.length ? null : "No extra verified horse details were found.";
+    logFillOutcome({ matched: true, provider, failures, horse: input.request.name || chargeName(input.request) });
+    return resultOf({
+      request: input.request,
+      matched: true,
+      profile,
+      sources,
+      note: [sireNote, emptyNote].filter(Boolean).join(" ") || null,
+      billing: billingMeta({ cached: false, complimentary, priceCents, billed }),
+      transient: false,
+      provider,
+      providerFailures: failures,
+      code: "matched",
+    });
+  };
+
+  if (geminiAllowed) {
+    const lookup = await lookupHorseAiFill(input.request);
+    if (lookup.profile) return finishMatch(lookup.profile, lookup.grounded, "gemini");
+    failures.push({ provider: "gemini", reason: lookup.reason ?? (lookup.transient ? "Gemini lookup failed." : "No verified horse details were found.") });
+  }
+
+  const stored = await storedHorseAiFill(input.request);
+  if (stored) return finishMatch(stored, ["Stayblz public records"], "stored");
+  failures.push({ provider: "stored", reason: "No verified stored public records matched." });
+
+  const xai = await lookupHorseAiFillXai(input.request);
+  if (xai.profile) return finishMatch(xai.profile, xai.grounded, "xai");
+  failures.push({ provider: "xai", reason: xai.reason ?? "xAI lookup failed." });
+
+  if (!geminiAllowed) {
+    logFillOutcome({ matched: false, transient: false, provider: "none", failures, horse: input.request.name || chargeName(input.request) });
     return resultOf({
       request: input.request,
       matched: false,
@@ -1271,11 +1483,19 @@ export async function fillHorseWithGemini(input: {
       sources: [],
       note: "AI Fill is paused for today. Try later.",
       billing: billingMeta({ cached: false, complimentary, priceCents }),
+      transient: false,
+      provider: "none",
+      providerFailures: failures,
+      code: "unavailable",
     });
   }
 
-  const lookup = await lookupHorseAiFill(input.request);
-  if (lookup.transient) {
+  const transient = failures.some((row) =>
+    (row.provider === "gemini" || row.provider === "xai") &&
+    /HTTP|timed out|request failed|lookup failed|not set/i.test(row.reason),
+  );
+  logFillOutcome({ matched: false, transient, provider: "none", failures, horse: input.request.name || chargeName(input.request) });
+  if (transient) {
     return resultOf({
       request: input.request,
       matched: false,
@@ -1283,42 +1503,22 @@ export async function fillHorseWithGemini(input: {
       sources: [],
       note: "AI Fill could not finish. Try again.",
       billing: billingMeta({ cached: false, complimentary, priceCents, billed: false }),
+      transient: true,
+      provider: "none",
+      providerFailures: failures,
+      code: "unavailable",
     });
   }
-
-  const filledFields = lookup.profile ? filledAndMissing(lookup.profile, input.request).filledFields : [];
-  let billed = false;
-  if (!complimentary && filledFields.length) {
-    billed = await recordHorseWebLookupCharge({
-      userId: input.actor.id,
-      stableId: input.stableId ?? null,
-      horseName: chargeName(input.request),
-      provider: "gemini",
-      priceCents,
-    });
-  }
-
-  if (!lookup.profile) {
-    return resultOf({
-      request: input.request,
-      matched: false,
-      profile: empty,
-      sources: lookup.grounded,
-      note: lookup.reason,
-      billing: billingMeta({ cached: false, complimentary, priceCents, billed: false }),
-    });
-  }
-
-  const sireNote = horseSireSpellingCorrected(lookup.profile.sire, input.request.sire)
-    ? `Sire spelling was corrected to ${lookup.profile.sire}.`
-    : null;
-  const emptyNote = filledFields.length ? null : "No extra verified horse details were found.";
   return resultOf({
     request: input.request,
-    matched: true,
-    profile: lookup.profile,
-    sources: lookup.grounded,
-    note: [sireNote, emptyNote].filter(Boolean).join(" ") || null,
-    billing: billingMeta({ cached: false, complimentary, priceCents, billed }),
+    matched: false,
+    profile: empty,
+    sources: [],
+    note: "No verified horse details were found.",
+    billing: billingMeta({ cached: false, complimentary, priceCents, billed: false }),
+    transient: false,
+    provider: "none",
+    providerFailures: failures,
+    code: "not_found",
   });
 }
