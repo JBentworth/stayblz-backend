@@ -9,7 +9,7 @@ import { horsePublicLookupV2On } from "./features";
 import { enqueueHorseLookup, jobNeedsLookup, recentlyLookedUp, retryableLookupReason } from "./horseCareerStore";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { runAsBackground } from "./dbGate";
-import { HORSE_LOOKUP_BACKFILL_DAILY_CAP } from "./aiSpendGuard";
+import { horseLookupBackfillDailyCap } from "./aiSpendGuard";
 import { lookupHealthCounts, lookupProvidersPaymentRequired, lookupRateLimitedUntil } from "./horsePublicLookup";
 
 let timer: NodeJS.Timeout | null = null;
@@ -45,7 +45,7 @@ export function pauseBackfillLookups(reason: string) {
 }
 
 export function backfillDailyCapReached() {
-  return lookupHealthCounts().backfill >= HORSE_LOOKUP_BACKFILL_DAILY_CAP;
+  return lookupHealthCounts().backfill >= horseLookupBackfillDailyCap();
 }
 
 export function resetBackfillPauseForTests() {

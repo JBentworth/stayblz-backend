@@ -270,21 +270,37 @@ export function assistantWebSearchEnabled() {
   return host === "api.x.ai" || host.endsWith(".x.ai") || flag === "on";
 }
 
-export function assistantQuestionNeedsWebSearch(message: string) {
+function narrowedAssistantWebSearchOn() {
+  return (process.env.STAYBLZ_AI_NARROW_WEB_SEARCH ?? "").trim().toLowerCase() === "on";
+}
+
+function currentAssistantQuestionNeedsWebSearch(message: string) {
   const text = message.toLowerCase();
   if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
   if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
   // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
   if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text) && !/\b(cite|sources?)\b/.test(text)) return false;
-  // Barn, invoice, and stored-account questions use Stayblz records.
+  if (/\b(cite sources?|sources?)\b/.test(text) && /\b(stakes|schedule|purse|race|graded|weekend|days?)\b/.test(text)) return true;
+  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|schedule|cite|thoroughbred|quarter horse|qh|tb|stallion|horse)\b/.test(text);
+}
+
+function narrowedAssistantQuestionNeedsWebSearch(message: string) {
+  const text = message.toLowerCase();
+  if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
+  if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text) && !/\b(cite|sources?)\b/.test(text)) return false;
   if (/\b(barn office|invoice|billing|farrier invoice|my horses?|my barn)\b/.test(text) && !/\b(stakes|stud fee|who won|odds|cite sources?)\b/.test(text)) return false;
   if (/\b(cite sources?|sources?)\b/.test(text) && /\b(stakes|schedule|purse|race|graded|weekend|days?)\b/.test(text)) return true;
-  // Ground only when the question needs live or current public facts.
   if (/\b(today|tonight|tomorrow|this weekend|this week|current|latest|live|news|odds|who won|scratches|coming up|upcoming|next \d+ days?)\b/.test(text)) return true;
   if (/\b(stakes|graded|stud fee|stud-fee|workout|results?|purse|schedule)\b/.test(text)) return true;
-  // Public career, pedigree, and sale facts stay grounded so answers do not thin out.
   if (/\b(pedigree|career record|sale price|produce record|black[- ]type|sire|dam)\b/.test(text)) return true;
   return false;
+}
+
+export function assistantQuestionNeedsWebSearch(message: string) {
+  return narrowedAssistantWebSearchOn()
+    ? narrowedAssistantQuestionNeedsWebSearch(message)
+    : currentAssistantQuestionNeedsWebSearch(message);
 }
 
 function geminiTierModel(tier: GeminiRouteTier) {

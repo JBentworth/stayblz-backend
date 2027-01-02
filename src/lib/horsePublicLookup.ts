@@ -9,12 +9,7 @@ import { aiConnection } from "./stayblzAiEngine";
 import { webSearchEnabled } from "./stayblzAiSearch";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import {
-  HORSE_LOOKUP_BACKFILL_DAILY_CAP,
-  HORSE_LOOKUP_GLOBAL_DAILY_CAP,
-  HORSE_LOOKUP_USER_DAILY_CAP,
-  takeAiDailyBudget,
-} from "./aiSpendGuard";
+import { takeAiDailyBudget } from "./aiSpendGuard";
 import {
   emptyFacts,
   factsUseful,
@@ -31,7 +26,6 @@ import {
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const GEMINI_EXTRACT_MODEL = "gemini-3.5-flash-lite";
 const DEFAULT_TIMEOUT_MS = 90_000;
 const HIT_ACTIVE_MS = 7 * 24 * 60 * 60 * 1000;
 const HIT_RETIRED_MS = 180 * 24 * 60 * 60 * 1000;
@@ -532,11 +526,16 @@ async function geminiResearch(prompt: string): Promise<LiveAnswer | { error: str
   return { text, citations, grounded: true, provider: "gemini" };
 }
 
+function geminiExtractModel() {
+  const override = (process.env.HORSE_PUBLIC_LOOKUP_EXTRACT_MODEL ?? "").trim();
+  return override || geminiModel();
+}
+
 async function geminiExtract(prompt: string): Promise<{ text: string | null; status: number }> {
   if (!geminiKey()) return { text: null, status: 0 };
-  const extractModel = explicitGeminiModel() || GEMINI_EXTRACT_MODEL;
+  const extractModel = geminiExtractModel();
   let answer = await callGemini(extractModel, prompt, false, false);
-  if (answer.status === 404 && extractModel !== GEMINI_NOT_FOUND_FALLBACK) {
+  if (answer.status === 404 && !explicitGeminiModel() && !(process.env.HORSE_PUBLIC_LOOKUP_EXTRACT_MODEL ?? "").trim()) {
     answer = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, false, false);
   }
   return { text: answer.body ? geminiTexts(answer.body) : null, status: answer.status };
@@ -742,9 +741,9 @@ function takeUserMinute(userId: string | null) {
 
 function takeDaily(userId: string | null, backfill: boolean) {
   rollDay();
-  const globalCap = Math.min(envCount("HORSE_PUBLIC_LOOKUP_GLOBAL_DAILY_CAP", HORSE_LOOKUP_GLOBAL_DAILY_CAP), HORSE_LOOKUP_GLOBAL_DAILY_CAP);
-  const userCap = Math.min(envCount("HORSE_PUBLIC_LOOKUP_USER_DAILY_CAP", HORSE_LOOKUP_USER_DAILY_CAP), HORSE_LOOKUP_USER_DAILY_CAP);
-  const backfillCap = Math.min(envCount("HORSE_PUBLIC_LOOKUP_BACKFILL_DAILY_CAP", HORSE_LOOKUP_BACKFILL_DAILY_CAP), HORSE_LOOKUP_BACKFILL_DAILY_CAP);
+  const globalCap = envCount("HORSE_PUBLIC_LOOKUP_GLOBAL_DAILY_CAP", 500);
+  const userCap = envCount("HORSE_PUBLIC_LOOKUP_USER_DAILY_CAP", 25);
+  const backfillCap = envCount("HORSE_PUBLIC_LOOKUP_BACKFILL_DAILY_CAP", 200);
   const usdCap = Number(process.env.HORSE_PUBLIC_LOOKUP_DAILY_USD_CAP ?? "25");
   if (dayHits.usd >= (Number.isFinite(usdCap) ? usdCap : 25)) return "cost_cap";
   if (backfill) {

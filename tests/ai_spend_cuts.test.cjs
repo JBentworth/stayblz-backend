@@ -7,14 +7,16 @@ process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "on";
 
 const {
   AI_BUDGET_MESSAGE,
-  AI_GLOBAL_DAILY_BUDGET,
-  AI_USER_DAILY_BUDGET,
-  HORSE_LOOKUP_BACKFILL_DAILY_CAP,
+  DEFAULT_HORSE_LOOKUP_BACKFILL_DAILY_CAP,
+  PROPOSED_AI_GLOBAL_DAILY_BUDGET,
+  PROPOSED_AI_USER_DAILY_BUDGET,
+  horseLookupBackfillDailyCap,
   resetAiSpendGuardForTests,
   takeAiDailyBudget,
 } = require("../dist/lib/aiSpendGuard");
 const {
   assistantAnswerCacheKey,
+  assistantAnswerIsPublicCacheable,
   clearAssistantAnswerCache,
   readAssistantAnswerCache,
   STAKES_ANSWER_TTL_MS,
@@ -45,12 +47,16 @@ function requestHost(url) {
   }
 }
 
-test("daily AI budget constants refuse the next call with a clear message", () => {
+test("daily AI budgets stay unlimited by default and honor env caps", () => {
   process.env.AI_SPEND_GUARD_IN_TESTS = "1";
+  delete process.env.STAYBLZ_AI_USER_DAILY_BUDGET;
+  delete process.env.STAYBLZ_AI_GLOBAL_DAILY_BUDGET;
   resetAiSpendGuardForTests();
-  assert.equal(AI_USER_DAILY_BUDGET, 40);
-  assert.equal(AI_GLOBAL_DAILY_BUDGET, 400);
-  for (let i = 0; i < AI_USER_DAILY_BUDGET; i += 1) {
+  assert.equal(takeAiDailyBudget("user-1").ok, true);
+  process.env.STAYBLZ_AI_USER_DAILY_BUDGET = String(PROPOSED_AI_USER_DAILY_BUDGET);
+  process.env.STAYBLZ_AI_GLOBAL_DAILY_BUDGET = String(PROPOSED_AI_GLOBAL_DAILY_BUDGET);
+  resetAiSpendGuardForTests();
+  for (let i = 0; i < PROPOSED_AI_USER_DAILY_BUDGET; i += 1) {
     assert.equal(takeAiDailyBudget("user-1").ok, true);
   }
   const blocked = takeAiDailyBudget("user-1");
@@ -58,7 +64,7 @@ test("daily AI budget constants refuse the next call with a clear message", () =
   assert.equal(blocked.scope, "user");
   assert.equal(blocked.message, AI_BUDGET_MESSAGE);
   resetAiSpendGuardForTests();
-  for (let i = 0; i < AI_GLOBAL_DAILY_BUDGET; i += 1) {
+  for (let i = 0; i < PROPOSED_AI_GLOBAL_DAILY_BUDGET; i += 1) {
     assert.equal(takeAiDailyBudget(`user-${i}`).ok, true);
   }
   const globalBlocked = takeAiDailyBudget("user-extra");
@@ -67,17 +73,47 @@ test("daily AI budget constants refuse the next call with a clear message", () =
   assert.match(globalBlocked.message, /today's usage limit/);
   resetAiSpendGuardForTests();
   delete process.env.AI_SPEND_GUARD_IN_TESTS;
+  delete process.env.STAYBLZ_AI_USER_DAILY_BUDGET;
+  delete process.env.STAYBLZ_AI_GLOBAL_DAILY_BUDGET;
 });
 
 test("stakes and stallion comparison answers reuse a cached reply until the TTL", () => {
   clearAssistantAnswerCache();
-  const stakesKey = assistantAnswerCacheKey("stakes", "Biggest stakes this weekend", "2027-01-02|2027-01-03");
+  const stakesKey = assistantAnswerCacheKey("stakes", "Biggest stakes this weekend", "2027-01-02|2027-01-03", "user-a", "");
   writeAssistantAnswerCache(stakesKey, "Cached stakes card.", STAKES_ANSWER_TTL_MS, 1_000);
   assert.equal(readAssistantAnswerCache(stakesKey, 1_000 + STAKES_ANSWER_TTL_MS - 1), "Cached stakes card.");
   assert.equal(readAssistantAnswerCache(stakesKey, 1_000 + STAKES_ANSWER_TTL_MS), null);
-  const stallionKey = assistantAnswerCacheKey("stallion", "Compare Into Mischief vs Gun Runner");
+  const stallionKey = assistantAnswerCacheKey("stallion", "Compare Into Mischief vs Gun Runner", "", "user-a", "");
   writeAssistantAnswerCache(stallionKey, "Cached comparison.", STALLION_COMPARISON_TTL_MS, 5_000);
   assert.equal(readAssistantAnswerCache(stallionKey, 5_000 + 60_000), "Cached comparison.");
+  clearAssistantAnswerCache();
+});
+
+test("two users with the same question never share a cached reply that used private context", () => {
+  clearAssistantAnswerCache();
+  const question = "Compare Into Mischief vs Gun Runner for my mare";
+  assert.equal(assistantAnswerIsPublicCacheable({
+    historyLength: 0,
+    followUp: false,
+    attachmentCount: 0,
+    accountHorseCount: 1,
+    accountStallionCount: 0,
+    ownedStallionCount: 0,
+  }), false);
+  assert.equal(assistantAnswerIsPublicCacheable({
+    historyLength: 2,
+    followUp: true,
+    attachmentCount: 0,
+    accountHorseCount: 0,
+    accountStallionCount: 0,
+    ownedStallionCount: 0,
+  }), false);
+  const userA = assistantAnswerCacheKey("stallion", question, "", "user-a", "stable-a");
+  const userB = assistantAnswerCacheKey("stallion", question, "", "user-b", "stable-b");
+  writeAssistantAnswerCache(userA, "Ann's private comparison for Papered Mare.", STALLION_COMPARISON_TTL_MS);
+  assert.equal(readAssistantAnswerCache(userA), "Ann's private comparison for Papered Mare.");
+  assert.equal(readAssistantAnswerCache(userB), null);
+  assert.notEqual(userA, userB);
   clearAssistantAnswerCache();
 });
 
@@ -86,12 +122,16 @@ test("race briefing cache TTLs stay long enough to reuse the same race", () => {
   assert.equal(BRIEFING_POST_RACE_CACHE_MS, 6 * 60 * 60_000);
 });
 
-test("Google Search grounding stays on for live facts and off for barn questions", () => {
+test("Google Search grounding keeps current behavior unless the narrow flag is on", () => {
+  delete process.env.STAYBLZ_AI_NARROW_WEB_SEARCH;
   assert.equal(engine.assistantQuestionNeedsWebSearch("What are the biggest Thoroughbred stakes races coming up this weekend in the US?"), true);
   assert.equal(engine.assistantQuestionNeedsWebSearch("What is Into Mischief's current stud fee?"), true);
-  assert.equal(engine.assistantQuestionNeedsWebSearch("List graded stakes races in the US in the next 7 days (TB and QH) with race, track, date, purse, and cite sources."), true);
+  assert.equal(engine.assistantQuestionNeedsWebSearch("Tell me about this horse"), true);
+  process.env.STAYBLZ_AI_NARROW_WEB_SEARCH = "on";
   assert.equal(engine.assistantQuestionNeedsWebSearch("How is my barn invoice looking?"), false);
-  assert.equal(engine.assistantQuestionNeedsWebSearch("Show my horses"), false);
+  assert.equal(engine.assistantQuestionNeedsWebSearch("Tell me about this horse"), false);
+  assert.equal(engine.assistantQuestionNeedsWebSearch("What is Into Mischief's current stud fee?"), true);
+  delete process.env.STAYBLZ_AI_NARROW_WEB_SEARCH;
   assert.equal(engine.assistantQuestionNeedsWebSearch("Remind me tomorrow at 9am to check on our farrier invoice"), false);
   assert.equal(engine.routeGeminiTier({ message: "Open invoices" }).search, false);
 });
@@ -115,7 +155,9 @@ test("permanent lookup failures are not re-queued, and 402 backoff starts at one
 test("backfill pause grows after repeated 402s and the daily cap is a code constant", () => {
   resetBackfillPauseForTests();
   resetHorsePublicLookupForTests();
-  assert.equal(HORSE_LOOKUP_BACKFILL_DAILY_CAP, 40);
+  delete process.env.HORSE_PUBLIC_LOOKUP_BACKFILL_DAILY_CAP;
+  assert.equal(DEFAULT_HORSE_LOOKUP_BACKFILL_DAILY_CAP, 200);
+  assert.equal(horseLookupBackfillDailyCap(), 200);
   pauseBackfillLookups("xai_http_402");
   assert.equal(backfillLookupsPaused(), true);
   pauseBackfillLookups("xai_http_402");
@@ -124,7 +166,7 @@ test("backfill pause grows after repeated 402s and the daily cap is a code const
   assert.equal(typeof backfillDailyCapReached(), "boolean");
 });
 
-test("lookup extraction uses Flash-Lite after a grounded Flash research call", async () => {
+test("lookup extraction stays on Flash by default and uses Flash-Lite only with an env override", async () => {
   process.env.GEMINI_API_KEY = "test-gemini";
   process.env.HORSE_PUBLIC_LOOKUP_GAP_MS = "0";
   resetHorsePublicLookupForTests();
@@ -158,11 +200,43 @@ test("lookup extraction uses Flash-Lite after a grounded Flash research call", a
   setHorsePublicLookupFetch(null);
   resetHorsePublicLookupForTests();
   assert.equal(models.some((url) => url.includes("gemini-3.8-flash") && url.includes("generateContent")), true);
-  assert.equal(models.some((url) => url.includes("gemini-3.5-flash-lite")), true);
+  assert.equal(models.some((url) => url.includes("gemini-3.5-flash-lite")), false);
   assert.notEqual(result.status, "error");
+  process.env.HORSE_PUBLIC_LOOKUP_EXTRACT_MODEL = "gemini-3.5-flash-lite";
+  const liteModels = [];
+  setHorsePublicLookupFetch(async (url, init) => {
+    liteModels.push(String(url));
+    const payload = JSON.parse(String(init?.body ?? "{}"));
+    if (payload.tools) {
+      return Response.json({
+        candidates: [{
+          content: { parts: [{ text: "Many Ambitions is a cited runner." }] },
+          groundingMetadata: { groundingChunks: [{ web: { uri: cite, title: "BloodHorse" } }] },
+        }],
+      });
+    }
+    return Response.json({
+      candidates: [{
+        content: { parts: [{ text: JSON.stringify({
+          identity: { name: "Many Ambitions", sire: "Many Rivers", dam: "Ambitioness", foalYear: 2019, citations: [{ label: "BloodHorse", url: cite }] },
+          career: { starts: 26, wins: 6, seconds: 6, thirds: 3, citations: [{ label: "BloodHorse", url: cite }] },
+          citations: [{ label: "BloodHorse", url: cite }],
+        }) }] },
+      }],
+    });
+  });
+  resetHorsePublicLookupForTests();
+  await lookupHorsePublic(
+    { name: "Many Ambitions Lite", sire: "Many Rivers", dam: "Ambitioness", year: 2019 },
+    { trigger: "manual", skipCache: true },
+  );
+  setHorsePublicLookupFetch(null);
+  resetHorsePublicLookupForTests();
+  delete process.env.HORSE_PUBLIC_LOOKUP_EXTRACT_MODEL;
+  assert.equal(liteModels.some((url) => url.includes("gemini-3.5-flash-lite")), true);
 });
 
-test("Gemini 429 stops retrying the same call and extraction uses Flash-Lite", async () => {
+test("Gemini 429 stops retrying the same call", async () => {
   process.env.GEMINI_API_KEY = "test-gemini";
   process.env.XAI_API_KEY = "test-xai";
   process.env.STAYBLZ_AI_WEB_SEARCH = "on";
