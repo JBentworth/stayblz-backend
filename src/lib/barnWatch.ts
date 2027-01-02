@@ -98,7 +98,7 @@ export type BarnWatchEvent = {
   barnId: string;
   cameraId: string;
   type: string;
-  confidence: number;
+  confidence: number | null;
   snapshotUrl: string | null;
   at: string;
   receivedAt: string;
@@ -109,7 +109,7 @@ export type BarnWatchEvent = {
   test?: boolean;
   resolvedAt?: string | null;
   title?: string;
-  suppressedReason?: "paused" | "quieted" | "rolled_up" | "watch_mode" | null;
+  suppressedReason?: "paused" | "quieted" | "rolled_up" | "watch_mode" | "below_threshold" | "outside_zone" | null;
   alertAction?: string | null;
   alertActionBy?: string | null;
   alertActionAt?: string | null;
@@ -983,12 +983,29 @@ export async function readSegmentBody(response: Response) {
 
 const EVENT_TYPES = /^[A-Za-z0-9._:-]{1,64}$/;
 
-export function parseBarnWatchEvent(body: unknown): { ok: true; event: Omit<BarnWatchEvent, "id" | "barnId" | "cameraId" | "receivedAt"> } | { ok: false; error: string } {
+function parseLegacyConfidence(value: unknown): number | null | undefined {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    if (value < 0 || value > 1) return undefined;
+    return value;
+  }
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return null;
+  if (n < 0 || n > 1) return undefined;
+  return n;
+}
+
+export function parseBarnWatchEvent(body: unknown): { ok: true; event: Omit<BarnWatchEvent, "id" | "barnId" | "cameraId" | "receivedAt"> & { confidence: number | null } } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send a camera event." };
   const row = body as Record<string, unknown>;
   if (typeof row.type !== "string" || !EVENT_TYPES.test(row.type.trim())) return { ok: false, error: "Event type is required." };
-  const confidence = typeof row.confidence === "number" ? row.confidence : Number(row.confidence);
-  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) return { ok: false, error: "Confidence must be between 0 and 1." };
+  const confidence = parseLegacyConfidence(row.confidence);
+  if (confidence === undefined) return { ok: false, error: "Confidence must be between 0 and 1." };
   let snapshotUrl: string | null = null;
   if (row.snapshotUrl != null && row.snapshotUrl !== "") {
     if (typeof row.snapshotUrl !== "string" || row.snapshotUrl.length > 2000) return { ok: false, error: "Snapshot URL is invalid." };

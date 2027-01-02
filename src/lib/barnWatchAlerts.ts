@@ -77,7 +77,8 @@ async function fanOutBarnWatchEventInner(event: BarnWatchEvent, cameraName: stri
   const title = `${cameraName}: ${event.type}`;
   const body = `${barn} camera ${cameraName} reported ${event.type} at ${when}.`;
   const absolute = `${siteOrigin()}${link}`;
-  if (highSeverity(event.type)) {
+  const horseNotVisible = event.type === "horse_not_visible" || event.type === "no_horse";
+  if (!horseNotVisible && highSeverity(event.type)) {
     try {
       startEscalation({
         eventId: event.id,
@@ -134,7 +135,7 @@ async function fanOutBarnWatchEventInner(event: BarnWatchEvent, cameraName: stri
       continue;
     }
     if (!contact || contact.status !== "active") continue;
-    if (prefs.sms) {
+    if (!horseNotVisible && prefs.sms) {
       const phone = normalizePhoneE164(contact.phone_e164 ?? "");
       if (!smsOn() || !phone || contact.sms_opt_out_at) {
         result.smsSkipped += 1;
@@ -159,7 +160,7 @@ async function fanOutBarnWatchEventInner(event: BarnWatchEvent, cameraName: stri
         }
       }
     }
-    if (prefs.email) {
+    if (!horseNotVisible && prefs.email) {
       const email = typeof contact.email === "string" ? contact.email.trim() : "";
       if (!transactionalEmailConfigured() || !email) {
         result.emailSkipped += 1;

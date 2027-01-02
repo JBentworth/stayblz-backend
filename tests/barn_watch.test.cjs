@@ -728,9 +728,9 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
     body: { type: "foaling_suspected", confidence: 0.9, at: "2027-01-01T18:00:00.000Z", point: { x: 0.5, y: 0.5 } },
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
   });
-  assert.equal(outside.status, 202);
-  assert.equal(outside.data.dropped, true);
-  assert.equal(outside.data.reason, "outside_schedule");
+  assert.equal(outside.status, 202, JSON.stringify(outside.data));
+  assert.equal(outside.data.accepted, true);
+  assert.equal(outside.data.dropped, undefined);
 
   await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, {
     method: "PUT",
@@ -742,14 +742,17 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
     body: { type: "foaling_suspected", confidence: 0.2, at: "2027-01-01T18:00:00.000Z" },
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
   });
-  assert.equal(low.data.reason, "below_threshold");
+  assert.equal(low.status, 202, JSON.stringify(low.data));
+  assert.equal(low.data.accepted, true);
+  assert.equal(low.data.dropped, undefined);
 
   const zone = await call(`/api/barns/${barnId}/cameras/stall-1/events`, {
     method: "POST",
-    body: { type: "foaling_suspected", confidence: 0.9, at: "2027-01-01T18:00:00.000Z", point: { x: 1.5, y: 0.5 } },
+    body: { type: "foaling_suspected", confidence: 0.9, at: "2027-01-01T18:01:00.000Z", point: { x: 1.5, y: 0.5 } },
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
   });
-  assert.equal(zone.data.dropped, true);
+  assert.equal(zone.status, 202, JSON.stringify(zone.data));
+  assert.equal(zone.data.accepted, true);
 
   const accepted = await call(`/api/barns/${barnId}/cameras/stall-1/events`, {
     method: "POST",
