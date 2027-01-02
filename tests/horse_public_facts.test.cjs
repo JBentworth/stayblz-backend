@@ -71,6 +71,18 @@ describe("horse public facts preview", { concurrency: 1 }, () => {
     return { status: response.status, data: await response.json() };
   }
 
+  test("a failed live lookup returns stored partial facts instead of 503", async () => {
+    process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "on";
+    const preview = await post(`/api/horses/${horseId}/public-facts`, admin);
+    process.env.FEATURE_HORSE_PUBLIC_LOOKUP_V2 = "off";
+    assert.equal(preview.status, 200, JSON.stringify(preview.data));
+    assert.notEqual(preview.status, 503);
+    assert.equal(preview.data.partial, true);
+    assert.equal(preview.data.status, "partial");
+    assert.equal(preview.data.identity.sire, "Public Sire");
+    assert.equal(preview.data.liveLookupUnavailable, true);
+  });
+
   test("the owner gets sourced suggestions and the horse row is not changed", async () => {
     const preview = await post(`/api/horses/${horseId}/public-facts`, owner);
     assert.equal(preview.status, 200, JSON.stringify(preview.data));

@@ -26,7 +26,8 @@ import { callHorseLookupProvider, resetHorseLookupBreakerForTests } from "./hors
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 90_000;
+const DEFAULT_TIMEOUT_MS = 12_000;
+const DEFAULT_EXTRACT_TIMEOUT_MS = 6_000;
 const HIT_ACTIVE_MS = 7 * 24 * 60 * 60 * 1000;
 const HIT_RETIRED_MS = 180 * 24 * 60 * 60 * 1000;
 const MISS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -217,6 +218,11 @@ function timeoutMs() {
   return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_TIMEOUT_MS;
 }
 
+function extractTimeoutMs() {
+  const raw = Number(process.env.HORSE_PUBLIC_LOOKUP_EXTRACT_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_EXTRACT_TIMEOUT_MS;
+}
+
 function envCount(name: string, fallback: number) {
   const raw = (process.env[name] ?? "").trim();
   if (!raw) return fallback;
@@ -405,7 +411,7 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
         noteProviderOutcome("gemini", blocked === 403 ? "quota" : "payment_required", blocked);
         return new Response("", { status: blocked });
       }
-      const live = await callHorseLookupProvider("gemini", () => withTimeout(timeoutMs(), (signal) => send()(endpoint, {
+      const live = await callHorseLookupProvider("gemini", () => withTimeout(grounded ? timeoutMs() : extractTimeoutMs(), (signal) => send()(endpoint, {
         method: "POST",
         signal,
         headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
@@ -460,15 +466,8 @@ async function geminiResearch(prompt: string): Promise<LiveAnswer | { error: str
     answer = await run(model, false);
   }
   if (!answer.body) return { error: answer.status === 408 ? "timeout" : `gemini_http_${answer.status || "error"}` };
-  let citations = groundingCitations(answer.body);
-  let text = geminiTexts(answer.body);
-  if (!citations.length || !text) {
-    const retry = await run(model, false);
-    if (retry.body) {
-      citations = groundingCitations(retry.body).length ? groundingCitations(retry.body) : citations;
-      text = geminiTexts(retry.body) || text;
-    }
-  }
+  const citations = groundingCitations(answer.body);
+  const text = geminiTexts(answer.body);
   if (!citations.length) return { error: "no_grounding" };
   if (!text) return { error: "empty_research" };
   return { text, citations, grounded: true, provider: "gemini" };

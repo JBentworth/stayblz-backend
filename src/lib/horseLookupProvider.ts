@@ -85,8 +85,10 @@ export async function callHorseLookupProvider(
 ): Promise<Response> {
   const open = horseLookupProviderOpen(provider);
   if (open) return new Response("", { status: statusFor(open) });
+  const started = Date.now();
   const response = await send();
   noteHorseLookupProvider(provider, response.status);
+  console.info("[horse-lookup-provider]", JSON.stringify({ provider, status: response.status, ms: Date.now() - started }));
   return response;
 }
 

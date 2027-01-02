@@ -8,7 +8,7 @@ import { schemaMissing } from "../lib/schemaGap";
 import { supabase } from "../lib/supabase";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
 import { horseWebReturnTo } from "../lib/horseWebBilling";
-import { loadEnrichedHorseFacts, lookupPublicPayload, previewPublicFacts } from "../lib/stayblzAiPublicFacts";
+import { loadEnrichedHorseFacts, loadPublicHorseFacts, lookupPublicPayload, previewPublicFacts } from "../lib/stayblzAiPublicFacts";
 import { horseCareerSummaryOn, horsePublicLookupV2On } from "../lib/features";
 import { fillEmptyHorseFields, horsePageExtras, ownerEditSummary, saveLookupFacts } from "../lib/horseCareerStore";
 import { horseWebComplimentary } from "../lib/horseWebBilling";
@@ -130,7 +130,50 @@ router.post(
           { ownerHorseId: horseId, userId: viewer.id, trigger: "fill", retired: ["retired", "breeding"].includes(String(found.data.status ?? "")) },
         );
         if (lookup.status === "error") {
-          return res.status(503).json({ status: "error", reason: lookup.reason, error: "The public lookup did not finish.", code: "lookup_error" });
+          const stored = await loadPublicHorseFacts({
+            name: String(found.data.name ?? ""),
+            sire: found.data.sire,
+            dam: found.data.dam,
+            year: found.data.foaled_year,
+            breed: found.data.breed,
+            userId: viewer.id,
+          });
+          const extras = await horsePageExtras(horseId, found.data);
+          return res.json({
+            horseId,
+            saved: false,
+            status: "partial",
+            partial: true,
+            reason: lookup.reason,
+            liveLookupUnavailable: true,
+            source: "stayblz_records",
+            report: null,
+            identity: {
+              name: found.data.name ?? null,
+              sire: stored.profileFields.sire ?? found.data.sire ?? null,
+              dam: stored.profileFields.dam ?? found.data.dam ?? null,
+              damsire: stored.profileFields.damSire ?? found.data.dam_sire ?? null,
+              foalYear: stored.profileFields.foaledYear ?? found.data.foaled_year ?? null,
+              sex: stored.profileFields.sex ?? found.data.sex ?? null,
+              color: stored.profileFields.color ?? found.data.color ?? null,
+              registrationNumber: stored.profileFields.registrationNumber ?? found.data.registration_number ?? null,
+            },
+            pedigree: { generations: [] },
+            sire: null,
+            produce: [],
+            covering: null,
+            trainers: [],
+            racingOwners: [],
+            about: null,
+            photos: [],
+            careerSummary: extras.careerSummary ?? null,
+            seasons: extras.seasons ?? [],
+            stakes: extras.stakes ?? [],
+            highlights: extras.highlights ?? [],
+            sales: [],
+            catalog: null,
+            profileFields: stored.profileFields,
+          });
         }
         if (lookup.status === "found" || lookup.status === "partial") {
           await saveLookupFacts(found.data, lookup.facts, "public_web");

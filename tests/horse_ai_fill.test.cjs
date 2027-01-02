@@ -121,6 +121,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   let geminiRawBody = null;
   let geminiRetryPayload = null;
   let geminiRegistrationPayload = null;
+  let geminiDelayMs = 0;
   let lastGeminiPrompt = "";
   let xaiCalls = 0;
   let xaiMode = "fail";
@@ -173,6 +174,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
         const body = JSON.parse(String(init.body ?? "{}"));
         lastGeminiPrompt = String(body.contents?.[0]?.parts?.[0]?.text ?? "");
         assert.deepEqual(body.tools, [{ google_search: {} }]);
+        if (geminiDelayMs) await new Promise((resolve) => setTimeout(resolve, geminiDelayMs));
         if (geminiHang) {
           await new Promise((_, reject) => {
             const fail = () => {
@@ -1775,5 +1777,62 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     delete process.env.STAYBLZ_AI_API_KEY;
     delete process.env.STAYBLZ_AI_BASE_URL;
     delete process.env.STAYBLZ_AI_MODEL;
+  });
+
+  test("a slow Gemini lookup still fills within the provider budget", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "20000";
+    geminiStatus = 200;
+    geminiDelayMs = 9000;
+    geminiPayload = {
+      name: "Slow Fill Horse",
+      breed: "Quarter Horse",
+      sex: "mare",
+      foaledYear: 2016,
+      color: "Bay",
+      sire: "Slow Sire",
+      dam: "Slow Dam",
+      damSire: "Slow Damsire",
+      registrationNumber: "1234567",
+    };
+    resetHorseAiFillSpendForTests();
+    const started = Date.now();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Slow Fill Horse", sire: "Slow Sire" });
+    const ms = Date.now() - started;
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.provider, "gemini");
+    assert.equal(fill.data.profile.registrationNumber, "1234567");
+    assert.equal(ms >= 9000 && ms < 20_000, true, `slow Gemini fill took ${ms}ms`);
+    geminiDelayMs = 0;
+    geminiPayload = registeredProfile;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "5000";
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("both providers down still returns the stored partial profile", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 503;
+    xaiMode = "fail";
+    resetHorseAiFillSpendForTests();
+    await db.query(
+      `insert into owner_horses (owner_id, name, breed, sex, foaled_year, color, sire, dam, dam_sire, registration_number, status, visibility)
+       values ($1, 'Partial Stored Horse', 'Quarter Horse', 'mare', 2012, 'Bay', '', '', '', '', 'breeding', 'private')`,
+      [cam],
+    );
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Partial Stored Horse" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.notEqual(fill.status, 503);
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.partial, true);
+    assert.equal(fill.data.provider, "stored");
+    assert.equal(fill.data.profile.foaledYear, 2012);
+    assert.equal(fill.data.profile.color, "Bay");
+    geminiStatus = 200;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
 });

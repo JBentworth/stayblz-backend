@@ -41,7 +41,7 @@ import { callHorseLookupProvider, horseLookupBreakerSnapshot, resetHorseLookupBr
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 18_000;
+const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_XAI_TIMEOUT_MS = 10_000;
 const DEFAULT_USER_DAILY_CAP = 10;
 const DEFAULT_GEMINI_DAILY_CAP = 200;

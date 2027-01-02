@@ -37,7 +37,7 @@ export type { HorseWebActor, HorseWebBillingMeta };
  * member waits for a card and a stored Stayblz price approval, then records one charge.
  */
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 18_000;
 const DEFAULT_XAI_TIMEOUT_MS = 10_000;
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
