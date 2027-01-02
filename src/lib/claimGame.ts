@@ -44,9 +44,12 @@ import {
   blackTypeNotesWithoutDam,
   cleanWatchOuts,
   compsStatusFor,
+  dedupeSaleComps,
+  dedupeSaleLines,
   firstDamLine,
   formatSalesHistory,
   salesHistoryTextFor as formattedSalesHistoryText,
+  stripDamLabel,
 } from "./claimGameFormat";
 import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
@@ -2500,7 +2503,8 @@ function presentDamFields(entry: { firstDamText?: string | null; damBlackTypeTex
   return {
     firstDamText: line ?? record,
     firstDamLine: line,
-    damBlackTypeText: entry.damBlackTypeText ?? record,
+    // Unlabeled record stays on damBlackTypeText. The labeled line is firstDamText.
+    damBlackTypeText: stripDamLabel(entry.damBlackTypeText) ?? stripDamLabel(record),
     blackTypeNotes: blackTypeNotesWithoutDam(entry.blackTypeNotes, record, entry.dam),
   };
 }
@@ -2511,7 +2515,7 @@ function compactBrief(entry: BoardEntry): Record<string, unknown> | null {
   const next: Record<string, unknown> = {
     id: entry.scoutBriefId ?? brief.id ?? null,
     summaryNotes: clipNote(entry.summaryNotes ?? (typeof brief.summaryNotes === "string" ? brief.summaryNotes : null), 180),
-    blackTypeNotes: clipNote(entry.blackTypeNotes ?? (typeof brief.blackTypeNotes === "string" ? brief.blackTypeNotes : null), 220),
+    blackTypeNotes: clipNote(blackTypeNotesWithoutDam(entry.blackTypeNotes ?? (typeof brief.blackTypeNotes === "string" ? brief.blackTypeNotes : null), entry.firstDamText ?? entry.damBlackTypeText, entry.dam), 220),
     riskNotes: presentWatchOuts(entry.riskNotes ?? (typeof brief.riskNotes === "string" ? brief.riskNotes : null)),
     crossNotes: clipNote(entry.crossNotes, 240),
     reEnteredNote: clipNote(entry.reEnteredNote, 240),
@@ -2567,14 +2571,14 @@ const REQUIREMENT_FIELDS = new Set([
 ]);
 
 function salesHistoryTextFor(sales: ClaimValue["salesHistory"] | null | undefined) {
-  return formattedSalesHistoryText(sales);
+  return dedupeSaleLines(formattedSalesHistoryText(sales));
 }
 
 function boardSaleFields(entry: BoardEntry) {
   const raw = entry.salesHistory ?? entry.value?.salesHistory ?? null;
   const sales = formatSalesHistory(raw);
   const own = collectClaimSaleComps(saleInputFromHistory(sales ?? raw, entry.value?.whyValue));
-  const comps = own.length ? own : (entry.sireSaleComps ?? []);
+  const comps = dedupeSaleComps(own.length ? own : (entry.sireSaleComps ?? []));
   const earningsUsd = entry.earningsUsd ?? entry.value?.earningsUsd ?? null;
   const commercialValueEstimate = entry.commercialValueEstimate ?? entry.pickCard?.commercialValueEstimate ?? null;
   return {
@@ -2730,7 +2734,6 @@ const BOARD_STALE_MS = 30 * 60_000;
 export const CLAIM_BOARD_WARM_MS = 5 * 60_000;
 const CAREER_ATTACH_MS = process.env.NODE_ENV === "test" ? 5_000 : 2_000;
 const COLD_BOARD_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
-const RESTORE_READ_MS = process.env.NODE_ENV === "test" ? 5_000 : 4_000;
 
 async function settleWithin<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2820,7 +2823,7 @@ type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
 const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
 const PRESENTED_TTL_MS = 20_000;
 const PRESENTED_STALE_MS = 10 * 60_000;
-const BOARD_READ_MS = process.env.NODE_ENV === "test" ? 8_000 : 4_000;
+const BOARD_READ_MS = process.env.NODE_ENV === "test" ? 2_500 : 2_500;
 let boardPresentHold: Promise<void> | null = null;
 
 /** Tests: hold board presentation so a read can prove it serves the last snapshot. */
@@ -3067,7 +3070,7 @@ export async function peekClaimBoardEntries() {
   return (await peekSharedBoard(today, through, null))?.entries ?? [];
 }
 
-async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
+async function seedRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, today: string, through: string, cacheKey: string) {
   const entries: BoardEntry[] = [];
   let kept = 0;
   for (const entry of snapshot.entries as BoardEntry[]) {
@@ -3079,20 +3082,23 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
       entries.push(entry);
     }
   }
-  if (!entries.length) return false;
-  // Serve the restored rows immediately. Career attach stays bounded so /picks
-  // and /board cannot wait on a hung value-entry read or a full rebuild.
+  if (!entries.length) return null;
+  // Serve the restored rows immediately. Career attach stays off the first read.
   boardCache.set(cacheKey, {
     at: 0,
     generation: snapshot.generation,
     entries,
     reportOnly: snapshot.reportOnly === true,
   });
+  return entries;
+}
+
+async function finishRestoredSnapshot(entries: BoardEntry[], snapshot: NonNullable<ReturnType<typeof readClaimBoardSnapshot>>, cacheKey: string) {
   try {
     await settleWithin((async () => {
       if (careerAttachHold) await careerAttachHold;
       const { loadRecentCareerRows, boardValueFromRow } = await import("./claimGameValue.js");
-      const careerRows = await loadRecentCareerRows(today);
+      const careerRows = await loadRecentCareerRows(utahToday());
       await attachCarriedCareerFacts(entries, careerRows, boardValueFromRow);
     })(), CAREER_ATTACH_MS, undefined);
   } catch {
@@ -3120,7 +3126,6 @@ async function applyRestoredSnapshot(snapshot: NonNullable<ReturnType<typeof rea
     entries,
     reportOnly: snapshot.reportOnly === true,
   });
-  return true;
 }
 
 let snapshotRestore: Promise<boolean> | null = null;
@@ -3138,10 +3143,14 @@ export async function restoreClaimBoardSnapshot() {
     const snapshot = readClaimBoardSnapshot() ?? await loadClaimBoardSnapshot();
     if (!snapshot) return false;
     await yieldLoop();
-    const restored = await applyRestoredSnapshot(snapshot, today, through, cacheKey);
+    const entries = await seedRestoredSnapshot(snapshot, today, through, cacheKey);
     // The in-memory board now owns these rows. Drop the parsed snapshot copy.
-    if (restored) clearClaimBoardSnapshotMemory();
-    return restored;
+    if (entries) {
+      clearClaimBoardSnapshotMemory();
+      // Career attach stays bounded. A slow attach still leaves the seeded rows readable.
+      await settleWithin(finishRestoredSnapshot(entries, snapshot, cacheKey), CAREER_ATTACH_MS + 500, undefined);
+    }
+    return !!entries;
   })().finally(() => {
     snapshotRestore = null;
   });
@@ -3150,7 +3159,13 @@ export async function restoreClaimBoardSnapshot() {
 
 async function restoreClaimBoardForRead() {
   if (!claimCacheOn()) return false;
-  return settleWithin(restoreClaimBoardSnapshot(), RESTORE_READ_MS, false);
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), null);
+  const cached = boardCache.get(cacheKey);
+  if (cached && cached.entries.length > 0) return true;
+  // Disk seed is the cold-start path. Wait for the snapshot rows, not the background rescore.
+  return settleWithin(restoreClaimBoardSnapshot(), BOARD_READ_MS, false);
 }
 
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
@@ -3340,26 +3355,33 @@ async function presentLoadedBoard(userId: string, filters: BoardFilters) {
   return body;
 }
 
-async function quickPresentedBoard(userId: string, filters: BoardFilters) {
+async function filterSnapshotBoard(userId: string, filters: BoardFilters, peeked: { at: number; entries: BoardEntry[]; reportOnly: boolean }) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const peeked = await peekSharedBoard(today, through, filters.reportId);
-  if (!peeked) return null;
-  const overlay = await settleWithin(loadBoardOverlay(userId, today, through), Math.min(BOARD_READ_MS, 1_500), null);
   const windowed = peeked.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
   const body = await presentBoard(
     userId,
     filters,
     windowed,
     peeked.reportOnly,
-    overlay?.briefsResult ?? { rows: [], missing: false },
-    overlay?.watchResult ?? { rows: [], missing: false },
-    overlay?.actions ?? new Map(),
+    { rows: [], missing: false },
+    { rows: [], missing: false },
+    new Map(),
     today,
     through,
+    { skipScore: true },
   );
-  keepPresentedBoard(userId, filters, peeked.at, body);
-  return body;
+  const staleBody = { ...body, stale: true };
+  keepPresentedBoard(userId, filters, peeked.at, staleBody);
+  return staleBody;
+}
+
+async function quickPresentedBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
+  if (!peeked) return null;
+  return filterSnapshotBoard(userId, filters, peeked);
 }
 
 function refreshPresentedBoard(userId: string, filters: BoardFilters) {
@@ -3397,7 +3419,16 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
         return held.body;
       }
     }
-    ensureDamBlackTypeReady(peeked.entries);
+    // Prefer a presented board so watch and review overlays stay current.
+    // If that misses the budget, filter the restored rows in memory.
+    void warmPostedResults(today, through);
+    const pendingPresented = refreshPresentedBoard(userId, filters);
+    const presented = await settleWithin(pendingPresented.then((body) => body, () => null), BOARD_READ_MS, null);
+    if (presented) return presented;
+    const filtered = await settleWithin(filterSnapshotBoard(userId, filters, peeked), BOARD_READ_MS, null);
+    if (filtered) return filtered;
+    const held = lastPresentedBoard(userId, filters);
+    if (held) return held.body;
   }
   // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
   void warmPostedResults(today, through);
@@ -3406,11 +3437,11 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   if (fresh) return fresh;
   const stale = lastPresentedBoard(userId, filters);
   if (stale) return stale.body;
-  const quick = await settleWithin(quickPresentedBoard(userId, filters), BOARD_READ_MS, null);
-  if (quick) return quick;
-  const lateStale = lastPresentedBoard(userId, filters);
-  if (lateStale) return lateStale.body;
-  return pending;
+  const latePeek = await peekSharedBoard(today, through, filters.reportId);
+  if (latePeek) return filterSnapshotBoard(userId, filters, latePeek);
+  const late = await settleWithin(pending.then((body) => body, () => null), BOARD_READ_MS, null);
+  if (late) return late;
+  throw new ClaimGameUnavailable("Race entries took too long. Try again.");
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -4804,6 +4835,7 @@ async function presentBoard(
   actions: Map<string, Row>,
   today: string,
   through: string,
+  options?: { skipScore?: boolean },
 ) {
   void userId;
   const watched = new Set(indexWatchRows(watchResult.rows).keys());
@@ -4813,7 +4845,7 @@ async function presentBoard(
     settleBlackType(entry);
     inferEntrySex(entry);
   }
-  await stampBoardScores(all);
+  if (!options?.skipScore) await stampBoardScores(all);
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
