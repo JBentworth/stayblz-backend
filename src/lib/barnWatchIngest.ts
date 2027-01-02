@@ -14,7 +14,7 @@ import {
 } from "./barnWatch";
 import { runAsBarnWatch } from "./dbGate";
 import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
-import { applySeverityOverride } from "./barnWatchMonitor";
+import { applySeverityOverride, detailsSayHorseNotVisible, HORSE_NOT_VISIBLE_TITLE, isFoalingAlertType, readEventConfidence } from "./barnWatchMonitor";
 import {
   cameraWatchFor,
   cameraWatchRows,
@@ -30,7 +30,8 @@ export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
 export const CAMERA_UNHEALTHY_MS = 5 * 60 * 1000;
 export const OUTAGE_REMINDER_MS = 30 * 60 * 1000;
 export const SNAPSHOT_MAX_BYTES = 512 * 1024;
-export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "no_video", "video_restored", "foal_watch_offline"] as const;
+export const DEVICE_EVENT_TYPES = ["restless", "up_down", "down_long", "foaling", "foaling_suspected", "mare_down_prolonged", "horse_not_visible", "no_video", "video_restored", "foal_watch_offline"] as const;
+export const DEVICE_EVENT_TYPE_ALIASES = ["foaling", "foaling_suspected", "mare_down_prolonged", "no_horse"] as const;
 export const DEVICE_SEVERITIES = ["info", "warning", "critical"] as const;
 
 export type DeviceEventType = (typeof DEVICE_EVENT_TYPES)[number];
@@ -62,6 +63,7 @@ export type IngestEvent = BarnWatchEvent & {
   snapshot: string | null;
   clientEventId?: string | null;
   duplicate?: boolean;
+  suppressedReason?: BarnWatchEvent["suppressedReason"];
 };
 
 const cameraBeats = new Map<string, CameraHeartbeat>();
@@ -475,14 +477,26 @@ export function parseDeviceEvent(body: unknown, idempotencyKey?: string): { ok: 
   snapshotJpeg: Buffer | null;
   snapshotRef: string | null;
   clientEventId: string | null;
+  confidence: number | null;
 } } | { ok: false; status: number; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, status: 400, error: "Send a camera event." };
   const row = body as Record<string, unknown>;
   if (!isBarnWatchCameraId(row.camera)) return { ok: false, status: 400, error: "Camera is required." };
-  if (typeof row.type !== "string" || !DEVICE_EVENT_TYPES.includes(row.type as DeviceEventType)) {
+  const rawType = typeof row.type === "string" ? row.type : "";
+  let mappedType = rawType === "no_horse" ? "horse_not_visible" : rawType;
+  if (!DEVICE_EVENT_TYPES.includes(mappedType as DeviceEventType)) {
     return { ok: false, status: 400, error: "Event type is invalid." };
   }
-  const severity = normalizeSeverity(row.severity);
+  const requestedSeverity = normalizeSeverity(row.severity);
+  const criticalEvent = requestedSeverity === "critical" || isFoalingAlertType(mappedType);
+  if (!criticalEvent && (mappedType === "down_long" || mappedType === "up_down") && detailsSayHorseNotVisible(row.details)) {
+    mappedType = "horse_not_visible";
+  }
+  const severity = mappedType === "horse_not_visible"
+    ? "info"
+    : isFoalingAlertType(mappedType)
+      ? "critical"
+      : requestedSeverity;
   if (!severity) return { ok: false, status: 400, error: "Severity is invalid." };
   const bodyId = typeof row.id === "string" ? row.id.trim() : "";
   const headerId = (idempotencyKey ?? "").trim();
@@ -500,12 +514,13 @@ export function parseDeviceEvent(body: unknown, idempotencyKey?: string): { ok: 
     event: {
       ts: parseTs(row.ts),
       camera: row.camera,
-      type: row.type as DeviceEventType,
+      type: mappedType as DeviceEventType,
       severity,
       details: row.details ?? null,
       snapshotJpeg: snap.jpeg,
       snapshotRef: snap.ref,
       clientEventId: clientEventId || null,
+      confidence: readEventConfidence(row),
     },
   };
 }
@@ -531,6 +546,8 @@ export function storeDeviceEvent(input: {
   test?: boolean;
   title?: string;
   watchModeSuppressed?: boolean;
+  confidence?: number | null;
+  suppressedReason?: BarnWatchEvent["suppressedReason"];
 }) {
   if (input.clientEventId) {
     const existing = dedupe.get(clientKey(input.barnId, input.clientEventId));
@@ -545,7 +562,7 @@ export function storeDeviceEvent(input: {
     barnId: input.barnId,
     cameraId: input.cameraId,
     type: input.type,
-    confidence: 1,
+    confidence: input.confidence === undefined ? null : input.confidence,
     snapshotUrl: input.snapshotUrl,
     at: input.ts,
     receivedAt: new Date().toISOString(),
@@ -557,8 +574,8 @@ export function storeDeviceEvent(input: {
     clientEventId: input.clientEventId ?? null,
     test: Boolean(input.test),
     resolvedAt: input.watchModeSuppressed ? new Date().toISOString() : null,
-    title: input.title,
-    suppressedReason: input.watchModeSuppressed ? "watch_mode" : null,
+    title: input.type === "horse_not_visible" ? (input.title || HORSE_NOT_VISIBLE_TITLE) : input.title,
+    suppressedReason: input.watchModeSuppressed ? "watch_mode" : (input.suppressedReason ?? null),
   };
   if (input.watchModeSuppressed) {
     event.acknowledgedAt = event.resolvedAt ?? new Date().toISOString();
@@ -577,7 +594,18 @@ export function storeDeviceEvent(input: {
 }
 
 export function startsEscalation(type: string, severity: string) {
-  return type === "foal_watch_offline" || type === "test_alert" || severity === "critical";
+  if (type === "horse_not_visible" || type === "no_horse") return false;
+  return type === "foal_watch_offline" || type === "test_alert" || type === "foaling" || type === "foaling_suspected" || type === "mare_down_prolonged" || severity === "critical";
+}
+
+export function horseNotVisiblePushDue(barnId: string, cameraId: string, eventId: string, at: string) {
+  const atMs = Date.parse(at) || Date.now();
+  return !barnWatchEvents().some((event) => {
+    if (event.id === eventId || event.barnId !== barnId || event.cameraId !== cameraId) return false;
+    if (event.type !== "horse_not_visible" || event.suppressedReason) return false;
+    const other = Date.parse(event.at) || 0;
+    return other > 0 && other <= atMs && atMs - other < 30 * 60 * 1000;
+  });
 }
 
 export function isWarnOnly(severity: string, _type?: string) {

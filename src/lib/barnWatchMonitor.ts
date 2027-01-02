@@ -20,10 +20,29 @@ export type FeedbackLabel = "real" | "false_alarm" | "missed";
 
 export const MODE_EVENT_TYPES: Record<MonitorMode, string[]> = {
   watch: [],
-  foaling: ["foaling", "foaling_suspected", "mare_down_prolonged", "restless"],
+  foaling: ["restless", "up_down", "down_long", "horse_not_visible", "no_video", "video_restored"],
   security: ["person", "vehicle", "gate_open", "horse_loose"],
   vet_alert: ["horse_down", "cast", "rolling_thrashing", "no_motion", "iv_tamper"],
 };
+
+/** Legacy names advertised to the watcher. Storage keeps the original type. */
+export const EVENT_TYPE_ALIASES: Record<string, string> = {
+  mare_down_prolonged: "down_long",
+  foaling_suspected: "up_down",
+  foaling: "down_long",
+  no_horse: "horse_not_visible",
+};
+
+export const FOALING_ALERT_TYPES = ["foaling", "foaling_suspected", "mare_down_prolonged"] as const;
+export const DETECTOR_STATES = ["standing", "lying", "not_visible", "person_present"] as const;
+export const NEVER_GATED_EVENT_TYPES = ["no_video", "foal_watch_offline", "video_restored", "test_alert", "horse_not_visible", "foaling", "foaling_suspected", "mare_down_prolonged"] as const;
+export const HORSE_NOT_VISIBLE_PUSH_MS = 30 * 60 * 1000;
+export const HORSE_NOT_VISIBLE_TITLE = "Horse not in view";
+export const DEFAULT_DOWN_LONG_SEC = 180;
+export const DEFAULT_DAY_UP_DOWN_CONFIRM_SEC = 30;
+export const DEFAULT_NIGHT_UP_DOWN_CONFIRM_SEC = 15;
+export const DEFAULT_MIN_LYING_FRAME_RATIO = 0.8;
+export const NIGHT_DOWN_LONG_FACTOR = 0.6;
 
 const SENSITIVITY_THRESHOLD: Record<Sensitivity, number> = { low: 0.8, med: 0.65, high: 0.5 };
 const THRESHOLD_STEP = 0.05;
@@ -34,6 +53,16 @@ export const CLIP_MAX_BYTES = 8 * 1024 * 1024;
 
 export type MonitorZone = { include: boolean; points: { x: number; y: number }[] };
 export type MonitorWindow = { weekday: number; start: string; end: string };
+export type ConfirmWindows = { upDownConfirmSec: number; downLongSec: number };
+export type NightProfile = {
+  nightStart: string;
+  nightEnd: string;
+  nightSensitivity: Sensitivity;
+  daySensitivity: Sensitivity;
+  day: ConfirmWindows;
+  night: ConfirmWindows;
+  minLyingFrameRatio: number;
+};
 export type CameraMonitoring = {
   mode: MonitorMode;
   sensitivity: Sensitivity;
@@ -44,6 +73,7 @@ export type CameraMonitoring = {
   recipients: string[] | null;
   watchdogEnabled: boolean;
   severityOverrides: Record<string, "info" | "warning" | "critical">;
+  profile: NightProfile;
 };
 
 const SEVERITY_RANK = { info: 0, warning: 1, warn: 1, critical: 2 } as const;
@@ -70,11 +100,16 @@ let hydrateRetryAt = 0;
 let hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
 let hydrateRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const HYDRATE_BACKOFF_MAX_MS = process.env.NODE_ENV === "test" ? 200 : 30_000;
+let monitorLoadFailed = false;
 
 export const WATCH_MODE_SUPPRESSED_TYPES = new Set([
   "restless",
   "up_down",
   "down_long",
+  "foaling",
+  "foaling_suspected",
+  "mare_down_prolonged",
+  "horse_not_visible",
   "no_video",
   "foal_watch_offline",
   "offline",
@@ -97,6 +132,7 @@ export function resetBarnWatchMonitor() {
     clearTimeout(hydrateRetryTimer);
     hydrateRetryTimer = null;
   }
+  monitorLoadFailed = false;
   resetBarnWatchSettingsStore();
 }
 
@@ -112,11 +148,119 @@ export function forgetBarnWatchMonitorMemory() {
     clearTimeout(hydrateRetryTimer);
     hydrateRetryTimer = null;
   }
+  monitorLoadFailed = false;
   forgetBarnWatchSettingsMemory();
 }
 
 function rememberKnown(barnId: string, cameraId: string, next: CameraMonitoring) {
   lastKnown.set(key(barnId, cameraId), next);
+}
+
+export function defaultNightProfile(): NightProfile {
+  return {
+    nightStart: "20:00",
+    nightEnd: "06:00",
+    nightSensitivity: "high",
+    daySensitivity: "med",
+    day: { upDownConfirmSec: DEFAULT_DAY_UP_DOWN_CONFIRM_SEC, downLongSec: DEFAULT_DOWN_LONG_SEC },
+    night: {
+      upDownConfirmSec: DEFAULT_NIGHT_UP_DOWN_CONFIRM_SEC,
+      downLongSec: Math.round(DEFAULT_DOWN_LONG_SEC * NIGHT_DOWN_LONG_FACTOR),
+    },
+    minLyingFrameRatio: DEFAULT_MIN_LYING_FRAME_RATIO,
+  };
+}
+
+export function canonicalEventType(type: string) {
+  return EVENT_TYPE_ALIASES[type] ?? type;
+}
+
+export function isFoalingAlertType(type: string) {
+  return (FOALING_ALERT_TYPES as readonly string[]).includes(type);
+}
+
+export function isNeverGatedEventType(type: string) {
+  return (NEVER_GATED_EVENT_TYPES as readonly string[]).includes(type);
+}
+
+export function legacyFoalingBypassesSchedule(type: string, mode: MonitorMode) {
+  if (isFoalingAlertType(type)) return true;
+  return type === "down_long" && mode === "foaling";
+}
+
+export function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function validTimeZone(value: string) {
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvedTimeZone(value: string | null | undefined) {
+  const zone = typeof value === "string" ? value.trim() : "";
+  return zone && validTimeZone(zone) ? zone : "America/Denver";
+}
+
+function asSensitivity(value: unknown): Sensitivity | null {
+  return value === "low" || value === "med" || value === "high" ? value : null;
+}
+
+function asClock(value: unknown) {
+  return typeof value === "string" && /^\d{2}:\d{2}$/.test(value) ? value : null;
+}
+
+function asPositiveInt(value: unknown, fallback: number) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1 || n > 3600) return fallback;
+  return Math.round(n);
+}
+
+export function parseNightProfile(value: unknown, current = defaultNightProfile()): NightProfile | null {
+  if (value === undefined) return { ...current, day: { ...current.day }, night: { ...current.night } };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const nightStart = row.nightStart === undefined ? current.nightStart : asClock(row.nightStart);
+  const nightEnd = row.nightEnd === undefined ? current.nightEnd : asClock(row.nightEnd);
+  const nightSensitivity = row.nightSensitivity === undefined ? current.nightSensitivity : asSensitivity(row.nightSensitivity);
+  const daySensitivity = row.daySensitivity === undefined ? current.daySensitivity : asSensitivity(row.daySensitivity);
+  if (!nightStart || !nightEnd || !nightSensitivity || !daySensitivity) return null;
+  const dayRow = row.day && typeof row.day === "object" && !Array.isArray(row.day) ? (row.day as Record<string, unknown>) : {};
+  const nightRow = row.night && typeof row.night === "object" && !Array.isArray(row.night) ? (row.night as Record<string, unknown>) : {};
+  const day = {
+    upDownConfirmSec: row.day === undefined && dayRow.upDownConfirmSec === undefined
+      ? current.day.upDownConfirmSec
+      : asPositiveInt(dayRow.upDownConfirmSec ?? current.day.upDownConfirmSec, current.day.upDownConfirmSec),
+    downLongSec: row.day === undefined && dayRow.downLongSec === undefined
+      ? current.day.downLongSec
+      : asPositiveInt(dayRow.downLongSec ?? current.day.downLongSec, current.day.downLongSec),
+  };
+  const night = {
+    upDownConfirmSec: row.night === undefined && nightRow.upDownConfirmSec === undefined
+      ? current.night.upDownConfirmSec
+      : asPositiveInt(nightRow.upDownConfirmSec ?? current.night.upDownConfirmSec, current.night.upDownConfirmSec),
+    downLongSec: row.night === undefined && nightRow.downLongSec === undefined
+      ? current.night.downLongSec
+      : asPositiveInt(nightRow.downLongSec ?? current.night.downLongSec, current.night.downLongSec),
+  };
+  let minLyingFrameRatio = current.minLyingFrameRatio;
+  if (row.minLyingFrameRatio !== undefined) {
+    const ratio = Number(row.minLyingFrameRatio);
+    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return null;
+    minLyingFrameRatio = ratio;
+  }
+  if (SENSITIVITY_THRESHOLD[nightSensitivity] > SENSITIVITY_THRESHOLD[daySensitivity]) return null;
+  return { nightStart, nightEnd, nightSensitivity, daySensitivity, day, night, minLyingFrameRatio };
 }
 
 function knownMonitoring(barnId: string, cameraId: string) {
@@ -136,6 +280,7 @@ export function defaultMonitoring(cameraId?: string, _cameraName?: string, mode?
     recipients: null,
     watchdogEnabled: resolved === "foaling",
     severityOverrides: cameraId === "foalingstall1" ? { ...FOALINGSTALL1_CAPS } : {},
+    profile: defaultNightProfile(),
   };
 }
 
@@ -191,10 +336,11 @@ export function getMonitoring(barnId: string, cameraId: string): CameraMonitorin
   const stored = knownMonitoring(barnId, cameraId);
   if (stored) {
     const severityOverrides = withoutStall1DownLongCap(cameraId, stored.severityOverrides);
+    const profile = stored.profile ?? defaultNightProfile();
     if (cameraId === "foalingstall1" && !Object.keys(severityOverrides).length) {
-      return { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS } };
+      return { ...stored, severityOverrides: { ...FOALINGSTALL1_CAPS }, profile };
     }
-    return { ...stored, severityOverrides };
+    return { ...stored, severityOverrides, profile };
   }
   return defaultMonitoringForCamera(barnId, cameraId);
 }
@@ -211,9 +357,9 @@ export function applySeverityOverride(barnId: string, cameraId: string, type: st
 function asPoint(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const row = value as { x?: unknown; y?: unknown };
-  const x = Number(row.x);
-  const y = Number(row.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return null;
+  const x = parseFiniteNumber(row.x);
+  const y = parseFiniteNumber(row.y);
+  if (x == null || y == null || x < 0 || x > 1 || y < 0 || y > 1) return null;
   return { x, y };
 }
 
@@ -259,7 +405,9 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
     else if (Array.isArray(row.recipients) && row.recipients.every((id) => typeof id === "string")) recipients = row.recipients as string[];
     else return null;
   }
-  const timezone = typeof row.timezone === "string" && row.timezone.trim() ? row.timezone.trim().slice(0, 64) : current.timezone;
+  const timezone = typeof row.timezone === "string" && row.timezone.trim()
+    ? resolvedTimeZone(row.timezone.trim().slice(0, 64))
+    : resolvedTimeZone(current.timezone);
   let threshold = row.sensitivity !== undefined && row.threshold === undefined ? SENSITIVITY_THRESHOLD[sensitivity] : current.threshold;
   if (row.threshold !== undefined) {
     const nextThreshold = Number(row.threshold);
@@ -283,7 +431,9 @@ export function parseMonitoring(body: unknown, current = defaultMonitoring()): C
       severityOverrides[type] = normalized;
     }
   }
-  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides };
+  const profile = parseNightProfile(row.profile, current.profile ?? defaultNightProfile());
+  if (!profile) return null;
+  return { mode, sensitivity, threshold, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides, profile };
 }
 
 function monitoringForSave(cameraId: string, next: CameraMonitoring): CameraMonitoring {
@@ -308,6 +458,7 @@ function monitoringFromRow(row: Record<string, unknown>, cameraId: string): Came
     recipients: row.recipients === undefined ? null : row.recipients,
     watchdogEnabled: typeof row.watchdog_enabled === "boolean" ? row.watchdog_enabled : undefined,
     severityOverrides: row.severity_overrides && typeof row.severity_overrides === "object" ? row.severity_overrides : undefined,
+    profile: row.profile && typeof row.profile === "object" ? row.profile : undefined,
   }, defaultMonitoring(cameraId));
   return parsed;
 }
@@ -374,6 +525,10 @@ export function markBarnWatchMonitorUnhydratedForTest() {
   hydrateWait = null;
 }
 
+export function barnWatchMonitorLoadFailed() {
+  return monitorLoadFailed;
+}
+
 function restoreLastKnownModes() {
   for (const [storedKey, value] of lastKnown) {
     if (!monitoring.has(storedKey)) monitoring.set(storedKey, value);
@@ -388,6 +543,61 @@ function scheduleHydrateRetry() {
     void hydrateBarnWatchMonitor();
   }, wait);
   if (typeof hydrateRetryTimer.unref === "function") hydrateRetryTimer.unref();
+}
+
+function localMinutes(at: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTimeZone(timeZone),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(at);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? "0");
+  return hour * 60 + minute;
+}
+
+export function profileActiveAt(config: CameraMonitoring, at: Date): "day" | "night" {
+  const profile = config.profile ?? defaultNightProfile();
+  const now = localMinutes(at, config.timezone || "America/Denver");
+  const start = minutes(profile.nightStart);
+  const end = minutes(profile.nightEnd);
+  const night = start === end ? false : start > end ? now >= start || now < end : now >= start && now < end;
+  return night ? "night" : "day";
+}
+
+export function effectiveThresholdAt(config: CameraMonitoring, at: Date) {
+  const profile = config.profile ?? defaultNightProfile();
+  const active = profileActiveAt(config, at);
+  const day = SENSITIVITY_THRESHOLD[profile.daySensitivity];
+  const night = Math.min(SENSITIVITY_THRESHOLD[profile.nightSensitivity], day);
+  return active === "night" ? night : day;
+}
+
+export function confirmationWindowsAt(config: CameraMonitoring, at: Date) {
+  const profile = config.profile ?? defaultNightProfile();
+  return profileActiveAt(config, at) === "night" ? { ...profile.night } : { ...profile.day };
+}
+
+export function deviceProfileFor(config: CameraMonitoring, at = new Date()) {
+  const profile = config.profile ?? defaultNightProfile();
+  const active = profileActiveAt(config, at);
+  return {
+    active,
+    timezone: config.timezone,
+    schedule: { nightStart: profile.nightStart, nightEnd: profile.nightEnd },
+    nightSensitivity: profile.nightSensitivity,
+    daySensitivity: profile.daySensitivity,
+    threshold: effectiveThresholdAt(config, at),
+    confirmation: confirmationWindowsAt(config, at),
+    minLyingFrameRatio: profile.minLyingFrameRatio,
+    day: { ...profile.day, sensitivity: profile.daySensitivity, threshold: SENSITIVITY_THRESHOLD[profile.daySensitivity] },
+    night: {
+      ...profile.night,
+      sensitivity: profile.nightSensitivity,
+      threshold: Math.min(SENSITIVITY_THRESHOLD[profile.nightSensitivity], SENSITIVITY_THRESHOLD[profile.daySensitivity]),
+    },
+  };
 }
 
 export async function hydrateBarnWatchMonitor() {
@@ -417,13 +627,15 @@ export async function hydrateBarnWatchMonitor() {
       }
       await persistMissingCameraDefaults();
       hydrated = true;
+      monitorLoadFailed = false;
       hydrateRetryAt = 0;
       hydrateBackoffMs = process.env.NODE_ENV === "test" ? 40 : 1000;
     } catch (error) {
       restoreLastKnownModes();
+      monitorLoadFailed = true;
       const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "read_failed") : "read_failed";
       console.error(
-        "[barn-watch] monitoring load failed; last known modes were kept and seeding was skipped",
+        "[barn-watch] monitoring load failed; last known modes were kept, seeding was skipped, and ingest will fail toward alerting",
         code,
         error instanceof Error ? error.message : error,
       );
@@ -472,7 +684,7 @@ function minutes(value: string) {
 export function inSchedule(config: CameraMonitoring, at: Date) {
   if (config.schedule === "always") return true;
   const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: config.timezone,
+    timeZone: resolvedTimeZone(config.timezone),
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
@@ -507,6 +719,105 @@ export function inZones(config: CameraMonitoring, point: { x: number; y: number 
   return includes.some((zone) => pointInPolygon(point, zone.points));
 }
 
+function finiteUnit(value: unknown) {
+  const n = parseFiniteNumber(value);
+  return n != null && n >= 0 && n <= 1 ? n : null;
+}
+
+export function pointFromDetails(details: unknown): { x: number; y: number } | null {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return null;
+  const row = details as Record<string, unknown>;
+  if (row.point && typeof row.point === "object" && !Array.isArray(row.point)) {
+    const point = row.point as { x?: unknown; y?: unknown };
+    const x = finiteUnit(point.x);
+    const y = finiteUnit(point.y);
+    if (x == null || y == null) return null;
+    return { x, y };
+  }
+  const bbox = row.bbox;
+  if (Array.isArray(bbox) && bbox.length >= 4) {
+    const x = finiteUnit(bbox[0]);
+    const y = finiteUnit(bbox[1]);
+    const w = parseFiniteNumber(bbox[2]);
+    const h = parseFiniteNumber(bbox[3]);
+    if (x == null || y == null || w == null || h == null || w < 0 || h < 0) return null;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return null;
+    return { x: cx, y: cy };
+  }
+  if (bbox && typeof bbox === "object" && !Array.isArray(bbox)) {
+    const box = bbox as Record<string, unknown>;
+    if (box.x1 != null || box.x2 != null) {
+      const x1 = finiteUnit(box.x1);
+      const y1 = finiteUnit(box.y1);
+      const x2 = finiteUnit(box.x2);
+      const y2 = finiteUnit(box.y2);
+      if (x1 == null || y1 == null || x2 == null || y2 == null) return null;
+      return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+    }
+    const x = finiteUnit(box.x);
+    const y = finiteUnit(box.y);
+    const w = parseFiniteNumber(box.w ?? box.width);
+    const h = parseFiniteNumber(box.h ?? box.height);
+    if (x == null || y == null || w == null || h == null || w < 0 || h < 0) return null;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return null;
+    return { x: cx, y: cy };
+  }
+  return null;
+}
+
+function explicitFalse(value: unknown) {
+  return value === false || value === "false" || value === 0 || value === "0";
+}
+
+export function detailsSayHorseNotVisible(details: unknown) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return false;
+  const row = details as Record<string, unknown>;
+  if (explicitFalse(row.horseVisible) || explicitFalse(row.horse_visible)) return true;
+  if (explicitFalse(row.horse_detected) || explicitFalse(row.horseDetected)) return true;
+  return typeof row.state === "string" && row.state.trim().toLowerCase() === "not_visible";
+}
+
+export function readEventConfidence(body: unknown): number | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const row = body as Record<string, unknown>;
+  const details = row.details && typeof row.details === "object" && !Array.isArray(row.details)
+    ? (row.details as Record<string, unknown>)
+    : null;
+  const candidates = [row.confidence, details?.confidence, details?.score, details?.conf];
+  for (const candidate of candidates) {
+    if (candidate == null || candidate === "") continue;
+    const n = parseFiniteNumber(candidate);
+    if (n == null) continue;
+    return Math.min(1, Math.max(0, n));
+  }
+  return null;
+}
+
+export function suppressDeviceIngest(input: {
+  barnId: string;
+  cameraId: string;
+  type: string;
+  confidence: number | null;
+  at: string;
+  details: unknown;
+}): "below_threshold" | "outside_zone" | null {
+  if (isNeverGatedEventType(input.type)) return null;
+  if (!hydrated || monitorLoadFailed) return null;
+  const config = getMonitoring(input.barnId, input.cameraId);
+  if (input.confidence != null && input.confidence < effectiveThresholdAt(config, new Date(input.at))) {
+    return "below_threshold";
+  }
+  if (!config.zones.length) return null;
+  const point = pointFromDetails(input.details);
+  if (!point) return null;
+  if (!inZones(config, point)) return "outside_zone";
+  return null;
+}
+
 export function eventSeverityFor(mode: MonitorMode, type: string) {
   if (mode === "foaling" || mode === "vet_alert") return "high";
   if (mode === "security") return "medium";
@@ -518,7 +829,7 @@ export function gateDeviceEvent(input: {
   barnId: string;
   cameraId: string;
   type: string;
-  confidence: number;
+  confidence: number | null;
   at: string;
   point?: { x: number; y: number } | null;
 }) {
@@ -527,10 +838,16 @@ export function gateDeviceEvent(input: {
   }
   const config = getMonitoring(input.barnId, input.cameraId);
   if (config.mode === "watch") return { ok: false as const, reason: "watch_mode" };
-  if (!MODE_EVENT_TYPES[config.mode].includes(input.type)) return { ok: false as const, reason: "wrong_mode" };
-  if (input.confidence < config.threshold) return { ok: false as const, reason: "below_threshold" };
-  if (!inSchedule(config, new Date(input.at))) return { ok: false as const, reason: "outside_schedule" };
-  if (!inZones(config, input.point ?? null)) return { ok: false as const, reason: "outside_zone" };
+  const canonical = canonicalEventType(input.type);
+  if (!MODE_EVENT_TYPES[config.mode].includes(canonical) && !MODE_EVENT_TYPES[config.mode].includes(input.type) && !isFoalingAlertType(input.type)) {
+    return { ok: false as const, reason: "wrong_mode" };
+  }
+  const bypassProfile = legacyFoalingBypassesSchedule(input.type, config.mode);
+  if (!bypassProfile && !isNeverGatedEventType(input.type) && input.confidence != null && input.confidence < config.threshold) {
+    return { ok: false as const, reason: "below_threshold" };
+  }
+  if (!bypassProfile && !inSchedule(config, new Date(input.at))) return { ok: false as const, reason: "outside_schedule" };
+  if (!isNeverGatedEventType(input.type) && !inZones(config, input.point ?? null)) return { ok: false as const, reason: "outside_zone" };
   return { ok: true as const, config, severity: eventSeverityFor(config.mode, input.type) };
 }
 
@@ -621,23 +938,32 @@ function pruneClips() {
   }
 }
 
-export function deviceConfigFor(barnId: string, cameras: { id: string; name: string }[]) {
+export function deviceConfigFor(barnId: string, cameras: { id: string; name: string }[], at = new Date()) {
   return {
     barnId,
+    detector: {
+      states: [...DETECTOR_STATES],
+      notVisibleNeverMapsTo: ["down_long", "up_down"],
+      horseNotVisibleType: "horse_not_visible",
+      horseNotVisibleAlias: "no_horse",
+    },
     cameras: cameras.map((camera) => {
       const config = getMonitoring(barnId, camera.id);
+      const profile = deviceProfileFor(config, at);
       return {
         id: camera.id,
         name: camera.name,
         mode: config.mode,
         sensitivity: config.sensitivity,
-        threshold: config.threshold,
+        threshold: profile.threshold,
         schedule: config.schedule,
         timezone: config.timezone,
         zones: config.zones,
         eventTypes: MODE_EVENT_TYPES[config.mode],
+        eventTypeAliases: { ...EVENT_TYPE_ALIASES },
         watchdogEnabled: config.watchdogEnabled,
         severityOverrides: config.severityOverrides,
+        profile,
       };
     }),
   };

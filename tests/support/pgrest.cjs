@@ -589,6 +589,8 @@ const MIGRATIONS = [
   "202701090016_barn_watch_alert_claims.sql",
   // Stall pause, first-tap quieting, rollup windows, and alert-action audit.
   "202701090017_barn_watch_alert_control.sql",
+  // Night profile, stored confidence, and ingest suppression reasons.
+  "202701090018_barn_watch_night_profile.sql",
   // False-alarm labels for detector backtesting.
   "202701090022_barn_watch_alert_labels.sql",
 ];

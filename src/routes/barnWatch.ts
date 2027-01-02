@@ -94,7 +94,9 @@ import {
   hydrateBarnWatchMonitor,
   barnWatchMonitorLoaded,
   watchModeSuppressesCameraEvent,
+  suppressDeviceIngest,
   labelClipForEvent,
+  parseFiniteNumber,
   parseMonitoring,
   saveMonitoring,
   storeClip,
@@ -1473,9 +1475,10 @@ router.post(
       fail(res, 400, parsed.error, "barn_watch_event_invalid");
       return;
     }
-    const point = req.body?.point && typeof req.body.point === "object"
-      ? { x: Number(req.body.point.x), y: Number(req.body.point.y) }
-      : null;
+    const rawPoint = req.body?.point && typeof req.body.point === "object" ? req.body.point : null;
+    const pointX = rawPoint ? parseFiniteNumber(rawPoint.x) : null;
+    const pointY = rawPoint ? parseFiniteNumber(rawPoint.y) : null;
+    const point = pointX != null && pointY != null ? { x: pointX, y: pointY } : null;
     await hydrateBarnWatchMonitor();
     const gated = gateDeviceEvent({
       barnId,
@@ -1483,23 +1486,29 @@ router.post(
       type: parsed.event.type,
       confidence: parsed.event.confidence,
       at: parsed.event.at,
-      point: point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null,
+      point,
     });
     if (!gated.ok) {
       res.status(202).json({ accepted: false, dropped: true, reason: gated.reason });
       return;
     }
+    const horseNotVisible = parsed.event.type === "horse_not_visible" || parsed.event.type === "no_horse";
     const stored = {
       barnId,
       cameraId,
       ...parsed.event,
+      type: horseNotVisible ? "horse_not_visible" : parsed.event.type,
+      severity: horseNotVisible ? "info" : parsed.event.severity,
+      title: horseNotVisible ? "Horse not in view" : parsed.event.title,
       receivedAt: new Date().toISOString(),
     };
     const saved = { id: "", ...stored };
     storeBarnWatchEvent(saved);
     await persistEventRecord(saved, null);
     const camera = cameraForBarn(barnId, cameraId);
-    const delivery = await deliverBarnWatchFanout(saved, camera?.name ?? cameraId);
+    const delivery = horseNotVisible
+      ? await deliverBarnWatchAlert(saved, camera?.name ?? cameraId)
+      : await deliverBarnWatchFanout(saved, camera?.name ?? cameraId);
     res.status(delivery.ok ? 202 : 503).json({
       accepted: true,
       eventId: saved.id,
@@ -1890,6 +1899,7 @@ barnWatchDevice.post(
       deliveryOk?: boolean;
       deliveryError?: string;
       retried?: boolean;
+      confidence?: number | null;
       suppressedReason?: string | null;
     }> = [];
     for (const item of batch) {
@@ -1903,6 +1913,16 @@ barnWatchDevice.post(
         return;
       }
       const watchModeSuppressed = watchModeSuppressesCameraEvent(auth.barnId, parsed.event.camera, parsed.event.type);
+      const suppressedReason = watchModeSuppressed
+        ? "watch_mode"
+        : suppressDeviceIngest({
+          barnId: auth.barnId,
+          cameraId: parsed.event.camera,
+          type: parsed.event.type,
+          confidence: parsed.event.confidence,
+          at: parsed.event.ts,
+          details: parsed.event.details,
+        });
       const stored = storeDeviceEvent({
         barnId: auth.barnId,
         cameraId: parsed.event.camera,
@@ -1914,9 +1934,24 @@ barnWatchDevice.post(
         snapshotUrl: parsed.event.snapshotRef,
         clientEventId: parsed.event.clientEventId,
         watchModeSuppressed,
+        confidence: parsed.event.confidence,
+        suppressedReason,
       });
       if (!stored.duplicate) {
         await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
+      }
+      if (!stored.duplicate && stored.event.suppressedReason) {
+        results.push({
+          eventId: stored.event.id,
+          duplicate: false,
+          camera: parsed.event.camera,
+          type: stored.event.type,
+          severity: stored.event.severity,
+          confidence: stored.event.confidence,
+          suppressedReason: stored.event.suppressedReason,
+          deliveryOk: true,
+        });
+        continue;
       }
       if (stored.duplicate) {
         const suppressed = stored.event.suppressedReason === "watch_mode";
@@ -1968,11 +2003,12 @@ barnWatchDevice.post(
         eventId: stored.event.id,
         duplicate: false,
         camera: parsed.event.camera,
-        type: parsed.event.type,
+        type: stored.event.type,
         severity: stored.event.severity,
+        confidence: stored.event.confidence,
+        suppressedReason: stored.event.suppressedReason ?? null,
         deliveryOk: delivery.ok,
         ...(delivery.ok ? {} : { deliveryError: delivery.error }),
-        suppressedReason: stored.event.suppressedReason ?? null,
       });
     }
     const duplicate = results.length === 1 && results[0].duplicate;

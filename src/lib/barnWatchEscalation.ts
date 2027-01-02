@@ -957,11 +957,21 @@ async function handleBarnWatchAlertInner(event: BarnWatchEvent, cameraName: stri
     ? testPrefix
     : event.type === "foal_watch_offline"
       ? (event.title || `Barn Watch has stopped watching ${camera}`)
-      : `${barn} camera ${camera} reported ${event.type}.`;
-  event.title = event.test ? testPrefix : event.title;
+      : event.type === "horse_not_visible"
+        ? (event.title || "Horse not in view")
+        : `${barn} camera ${camera} reported ${event.type}.`;
+  event.title = event.test ? testPrefix : event.type === "horse_not_visible" ? (event.title || "Horse not in view") : event.title;
   const severity = String(event.severity ?? "");
   if (event.type === "video_restored") {
     return { handled: true, escalated: false, message };
+  }
+  if (event.type === "horse_not_visible") {
+    const { horseNotVisiblePushDue } = require("./barnWatchIngest") as typeof import("./barnWatchIngest");
+    if (!horseNotVisiblePushDue(event.barnId, event.cameraId, event.id, event.at)) {
+      return { handled: true, escalated: false, logged: true, message };
+    }
+    await notifyStep1(event, camera, barn, message);
+    return { handled: true, escalated: false, warned: true, message };
   }
   if (!startsEscalation(event.type, severity) && severity === "info") {
     return { handled: true, escalated: false, logged: true, message };
@@ -1084,7 +1094,9 @@ async function hydrateBarnWatchEscalationsInner() {
         barnId: row.barnId,
         cameraId: row.cameraId,
         type: String(row.eventSnapshot.type ?? row.type),
-        confidence: Number(row.eventSnapshot.confidence ?? 1),
+        confidence: row.eventSnapshot.confidence == null || row.eventSnapshot.confidence === ""
+          ? null
+          : Number(row.eventSnapshot.confidence),
         snapshotUrl: typeof row.eventSnapshot.snapshotUrl === "string" ? row.eventSnapshot.snapshotUrl : null,
         at: String(row.eventSnapshot.at ?? row.startedAt),
         receivedAt: String(row.eventSnapshot.receivedAt ?? row.startedAt),
