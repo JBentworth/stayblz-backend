@@ -247,9 +247,9 @@ export function continueMediaPlaylist(
     session.pendingDiscontinuity = false;
   }
   const windowEnd = sequence + Math.max(0, count - 1);
-  const passed = session.discontinuities.filter((value) => value < sequence).length;
-  const startsWithDiscontinuity = session.discontinuities.includes(sequence);
-  const discontinuitySequence = passed + (startsWithDiscontinuity ? 1 : 0);
+  // RFC 8216: DISCONTINUITY-SEQUENCE counts tagged segments that have left the window.
+  // A tag still on the first segment does not change that segment's discontinuity number.
+  const discontinuitySequence = session.discontinuities.filter((value) => value < sequence).length;
   const inWindow = session.discontinuities.some((value) => value >= sequence && value <= windowEnd);
   const lines = text.split(/\r?\n/).filter((line) => !/^#EXT-X-DISCONTINUITY-SEQUENCE:/i.test(line.trim()));
   const out: string[] = [];

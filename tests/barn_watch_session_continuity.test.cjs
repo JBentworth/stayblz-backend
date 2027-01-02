@@ -37,6 +37,11 @@ function sequenceOf(text) {
   return match ? Number(match[1]) : null;
 }
 
+function discontinuitySequenceOf(text) {
+  const match = String(text).match(/EXT-X-DISCONTINUITY-SEQUENCE:(\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
 function liveIds() {
   return new Set([session, "sess-stall2", "sess-barn2"]);
 }
@@ -328,12 +333,22 @@ test("discontinuity stays on repeated polls until the window slides past it", as
   assert.equal(reopened.status, 200, reopened.text);
   assert.equal(sequenceOf(reopened.text), 9);
   assert.match(reopened.text, /EXT-X-DISCONTINUITY/);
-  assert.match(reopened.text, /EXT-X-DISCONTINUITY-SEQUENCE:1/);
+  const held = discontinuitySequenceOf(reopened.text);
+  assert.equal(held, 0);
 
   const again = await call(variantPath, { token: ownerToken });
   assert.equal(again.status, 200, again.text);
   assert.equal(sequenceOf(again.text), 9);
   assert.match(again.text, /EXT-X-DISCONTINUITY/);
+  assert.equal(discontinuitySequenceOf(again.text), held);
+
+  playlistSegments = 3;
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const stillInWindow = await call(variantPath, { token: ownerToken });
+  assert.equal(stillInWindow.status, 200, stillInWindow.text);
+  assert.equal(sequenceOf(stillInWindow.text), 9);
+  assert.match(stillInWindow.text, /EXT-X-DISCONTINUITY/);
+  assert.equal(discontinuitySequenceOf(stillInWindow.text), held);
 
   mediaSequence = 3;
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -341,7 +356,7 @@ test("discontinuity stays on repeated polls until the window slides past it", as
   assert.equal(slid.status, 200, slid.text);
   assert.equal(sequenceOf(slid.text), 11);
   assert.equal(/#EXT-X-DISCONTINUITY(?:\n|$)/.test(slid.text), false);
-  assert.match(slid.text, /EXT-X-DISCONTINUITY-SEQUENCE:1/);
+  assert.equal(discontinuitySequenceOf(slid.text), held + 1);
   assert.equal(openSessions.size, 1);
 });
 
