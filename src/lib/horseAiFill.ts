@@ -18,6 +18,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import {
   horseWebComplimentary,
+  horseWebUnbilled,
+  noteHorseWebBillingExemption,
   horseWebLiveDecision,
   horseWebPriceCents,
   horseWebReturnTo,
@@ -1756,6 +1758,8 @@ export async function fillHorseWithGemini(input: {
   stableId?: string | null;
 }): Promise<HorseAiFillResult> {
   const complimentary = horseWebComplimentary(input.actor);
+  const unbilled = horseWebUnbilled(input.actor);
+  if (unbilled) noteHorseWebBillingExemption(input.actor);
   const priceCents = horseWebPriceCents();
   const empty = emptyHorseAiFillProfile();
   const cached = readFillCache(input.actor.id, input.request);
@@ -1765,8 +1769,8 @@ export async function fillHorseWithGemini(input: {
       billing: { ...cached.billing, cached: true, billed: false },
     };
   }
-  let liveBillingOk = complimentary;
-  if (!complimentary) {
+  let liveBillingOk = unbilled;
+  if (!unbilled) {
     try {
       await withAcquireTimeout(400, () => withDatabaseDeadline(dbTimeoutMs(), () => horseWebLiveDecision(input.actor, horseWebReturnTo(input.request.returnTo))));
       liveBillingOk = true;
@@ -1827,7 +1831,7 @@ export async function fillHorseWithGemini(input: {
       profile = registered.profile;
       const filledFields = filledAndMissing(profile, input.request).filledFields;
       let billed = false;
-      if (!complimentary && filledFields.length && (provider === "gemini" || provider === "xai")) {
+      if (!unbilled && filledFields.length && (provider === "gemini" || provider === "xai")) {
         billed = await recordHorseWebLookupCharge({
           userId: input.actor.id,
           stableId: input.stableId ?? null,

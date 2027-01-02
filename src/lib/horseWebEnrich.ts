@@ -6,6 +6,8 @@ import { aiConnection } from "./stayblzAiEngine";
 import { webSearchEnabled } from "./stayblzAiSearch";
 import {
   horseWebComplimentary,
+  horseWebUnbilled,
+  noteHorseWebBillingExemption,
   horseWebLiveDecision,
   horseWebPriceCents,
   horseWebReturnTo,
@@ -810,6 +812,8 @@ export async function searchPublicHorseProfile(query: HorseWebQuery, options?: H
   }
   const actor = options?.actor ?? null;
   const complimentary = actor ? horseWebComplimentary(actor) : false;
+  const unbilled = actor ? horseWebUnbilled(actor) : false;
+  if (actor && unbilled) noteHorseWebBillingExemption(actor);
   const priceCents = horseWebPriceCents();
   const pack = (profile: HorseWebProfile, flags: { cached: boolean; billed: boolean }) =>
     withBilling(profile, { billed: flags.billed, priceCents, cached: flags.cached, complimentary });
@@ -823,7 +827,7 @@ export async function searchPublicHorseProfile(query: HorseWebQuery, options?: H
   }
   const userId = text(options?.userId ?? actor?.id, 80);
   const billing = options?.billing;
-  if (billing && actor && !complimentary && userCapOpen(userId) && liveProviderOpen()) {
+  if (billing && actor && !unbilled && userCapOpen(userId) && liveProviderOpen()) {
     try {
       await withAcquireTimeout(400, () => withDatabaseDeadline(2_000, () => horseWebLiveDecision(actor, options?.returnTo || horseWebReturnTo())));
     } catch (error) {
@@ -843,7 +847,7 @@ export async function searchPublicHorseProfile(query: HorseWebQuery, options?: H
     console.warn("[horse-web] skipped user_daily_cap");
     return pack(blankProfile("user_daily_cap"), { cached: false, billed: false });
   }
-  const billable = !!billing && !!actor && !complimentary;
+  const billable = !!billing && !!actor && !unbilled;
   const stableId = options?.stableId ?? null;
   const run = (async (): Promise<SharedRun> => {
     const result = await runLiveSearch(query, name, key, userId);

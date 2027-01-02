@@ -1811,4 +1811,65 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     geminiPayload = registeredProfile;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
+
+  test("an allowlisted smoke account fills without a card and is not billed", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    delete process.env.BILLING_EXEMPT_EMAILS;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    geminiStatus = 200;
+    geminiPayload = registeredProfile;
+    resetHorseAiFillSpendForTests();
+    const smoke = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "Jason.Berry208@Mail.Grokbot.com",
+    });
+    const before = (await charges()).length;
+    const fill = await post("/api/horses/ai-fill", smoke, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    auth.destroySession(smoke);
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.billing.billed, false);
+    assert.equal((await charges()).length, before);
+  });
+
+  test("a normal user with no card still gets 402 when the billing allowlist is unset", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    delete process.env.BILLING_EXEMPT_EMAILS;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", unpaid, { name: "Unpaid Cache Horse", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 402, JSON.stringify(fill.data));
+    assert.equal(fill.data.code, "PAYMENT_METHOD_REQUIRED");
+  });
+
+  test("billing exemption matching is case-insensitive and an empty allowlist exempts nobody", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiStatus = 200;
+    geminiPayload = registeredProfile;
+    resetHorseAiFillSpendForTests();
+    process.env.BILLING_EXEMPT_EMAILS = "  ANN@EXAMPLE.TEST ";
+    const allowed = await post("/api/horses/ai-fill", unpaid, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.data));
+    assert.equal(allowed.data.billing.billed, false);
+
+    process.env.BILLING_EXEMPT_EMAILS = "";
+    const smoke = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "jason.berry208@mail.grokbot.com",
+    });
+    resetHorseAiFillSpendForTests();
+    const blocked = await post("/api/horses/ai-fill", smoke, { name: "Empty Allowlist Horse", sire: "One Famous Eagle" });
+    auth.destroySession(smoke);
+    assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
+    delete process.env.BILLING_EXEMPT_EMAILS;
+  });
 });

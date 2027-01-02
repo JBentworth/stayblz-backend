@@ -51,6 +51,31 @@ export function horseWebComplimentary(actor: HorseWebActor) {
   });
 }
 
+const DEFAULT_BILLING_EXEMPT_EMAIL = "jason.berry208@mail.grokbot.com";
+
+/** Comma-separated allowlist. Unset defaults to the live AI Fill smoke account. An empty value exempts nobody. */
+export function billingExemptEmails() {
+  if (process.env.BILLING_EXEMPT_EMAILS === undefined) return [DEFAULT_BILLING_EXEMPT_EMAIL];
+  return process.env.BILLING_EXEMPT_EMAILS.split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter((email) => email.includes("@"));
+}
+
+export function horseWebBillingExempt(actor: HorseWebActor) {
+  const email = (actor.email ?? "").trim().toLowerCase();
+  return !!email && billingExemptEmails().includes(email);
+}
+
+/** Complimentary staff and the billing-exempt smoke account skip the card gate and are not charged. */
+export function horseWebUnbilled(actor: HorseWebActor) {
+  return horseWebComplimentary(actor) || horseWebBillingExempt(actor);
+}
+
+export function noteHorseWebBillingExemption(actor: HorseWebActor) {
+  if (!horseWebBillingExempt(actor) || horseWebComplimentary(actor)) return;
+  console.info("[horse-web] billing exemption applied", actor.id);
+}
+
 function guide(feature: PaidFeatureOffer, returnTo: string) {
   return {
     featureKey: feature.featureKey,

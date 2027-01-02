@@ -1,6 +1,6 @@
 # AI Fill live smoke login and lookup budget
 
-Pre-merge `main` is `425be2bd`. The live AI Fill smoke signs in the same way as stayblz-app.com: `POST /api/auth/login` returns `{ user }` and sets HttpOnly session cookies. The smoke keeps those cookies and checks `GET /api/auth/me` for a non-null user before the golden checks. AI Fill and lookup-public run stored records, public search, and the LLM together under an 8s budget, skip a busy database after a short wait, and return partial results instead of a 25s 503. No migration.
+Pre-merge `main` is `425be2bd`. The live AI Fill smoke signs in the same way as stayblz-app.com: `POST /api/auth/login` returns `{ user }` and sets HttpOnly session cookies. The smoke keeps those cookies and checks `GET /api/auth/me` for a non-null user before the golden checks. AI Fill and lookup-public run stored records, public search, and the LLM together under an 8s budget, skip a busy database after a short wait, and return partial results instead of a 25s 503. `BILLING_EXEMPT_EMAILS` skips the card and consent gate for those two lookups only. When that variable is unset, the live smoke account `jason.berry208@mail.grokbot.com` is exempt. An empty value exempts nobody. Exempt lookups are not charged. No migration.
 
 To roll this back, revert the squash-merge, or deploy `425be2bd`. Rollback SHA: `425be2bd`.
 

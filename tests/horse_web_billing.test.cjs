@@ -19,6 +19,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { searchPublicHorseProfile, resetHorseWebSpendForTests } = require("../dist/lib/horseWebEnrich");
+const { resetAuthLimits } = require("../dist/middleware/authLimits");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -299,5 +300,41 @@ describe("horse web lookup billing", { concurrency: 1 }, () => {
     assert.equal(rows[1].horse_name, "Ben Colt");
     const kept = await db.query("select sire from owner_horses where id=$1", [benHorse]);
     assert.equal(kept.rows[0].sire, "Typed Sire");
+  });
+
+  test("an allowlisted lookup-public user is not asked for a card and is not charged", async () => {
+    reset({ breeder: "Smoke Ranch" });
+    resetAuthLimits();
+    delete process.env.BILLING_EXEMPT_EMAILS;
+    const smoke = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "JASON.BERRY208@MAIL.GROKBOT.COM",
+    });
+    const before = (await charges()).length;
+    const lookup = await post("/api/horses/lookup-public", smoke, { name: "Smoke Filly" });
+    auth.destroySession(smoke);
+    assert.equal(lookup.status, 200, JSON.stringify(lookup.data));
+    assert.equal(lookup.data.webLookupBilling.billed, false);
+    assert.equal((await charges()).length, before);
+
+    const unpaidLookup = await post("/api/horses/lookup-public", owner, { name: "Still Unpaid Colt" });
+    assert.equal(unpaidLookup.status, 402, JSON.stringify(unpaidLookup.data));
+    assert.equal(unpaidLookup.data.code, "PAYMENT_METHOD_REQUIRED");
+
+    process.env.BILLING_EXEMPT_EMAILS = "";
+    const empty = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "jason.berry208@mail.grokbot.com",
+    });
+    const blocked = await post("/api/horses/lookup-public", empty, { name: "Empty Allowlist Colt" });
+    auth.destroySession(empty);
+    assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
+    delete process.env.BILLING_EXEMPT_EMAILS;
   });
 });
