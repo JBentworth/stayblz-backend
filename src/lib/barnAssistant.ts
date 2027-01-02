@@ -22,6 +22,7 @@ import { preferShortPayToken } from "./billing/payToken";
 import { accrueDayRates, explainDayRates, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
 import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
+import { invoiceEditReady } from "./billing/invoiceEdit";
 import { photoLooksLikeBill, readBarnPhotoText } from "./barnPhotoRead";
 import type { AssistantImageAttachment } from "./globalAssistantVision";
 import { billingPushSaved } from "./billing/alerts";
@@ -452,6 +453,49 @@ async function pendingAction(input: {
   return { id: String(data.id), kind: String(data.kind), title: String(data.title), summary: String(data.summary), confirmLabel: input.confirmLabel };
 }
 
+type InvoiceLineDraft = {
+  category: string;
+  description: string;
+  quantity: number;
+  unitCents: number;
+  taxable: boolean;
+  horseId?: string | null;
+  horseName?: string | null;
+  chargeId?: string | null;
+};
+
+async function invoiceLinesForEdit(invoiceId: string): Promise<InvoiceLineDraft[]> {
+  const { data } = await supabase
+    .from("billing_invoice_lines")
+    .select("category,description,quantity,unit_cents,taxable,horse_id,horse_name,charge_id")
+    .eq("invoice_id", invoiceId)
+    .order("position");
+  return (data ?? []).map((line) => ({
+    category: String(line.category || "other") === "late_fee" ? "other" : String(line.category || "other"),
+    description: String(line.description || "Charge"),
+    quantity: Number(line.quantity) || 1,
+    unitCents: Number(line.unit_cents) || 0,
+    taxable: line.taxable === true,
+    horseId: line.horse_id ? String(line.horse_id) : null,
+    horseName: line.horse_name ? String(line.horse_name) : null,
+    chargeId: line.charge_id ? String(line.charge_id) : null,
+  }));
+}
+
+async function mostRecentUnpaidInvoice(stableId: string, clientId: string | null) {
+  let query = supabase
+    .from("billing_invoices")
+    .select("id,number,status,client_id,total_cents,amount_paid_cents,due_on,memo,updated_at,created_at,bill_to")
+    .eq("stable_id", stableId)
+    .eq("issuer", "stable")
+    .in("status", ["open", "draft"])
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (clientId) query = query.eq("client_id", clientId);
+  const { data } = await query;
+  return ((data ?? []) as Row[]).find((row) => Math.max(0, Number(row.total_cents) - Number(row.amount_paid_cents)) > 0) ?? null;
+}
+
 async function lateClients(stableId: string, minDays: number) {
   const today = denverToday();
   const invoices = (await loadStableInvoices(stableId)).filter((invoice) => invoice.status === "open" && balanceCents(invoice) > 0 && daysOverdue(invoice.dueOn, today) >= minDays);
@@ -786,7 +830,53 @@ export async function runAssistantTurn(input: {
       }
     }
   } else if (intent.kind === "late_fee") {
-    if (intent.apply) {
+    if (intent.target === "invoice") {
+      if (!intent.amountCents) {
+        reply = "Tell me the late fee amount to add, such as $25.";
+      } else {
+        let clientId: string | null = null;
+        let clientName = intent.clientName;
+        if (intent.clientName) {
+          const { data: clients } = await supabase.from("billing_clients").select("id,name").eq("stable_id", input.stableId).ilike("name", intent.clientName).limit(2);
+          const client = (clients ?? [])[0] as { id: string; name: string } | undefined;
+          if (!client) {
+            reply = `I couldn't find a client named ${intent.clientName} in this barn.`;
+          } else {
+            clientId = client.id;
+            clientName = client.name;
+          }
+        }
+        if (!reply) {
+          const invoice = await mostRecentUnpaidInvoice(input.stableId, clientId);
+          if (!invoice) {
+            reply = clientName
+              ? `${clientName} doesn't have an unpaid invoice to add that late fee to.`
+              : "This barn doesn't have an unpaid invoice to add that late fee to.";
+          } else {
+            const bill = invoice.bill_to && typeof invoice.bill_to === "object" ? (invoice.bill_to as Record<string, unknown>) : {};
+            const invoiceClient = clientName || text(bill.name) || "this client";
+            const invoiceLabel = text(invoice.number) || "the unpaid invoice";
+            pending = await pendingAction({
+              stableId: input.stableId,
+              userId: input.userId,
+              threadId,
+              kind: "apply_late_fees",
+              title: `Add a ${money(intent.amountCents)} late fee`,
+              summary: `Add a ${money(intent.amountCents)} late fee line to ${invoiceClient}'s invoice ${invoiceLabel}. Nothing changes until you confirm.`,
+              payload: {
+                invoiceId: String(invoice.id),
+                clientId: String(invoice.client_id),
+                amountCents: intent.amountCents,
+                description: `Late fee`,
+              },
+              confirmLabel: "Add late fee",
+            });
+            reply = `I can add a ${money(intent.amountCents)} late fee to ${invoiceClient}'s ${invoiceLabel}. Confirm the card to add that line. This is not a barn-wide late-fee rule.`;
+            facts = { invoiceId: String(invoice.id), amountCents: intent.amountCents, clientName: invoiceClient };
+          }
+        }
+      }
+    } else if (intent.apply) {
       try {
         const preview = await previewLateFees(input.stableId);
         pending = await pendingAction({
@@ -1154,6 +1244,61 @@ export async function confirmAssistantAction(
         graceDays: Number(payload.graceDays) || 0,
         standingRule: payload.standingRule === true,
       }) };
+    } else if (kind === "apply_late_fees" && payload.invoiceId) {
+      const invoiceId = text(payload.invoiceId);
+      const amountCents = Number(payload.amountCents);
+      if (!invoiceId || !Number.isInteger(amountCents) || amountCents < 1) {
+        throw new BillingError(400, "invalid_input", "That late fee card is missing the invoice or amount.");
+      }
+      const current = await supabase
+        .from("billing_invoices")
+        .select("id,status,client_id,memo,due_on,updated_at,amount_paid_cents")
+        .eq("id", invoiceId)
+        .eq("stable_id", stableId)
+        .maybeSingle();
+      if (!current.data) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+      if (Number(current.data.amount_paid_cents) > 0 || (current.data.status !== "open" && current.data.status !== "draft")) {
+        throw new BillingError(409, "invoice_not_editable", "That invoice can't take a late fee line.");
+      }
+      const existing = await invoiceLinesForEdit(invoiceId);
+      const feeLine: InvoiceLineDraft = {
+        category: "other",
+        description: text(payload.description) || "Late fee",
+        quantity: 1,
+        unitCents: amountCents,
+        taxable: false,
+      };
+      const lines = [...existing, feeLine];
+      let invoice: Record<string, unknown>;
+      if (current.data.status === "draft") {
+        invoice = await rpc<Record<string, unknown>>(supabase, "billing_invoice_save", {
+          p_stable: stableId,
+          p_actor: userId,
+          p_invoice: invoiceId,
+          p_client: current.data.client_id,
+          p_lines: lines,
+          p_memo: current.data.memo,
+          p_due_on: current.data.due_on,
+          p_tax_bps: 0,
+          p_allow_card: true,
+          p_allow_bank: true,
+        });
+      } else {
+        if (!(await invoiceEditReady())) {
+          throw new BillingError(503, "schema_pending", "Editing a sent invoice isn't available until the database update is applied.");
+        }
+        invoice = await rpc<Record<string, unknown>>(supabase, "billing_invoice_edit", {
+          p_stable: stableId,
+          p_actor: userId,
+          p_invoice: invoiceId,
+          p_lines: lines,
+          p_memo: current.data.memo,
+          p_due_on: current.data.due_on,
+          p_updated_at: current.data.updated_at,
+        });
+      }
+      await supabase.from("billing_invoice_lines").update({ category: "late_fee" }).eq("invoice_id", invoiceId).eq("description", feeLine.description);
+      result = { invoice, amountCents };
     } else if (kind === "apply_late_fees") {
       result = await applyLateFees(stableId, userId, true);
     } else {
