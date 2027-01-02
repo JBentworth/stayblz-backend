@@ -9,6 +9,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { resetHorseWebSpendForTests } = require("../dist/lib/horseWebEnrich");
+const { resetAuthLimits } = require("../dist/middleware/authLimits");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const jay = "c3333333-3333-4333-8333-333333333333";
@@ -57,6 +58,9 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
       const target = new URL(String(url));
       if (target.hostname === "127.0.0.1" || target.hostname === "localhost") return originalFetch(url, init);
       if (target.hostname === "api.x.ai" && target.pathname === "/v1/responses") {
+        if (searchMode === "payment") {
+          return new Response(JSON.stringify({ error: { message: "payment required" } }), { status: 402, headers: { "content-type": "application/json" } });
+        }
         if (searchMode === "timeout") {
           await new Promise((_, reject) => {
             init.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
@@ -157,8 +161,34 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(timed.data.matched, false);
     assert.equal(timed.data.transient, true);
     assert.equal(timed.data.lookupStatus, "unavailable");
+    assert.equal(timed.data.code, "live_lookup_unavailable");
+    assert.equal(timed.data.liveLookupUnavailable, true);
+    assert.equal(timed.data.source, "none");
     searchMode = "ok";
     resetHorseWebSpendForTests();
+  });
+
+  test("lookup-public 402 falls back to stored facts and does not cache the miss", async () => {
+    searchMode = "payment";
+    resetHorseWebSpendForTests();
+    resetAuthLimits();
+    const stored = await call("/api/horses/lookup-public", { body: { name: "KCross Poolboy" } });
+    assert.equal(stored.status, 200, JSON.stringify(stored.data));
+    assert.equal(stored.data.matched, true);
+    assert.equal(stored.data.profileFields.sire, "Stored Sire");
+    assert.equal(stored.data.liveLookupUnavailable, true);
+    assert.equal(stored.data.source, "stayblz_records");
+    assert.equal(stored.data.providerFailures.some((row) => row.code === "provider_payment_required"), true);
+    const empty = await call("/api/horses/lookup-public", { body: { name: "Unknown Payment Horse" } });
+    assert.equal(empty.status, 200, JSON.stringify(empty.data));
+    assert.equal(empty.data.matched, false);
+    assert.equal(empty.data.code, "live_lookup_unavailable");
+    assert.equal(empty.data.liveLookupUnavailable, true);
+    searchMode = "ok";
+    resetHorseWebSpendForTests();
+    const again = await call("/api/horses/lookup-public", { body: { name: "Unknown Payment Horse" } });
+    assert.equal(again.data.matched, false);
+    assert.notEqual(again.data.lookupStatus, "found");
   });
 
   test("a timed-out or invalid web search falls back to Stayblz database facts", async () => {

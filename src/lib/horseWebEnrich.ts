@@ -10,6 +10,11 @@ import {
   type HorseWebActor,
   type HorseWebBillingMeta,
 } from "./horseWebBilling";
+import {
+  classifyLiveLookupFailure,
+  liveLookupUnavailable,
+  type LiveLookupProviderFailure,
+} from "./liveLookupFailure";
 
 export type { HorseWebActor, HorseWebBillingMeta };
 
@@ -102,6 +107,8 @@ export type HorseWebProfile = {
   searchSource: "gemini" | "xai" | null;
   skippedReason: HorseWebSkipReason | null;
   transient: boolean;
+  liveLookupUnavailable: boolean;
+  providerFailures: LiveLookupProviderFailure[];
   webLookupBilling?: HorseWebBillingMeta | null;
 };
 
@@ -137,6 +144,8 @@ const EMPTY: HorseWebProfile = {
   searchSource: null,
   skippedReason: null,
   transient: false,
+  liveLookupUnavailable: false,
+  providerFailures: [],
   webLookupBilling: null,
 };
 
@@ -310,6 +319,8 @@ export function parseHorseWebProfile(raw: string): HorseWebProfile | null {
     searchSource: null,
     skippedReason: null,
     transient: false,
+    liveLookupUnavailable: false,
+    providerFailures: [],
   };
 }
 
@@ -451,7 +462,12 @@ async function callGemini(model: string, prompt: string, signal: AbortSignal, ke
   return { status: response.status, profile: profile ? noteSource(profile, "gemini", "Google Search") : EMPTY };
 }
 
-type ProviderSearch = { profile: HorseWebProfile; failed: boolean };
+type ProviderSearch = { profile: HorseWebProfile; failed: boolean; status: number | null; timedOut: boolean };
+
+function providerFailure(provider: "gemini" | "xai", status: number | null, timedOut: boolean, reason: string): LiveLookupProviderFailure {
+  const classified = classifyLiveLookupFailure({ status, timedOut, reason });
+  return { provider, reason, code: classified ?? "provider_error" };
+}
 
 async function withProviderTimeout<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
@@ -465,30 +481,31 @@ async function withProviderTimeout<T>(ms: number, work: (signal: AbortSignal) =>
 
 async function searchGemini(prompt: string): Promise<ProviderSearch> {
   const key = geminiKey();
-  if (!key) return { profile: EMPTY, failed: true };
+  if (!key) return { profile: EMPTY, failed: true, status: null, timedOut: false };
   try {
     return await withProviderTimeout(timeoutMs(), async (signal) => {
       const model = geminiModel();
       const first = await callGemini(model, prompt, signal, key);
-      if (first.profile.used) return { profile: first.profile, failed: false };
+      if (first.profile.used) return { profile: first.profile, failed: false, status: first.status, timedOut: false };
       if (first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
         const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, signal, key);
-        if (second.profile.used) return { profile: second.profile, failed: false };
-        if (second.status !== 200) return { profile: EMPTY, failed: true };
+        if (second.profile.used) return { profile: second.profile, failed: false, status: second.status, timedOut: false };
+        if (second.status !== 200) return { profile: EMPTY, failed: true, status: second.status, timedOut: second.status === 408 };
       }
-      if (first.status !== 200) return { profile: EMPTY, failed: true };
-      return { profile: EMPTY, failed: false };
+      if (first.status !== 200) return { profile: EMPTY, failed: true, status: first.status, timedOut: first.status === 408 };
+      return { profile: EMPTY, failed: false, status: first.status, timedOut: false };
     });
   } catch (error) {
-    warnStatus("Gemini", aborted(error) ? 408 : 0);
-    return { profile: EMPTY, failed: true };
+    const timedOut = aborted(error);
+    warnStatus("Gemini", timedOut ? 408 : 0);
+    return { profile: EMPTY, failed: true, status: timedOut ? 408 : null, timedOut };
   }
 }
 
 async function searchXai(prompt: string): Promise<ProviderSearch> {
-  if (!webSearchEnabled()) return { profile: EMPTY, failed: true };
+  if (!webSearchEnabled()) return { profile: EMPTY, failed: true, status: null, timedOut: false };
   const connection = aiConnection();
-  if (!connection) return { profile: EMPTY, failed: true };
+  if (!connection) return { profile: EMPTY, failed: true, status: null, timedOut: false };
   try {
     return await withProviderTimeout(xaiTimeoutMs(), async (signal) => {
       const response = await fetch(`${connection.baseUrl}/responses`, {
@@ -507,15 +524,16 @@ async function searchXai(prompt: string): Promise<ProviderSearch> {
       });
       if (!response.ok) {
         warnStatus("xAI", response.status);
-        return { profile: EMPTY, failed: true };
+        return { profile: EMPTY, failed: true, status: response.status, timedOut: response.status === 408 };
       }
       const body = (await response.json()) as Record<string, unknown>;
       const profile = profileFromModel(outputText(body), []);
-      return { profile: profile ? noteSource(profile, "xai", "xAI web search") : EMPTY, failed: false };
+      return { profile: profile ? noteSource(profile, "xai", "xAI web search") : EMPTY, failed: false, status: response.status, timedOut: false };
     });
   } catch (error) {
-    warnStatus("xAI", aborted(error) ? 408 : 0);
-    return { profile: EMPTY, failed: true };
+    const timedOut = aborted(error);
+    warnStatus("xAI", timedOut ? 408 : 0);
+    return { profile: EMPTY, failed: true, status: timedOut ? 408 : null, timedOut };
   }
 }
 
@@ -541,8 +559,21 @@ const spend = {
   users: new Map<string, DayCount>(),
 };
 
-function blankProfile(skippedReason: HorseWebSkipReason | null = null, transient = false): HorseWebProfile {
-  return { ...EMPTY, raceHistory: [], referenceLinks: [], sources: [], skippedReason, transient };
+function blankProfile(
+  skippedReason: HorseWebSkipReason | null = null,
+  transient = false,
+  providerFailures: LiveLookupProviderFailure[] = [],
+): HorseWebProfile {
+  return {
+    ...EMPTY,
+    raceHistory: [],
+    referenceLinks: [],
+    sources: [],
+    skippedReason,
+    transient,
+    liveLookupUnavailable: liveLookupUnavailable(providerFailures),
+    providerFailures,
+  };
 }
 
 function cloneProfile(profile: HorseWebProfile): HorseWebProfile {
@@ -613,10 +644,10 @@ function readCache(key: string) {
 }
 
 function writeCache(key: string, profile: HorseWebProfile) {
-  if (profile.transient) return;
+  if (profile.transient || profile.liveLookupUnavailable) return;
   const ttl = profile.used ? positiveTtl() : Math.min(EMPTY_CACHE_TTL_MS, positiveTtl());
   if (ttl <= 0) return;
-  const stored = cloneProfile({ ...profile, skippedReason: null, webLookupBilling: null, transient: false });
+  const stored = cloneProfile({ ...profile, skippedReason: null, webLookupBilling: null, transient: false, liveLookupUnavailable: false, providerFailures: [] });
   resultCache.delete(key);
   resultCache.set(key, { profile: stored, expires: Date.now() + ttl });
   while (resultCache.size > CACHE_MAX) {
@@ -709,6 +740,7 @@ async function runLiveSearch(query: HorseWebQuery, name: string, key: string | n
   let attempted = false;
   let provider: "gemini" | "xai" | null = null;
   let transient = false;
+  const failures: LiveLookupProviderFailure[] = [];
   const finish = (profile: HorseWebProfile): LiveRun => ({
     profile: profile.skippedReason ? profile : cloneProfile(profile),
     attempted,
@@ -725,25 +757,31 @@ async function runLiveSearch(query: HorseWebQuery, name: string, key: string | n
         provider = "gemini";
         const gemini = await searchGemini(prompt);
         if (gemini.profile.used) return remember(gemini.profile);
-        if (gemini.failed) transient = true;
+        if (gemini.failed) {
+          transient = true;
+          failures.push(providerFailure("gemini", gemini.status, gemini.timedOut, gemini.timedOut ? "Gemini timed out." : gemini.status ? `Gemini returned HTTP ${gemini.status}.` : "Gemini lookup failed."));
+        }
       }
     }
     if (!webSearchEnabled() || !takeProvider("xai")) {
       if (!attempted) {
         refundUserSlot(userId);
         console.warn("[horse-web] skipped provider_daily_cap");
-        return finish(blankProfile("provider_daily_cap", true));
+        return finish(blankProfile("provider_daily_cap", true, failures));
       }
-      return remember(blankProfile(null, transient));
+      return remember(blankProfile(null, transient, failures));
     }
     attempted = true;
     provider = "xai";
     const found = await searchXai(prompt);
     if (found.profile.used) return remember(found.profile);
-    if (found.failed) transient = true;
-    return remember(blankProfile(null, transient));
+    if (found.failed) {
+      transient = true;
+      failures.push(providerFailure("xai", found.status, found.timedOut, found.timedOut ? "xAI timed out." : found.status ? `xAI returned HTTP ${found.status}.` : "xAI lookup failed."));
+    }
+    return remember(blankProfile(null, transient, failures));
   } catch {
-    return remember(blankProfile(null, true));
+    return remember(blankProfile(null, true, failures));
   }
 }
 

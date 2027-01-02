@@ -71,6 +71,8 @@ export type PublicFactsResult = {
   liveWebSkipped: HorseWebSkipReason | null;
   liveWebNote: string | null;
   liveWebFailed: boolean;
+  liveLookupUnavailable: boolean;
+  providerFailures: Array<{ provider: string; reason: string; code: string }>;
   webLookupBilling: HorseWebBillingMeta | null;
 };
 
@@ -629,6 +631,8 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     liveWebSkipped: null,
     liveWebNote: null,
     liveWebFailed: false,
+    liveLookupUnavailable: false,
+    providerFailures: [],
     webLookupBilling: null,
   };
   if (!name) return empty;
@@ -690,6 +694,8 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     liveWebSkipped: null,
     liveWebNote: null,
     liveWebFailed: false,
+    liveLookupUnavailable: false,
+    providerFailures: [],
     webLookupBilling: null,
   };
 }
@@ -817,6 +823,8 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
     found.liveWebNote = liveWebNote(web.skippedReason);
   }
   found.liveWebFailed = web.transient === true;
+  found.liveLookupUnavailable = web.liveLookupUnavailable === true || web.transient === true;
+  found.providerFailures = web.providerFailures ?? [];
   if (!web.used) return found;
   const source = web.sources[0] || "Public web search";
   fillSuggestion(found, "breed", web.breed, source);
@@ -878,12 +886,23 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
 
 export function lookupPublicPayload(name: string, found: PublicFactsResult) {
   const matched = found.facts.length > 0 || Object.values(found.suggestions).some(Boolean);
-  const transient = !matched && found.liveWebFailed;
+  const liveDown = found.liveLookupUnavailable === true || found.liveWebFailed;
+  const transient = !matched && liveDown;
+  const source = found.searchSource ? "public_records" : matched ? "stayblz_records" : "none";
   return {
     horseName: name,
     matched,
     lookupStatus: matched ? "found" : transient ? "unavailable" : "not_found",
     transient,
+    liveLookupUnavailable: liveDown,
+    source,
+    code: matched ? "matched" : liveDown ? "live_lookup_unavailable" : "not_found",
+    providerFailures: found.providerFailures ?? [],
+    note: matched && liveDown
+      ? "Live lookup unavailable — showing Stayblz data."
+      : !matched && liveDown
+        ? "Live lookup is unavailable. Try again."
+        : found.liveWebNote,
     provider: found.searchSource,
     suggestions: found.suggestions,
     profileFields: found.profileFields,
