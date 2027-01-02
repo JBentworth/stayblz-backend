@@ -108,6 +108,7 @@ import { reproClientShareStaff, reproFoalingTrackerClient } from "./routes/repro
 import barnWatchRoutes, { barnWatchDevice, barnWatchPublic } from "./routes/barnWatch";
 import barnWatchAlertControlRoutes from "./routes/barnWatchAlertControl";
 import barnWatchMeRoutes from "./routes/barnWatchMe";
+import barnWatchTvRoutes, { barnWatchTvOwner } from "./routes/barnWatchTv";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -481,6 +482,7 @@ app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
 app.use("/api/workspaces", workspaceRoutes);
+app.use("/api/barns", barnWatchTvOwner);
 app.use("/api/barns", barnWatchRoutes);
 app.use("/api/barn-watch", barnWatchAlertControlRoutes);
 app.use("/api/barn-watch", barnWatchDevice);
@@ -542,6 +544,7 @@ app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 app.get("/api/stallions/:id/sales-history", ...stallionSalesHistory);
 app.use("/api/stallions", stallionRoutes);
+app.use("/api/tv/barn-watch", barnWatchTvRoutes);
 app.use("/api/tv", workoutShare);
 app.use("/api/tv", tvRoutes);
 app.use("/api/tv", workoutVideos);

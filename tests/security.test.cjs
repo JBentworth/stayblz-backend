@@ -10,6 +10,7 @@ const { execFileSync } = require('node:child_process');
 
 process.env.FEATURE_CATALOG_LOOKUP = 'on';
 process.env.FEATURE_BARN_WATCH = 'on';
+process.env.FEATURE_BARN_WATCH_TV = 'on';
 process.env.SUPABASE_URL = 'http://127.0.0.1:1';
 process.env.SUPABASE_SECRET_KEY = 'test-only-placeholder';
 process.env.NODE_ENV = 'test';
@@ -208,6 +209,8 @@ const PUBLIC_ROUTES = [
   'POST /api/alerts/sms/inbound',
   'GET /api/public/barn-watch/invites/:token', // watch-invite preview: barn name, inviter name, and status only. The unguessable token is the permission. 404 while FEATURE_BARN_WATCH is off.
   'POST /api/barn-watch/device/pair', // barn-box pairing: the 15-minute code is the permission. Rate-limited. Returns a device key once.
+  'POST /api/tv/barn-watch/pairing', // TV pairing start: unauthenticated, rate-limited, returns a short-lived code and claim secret.
+  'POST /api/tv/barn-watch/pairing/claim', // TV pairing poll: the claim secret is the permission. Sets the TV cookie when approved.
 ];
 
 /** Lists every route in the app as "METHOD /path" (Express 4 router stack). */

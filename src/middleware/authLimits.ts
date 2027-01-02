@@ -7,6 +7,11 @@ function sweep(now: number) {
     if (bucket.expires <= now) attempts.delete(key);
 }
 
+/** Test-only: drop in-memory rate-limit buckets so one case cannot starve the next. */
+export function resetAuthLimits() {
+  attempts.clear();
+}
+
 function tooMany(res: Response, expires: number, now: number) {
   const retryAfterSeconds = Math.max(1, Math.ceil((expires - now) / 1000));
   res.setHeader('Retry-After', retryAfterSeconds);
