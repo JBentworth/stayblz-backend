@@ -38,6 +38,11 @@ export function claimBoardSnapshotPath() {
   return process.env.CLAIM_BOARD_SNAPSHOT_PATH || "/tmp/stayblz-claim-board.json";
 }
 
+export function claimPicksSnapshotPath() {
+  const board = claimBoardSnapshotPath();
+  return board.endsWith(".json") ? board.replace(/\.json$/, "-picks.json") : `${board}-picks.json`;
+}
+
 /** Tests: how many times the snapshot file was read and parsed. */
 export function claimBoardSnapshotDiskReads() {
   return diskReads;
@@ -145,5 +150,29 @@ export async function writeClaimBoardSnapshot(snapshot: Omit<ClaimBoardSnapshot,
     }
   } catch {
     // A failed snapshot write leaves the in-memory board in place.
+  }
+}
+
+export async function writeClaimPicksSnapshot(body: unknown) {
+  if (!claimBoardSnapshotOn() || !body || typeof body !== "object") return;
+  try {
+    const path = claimPicksSnapshotPath();
+    await mkdir(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify({ savedAt: Date.now(), body }));
+    await rename(tmp, path);
+  } catch {
+    // A failed picks snapshot leaves the in-memory list in place.
+  }
+}
+
+export async function loadClaimPicksSnapshot(): Promise<{ savedAt: number; body: unknown } | null> {
+  if (!claimBoardSnapshotOn()) return null;
+  try {
+    const parsed = JSON.parse(await readFile(claimPicksSnapshotPath(), "utf8")) as { savedAt?: number; body?: unknown };
+    if (!parsed?.body || typeof parsed.body !== "object") return null;
+    return { savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0, body: parsed.body };
+  } catch {
+    return null;
   }
 }

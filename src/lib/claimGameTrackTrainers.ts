@@ -44,6 +44,8 @@ export type TrackTrainersPayload = {
   website: string | null;
   trainers: TrackTrainer[];
   updatedAt: string;
+  stale?: boolean;
+  unavailable?: boolean;
 };
 
 const SNAPSHOTS = "claim_game_track_trainer_snapshots";
@@ -373,6 +375,12 @@ async function buildLiveTrainers(needles: string[], slugs: string[], track: stri
 
 const trainerMemory = new Map<string, { at: number; payload: TrackTrainersPayload }>();
 const trainerInflight = new Map<string, Promise<TrackTrainersPayload>>();
+let trainerHold: Promise<void> | null = null;
+
+/** Tests: hold a trainer rebuild so a read can prove it returns a non-503 fallback. */
+export function holdTrackTrainers(hold: Promise<void> | null) {
+  trainerHold = hold;
+}
 const TRAINER_TTL_MS = 60_000;
 const TRAINER_STALE_MS = 10 * 60_000;
 
@@ -385,34 +393,74 @@ export function clearTrackTrainerCache() {
   trainerInflight.clear();
 }
 
+const TRAINER_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 2_000;
+
+function emptyTrainers(track: string, unavailable = true): TrackTrainersPayload {
+  return {
+    track,
+    matchedTrack: null,
+    website: null,
+    trainers: [],
+    updatedAt: now().toISOString(),
+    stale: true,
+    unavailable,
+  };
+}
+
+async function settleTrainers(work: Promise<TrackTrainersPayload>, track: string, cacheKey: string): Promise<TrackTrainersPayload> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<TrackTrainersPayload>((resolve) => {
+        timer = setTimeout(() => {
+          const hit = trainerMemory.get(cacheKey);
+          resolve(hit ? { ...hit.payload, track, stale: true } : emptyTrainers(track));
+        }, TRAINER_READ_MS);
+      }),
+    ]);
+  } catch {
+    const hit = trainerMemory.get(cacheKey);
+    return hit ? { ...hit.payload, track, stale: true } : emptyTrainers(track);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
   const cacheKey = requested.toLowerCase();
-  if (trainerCacheOn()) {
-    const hit = trainerMemory.get(cacheKey);
-    const age = hit ? Date.now() - hit.at : Infinity;
-    if (hit && age < TRAINER_TTL_MS) return { ...hit.payload, track: requested };
-    if (hit && age < TRAINER_STALE_MS) {
-      void loadTrackTrainersUncached(requested).then((payload) => {
+  try {
+    if (trainerCacheOn()) {
+      const hit = trainerMemory.get(cacheKey);
+      const age = hit ? Date.now() - hit.at : Infinity;
+      if (hit && age < TRAINER_TTL_MS) return { ...hit.payload, track: requested };
+      if (hit && age < TRAINER_STALE_MS) {
+        void loadTrackTrainersUncached(requested).then((payload) => {
+          trainerMemory.set(cacheKey, { at: Date.now(), payload });
+        }).catch(() => undefined);
+        return { ...hit.payload, track: requested, stale: true };
+      }
+      const running = trainerInflight.get(cacheKey);
+      if (running) return settleTrainers(running, requested, cacheKey);
+      const work = loadTrackTrainersUncached(requested).then((payload) => {
         trainerMemory.set(cacheKey, { at: Date.now(), payload });
-      }).catch(() => undefined);
-      return { ...hit.payload, track: requested };
+        return payload;
+      }).finally(() => {
+        if (trainerInflight.get(cacheKey) === work) trainerInflight.delete(cacheKey);
+      });
+      trainerInflight.set(cacheKey, work);
+      return settleTrainers(work, requested, cacheKey);
     }
-    const running = trainerInflight.get(cacheKey);
-    if (running) return running;
-    const work = loadTrackTrainersUncached(requested).then((payload) => {
-      trainerMemory.set(cacheKey, { at: Date.now(), payload });
-      return payload;
-    }).finally(() => {
-      if (trainerInflight.get(cacheKey) === work) trainerInflight.delete(cacheKey);
-    });
-    trainerInflight.set(cacheKey, work);
-    return work;
+    return settleTrainers(loadTrackTrainersUncached(requested), requested, cacheKey);
+  } catch {
+    const hit = trainerMemory.get(cacheKey);
+    return hit ? { ...hit.payload, track: requested, stale: true } : emptyTrainers(requested);
   }
-  return loadTrackTrainersUncached(requested);
 }
 
 async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPayload> {
+  if (trainerHold) await trainerHold;
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
   const aliases = trackLookupAliases(requested);
   const hub = hubTrackByName(aliases?.names[0] ?? requested) ?? hubTrackByName(requested);
