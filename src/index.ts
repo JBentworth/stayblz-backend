@@ -148,6 +148,10 @@ async function startLightSchedulers() {
     if (startBarnWatchWatchdog()) console.log('Barn Watch dead-man and daily test checks on (every 30 seconds).');
   }
   {
+    const { startBarnWatchTvSweep } = await import('./lib/barnWatchTv.js');
+    if (startBarnWatchTvSweep()) console.log('Barn Watch TV pairing cleanup on (hourly).');
+  }
+  {
     const { startKeenelandCatalogLoader } = await import('./lib/auction/keenelandCatalogLoader.js');
     if (startKeenelandCatalogLoader()) console.log('Keeneland catalog loader on.');
   }

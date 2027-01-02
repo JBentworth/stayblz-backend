@@ -600,6 +600,23 @@ export function deviceProfileFor(config: CameraMonitoring, at = new Date()) {
   };
 }
 
+/**
+ * Saved camera modes only. Does not seed defaults or write rows.
+ * A camera with no saved row is omitted so callers can treat it as unset.
+ */
+export async function savedMonitoringByCamera(barnId: string) {
+  const rows = await loadMonitoringRows();
+  const saved = new Map<string, CameraMonitoring>();
+  for (const row of rows) {
+    if (String(row.stable_id ?? "") !== barnId) continue;
+    const cameraId = String(row.camera_id ?? "");
+    if (!cameraId) continue;
+    const parsed = monitoringFromRow(row, cameraId);
+    if (parsed) saved.set(cameraId, monitoringForSave(cameraId, parsed));
+  }
+  return saved;
+}
+
 export async function hydrateBarnWatchMonitor() {
   if (hydrated) return;
   if (hydrateWait) {
