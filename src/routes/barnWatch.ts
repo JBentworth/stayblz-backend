@@ -2014,10 +2014,12 @@ barnWatchDevice.post(
       return;
     }
     const requested = typeof req.body?.barnId === "string" ? req.body.barnId : "";
-    const result = await runBarnWatchSelfTest({
+    // The post-deploy check has 20 seconds. Barn Watch reads use that lane so a
+    // busy page-load queue cannot leave the deploy curl with no response.
+    const result = await runAsBarnWatch(() => runBarnWatchSelfTest({
       barnId: requested || null,
       deviceBarnId: auth.barnId,
-    });
+    }));
     res.status(result.ok ? 200 : 503).json(result);
   }),
 );
