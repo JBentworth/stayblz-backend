@@ -1,8 +1,14 @@
 # Jan 2 2 AM MT live sweep
 
-Pre-merge `main` is `a25f10ea`. Nominations schedule, Claim Game picks, and community media degrade to the last good answer or a 200 empty body when the database is busy. Race-card age is foaling year against the race date. Horse history uses one lifetime record, maps track slugs, and fills a blank peak figure. Admin racing lists default to US tracks. Nomination due status is computed against today. No migration.
+Pre-merge `main` is `41d9f74f`. Nominations schedule, Claim Game picks, and community media degrade to the last good answer or a 200 empty body when the database is busy. Race-card age is foaling year against the race date. Horse history uses one lifetime record, maps track slugs, and fills a blank peak figure. Admin racing lists default to US tracks. Nomination due status is computed against today. No migration.
 
-To roll this back, revert the squash-merge, or deploy `a25f10ea80c07e560a81361dab6c83eeb423c367`. Rollback SHA: `a25f10ea80c07e560a81361dab6c83eeb423c367`.
+To roll this back, revert the squash-merge, or deploy `41d9f74f624ca824ac6d985ad657a6d2059d191f`. Rollback SHA: `41d9f74f624ca824ac6d985ad657a6d2059d191f`.
+
+# Claim Game cold snapshot and filtered board budget
+
+Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.
+
+To roll this back, revert the squash-merge, or deploy `a25f10ea`. Rollback SHA: `a25f10ea`.
 
 # AI Fill registration number and name-only lookup
 

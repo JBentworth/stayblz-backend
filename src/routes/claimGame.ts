@@ -211,7 +211,13 @@ router.get(
           res.status(400).json({ error: "Name the track.", code: "track_required" });
           return;
         }
-        const loaded = await Promise.all(tracks.map(async (track) => withStayblzTrainerMatches(await loadTrackTrainers(track))));
+        const loaded = await Promise.all(tracks.map(async (track) => {
+        try {
+          return await withStayblzTrainerMatches(await loadTrackTrainers(track));
+        } catch {
+          return { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
+        }
+      }));
         res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
         res.json({ tracks: loaded });
         return;
@@ -221,12 +227,26 @@ router.get(
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      const body = await withStayblzTrainerMatches(await loadTrackTrainers(track));
+      let body;
+      try {
+        body = await withStayblzTrainerMatches(await loadTrackTrainers(track));
+      } catch {
+        body = { track, matchedTrack: null, website: null, trainers: [], updatedAt: new Date().toISOString(), stale: true, unavailable: true, stayblzActiveCount: 0 };
+      }
       res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
       res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
-      throw error;
+      res.json({
+        track: String(req.query.track ?? "").replace(/\s+/g, " ").trim(),
+        matchedTrack: null,
+        website: null,
+        trainers: [],
+        updatedAt: new Date().toISOString(),
+        stale: true,
+        unavailable: true,
+        stayblzActiveCount: 0,
+      });
     }
   }),
 );
@@ -330,12 +350,13 @@ const sendTargets = asyncRoute(async (req, res) => {
       const page = await Promise.race([
         hydrateTargetsPage(loaded.page),
         new Promise<typeof loaded.page>((resolve) => {
-          setTimeout(() => resolve(loaded.page), process.env.NODE_ENV === "test" ? 8_000 : 4_000);
+          setTimeout(() => resolve(loaded.page), process.env.NODE_ENV === "test" ? 2_000 : 800);
         }),
       ]);
-      const items = Array.isArray(page.items) ? page.items.map((row) => slimTargetItem(row as Record<string, unknown>)) : page.items;
+      const slim = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => slimTargetItem(row as Record<string, unknown>)) : rows);
+      const items = slim(page.items);
       res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
-      res.json({ ...page, items, targets: items });
+      res.json({ ...page, items, targets: items, pastTargets: slim(page.pastTargets), archivedTargets: slim(page.archivedTargets) });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
