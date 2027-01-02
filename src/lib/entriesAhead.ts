@@ -1176,11 +1176,12 @@ function missingSexFields(race: Record<string, unknown>) {
 function enrichRaceFromAhead(race: unknown, ahead: Record<string, unknown> | undefined) {
   if (!race || typeof race !== "object") return race;
   const row = race as Record<string, unknown>;
-  if (!missingSexFields(row)) return row;
+  const copiedStart = !row.startTime && typeof ahead?.startTime === "string" && ahead.startTime ? ahead.startTime : null;
+  if (!missingSexFields(row) && !copiedStart) return row;
   const copied = !raceConditionsText(row) ? raceConditionsText(ahead ?? {}) : null;
-  const next = copied ? { ...row, conditions: copied } : row;
+  const next: Record<string, unknown> = { ...(copied ? { ...row, conditions: copied } : row), ...(copiedStart ? { startTime: copiedStart } : {}) };
   const sexRestriction = sexRestrictionOf(next);
-  if (next === row && sexRestriction === (row.sexRestriction ?? null) && (row.conditions ?? null) === (next.conditions ?? null)) return row;
+  if (next.startTime === row.startTime && sexRestriction === (row.sexRestriction ?? null) && (row.conditions ?? null) === (next.conditions ?? null) && next === row) return row;
   return { ...next, sexRestriction };
 }
 

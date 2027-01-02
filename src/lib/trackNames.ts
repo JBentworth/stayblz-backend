@@ -19,6 +19,7 @@ const CLAIM_ALIASES: Record<string, string> = {
 const DISPLAY: Record<string, string> = {
   "santa-anita": "Santa Anita Park",
   "sam-houston": "Sam Houston Race Park",
+  "sam-houston-park": "Sam Houston Race Park",
   "golden-gate": "Golden Gate Fields",
 };
 

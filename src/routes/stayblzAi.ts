@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
-import { FEATURE_HANDLERS, hipAnalysisJobStatus, listAiMares } from "../lib/stayblzAiFeatures";
+import { FEATURE_HANDLERS, hipAnalysisJobStatus, listAiMares, raceBriefingPoll } from "../lib/stayblzAiFeatures";
 import { WORKFLOW_PATHS, normalizeWorkflowBody, workflowFeature } from "../lib/stayblzAiWorkflows";
 import {
   PAYMENT_REQUIRED_BODY,
@@ -96,6 +96,19 @@ router.get(
       }
     })(req, res, next);
   },
+);
+
+router.get(
+  "/race-briefing",
+  asyncRoute(async (req, res) => {
+    try {
+      const result = await raceBriefingPoll(me(req as AuthenticatedRequest), (req.query ?? {}) as Record<string, unknown>);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
 );
 
 router.get(

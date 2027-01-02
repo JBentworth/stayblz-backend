@@ -12,14 +12,18 @@ const SLOW_MS = 5_000;
 export function statusResponse(
   database: DatabaseState,
   speed?: StatusSpeed,
-  probes?: { stallions?: StatusProbe; claimGame?: StatusProbe },
+  probes?: { stallions?: StatusProbe; claimGame?: StatusProbe; raceBriefing?: StatusProbe; aiProvider?: StatusProbe },
 ): { httpStatus: 200 | 503; ok: boolean; status: "ok" | "degraded" } {
   const down = database === "down";
   const errors = (speed?.errorPercent ?? 0) >= ERROR_PERCENT;
   const latency = (speed?.slowMs ?? 0) >= SLOW_MS;
   const stallionsDown = probes?.stallions?.state === "failing";
   const claimGameDown = probes?.claimGame?.state === "failing";
-  const degraded = database !== "ok" || errors || latency || stallionsDown || claimGameDown;
+  const briefingDown = probes?.raceBriefing?.state === "failing";
+  const providerDown = probes?.aiProvider?.state === "failing"
+    || probes?.aiProvider?.state === "payment_required"
+    || probes?.aiProvider?.state === "quota";
+  const degraded = database !== "ok" || errors || latency || stallionsDown || claimGameDown || briefingDown || providerDown;
   return { httpStatus: down ? 503 : 200, ok: !degraded, status: degraded ? "degraded" : "ok" };
 }
 

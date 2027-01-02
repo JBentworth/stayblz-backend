@@ -3,9 +3,14 @@ import { BillingError, rpc } from "./errors";
 import { paymentProvider, providerFor, type ProcessorBalance } from "./provider";
 import { logStripeSetupFailure } from "./stripeSetupError";
 
+let billingModeCache: { at: number; mode: "test" | "live" } | null = null;
+
 async function billingMode(): Promise<"test" | "live"> {
+  if (billingModeCache && Date.now() - billingModeCache.at < 15_000) return billingModeCache.mode;
   const { data } = await supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle();
-  return data?.mode === "live" ? "live" : "test";
+  const mode = data?.mode === "live" ? "live" : "test";
+  billingModeCache = { at: Date.now(), mode };
+  return mode;
 }
 
 const READ_CACHE_MS = 15_000;
@@ -299,9 +304,11 @@ export async function readProcessorBalance(stableId: string, opts: { fresh?: boo
 }
 
 export async function presentStableBalance(stableId: string, opts: { fresh?: boolean; skipProcessor?: boolean } = {}): Promise<PresentedBalance> {
-  const ledger = await rpc<LedgerBalance>(supabase, "billing_balance", { p_stable: stableId });
-  const testMode = (await billingMode()) === "test";
-  const payments = await loadPayments(stableId, testMode);
+  const modeP = billingMode();
+  const [ledger, payments] = await Promise.all([
+    rpc<LedgerBalance>(supabase, "billing_balance", { p_stable: stableId }),
+    modeP.then((mode) => loadPayments(stableId, mode === "test")),
+  ]);
   const online = payments.filter((payment) => payment.channel !== "offline");
   const breakdown = sumBreakdown(online.map(paymentBreakdown));
   const processor = opts.skipProcessor || online.length === 0

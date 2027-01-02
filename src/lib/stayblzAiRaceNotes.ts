@@ -78,15 +78,23 @@ function plausibleKg(weight: number) {
   return weight >= 40 && weight <= 70;
 }
 
-function carriedWeight(runner: GroundRunner, race: GroundRace | null) {
+export function labeledWeight(runner: GroundRunner, race: GroundRace | null): { weight: number; unit: "lb" | "kg"; label: string } | null {
   const weight = runner.weight;
-  if (weight == null) return "";
-  if (runner.weightUnit === "lb") return `Carries ${weight} lb.`;
-  if (runner.weightUnit === "kg" && plausibleKg(weight)) {
-    if (isNorthAmericanRace(distanceContext(race))) return `Carries ${Math.round(weight * 2.2046226218)} lb.`;
-    return `Carries ${weight} kg.`;
+  if (weight == null) return null;
+  const northAmerica = isNorthAmericanRace(distanceContext(race));
+  const kilograms = runner.weightUnit === "kg" || (runner.weightUnit == null && plausibleKg(weight));
+  if (kilograms && northAmerica) {
+    const pounds = Math.round(weight * 2.2046226218);
+    return { weight: pounds, unit: "lb", label: `${pounds} lb` };
   }
-  return `Carries ${weight}.`;
+  if (kilograms) return { weight, unit: "kg", label: `${weight} kg` };
+  const unit = runner.weightUnit === "kg" ? "kg" : northAmerica || runner.weightUnit === "lb" ? "lb" : "kg";
+  return { weight, unit, label: `${weight} ${unit}` };
+}
+
+function carriedWeight(runner: GroundRunner, race: GroundRace | null) {
+  const labeled = labeledWeight(runner, race);
+  return labeled ? `Carries ${labeled.label}.` : "";
 }
 
 function trackBiasSentence(race: GroundRace | null) {

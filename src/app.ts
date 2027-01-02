@@ -59,6 +59,7 @@ import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
+import { aiProviderHealth, raceBriefingHealth } from "./lib/stayblzAiHealth";
 import { indexStatus } from "./lib/formFavIndex";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
@@ -340,11 +341,15 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     lastOkAt: picks.lastOkAt,
     lastErrorAt: picks.lastErrorAt,
   };
-  const reported = statusResponse(statusCache.database, speed, { stallions, claimGame });
+  const raceBriefing = raceBriefingHealth();
+  const aiProvider = aiProviderHealth();
+  const reported = statusResponse(statusCache.database, speed, { stallions, claimGame, raceBriefing, aiProvider });
   const sheets = raceSheetFreshness();
   res.status(reported.httpStatus).json({
     ok: reported.ok,
     status: reported.status,
+    raceBriefing,
+    aiProvider,
     server: "up",
     database: statusCache.database,
     databaseMs: statusCache.databaseMs,

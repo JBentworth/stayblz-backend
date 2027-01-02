@@ -4,6 +4,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
 import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
+import { noteAiProviderFailure, noteAiProviderOk } from "./stayblzAiHealth";
 import type { User } from "../types";
 
 /**
@@ -747,6 +748,7 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     });
     if (!response.ok) {
       logModelFailure({ host, model: connection.model, status: response.status, errorType: "http", feature });
+      noteAiProviderFailure(response.status, host);
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
     }
     const body = (await response.json()) as {
@@ -756,8 +758,10 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     const content = body.choices?.[0]?.message?.content;
     if (!content) {
       logModelFailure({ host, model: connection.model, status: response.status, errorType: "empty", feature });
+      noteAiProviderFailure(response.status, host, "empty");
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
     }
+    noteAiProviderOk(host);
     return {
       json: parseModelJson(content),
       inputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.prompt_tokens ?? 0) || 0)),
@@ -778,6 +782,7 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
       errorCode: code || name || null,
       feature,
     });
+    noteAiProviderFailure(null, host, name === "AbortError" ? "timeout" : "exception");
     throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   } finally {
     clearTimeout(timer);

@@ -164,7 +164,7 @@ test("default week selection stays the same horses as an explicit week window", 
   assert.equal(omitted.weekPickCount, omitted.picks.length);
 });
 
-test("today and tomorrow windows keep only that America/Denver racing date", () => {
+test("today and tomorrow windows keep only that racing date", () => {
   const board = [
     entry({ horseName: "Today Horse", raceDate: TODAY, earningsToTag: 5, ownBlackType: true }),
     entry({ horseName: "Tomorrow Horse", raceDate: TOMORROW, earningsToTag: 4, damBlackType: true }),

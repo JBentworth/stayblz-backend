@@ -140,7 +140,17 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    return { status: response.status, data: await response.json() };
+    let status = response.status;
+    let data = await response.json();
+    for (let attempt = 0; status === 202 && attempt < 20; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, data.retryAfterMs ?? 50));
+      const poll = await fetch(origin + (data.poll || "/api/ai/race-briefing"), {
+        headers: { Authorization: "Bearer " + admin },
+      });
+      status = poll.status;
+      data = await poll.json();
+    }
+    return { status, data };
   }
 
   function lastFacts() {
@@ -179,6 +189,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.data.projectedOrder[0].horseName, "Papered Mare");
     assert.equal(race.data.projectedOrder.some((row) => row.horseName === "Invented Horse"), false);
     assert.equal(race.data.runners.length, 2);
+    assert.deepEqual(race.data.runners.map((row) => row.programNumber), ["2", "4"]);
     const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
     assert.equal(papered.programNumber, "4");
     assert.equal(papered.sire, "Real Sire");
@@ -420,12 +431,14 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(jo.sire, "Valiant Hero");
     assert.equal(jo.dam, "Cr Sugar N Spice");
     assert.equal(jo.form, "7331X");
-    assert.equal(jo.weight, 57);
+    assert.equal(jo.weight, 126);
+    assert.equal(jo.weightUnit, "lb");
+    assert.equal(jo.weightLabel, "126 lb");
     assert.match(jo.brief, /Recent finishes \(oldest first\)/);
     assert.match(jo.brief, /7th, 3rd, 3rd, 1st, \(break\)/);
     assert.match(jo.brief, /J\. Smith Jr\./);
     assert.match(jo.brief, /Carries 126 lb\./);
-    assert.equal(jo.weight, 57);
+    assert.equal(jo.weight, 126);
     assert.equal(
       jo.brief,
       "Recent finishes (oldest first): 7th, 3rd, 3rd, 1st, (break). Last Start Winner: Won last start. Early speed index is 7.44. Settling position is 2.6. This is an on-pace presser. Career earnings are $57,512. At this distance the record is 2 wins and 3 in-the-money finishes from 4 starts. At this track the record is 4 wins and 11 in-the-money finishes from 17 starts. At this course and distance the record is 2 wins and 3 in-the-money finishes from 4 starts. Course & Distance: 2 C&D wins. Post position 1. Freshened: 69 days since last start. First-up record is 1 win from 2 starts. Carries 126 lb. Trainer Elena Andrade. Jockey J. Smith Jr. This trainer and jockey have no stored finishes together. Valiant Hero x Cr Sugar N Spice. Today's trip is about 350 yards.",
@@ -473,7 +486,9 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.status, 200, JSON.stringify(race.data));
     assert.equal(race.data.fallback, true);
     assert.equal(race.data.source, "stored_facts");
-    assert.match(race.data.fallbackNote, /could not finish writing this briefing, so it shows the stored race facts/);
+    assert.match(race.data.fallbackNote, /could not finish writing this briefing/);
+    assert.equal(race.data.briefing, race.data.fallbackNote);
+    assert.notEqual(race.data.summary, race.data.briefing);
     assert.equal(/model write/i.test(JSON.stringify(race.data)), false);
     assert.match(race.data.headline, /stored-fact briefing/);
     assert.equal(race.data.runners.length >= 2, true);
@@ -611,7 +626,9 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.status, 200, JSON.stringify(race.data));
     const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
     assert.equal(papered.morningLine, "5-2");
-    assert.equal(papered.weight, 54.5);
+    assert.equal(papered.weight, 120);
+    assert.equal(papered.weightUnit, "lb");
+    assert.equal(papered.weightLabel, "120 lb");
     assert.match(papered.brief, /Carries 120 lb\./);
     assert.equal(/Carries 54\.5 lb/.test(papered.brief), false);
   });
@@ -662,7 +679,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.status, 200, JSON.stringify(race.data));
     assert.equal(race.data.factsOnly, true);
     assert.equal(race.data.source, "stored_facts");
-    assert.match(race.data.fallbackNote, /stored race facts/);
+    assert.match(race.data.fallbackNote, /full briefing can follow/);
     assert.equal(race.data.runners.length >= 2, true);
     assert.match(race.data.raceOverview, /6 furlongs/);
     assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);

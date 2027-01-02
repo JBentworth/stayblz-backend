@@ -14,7 +14,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
-import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS } from "./hrnRaceMoney";
+import { applyHrnMeetings, applyHrnRace, canonicalTrackName, hrnSlug, RACE_HRN_BUDGET_MS } from "./hrnRaceMoney";
+import { canonicalTrack } from "./trackNames";
+import { postTimeUtc } from "./raceTime";
+import { trackTimezone } from "./trackTimezone";
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
@@ -1123,6 +1126,68 @@ export function startMeetingsWarm() {
   return true;
 }
 
+function raceNumberOf(race: unknown) {
+  if (!race || typeof race !== "object") return null;
+  const raw = (race as { number?: unknown; raceNumber?: unknown }).number ?? (race as { raceNumber?: unknown }).raceNumber;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isInteger(n) ? n : null;
+}
+
+function clockTo24(value: string) {
+  const trimmed = value.trim();
+  const ampm = trimmed.match(/^(\d{1,2}):([0-5]\d)\s*([AaPp])\.?M\.?$/);
+  if (ampm) {
+    let hour = Number(ampm[1]) % 12;
+    if (/p/i.test(ampm[3])) hour += 12;
+    return `${hour}:${ampm[2]}`;
+  }
+  const plain = trimmed.match(/^(\d{1,2}):([0-5]\d)$/);
+  return plain ? `${Number(plain[1])}:${plain[2]}` : null;
+}
+
+function fillMeetingStartTimes(races: unknown[], date: string, slug: string, country: string) {
+  const zone = trackTimezone(slug, country === "ca" ? "ca" : "us");
+  return races.map((race) => {
+    if (!race || typeof race !== "object") return race;
+    const row = race as Record<string, unknown>;
+    const raw = typeof row.startTime === "string" ? row.startTime.trim() : "";
+    if (!raw) return race;
+    if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) return race;
+    let clock = clockTo24(raw);
+    if (clock && slug === "meadowlands") {
+      const hour = Number(clock.split(":")[0]);
+      if (hour >= 1 && hour <= 11 && !/[AaPp]\.?M/.test(raw)) clock = `${hour + 12}:${clock.split(":")[1]}`;
+    }
+    const iso = clock ? postTimeUtc(date, clock, zone) : null;
+    return iso ? { ...row, startTime: iso } : race;
+  });
+}
+
+function mergeMeetingRaces(left: unknown[], right: unknown[]) {
+  const byNumber = new Map<number, Record<string, unknown>>();
+  const extras: unknown[] = [];
+  for (const race of [...left, ...right]) {
+    const number = raceNumberOf(race);
+    if (number == null || !race || typeof race !== "object") {
+      extras.push(race);
+      continue;
+    }
+    const row = race as Record<string, unknown>;
+    const prev = byNumber.get(number);
+    if (!prev) {
+      byNumber.set(number, row);
+      continue;
+    }
+    const next = { ...prev };
+    for (const [key, value] of Object.entries(row)) {
+      if ((next[key] == null || next[key] === "") && value != null && value !== "") next[key] = value;
+    }
+    if (!next.startTime && row.startTime) next.startTime = row.startTime;
+    byNumber.set(number, next);
+  }
+  return [...[...byNumber.entries()].sort((a, b) => a[0] - b[0]).map(([, race]) => race), ...extras];
+}
+
 async function finishMeetings(
   q: MeetingsQuery,
   jobs: Where[],
@@ -1244,36 +1309,39 @@ async function finishMeetings(
   ) => {
     const country = meetingCountry(meeting.country);
     if (!meeting.slug || !country || !q.countries.includes(country)) return;
-    const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
     const date = meeting.date ?? fallbackDate;
-    const key = `${raceCode}|${country}|${meeting.slug}|${date}`;
-    const prior = out.findIndex((row) => `${row.raceCode}|${row.country}|${row.slug}|${row.date}` === key);
+    const canon = canonicalTrack(meeting.slug) ?? canonicalTrack(meeting.track);
+    const canonKey = canon?.key ?? hrnSlug(meeting.slug) ?? hrnSlug(meeting.track) ?? meeting.slug;
+    const races = fillMeetingStartTimes(meeting.races, date, meeting.slug, country);
+    const first = (races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
+    const key = `${raceCode}|${country}|${canonKey}|${date}`;
+    const prior = out.findIndex((row) => `${row.raceCode}|${row.country}|${(canonicalTrack(row.slug) ?? canonicalTrack(row.track))?.key ?? row.slug}|${row.date}` === key);
+    const track = canon?.name ?? canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     if (prior >= 0) {
-      if ((meeting.races?.length ?? 0) > (out[prior]?.races.length ?? 0)) {
-        seen.add(key);
-        out[prior] = {
-          track: canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track,
-          slug: meeting.slug,
-          country,
-          abandoned: meeting.abandoned,
-          races: meeting.races,
-          date,
-          raceCode: meeting.raceCode ?? raceCode,
-          timezone: meeting.timezone ?? timezone,
-          savedAt: meeting.savedAt,
-          firstStart: first,
-        };
-      }
+      seen.add(key);
+      const mergedRaces = mergeMeetingRaces(out[prior]?.races ?? [], races);
+      const mergedFirst = (mergedRaces as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? out[prior]?.firstStart ?? first;
+      out[prior] = {
+        track,
+        slug: out[prior]!.slug,
+        country,
+        abandoned: meeting.abandoned && out[prior]!.abandoned,
+        races: mergedRaces,
+        date,
+        raceCode: meeting.raceCode ?? raceCode,
+        timezone: out[prior]!.timezone ?? meeting.timezone ?? timezone,
+        savedAt: meeting.savedAt ?? out[prior]?.savedAt,
+        firstStart: mergedFirst,
+      };
       return;
     }
     seen.add(key);
-    const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     out.push({
       track,
       slug: meeting.slug,
       country,
       abandoned: meeting.abandoned,
-      races: meeting.races,
+      races,
       date: meeting.date ?? fallbackDate,
       raceCode: meeting.raceCode ?? raceCode,
       timezone: meeting.timezone ?? timezone,
@@ -1339,6 +1407,12 @@ async function finishMeetings(
   const withMoney = await withBudget(applyHrnMeetings(assembled), enrichWait, assembled);
   const aheadWait = withMoney.meetings.length ? enrichWait : preferStored ? 400 : 4_000;
   const merged = await withBudget(mergeEntriesAhead(withMoney, aheadWait), aheadWait + 500, withMoney);
+  merged.meetings = merged.meetings.map((meeting) => {
+    const country = meetingCountry(meeting.country) ?? "us";
+    const slug = String(meeting.slug ?? "");
+    const date = String(meeting.date ?? q.from);
+    return { ...meeting, races: fillMeetingStartTimes(Array.isArray(meeting.races) ? meeting.races : [], date, slug, country) };
+  });
   const meetings = merged.meetings.filter((meeting) => {
     const country = meetingCountry(meeting.country);
     return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
@@ -1605,8 +1679,11 @@ export async function race(input: RaceWhere) {
   const key = raceAnswerKey(w);
   const hit = raceAnswer.get(key);
   const age = hit ? Date.now() - hit.at : Infinity;
-  // The short cache can otherwise keep serving a Dec 30 sheet after the stored card is due to refresh.
-  if (hit && cachedRaceNeedsRefresh(w, hit.value)) return startRaceLoad(w, key);
+  // A today or tomorrow sheet due to refresh is served stale while the new card loads.
+  if (hit && cachedRaceNeedsRefresh(w, hit.value)) {
+    void startRaceLoad(w, key).catch(() => undefined);
+    return hit.value;
+  }
   if (hit && age < RACE_ANSWER_MS) return hit.value;
   if (hit && age < RACE_STALE_MS) {
     void startRaceLoad(w, key).catch(() => undefined);

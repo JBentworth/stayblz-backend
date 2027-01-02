@@ -1,3 +1,7 @@
+# Backend QA HO-SB-043 through SB-119
+
+Pre-merge `main` is `0b58b790`. Race briefing 202/poll, status AI health, meetings cache and track merge, barn billing reads, briefing fallback copy, and Claim Game local today are on `cursor/qa-jan2-backend-2130`. No migration. To roll back the API, redeploy `0b58b790`.
+
 # AI Fill stored records and provider health
 
 Pre-merge `main` is `2e8685df`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.

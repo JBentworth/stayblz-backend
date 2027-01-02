@@ -64,6 +64,7 @@ test("track aliases share one display name and one key", () => {
     ["Charles Town", "Hollywood Casino at Charles Town Races", "Charles Town"],
     ["Delta", "Delta Downs", "Delta Downs"],
     ["Sam Houston", "Sam Houston Race Park", "Sam Houston Race Park"],
+    ["Sam Houston Park", "Sam Houston", "Sam Houston Race Park"],
     ["Fair Grounds", "Fair Grounds Race Course", "Fair Grounds"],
     ["Sunland", "Sunland Park", "Sunland Park"],
     ["Turf Paradise", "TUP", "Turf Paradise"],

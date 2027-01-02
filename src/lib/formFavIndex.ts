@@ -1025,8 +1025,11 @@ export function listPeople(kind: "jockey" | "trainer", q: ListQuery) {
 // ── dashboard overview ───────────────────────────────────────────────────────────────────────────────────────────────
 const STAKES_CLASS = /stake|grade|^\s*g\s*[1-3]\s*$|listed/i;
 const STAKES_NAME = /stakes|\(g[1-3]\)|\bgrade\b|\bderby\b|\boaks\b|futurity|invitational|breeders'? cup/i;
-/** A stakes (or graded / listed) race, by FormFav's class or, failing that, by its name. */
+const NOT_STAKES = /\b(?:maiden|mdn|claiming|claimer|mcl)\b/i;
+/** A stakes (or graded / listed) race, by FormFav's class or, failing that, by its name. Maiden and claiming races are not stakes. */
 export function isStakes(r: { raceClass?: string | null; name?: string | null }) {
+  const text = `${r.raceClass ?? ""} ${r.name ?? ""}`;
+  if (NOT_STAKES.test(text)) return false;
   return (!!r.raceClass && STAKES_CLASS.test(r.raceClass)) || (!!r.name && STAKES_NAME.test(r.name));
 }
 

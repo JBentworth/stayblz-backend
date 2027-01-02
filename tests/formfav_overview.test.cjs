@@ -142,6 +142,8 @@ test("isStakes: by FormFav's class or by the race's name", () => {
   assert.equal(index.isStakes({ raceClass: null, name: "Kentucky Derby" }), true);
   assert.equal(index.isStakes({ raceClass: "Allowance", name: "Allowance Optional Claiming" }), false);
   assert.equal(index.isStakes({ raceClass: "Maiden Special Weight", name: "Maiden Claiming" }), false);
+  assert.equal(index.isStakes({ raceClass: "Stakes", name: "Maiden Stakes" }), false);
+  assert.equal(index.isStakes({ raceClass: "Stakes", name: "Claiming Stakes" }), false);
 });
 
 test("overview: next races soonest first, latest results with the top three, stakes, today's tracks and counts", async () => {
