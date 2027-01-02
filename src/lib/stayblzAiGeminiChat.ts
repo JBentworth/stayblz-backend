@@ -496,6 +496,8 @@ async function recordGeminiUsage(input: {
   if (!input.userId) return;
   const allowed = new Set(["barn_copilot", "sale_hip_analyze", "stallion_match", "race_briefing", "invoice_draft", "listing_writer", "claiming_value", "global_assistant"]);
   if (!input.feature || !allowed.has(input.feature)) return;
+  // Chat quota is recorded once by the assistant after a successful reply.
+  if (input.feature === "global_assistant") return;
   const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
     user_id: input.userId,
     feature: input.feature,

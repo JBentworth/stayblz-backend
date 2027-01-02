@@ -1,8 +1,14 @@
 # Jan 2 2 AM MT live sweep
 
-Pre-merge `main` is `2c3b9add`. Nominations schedule, Claim Game picks, and community media degrade to the last good answer or a 200 empty body when the database is busy. Race-card age is foaling year against the race date. Horse history uses one lifetime record, maps track slugs, and fills a blank peak figure. Admin racing lists default to US tracks. Nomination due status is computed against today. No migration.
+Pre-merge `main` is `a25f10ea`. Nominations schedule, Claim Game picks, and community media degrade to the last good answer or a 200 empty body when the database is busy. Race-card age is foaling year against the race date. Horse history uses one lifetime record, maps track slugs, and fills a blank peak figure. Admin racing lists default to US tracks. Nomination due status is computed against today. No migration.
 
-To roll this back, revert the squash-merge, or deploy `2c3b9add0cf22590e7fcd600f099e3373d39fcb9`. Rollback SHA: `2c3b9add0cf22590e7fcd600f099e3373d39fcb9`.
+To roll this back, revert the squash-merge, or deploy `a25f10ea80c07e560a81361dab6c83eeb423c367`. Rollback SHA: `a25f10ea80c07e560a81361dab6c83eeb423c367`.
+
+# AI Fill registration number and name-only lookup
+
+Pre-merge `main` is `2c3b9add`. Stored AI Fill now maps registration numbers from `owner_horses`, registry evidence, care claims, registry filing prefill, and sale hips. A stored match missing a number asks the live provider for that field only. Registered lookup accepts a name with no sire. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2c3b9add`. Rollback SHA: `2c3b9add`.
 
 # AI Fill live lookup unavailable
 

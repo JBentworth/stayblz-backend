@@ -219,26 +219,33 @@ export type HorsePageExtras = {
   lookupStatus?: string;
 };
 
-export async function horsePageExtras(horseId: string, horse: Row): Promise<HorsePageExtras> {
+export async function horsePageExtras(horseId: string, horse: Row | null | undefined): Promise<HorsePageExtras> {
   if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
+  const safeHorse = horse && typeof horse === "object" ? horse : {};
   const [summaries, profiles, seasons, marks, job] = await Promise.all([
     loadCareerSummaries([horseId]),
     loadPublicProfiles([horseId]),
     loadSeasons(horseId),
     loadHighlights(horseId),
     horsePublicLookupV2On()
-      ? supabase.from("horse_public_lookup_jobs").select("status,reason").eq("owner_horse_id", horseId).maybeSingle()
+      ? supabase.from("horse_public_lookup_jobs").select("status,reason").eq("owner_horse_id", horseId).order("updated_at", { ascending: false }).limit(1).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
   ]);
   let summary = summaryView(summaries.get(horseId), "unknown");
-  summary = await mergeCareerStarts(horse, summary);
-  summary = await alignCareerSummaryRecord(horse, summary);
+  try {
+    summary = await mergeCareerStarts(safeHorse, summary);
+    summary = await alignCareerSummaryRecord(safeHorse, summary);
+  } catch (error) {
+    const { isDatabaseBusy } = await import("./dbBusy.js");
+    if (isDatabaseBusy(error)) throw error;
+    summary = summaryView(summaries.get(horseId), "unknown");
+  }
   const profile = profiles.get(horseId);
   const pending = job.data?.status === "pending" || job.data?.status === "running";
   if (summary.starts == null && pending) summary = { ...summary, status: "pending" };
   const sales = Array.isArray(profile?.sales) ? profile.sales : [];
   const catalog = profile?.catalog && typeof profile.catalog === "object" ? profile.catalog : { url: null, sale: null, hip: null, book: null, session: null };
-  const sireFields = pageSireFields(horse, profile?.sire_details);
+  const sireFields = pageSireFields(safeHorse, profile?.sire_details);
   const extras = {
     careerSummary: horseCareerSummaryOn() ? summary : undefined,
     seasons: horseCareerSummaryOn() ? seasons : undefined,

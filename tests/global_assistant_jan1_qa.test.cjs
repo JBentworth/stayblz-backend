@@ -230,7 +230,7 @@ test("P1 stallion table prompts keep count, columns, and no other text", async (
 });
 
 test("P1 late-fee request proposes the late-fee card, not client reminders", async () => {
-  const prompt = "Add a $25 late fee to my most recent unpaid invoice.";
+  const prompt = "Add a $25 late fee to Ada's invoice.";
   const intent = plan.planAssistantTurn(prompt);
   assert.equal(intent.kind, "late_fee");
   assert.equal(intent.amountCents, 2500);
@@ -252,7 +252,7 @@ test("P1 confirm and cancel resolve the barn from the action token", async () =>
   const asked = await call("/api/ai/assistant/chat", {
     method: "POST",
     stable: stableA,
-    body: { message: "Add a $25 late fee to my most recent unpaid invoice.", route: "/workspace/billing", stableId: stableA },
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
   });
   const actionId = asked.data.pendingAction?.id;
   assert.ok(actionId, JSON.stringify(asked.data));
@@ -263,7 +263,7 @@ test("P1 confirm and cancel resolve the barn from the action token", async () =>
   const again = await call("/api/ai/assistant/chat", {
     method: "POST",
     stable: stableA,
-    body: { message: "Add a $25 late fee to my most recent unpaid invoice.", route: "/workspace/billing", stableId: stableA },
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
   });
   const confirmId = again.data.pendingAction?.id;
   assert.ok(confirmId, JSON.stringify(again.data));
@@ -322,7 +322,7 @@ test("P2 speech falls back to the Stayblz xAI key after chat moved to Gemini", a
   }
 });
 
-test("chat turns are metered and the reply exposes remaining quota", async () => {
+test("a built-in how-to answer does not add a usage-log row", async () => {
   const before = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
   const asked = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -330,9 +330,62 @@ test("chat turns are metered and the reply exposes remaining quota", async () =>
   });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
   assert.ok(asked.data.usage);
-  assert.equal(typeof asked.data.usage.remaining === "number" || asked.data.usage.remaining == null, true);
   const after = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
-  assert.equal(after.rows[0].n, before.rows[0].n + 1);
+  assert.equal(after.rows[0].n, before.rows[0].n);
+});
+
+test("chat turns are metered and the reply exposes remaining quota", async () => {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    gemini: process.env.GEMINI_API_KEY,
+    provider: process.env.STAYBLZ_AI_PROVIDER,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  process.env.STAYBLZ_AI_PROVIDER = "gemini";
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    try {
+      if (new URL(String(url)).hostname === "generativelanguage.googleapis.com") {
+        const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
+        const encoder = new TextEncoder();
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: json }] } }] })}\n\n`));
+            controller.close();
+          },
+        });
+        return { ok: true, status: 200, body, json: async () => ({ candidates: [{ content: { parts: [{ text: json }] } }] }) };
+      }
+    } catch {
+      // Local test server calls stay on the real fetch.
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const beforeLog = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
+    const baseline = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How do I send an invoice?", route: "/dashboard" },
+    });
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "What should I check before a claiming race?", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /claiming price|last start/i);
+    assert.equal(asked.data.usage.remaining, baseline.data.usage.remaining - 1);
+    const afterLog = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
+    assert.equal(afterLog.rows[0].n, beforeLog.rows[0].n + 1);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.gemini == null) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous.gemini;
+    if (previous.provider == null) delete process.env.STAYBLZ_AI_PROVIDER;
+    else process.env.STAYBLZ_AI_PROVIDER = previous.provider;
+  }
 });
 
 test("GET /api/notifications/alerts retries a failed list instead of failing the first read", async () => {
