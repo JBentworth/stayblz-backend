@@ -55,7 +55,14 @@ async function readPreviewUpload(req: Request) {
   const typeHeader = req.headers["content-type"];
   const type = typeof typeHeader === "string" ? typeHeader : "";
   if (type.toLowerCase().includes("multipart/form-data")) {
-    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const raw = req.body;
+    const body = Array.isArray(raw)
+      ? Buffer.alloc(0)
+      : typeof raw === "string"
+        ? Buffer.from(raw)
+        : raw instanceof Uint8Array
+          ? Buffer.from(raw)
+          : Buffer.alloc(0);
     const parsed = parseMultipart(body, type);
     if (!parsed.file?.body.length) return { error: "Upload a CSV or .xlsx foaling sheet." };
     return {

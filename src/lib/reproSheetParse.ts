@@ -546,10 +546,10 @@ function headerString(value: unknown) {
 }
 
 function bodyBuffer(value: unknown) {
-  if (!Buffer.isBuffer(value)) return Buffer.alloc(0);
-  const copy = Buffer.alloc(value.length);
-  value.copy(copy);
-  return copy;
+  if (Array.isArray(value)) return Buffer.alloc(0);
+  if (typeof value === "string") return Buffer.from(value);
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  return Buffer.alloc(0);
 }
 
 export function parseMultipart(body: unknown, contentType: unknown): { fields: Record<string, string>; file?: { filename: string; mime: string; body: Buffer } } {
