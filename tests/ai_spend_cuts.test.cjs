@@ -37,7 +37,7 @@ const {
   resetHorsePublicLookupForTests,
   setHorsePublicLookupFetch,
 } = require("../dist/lib/horsePublicLookup");
-const { BRIEFING_CACHE_MS, BRIEFING_POST_RACE_CACHE_MS } = require("../dist/lib/stayblzAiRaceBriefing");
+const { BRIEFING_CACHE_MS } = require("../dist/lib/stayblzAiRaceBriefing");
 
 function requestHost(url) {
   try {
@@ -117,9 +117,8 @@ test("two users with the same question never share a cached reply that used priv
   clearAssistantAnswerCache();
 });
 
-test("race briefing cache TTLs stay long enough to reuse the same race", () => {
-  assert.equal(BRIEFING_CACHE_MS, 30 * 60_000);
-  assert.equal(BRIEFING_POST_RACE_CACHE_MS, 6 * 60 * 60_000);
+test("race briefing cache TTL stays at today's 5 minutes", () => {
+  assert.equal(BRIEFING_CACHE_MS, 5 * 60_000);
 });
 
 test("Google Search grounding keeps current behavior unless the narrow flag is on", () => {
