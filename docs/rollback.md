@@ -1,8 +1,8 @@
 # AI Fill stored records and provider health
 
-Pre-merge `main` is `7e4d05c4`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
+Pre-merge `main` is `012edfa0`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
 
-To roll this back, revert the squash-merge, or deploy `7e4d05c4`. Rollback SHA: `7e4d05c4`.
+To roll this back, revert the squash-merge, or deploy `012edfa0`. Rollback SHA: `012edfa0`.
 
 # Add Horse AI Fill regression fallback
 

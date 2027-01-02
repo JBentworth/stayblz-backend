@@ -1,5 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const http = require("node:http");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -22,6 +23,13 @@ const barnWatchEscalation = require("../dist/lib/barnWatchEscalation");
 const barnWatchWatchdog = require("../dist/lib/barnWatchWatchdog");
 const barnWatchPush = require("../dist/lib/barnWatchPush");
 const barnWatchFeedback = require("../dist/lib/barnWatchFeedback");
+const barnWatchCache = require("../dist/lib/barnWatchCache");
+const barnWatchCapture = require("../dist/lib/barnWatchEventCapture");
+
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -30,6 +38,9 @@ const stranger = "d4444444-4444-4444-8444-444444444444";
 
 let database, db, server, origin, barnId, otherBarnId;
 let ownerToken, managerToken, memberToken, strangerToken;
+let upstream, upstreamOrigin;
+const snapshotHits = { count: 0, hang: false };
+const hangingSnapshots = [];
 const tokens = [];
 
 async function resetAll() {
@@ -42,6 +53,14 @@ async function resetAll() {
   barnWatchWatchdog.resetBarnWatchWatchdog();
   barnWatchPush.resetBarnWatchPush();
   barnWatchFeedback.resetBarnWatchFeedback();
+  barnWatchCache.resetBarnWatchCache();
+  barnWatchCapture.resetBarnWatchEventCapture();
+  snapshotHits.count = 0;
+  snapshotHits.hang = false;
+  while (hangingSnapshots.length) {
+    const res = hangingSnapshots.pop();
+    res.destroy();
+  }
 }
 
 async function camerasJson(map) {
@@ -76,6 +95,27 @@ before(async () => {
   memberToken = auth.createSession({ id: member, username: "member-ingest@example.test", displayName: "Member", role: "member", email: "member-ingest@example.test" });
   strangerToken = auth.createSession({ id: stranger, username: "stranger-ingest@example.test", displayName: "Stranger", role: "member", email: "stranger-ingest@example.test" });
   tokens.push(ownerToken, managerToken, memberToken, strangerToken);
+  upstream = http.createServer((req, res) => {
+    if (req.url === "/live.m3u8") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n");
+      return;
+    }
+    if (req.url === "/snap.jpg") {
+      snapshotHits.count += 1;
+      if (snapshotHits.hang) {
+        hangingSnapshots.push(res);
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "image/jpeg" });
+      res.end(TINY_JPEG);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  upstreamOrigin = "http://127.0.0.1:" + upstream.address().port;
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
@@ -96,6 +136,7 @@ after(async () => {
   barnWatchCalls.useBarnWatchCallFetch(null);
   await resetAll();
   await new Promise((resolve) => server.close(resolve));
+  await new Promise((resolve) => upstream.close(resolve));
   await database.close();
 });
 
@@ -764,4 +805,128 @@ test("production call webhook URL uses the API host and the #579 path", async ()
   process.env.NODE_ENV = "production";
   assert.equal(barnWatchCalls.barnWatchCallWebhookUrl(), "https://api.stayblz-app.com/api/barns/watch-calls/webhook");
   process.env.NODE_ENV = previous;
+});
+
+async function armCaptureCamera() {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{
+      id: "stall-1",
+      name: "Foaling stall",
+      subUrl: upstreamOrigin + "/live.m3u8",
+      snapshotUrl: upstreamOrigin + "/snap.jpg",
+    }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
+}
+
+async function postCaptureEvent({ id, ts, type = "restless", severity = "warning", snapshot }) {
+  return call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1", "Idempotency-Key": id },
+    body: {
+      id,
+      ts,
+      camera: "stall-1",
+      type,
+      severity,
+      details: {},
+      ...(snapshot ? { snapshot } : {}),
+    },
+  });
+}
+
+test("fallback capture stores one camera frame without delaying the alert", async () => {
+  await armCaptureCamera();
+  snapshotHits.hang = true;
+  const started = Date.now();
+  const created = await postCaptureEvent({ id: "evt-capture-slow", ts: new Date().toISOString() });
+  const elapsed = Date.now() - started;
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(elapsed < 3000, true, `alert path took ${elapsed}ms`);
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count >= 1, true);
+  const stored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [created.data.eventId]);
+  assert.equal(stored.rows.length, 0);
+  snapshotHits.hang = false;
+});
+
+test("fallback capture stores a JPEG for a new event and a silently stored watch-mode event", async () => {
+  await armCaptureCamera();
+  const created = await postCaptureEvent({ id: "evt-capture-live", ts: new Date().toISOString() });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  const stored = await db.query("select jpeg_base64 from barn_watch_event_snapshots where event_id=$1", [created.data.eventId]);
+  assert.equal(stored.rows.length, 1);
+  const listed = await call(`/api/barns/${barnId}/watch-events`, { token: memberToken });
+  const row = listed.data.find((event) => event.id === created.data.eventId);
+  assert.equal(row.hasSnapshot, true);
+  assert.equal(row.snapshotStatus, "available");
+
+  await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "watch", sensitivity: "high" },
+  });
+  const silent = await postCaptureEvent({ id: "evt-capture-watch", ts: new Date().toISOString() });
+  assert.equal(silent.status, 200, JSON.stringify(silent.data));
+  assert.equal(silent.data.suppressedReason, "watch_mode");
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  const silentStored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [silent.data.eventId]);
+  assert.equal(silentStored.rows.length, 1);
+});
+
+test("fallback capture skips watcher JPEGs, duplicates, delayed events, offline events, and test cameras", async () => {
+  await armCaptureCamera();
+  const watcher = await postCaptureEvent({
+    id: "evt-capture-watcher",
+    ts: new Date().toISOString(),
+    snapshot: TINY_JPEG.toString("base64"),
+  });
+  assert.equal(watcher.status, 200, JSON.stringify(watcher.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count, 0);
+
+  const first = await postCaptureEvent({ id: "evt-capture-dup", ts: new Date().toISOString() });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  const hitsAfterFirst = snapshotHits.count;
+  assert.equal(hitsAfterFirst >= 1, true);
+  const dup = await postCaptureEvent({ id: "evt-capture-dup", ts: new Date().toISOString() });
+  assert.equal(dup.status, 200, JSON.stringify(dup.data));
+  assert.equal(dup.data.duplicate, true);
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count, hitsAfterFirst);
+
+  const delayed = await postCaptureEvent({
+    id: "evt-capture-old",
+    ts: new Date(Date.now() - 120_000).toISOString(),
+  });
+  assert.equal(delayed.status, 200, JSON.stringify(delayed.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count, hitsAfterFirst);
+  const delayedStored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [delayed.data.eventId]);
+  assert.equal(delayedStored.rows.length, 0);
+
+  const offline = await postCaptureEvent({
+    id: "evt-capture-offline",
+    ts: new Date().toISOString(),
+    type: "no_video",
+    severity: "critical",
+  });
+  assert.equal(offline.status, 200, JSON.stringify(offline.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count, hitsAfterFirst);
+
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await armFoaling();
+  snapshotHits.count = 0;
+  const testCam = await postCaptureEvent({ id: "evt-capture-testcam", ts: new Date().toISOString() });
+  assert.equal(testCam.status, 200, JSON.stringify(testCam.data));
+  await barnWatchCapture.waitForBarnWatchEventCaptures();
+  assert.equal(snapshotHits.count, 0);
 });
