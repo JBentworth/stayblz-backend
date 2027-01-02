@@ -78,7 +78,7 @@ async function call(user, path, { body, raw, type, method } = {}) {
   const buf = Buffer.from(await response.arrayBuffer());
   let data = null;
   try { data = JSON.parse(buf.toString()); } catch { /* pdf */ }
-  return { status: response.status, data, buf };
+  return { status: response.status, data, buf, headers: Object.fromEntries(response.headers.entries()) };
 }
 
 async function horse(owner, fields) {
@@ -132,11 +132,20 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(docs.status, 200, JSON.stringify(docs.data));
   const flat = docs.data.groups.flatMap((group) => group.documents);
   assert.equal(flat.length, 31);
+  assert.ok(flat.every((doc) => /^https:\/\//.test(doc.officialFormUrl || "")), "every form has an official AQHA form URL");
+  const embryo = flat.find((doc) => doc.key === "aqha_embryo_transfer_enrollment");
+  const leaseForm = flat.find((doc) => doc.key === "aqha_registration_lease_form");
+  assert.equal(embryo.rushAvailable, false);
+  assert.equal(embryo.rush, null);
+  assert.equal(embryo.mareOnly, true);
+  assert.equal(leaseForm.rushAvailable, false);
+  assert.equal(leaseForm.rush, null);
   assert.ok(flat.every((doc) => doc.fees.length === 0 ? doc.feeNote === "Check current fee" : doc.fees.every((fee) => fee.sourceUrl && fee.verifiedOn === "2026-12-12")));
   const transfer = flat.find((doc) => doc.key === "aqha_transfer_report");
   assert.equal(transfer.replyToEmail, "ann@example.test");
   assert.ok(transfer.fields.some((field) => /date of sale/i.test(field.label)));
   assert.equal(transfer.signatureSpots.some((spot) => spot.who === "Seller" && spot.owner), true);
+  assert.equal(transfer.signatureSpots.some((spot) => spot.who === "Buyer" && !spot.owner), true);
   const internationalForm = flat.find((doc) => doc.key === "aqha_international_registration_application");
   assert.match(internationalForm.officialFormUrl, /^https:\/\/www\.aqha\.com\//);
   assert.equal(internationalForm.pdfUrl, internationalForm.officialFormUrl);
@@ -193,6 +202,8 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
     body: { proposedNames: ["Golden Test", "Second Choice"], choices: { rush: false } },
   });
   assert.equal(pdf.status, 200, pdf.buf.slice(0, 80).toString());
+  assert.equal(pdf.headers["x-stayblz-pdf-final"], "0");
+  assert.match(pdf.headers["x-stayblz-official-form-url"] || "", /^https:\/\//);
   assert.equal(pdf.buf.subarray(0, 5).toString(), "%PDF-");
   const filledText = await pdfText(pdf.buf);
   assert.match(filledText, /Golden Test/);
@@ -370,9 +381,10 @@ test("owner profile, name-change mapping, wizard answers, coverage, signature, o
   assert.equal(huge.status, 400);
 
   const signed = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_horse_name_change/prefill`, {
-    body: { applySignature: true, confirmDate: true, owners: [{ name: "Ann Archer" }, { name: "Ben Bishop" }] },
+    body: { applySignature: true, signedRoles: ["Owner"], confirmDate: true, owners: [{ name: "Ann Archer" }, { name: "Ben Bishop" }] },
   });
   assert.equal(signed.status, 200);
+  assert.equal(signed.headers["x-stayblz-pdf-final"], "1");
   const signedPdf = await PDFDocument.load(signed.buf);
   assert.ok(signedPdf.getPageCount() >= 1);
 
@@ -419,6 +431,46 @@ test("owner profile, name-change mapping, wizard answers, coverage, signature, o
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   assert.equal(confirmed.data.status, "confirmed");
   assert.equal(confirmed.data.markings.description, "QA Test star");
+  const emptyHorse = await horse(ann, { name: "No Markings Horse" });
+  const noop = await call(ann, `/api/my-horses/${emptyHorse}/markings/confirm`, { method: "PUT", body: { description: "QA Test star" } });
+  assert.equal(noop.status, 200, JSON.stringify(noop.data));
+  assert.equal(noop.data.noop, true);
+  assert.equal(noop.data.markings.description, "QA Test star");
+  const internationalHorse = await horse(ann, { name: "International Markings" });
+  await call(ann, `/api/my-horses/${internationalHorse}/registry-documents/aqha_international_registration_application/prefill`, { body: {} });
+  const internationalConfirm = await call(ann, `/api/my-horses/${internationalHorse}/markings/confirm`, { method: "PUT", body: { description: "QA Test star" } });
+  assert.equal(internationalConfirm.status, 200, JSON.stringify(internationalConfirm.data));
+  assert.equal(internationalConfirm.data.noop, true);
+  assert.equal(internationalConfirm.data.markings.description, "QA Test star");
+
+  const gelding = await horse(ann, { name: "Not A Mare", sex: "gelding" });
+  const mareOnly = await call(ann, `/api/my-horses/${gelding}/registry-documents/aqha_embryo_transfer_enrollment/prefill`, { body: {} });
+  assert.equal(mareOnly.status, 422, JSON.stringify(mareOnly.data));
+  assert.equal(mareOnly.data.code, "mare_required");
+
+  const leaseHorse = await horse(ann, { name: "Lease Horse", sex: "mare" });
+  await database.db.query(
+    `insert into registry_memberships(account_id, registry, member_id, expires_on, term)
+     values ($1, 'AQHA', '7000001', '2028-01-01', '12-month')
+     on conflict (account_id, registry) do update set member_id=excluded.member_id`,
+    [ann],
+  );
+  const leasePdf = await call(ann, `/api/my-horses/${leaseHorse}/registry-documents/aqha_registration_lease_form/prefill`, {
+    body: {
+      answers: { "Name of lessee": "QA Lessee", "Lessee AQHA Member ID": "7000002", "AQHA Member ID": "7000002" },
+      confirmDate: true,
+      applySignature: true,
+      signedRoles: ["Owner"],
+      paymentMethod: "hand",
+      signature: { method: "typed", typedName: "Ann Archer" },
+    },
+  });
+  assert.equal(leasePdf.status, 200, leasePdf.buf.slice(0, 80).toString());
+  assert.equal(leasePdf.headers["x-stayblz-pdf-final"], "1");
+  assert.equal(leasePdf.headers["x-stayblz-signer-name"], "Ann Archer");
+  const leaseText = await pdfText(leasePdf.buf);
+  assert.equal((leaseText.match(/7000001/g) ?? []).length, 2);
+  assert.equal((leaseText.match(/7000002/g) ?? []).length, 2);
 
   const removed = await call(ann, "/api/registry-documents/signature", { method: "DELETE" });
   assert.equal(removed.status, 200);

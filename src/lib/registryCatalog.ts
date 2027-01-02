@@ -60,6 +60,10 @@ const LEGACY: Record<string, string> = {
 
 const TB_BLOCK = /embryo|frozen semen|artificial insemination/i;
 
+export function officialFormUrl(doc: CatalogDocument) {
+  return doc.pdf_url || doc.official_page_url || doc.online_option_url || doc.source_urls[0] || null;
+}
+
 export function catalogDocument(key: string) {
   const id = LEGACY[key] ?? key;
   return catalog.find((doc) => doc.key === id);

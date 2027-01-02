@@ -41,9 +41,11 @@ export type PrefillBody = {
   fillDate?: boolean;
   answers?: Record<string, string>;
   owners?: PrefillOwner[];
-  paymentMethod?: "card" | "general_account" | "aqha_account" | "check" | "money_order" | null;
+  paymentMethod?: "card" | "general_account" | "aqha_account" | "check" | "money_order" | "hand" | null;
   card?: PrefillCard;
   applySignature?: boolean;
+  signedRoles?: string[];
+  signedSpotIds?: string[];
   breeding?: { mares?: { name?: string; registrationNumber?: string }[] };
   lease?: { lesseeName?: string; lesseeMemberId?: string };
 };
@@ -202,6 +204,10 @@ export function prefillValues(input: {
   }
   if (answers.proposedName1) values.proposed_names = proposedNameList([answers.proposedName1, answers.proposedName2 ?? "", answers.proposedName3 ?? ""]).join("\n");
   applyAnswerAliases(values);
+  const recordedOwnerId = (input.owner.memberId || input.ownerMemberId || "").trim();
+  const typedOwnerId = (answers["Owner AQHA Member ID"] ?? answers["owner.member_id"] ?? "").trim();
+  if (typedOwnerId) values["owner.member_id"] = typedOwnerId;
+  else if (recordedOwnerId) values["owner.member_id"] = recordedOwnerId;
   if (!values["horse.dam_owner"] && values["owner.full_name"]) values["horse.dam_owner"] = values["owner.full_name"];
   if (values["breeding.cover_dates"] && !values["breeding.year"]) {
     const year = values["breeding.cover_dates"].match(/(20\d{2})/);
@@ -211,8 +217,10 @@ export function prefillValues(input: {
     values["embryo.year"] = values["embryo.year"] || values["breeding.year"];
   }
   const lifetime = `${values["embryo.lifetime"] ?? ""} ${values["Lifetime embryo enrollment (checkbox)"] ?? ""}`.toLowerCase();
-  if (/life|yes|true|lifetime/.test(lifetime)) values["embryo.lifetime"] = "lifetime";
-  else if (values["embryo.year"]) values["embryo.season"] = "annual";
+  if (/life|yes|true|lifetime/.test(lifetime)) {
+    values["embryo.lifetime"] = "lifetime";
+    values["embryo.season"] = "";
+  } else if (values["embryo.year"]) values["embryo.season"] = "annual";
   const method = (values["breeding.method"] ?? "").toLowerCase();
   if (method) {
     if (/live|pasture/.test(method)) values["breeding.method"] = "live";

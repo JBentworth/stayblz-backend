@@ -158,6 +158,132 @@ test("final PDFs parse, keep card digits off dates, and carry the owner signatur
   assert.equal(signatureSpots("aqha_stallion_breeding_report").find((spot) => spot.owner && !/cardholder/i.test(spot.who)).who, "Stallion owner");
 });
 
+test("signatures stamp once per signed role, skip hand-pay cardholder, and keep form coordinates", async () => {
+  const transferSpots = signatureSpots("aqha_transfer_report");
+  assert.deepEqual(transferSpots.map((spot) => spot.who), ["Seller", "Buyer"]);
+  assert.equal(transferSpots.find((spot) => spot.who === "Seller").y, 374);
+  assert.equal(signatureSpots("aqha_stallion_breeding_report").find((spot) => spot.who === "Stallion owner").y, 128);
+  assert.equal(signatureSpots("aqha_corrected_certificate").find((spot) => spot.who === "Owner").y, 222);
+  assert.equal(signatureSpots("aqha_stallion_breeding_report").find((spot) => spot.who === "Cardholder").owner, false);
+
+  const sellerOnly = await fillRegistryPdf("aqha_transfer_report", prefillValues({
+    horse: { name: "B Grateful", sex: "gelding", color: "Sorrel", sire: "Kiss My Hocks", dam: "Monica's Favorite", registration_number: "9000001", state_bred: "TX" },
+    owner: { name: "Jason Berry", email: "jason@example.test", city: "Saratoga Springs", state: "UT", zip: "84045", address: "27 W Hollyhock Cir", phone: "8014718330", memberId: "7000001", country: "US" },
+    ownerMemberId: "7000001",
+    microchip: "985000111",
+    buyer: { name: "QA Buyer", email: "qa-buyer@example.com", city: "Amarillo", state: "", memberId: "7000002", address: "1 QA Test Rd", zip: "79101", phone: "555-0100" },
+    body: { answers: { "Buyer state": "UT", "Areas of interest (marketing checkboxes)": "Racing" }, confirmDate: true, paymentMethod: "hand" },
+  }), ["form.date"], {
+    fillDate: true,
+    payment: { method: "hand" },
+    signature: { method: "typed", typedName: "Jason Berry" },
+    signedRoles: ["Seller"],
+  });
+  const transfer = await textOf(sellerOnly);
+  assert.equal((transfer.match(/Jason Berry/g) ?? []).length, 2, "printed name plus one seller signature");
+  assert.match(transfer, /Amarillo, UT/);
+  assert.match(transfer, /X/);
+  assert.match(transfer, /Breeding/);
+
+  const sbrHand = await fillRegistryPdf("aqha_stallion_breeding_report", values({
+    "Registered name of mare(s) bred": "QA Mare",
+    "Fee selections (stallion fee, per-mare fee, late fee, 12-month membership)": "stallion",
+  }), ["form.date"], {
+    fillDate: true,
+    payment: { method: "hand" },
+    signature: { method: "typed", typedName: "Jason Berry" },
+    signedRoles: ["Stallion owner"],
+  });
+  const sbrText = await textOf(sbrHand);
+  assert.equal((sbrText.match(/Jason Berry/g) ?? []).length, 1);
+  assert.match(sbrText, /X\s*STALLION FEE|STALLION FEE/);
+  assert.match(sbrText, /X/);
+
+  const corrected = await fillRegistryPdf("aqha_corrected_certificate", values({
+    "COLOR - correct horse color": "Bay",
+    "Location of microchip (Left Nuchal Ligament / Right Nuchal Ligament / Upper Lip / Other)": "Left Nuchal Ligament",
+  }), ["form.date"], {
+    fillDate: true,
+    payment: { method: "hand" },
+    signature: { method: "typed", typedName: "Jason Berry" },
+    signedRoles: ["Owner"],
+  });
+  const correctedText = await textOf(corrected);
+  assert.equal((correctedText.match(/Jason Berry/g) ?? []).length, 1);
+  assert.match(correctedText, /X\s*Left Nuchal Ligament|Left Nuchal Ligament/);
+  assert.match(correctedText, /X/);
+});
+
+test("duplicate and lease signatures sit on the printed lines", async () => {
+  assert.equal(signatureSpots("aqha_duplicate_certificate").find((spot) => spot.who === "Owner").y, 318);
+  assert.equal(signatureSpots("aqha_registration_lease_form").find((spot) => spot.who === "Owner").y, 274);
+  assert.equal(signatureSpots("aqha_embryo_transfer_enrollment").find((spot) => spot.id === "payer").who, "Person agreeing to pay expenses");
+});
+
+test("embryo lifetime checks only the lifetime boxes and paints the year one digit per cell", async () => {
+  const lifetime = await fillRegistryPdf("aqha_embryo_transfer_enrollment", prefillValues({
+    horse: { name: "B Grateful", sex: "mare", registration_number: "9000001" },
+    owner: { name: "Jason Berry", email: "jason@example.test", city: "Saratoga Springs", state: "UT", memberId: "7000001" },
+    ownerMemberId: "7000001",
+    microchip: "",
+    buyer: { name: "", email: "", city: "", memberId: "" },
+    body: { answers: { "Lifetime embryo enrollment (checkbox)": "Lifetime", "Embryo enrollment for one breeding season: breeding year": "2027" }, confirmDate: true, paymentMethod: "hand" },
+  }), ["form.date"], {
+    fillDate: true,
+    payment: { method: "hand" },
+    signature: { method: "typed", typedName: "Jason Berry" },
+    signedRoles: ["Owner"],
+  });
+  const lifetimeText = await textOf(lifetime);
+  assert.match(lifetimeText, /X\s*LIFETIME EMBRYO ENROLLMENT|LIFETIME EMBRYO ENROLLMENT/);
+  assert.equal(/X\s*EMBRYO ENROLLMENT FOR ONE BREEDING SEASON/.test(lifetimeText), false);
+  assert.equal((lifetimeText.match(/Jason Berry/g) ?? []).length, 1);
+  assert.equal(/Jason Berry[\s\S]*Jason Berry/.test(lifetimeText) && /Cardholder/i.test(lifetimeText) && (lifetimeText.match(/Jason Berry/g) ?? []).length > 1, false);
+
+  const annual = await fillRegistryPdf("aqha_embryo_transfer_enrollment", prefillValues({
+    horse: { name: "B Grateful", sex: "mare", registration_number: "9000001" },
+    owner: { name: "Jason Berry", email: "jason@example.test", city: "Saratoga Springs", state: "UT", memberId: "7000001" },
+    ownerMemberId: "7000001",
+    microchip: "",
+    buyer: { name: "", email: "", city: "", memberId: "" },
+    body: { answers: { "Embryo enrollment for one breeding season: breeding year": "2027" }, confirmDate: true, paymentMethod: "hand" },
+  }), ["form.date"], { fillDate: true, payment: { method: "hand" } });
+  const annualText = await textOf(annual);
+  assert.match(annualText, /X\s*EMBRYO ENROLLMENT FOR ONE BREEDING SEASON|EMBRYO ENROLLMENT FOR ONE BREEDING SEASON/);
+  assert.equal(/X\s*LIFETIME EMBRYO ENROLLMENT/.test(annualText), false);
+  assert.match(annualText.replace(/\s+/g, ""), /2027/);
+  const yearXml = execFileSync("pdftotext", ["-bbox-layout", "-", "-"], { input: annual, encoding: "utf8" });
+  const digits = [...yearXml.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)"[^>]*>([2027])<\/word>/g)]
+    .map((match) => ({ x: Number(match[1]), y: Number(match[2]), t: match[3] }))
+    .filter((word) => word.y > 300 && word.y < 360)
+    .sort((a, b) => a.x - b.x);
+  assert.deepEqual(digits.map((word) => word.t), ["2", "0", "2", "7"]);
+});
+
+test("lease prints owner and lessee IDs in their own spots and skips an unsigned lessee date", async () => {
+  const pdf = await fillRegistryPdf("aqha_registration_lease_form", prefillValues({
+    horse: { name: "B Grateful", sex: "mare", registration_number: "9000001" },
+    owner: { name: "Jason Berry", email: "jason@example.test", city: "Saratoga Springs", state: "UT", memberId: "7000001" },
+    ownerMemberId: "7000001",
+    microchip: "",
+    buyer: { name: "QA Lessee", email: "", city: "", memberId: "" },
+    body: { answers: { "Name of lessee": "QA Lessee", "Lessee AQHA Member ID": "7000002", "AQHA Member ID": "7000002", "Lease dates (from - to)": "01/15/2027 to 01/15/2028" }, confirmDate: true, paymentMethod: "hand" },
+  }), ["form.date"], {
+    fillDate: true,
+    payment: { method: "hand" },
+    signature: { method: "typed", typedName: "Jason Berry" },
+    signedRoles: ["Owner"],
+  });
+  const text = await textOf(pdf);
+  assert.equal((text.match(/7000001/g) ?? []).length, 2, "owner ID in both owner spots");
+  assert.equal((text.match(/7000002/g) ?? []).length, 2, "lessee ID in both lessee spots");
+  const today = new Date();
+  const stamp = `${String(today.getMonth() + 1).padStart(2, "0")}/${String(today.getDate()).padStart(2, "0")}/${today.getFullYear()}`;
+  const signingDates = text.match(new RegExp(stamp.replace(/\//g, "\\/"), "g")) ?? [];
+  assert.equal(signingDates.length, 1, `only the owner signing date prints, got ${signingDates.join(",")}`);
+  assert.equal((text.match(/Jason Berry/g) ?? []).length, 2, "printed owner name plus one owner signature");
+});
+
 test("drawn signature still lands on the name-change form", async () => {
   const pdf = await fillRegistryPdf("aqha_horse_name_change", values({ proposedNames: "Choice One" }), ["form.date"], {
     fillDate: true,
