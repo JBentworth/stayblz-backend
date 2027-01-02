@@ -32,6 +32,7 @@ jobs:
           envs: PM2_LINES,NGINX_LINES
           script: |
             set -eu
+            cd ~/stayblz-backend
             clamp() {
               value=$1
               fallback=$2
@@ -86,7 +87,7 @@ jobs:
             echo "SERVER_LOGS uptime"
             uptime
             echo "SERVER_LOGS pm2-app last ${PM2_N}"
-            pm2 logs stayblz-api --nostream --lines "$PM2_N" 2>/dev/null | redact || true
+            pm2 logs "$(bash scripts/active-api-name.sh)" --nostream --lines "$PM2_N" 2>/dev/null | redact || true
             echo "SERVER_LOGS nginx-error last ${NGINX_N}"
             if [ -r /var/log/nginx/error.log ]; then
               tail -n "$NGINX_N" /var/log/nginx/error.log | redact || true

@@ -18,11 +18,12 @@ jobs:
           command_timeout: 3m
           script: |
             set -eu
-            echo "HORSE_AI_FILL_LOG health $(curl -fsS localhost:4000/api/health || true)"
+            cd ~/stayblz-backend
+            echo "HORSE_AI_FILL_LOG health $(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health || true)"
             echo "HORSE_AI_FILL_LOG pm2"
             pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){console.log("HORSE_AI_FILL_LOG pm2",p.name,p.pm2_env&&p.pm2_env.status,"restarts",p.pm2_env&&p.pm2_env.restart_time,"uptime",p.pm2_env&&p.pm2_env.pm_uptime)}}catch(e){console.log("HORSE_AI_FILL_LOG pm2 unread")}})'
             echo "HORSE_AI_FILL_LOG app"
-            pm2 logs stayblz-api --lines 250 --nostream 2>/dev/null | grep -E 'horse-ai-fill|Gemini|timed out|Error' | tail -n 80 || true
+            pm2 logs "$(bash scripts/active-api-name.sh)" --lines 250 --nostream 2>/dev/null | grep -E 'horse-ai-fill|Gemini|timed out|Error' | tail -n 80 || true
             echo "HORSE_AI_FILL_LOG nginx"
             if [ -r /var/log/nginx/access.log ]; then
               grep -E 'horses/ai-fill' /var/log/nginx/access.log | tail -n 40 || true

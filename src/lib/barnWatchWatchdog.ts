@@ -31,6 +31,7 @@ import {
   rememberArmed,
 } from "./barnWatchHeartbeatStore";
 import { persistEventRecord } from "./barnWatchFeedback";
+import { holdsJobLease } from "./jobSupervisor";
 
 export const WATCHDOG_TICK_MS = 30_000;
 export const STARTUP_GRACE_MS = 5 * 60 * 1000;
@@ -436,6 +437,7 @@ export async function tickBarnWatchWatchdog(now = Date.now()) {
 }
 
 async function tickBarnWatchWatchdogInner(now = Date.now()) {
+  if (!holdsJobLease()) return { offline: 0, resolved: 0, tests: 0 };
   if (!barnWatchOn()) return { offline: 0, resolved: 0, tests: 0 };
   await ensureHydrated();
   await seedSupremeQ();

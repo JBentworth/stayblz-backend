@@ -47,7 +47,7 @@ jobs:
               echo "The server .env is missing."
               exit 1
             fi
-            features=$(curl -fsS localhost:4000/api/features || true)
+            features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features || true)
             echo "$features" | tr ',' '\n' | grep communityHorseProfile1223 || echo "localhost /api/features: communityHorseProfile1223 not reported"
             public=$(curl -s https://api.stayblz-app.com/api/features || true)
             echo "$public" | tr ',' '\n' | grep communityHorseProfile1223 || echo "public /api/features: communityHorseProfile1223 not reported"
@@ -70,14 +70,14 @@ jobs:
             fi
             grep -q "^FEATURE_COMMUNITY_HORSE_PROFILE_1223=${state}$" .env
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null; then break; fi
               sleep 3
             done
-            curl -fsS localhost:4000/api/health >/dev/null
-            features=$(curl -fsS localhost:4000/api/features)
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null
+            features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features)
             echo "$features" | tr ',' '\n' | grep communityHorseProfile1223
             public=""
             for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -90,12 +90,12 @@ jobs:
             echo "$public" | tr ',' '\n' | grep communityHorseProfile1223
             if [ "$state" = "on" ]; then
               if ! echo "$features" | grep -q '"communityHorseProfile1223":"on"' || ! echo "$public" | grep -q '"communityHorseProfile1223":"on"'; then
-                echo "::error::communityHorseProfile1223 is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+                echo "::error::communityHorseProfile1223 is still off after the reload. Check: pm2 logs "$(bash scripts/active-api-name.sh)" --lines 50"
                 exit 1
               fi
             else
               if ! echo "$features" | grep -q '"communityHorseProfile1223":"off"' || ! echo "$public" | grep -q '"communityHorseProfile1223":"off"'; then
-                echo "::error::communityHorseProfile1223 is still on after the reload. Check: pm2 logs stayblz-api --lines 50"
+                echo "::error::communityHorseProfile1223 is still on after the reload. Check: pm2 logs "$(bash scripts/active-api-name.sh)" --lines 50"
                 exit 1
               fi
             fi

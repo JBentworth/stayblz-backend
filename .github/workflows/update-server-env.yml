@@ -177,24 +177,24 @@ jobs:
               done
               export RENDER_GIT_COMMIT
               RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-              pm2 reload ecosystem.config.cjs --update-env
+              bash scripts/reload-active-api.sh
               pm2 save
               local i
               for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+                if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null 2>&1; then break; fi
                 sleep 3
               done
               sleep 2
-              if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "STRIPE_SECRET_KEY|TELNYX_API_KEY|TELNYX_PUBLIC_KEY|TELNYX_FROM_NUMBER|RESEND_API_KEY|XAI_API_KEY|STAYBLZ_AI_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|STAYBLZ_AI_MODEL|STAYBLZ_AI_BASE_URL|STAYBLZ_AI_PROVIDER|STAYBLZ_AI_WEB_SEARCH|GEMINI_MODEL|STAYBLZ_AI_VISION_MODEL|SMS_PROVIDER|EMAIL_PROVIDER|EMAIL_FROM|FEATURE_SMS|FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD|FEATURE_REPORTS|FEATURE_APPLE_SIGNIN|FEATURE_APPLE_IAP|QUICKBOOKS_CLIENT_ID|QUICKBOOKS_CLIENT_SECRET|QUICKBOOKS_TOKEN_ENC_KEY|PLAID_CLIENT_ID|PLAID_SECRET|BANK_TOKEN_ENC_KEY|PLAID_ENV|PLAID_WEBHOOK_URL|JAMESON_WEBHOOK_URL|JAMESON_WEBHOOK_SECRET"; then
+              if pm2 logs "$(bash scripts/active-api-name.sh)" --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "STRIPE_SECRET_KEY|TELNYX_API_KEY|TELNYX_PUBLIC_KEY|TELNYX_FROM_NUMBER|RESEND_API_KEY|XAI_API_KEY|STAYBLZ_AI_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|STAYBLZ_AI_MODEL|STAYBLZ_AI_BASE_URL|STAYBLZ_AI_PROVIDER|STAYBLZ_AI_WEB_SEARCH|GEMINI_MODEL|STAYBLZ_AI_VISION_MODEL|SMS_PROVIDER|EMAIL_PROVIDER|EMAIL_FROM|FEATURE_SMS|FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD|FEATURE_REPORTS|FEATURE_APPLE_SIGNIN|FEATURE_APPLE_IAP|QUICKBOOKS_CLIENT_ID|QUICKBOOKS_CLIENT_SECRET|QUICKBOOKS_TOKEN_ENC_KEY|PLAID_CLIENT_ID|PLAID_SECRET|BANK_TOKEN_ENC_KEY|PLAID_ENV|PLAID_WEBHOOK_URL|JAMESON_WEBHOOK_URL|JAMESON_WEBHOOK_SECRET"; then
                 echo "pm2 held old copies: starting the API once with a clean environment"
                 local clean=""
                 for name in $names; do clean="$clean -u $name"; done
                 # shellcheck disable=SC2086
-                env $clean pm2 delete stayblz-api
-                env $clean pm2 start ecosystem.config.cjs
+                env $clean pm2 delete "$(bash scripts/active-api-name.sh)"
+                env $clean bash scripts/start-active-api.sh
                 pm2 save
                 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-                  if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+                  if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null 2>&1; then break; fi
                   sleep 3
                 done
               fi
@@ -202,20 +202,20 @@ jobs:
 
             check_api() {
               local health status processor mode
-              health=$(curl -fsS localhost:4000/api/health) || { echo "health request failed"; exit 1; }
+              health=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health) || { echo "health request failed"; exit 1; }
               node -e '
                 const health = JSON.parse(process.argv[1]);
                 console.log("health", health.ok === true ? "ok" : "not-ok", "version", health.version || "");
                 if (health.ok !== true) process.exit(1);
               ' "$health"
-              status=$(curl -fsS localhost:4000/api/status) || { echo "status request failed"; exit 1; }
+              status=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/status) || { echo "status request failed"; exit 1; }
               node -e '
                 const status = JSON.parse(process.argv[1]);
                 const delivery = status.delivery || {};
                 console.log("status", status.ok === true ? "ok" : "not-ok", "database", status.database || "");
                 console.log("delivery", JSON.stringify(delivery));
               ' "$status"
-              processor=$(curl -fsS localhost:4000/api/pay/processor) || { echo "processor request failed"; exit 1; }
+              processor=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/pay/processor) || { echo "processor request failed"; exit 1; }
               node -e '
                 const body = JSON.parse(process.argv[1]);
                 const processor = body.processor || {};
@@ -234,7 +234,7 @@ jobs:
                 let s = "";
                 process.stdin.on("data", (d) => s += d);
                 process.stdin.on("end", () => {
-                  const apps = JSON.parse(s).filter((p) => p.name === "stayblz-api");
+                  const apps = JSON.parse(s).filter((p) => /^stayblz-api/.test(p.name || "") && (p.pm2_env || {}).status === "online");
                   if (apps.length !== 1) { console.log("pm2 stayblz-api count " + apps.length); process.exit(1); }
                   const env = apps[0].pm2_env || {};
                   console.log("pm2", env.exec_mode || "", "instances", env.instances == null ? 1 : env.instances);
@@ -244,7 +244,7 @@ jobs:
               ')
               echo "$mode"
               local features
-              features=$(curl -fsS localhost:4000/api/features)
+              features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features)
               node -e '
                 const features = JSON.parse(process.argv[1]);
                 console.log("features sms", features.sms === true);

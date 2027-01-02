@@ -112,15 +112,15 @@ jobs:
               echo "Env request failed. Restored the .env backup."
               exit 1
             fi
-            if ! pm2 reload ecosystem.config.cjs --update-env; then
+            if ! bash scripts/reload-active-api.sh; then
               cp "$backup" .env
-              pm2 reload ecosystem.config.cjs --update-env || true
+              bash scripts/reload-active-api.sh || true
               echo "pm2 reload failed. Restored the .env backup."
               exit 1
             fi
             ok=0
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -fsS --max-time 8 http://localhost:4000/api/health | grep -q '"ok":true'; then
+              if curl -fsS --max-time 8 http://localhost:$(bash scripts/active-api-port.sh)/api/health | grep -q '"ok":true'; then
                 ok=1
                 break
               fi
@@ -128,7 +128,7 @@ jobs:
             done
             if [ "$ok" != 1 ]; then
               cp "$backup" .env
-              pm2 reload ecosystem.config.cjs --update-env || true
+              bash scripts/reload-active-api.sh || true
               echo "Health check failed. Restored the .env backup."
               exit 1
             fi

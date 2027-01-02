@@ -97,8 +97,11 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   reloads nginx when the deploy user has passwordless `sudo`; otherwise it prints a warning and the line must be added
   by hand (in the `server` block for `api.stayblz-app.com` or that conf.d file), then `sudo nginx -t && sudo systemctl reload nginx`.
   Check (the deploy does it): a 2 MB POST to `https://api.stayblz-app.com/api/health` must answer anything but 413.
-- pm2 runs one process (`ecosystem.config.cjs`); scheduled jobs live inside it.
-- **Changing a setting:** edit `~/stayblz-backend/.env`, then `pm2 reload ecosystem.config.cjs --update-env && pm2 save`.
+- pm2 runs one fork-mode color at a time: `stayblz-api-blue` on port 4000 or `stayblz-api-green` on port 4001. nginx reaches the live color through `/etc/nginx/stayblz-upstream.conf`. Foaling jobs run only on the process that holds the job lease. See the RUNBOOK in `PROJECT_NOTES.md`. Never use cluster mode.
+- **Changing a setting:** edit `~/stayblz-backend/.env`, then `bash scripts/reload-active-api.sh`.
+  pm2 can hold an old copy of a setting, and that copy wins over `.env`. The API's start-up log then says
+  `[env] … has a different value for NAME`. If it does, start the live color once with a clean environment:
+  `env -u NAME pm2 delete "$(bash scripts/active-api-name.sh)"; env -u NAME bash scripts/start-active-api.sh`.
   pm2 can hold an old copy of a setting, and that copy wins over `.env`. The API's start-up log then says
   `[env] … has a different value for NAME`. If it does, start it once with a clean environment (a few seconds offline):
   `env -u NAME pm2 delete stayblz-api; env -u NAME pm2 start ecosystem.config.cjs && pm2 save`.

@@ -145,9 +145,9 @@ test("update-server-env keeps operational inputs and one feature_flags string", 
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /^\s*push:/m);
   assert.match(text, /IN_FEATURE_FLAGS: \$\{\{ inputs\.feature_flags \}\}/);
-  assert.match(text, /pm2 reload ecosystem\.config\.cjs --update-env/);
+  assert.match(text, /bash scripts\/reload-active-api\.sh/);
   assert.match(text, /rollback_backup/);
-  assert.match(text, /curl -fsS localhost:4000\/api\/health/);
+  assert.match(text, /curl -fsS localhost:\$\(bash scripts\/active-api-port\.sh\)\/api\/health/);
   for (const name of FEATURE_FLAG_NAMES) {
     assert.match(text, new RegExp(name));
     assert.equal(inputs[name.toLowerCase()], undefined);
@@ -192,7 +192,7 @@ test("feature_flags accepts comma or space separated allowlisted on/off pairs", 
 
 test("deploy probes upload size only after localhost /api/health is ready", () => {
   const text = fs.readFileSync(path.join(workflowsDir, "deploy.yml"), "utf8");
-  const health = text.indexOf("curl -fsS localhost:4000/api/health >/dev/null");
+  const health = text.indexOf('curl -fsS "localhost:${API_PORT}/api/health" >/dev/null');
   const probe = text.indexOf("Uploads over 1 MB:");
   assert.ok(health > 0, "deploy.yml waits for localhost /api/health");
   assert.ok(probe > health, "the upload-size probe runs after the health readiness check");
@@ -203,12 +203,19 @@ test("deploy records PREV, gates on health version, and rolls back a bad release
   assert.equal(doc.concurrency.group, "deploy-prod");
   assert.equal(doc.concurrency["cancel-in-progress"], false);
   assert.match(text, /PREV=\$\(git rev-parse HEAD\)/);
-  assert.match(text, /wait_for_gate "\$NEW_VER"/);
+  assert.match(text, /bash scripts\/blue-green-deploy\.sh/);
   assert.match(text, /https:\/\/api\.stayblz-app\.com\/api\/health/);
-  assert.match(text, /git checkout --force "\$PREV"/);
-  assert.match(text, /Barn Watch self-test/);
-  assert.match(text, /\/api\/barn-watch\/self-test/);
-  assert.match(text, /pm2 restart stayblz-api --update-env/);
+  assert.match(text, /git reset --hard "\$NEW_SHA"/);
+  const deployScript = fs.readFileSync(path.join(root, "scripts/blue-green-deploy.sh"), "utf8");
+  assert.match(deployScript, /wait_for_gate "\$NEW_VER"/);
+  assert.match(deployScript, /Barn Watch self-test/);
+  assert.match(deployScript, /\/api\/barn-watch\/self-test/);
+  assert.match(deployScript, /stayblz-api-green/);
+  const upstreamScript = fs.readFileSync(path.join(root, "scripts/write-stayblz-upstream.sh"), "utf8");
+  assert.match(upstreamScript, /nginx -s reload/);
+  assert.match(deployScript, /write-stayblz-upstream\.sh/);
+  assert.match(deployScript, /fork_mode/);
+  assert.doesNotMatch(deployScript, /exec_mode: cluster|cluster_mode/);
   assert.match(text, /exec_mode!=="fork_mode"/);
   assert.match(text, /Tests and security guards/);
   assert.match(text, /Claim Game regression tests/);

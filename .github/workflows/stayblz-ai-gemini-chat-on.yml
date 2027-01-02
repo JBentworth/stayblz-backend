@@ -91,22 +91,22 @@ jobs:
               echo "The Gemini chat model check did not return 200. Provider was written; confirm the model id."
             fi
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+              if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null 2>&1; then break; fi
               sleep 3
             done
             pm2 jlist | node -e '
               let s = "";
               process.stdin.on("data", (d) => s += d);
               process.stdin.on("end", () => {
-                const apps = JSON.parse(s).filter((p) => p.name === "stayblz-api");
+                const apps = JSON.parse(s).filter((p) => /^stayblz-api/.test(p.name || "") && (p.pm2_env || {}).status === "online");
                 if (apps.length !== 1) process.exit(1);
                 const env = apps[0].pm2_env || {};
                 if (env.exec_mode !== "fork_mode" && env.exec_mode !== "fork") process.exit(1);
                 if (Number(env.instances || 1) !== 1) process.exit(1);
               });
             '
-            curl -fsS localhost:4000/api/health
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health
             echo

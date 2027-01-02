@@ -143,6 +143,8 @@ async function startLightSchedulers() {
   {
     const { startBarnWatchWatchdog } = await import('./lib/barnWatchWatchdog.js');
     if (startBarnWatchWatchdog()) console.log('Barn Watch dead-man and daily test checks on (every 30 seconds).');
+    const { flushStandbyBarnWatchDeliveries } = await import('./lib/barnWatchEscalation.js');
+    await flushStandbyBarnWatchDeliveries();
   }
   {
     const { startKeenelandCatalogLoader } = await import('./lib/auction/keenelandCatalogLoader.js');
@@ -230,26 +232,42 @@ const server = app.listen(port, '0.0.0.0', () => {
   void import('./lib/barnWatchCache.js').then(({ startBarnWatchMemLog }) => {
     startBarnWatchMemLog();
   });
-  // Open the port first. Schedulers and warm-ups load after /api/health can answer.
+  // Open the port first. Schedulers and warm-ups load after /api/health can answer,
+  // and only on the process that holds the foaling-job lease.
   setImmediate(() => {
-    void startLightSchedulers().catch((error) => {
-      console.error('Background start failed:', error instanceof Error ? error.message : 'unknown');
-    });
-    void startHeavyWarmups().catch((error) => {
+    void import('./lib/jobSupervisor.js').then(({ startJobSupervisor }) => startJobSupervisor(async () => {
+      await startLightSchedulers();
+      await startHeavyWarmups();
+    })).catch((error) => {
       console.error('Background start failed:', error instanceof Error ? error.message : 'unknown');
     });
   });
 });
 
-// PM2 sends SIGINT on reload/restart. Stop taking new connections and let
-// in-flight requests finish so the fork-mode swap drops fewer live calls.
+// PM2 sends SIGINT on stop. Stop taking new connections, release the job lease,
+// and let in-flight requests and Barn Watch playlist polls finish.
 let shuttingDown = false;
+function drainTimeoutMs() {
+  const raw = Number(process.env.STAYBLZ_DRAIN_MS);
+  if (Number.isFinite(raw) && raw >= 1000) return raw;
+  return 20_000;
+}
 function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`Stayblz API shutting down (${signal})`);
+  void import('./lib/jobSupervisor.js').then(({ stopJobSupervisor }) => {
+    stopJobSupervisor();
+  }).catch(() => undefined);
   server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 7000).unref();
+  setTimeout(() => process.exit(0), drainTimeoutMs()).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGUSR2', () => {
+  void import('./lib/jobSupervisor.js').then(({ handOverJobLease }) => {
+    if (handOverJobLease()) console.log('Stayblz job lease released for handover');
+  }).catch((error) => {
+    console.error('Job lease handover failed:', error instanceof Error ? error.message : 'unknown');
+  });
+});

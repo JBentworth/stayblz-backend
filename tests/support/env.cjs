@@ -56,6 +56,8 @@ for (const name of [
   process.env[name] = "";
 // Existing notification tests expect the earlier immediate push path. Alert-rule tests turn this on.
 if (!process.env.ALERT_RULES) process.env.ALERT_RULES = "off";
+// The suite imports the app, not the lease supervisor. Keep foaling delivery on.
+process.env.STAYBLZ_JOB_LEASE = "off";
 if (!process.env.ALERT_SCHEDULER) process.env.ALERT_SCHEDULER = "off";
 if (!process.env.ALERT_BUNDLE_MS) process.env.ALERT_BUNDLE_MS = "0";
 // Existing horse-page and public-facts tests expect the earlier answers. New tests turn these on.

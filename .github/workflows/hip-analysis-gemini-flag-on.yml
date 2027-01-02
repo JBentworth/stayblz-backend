@@ -52,7 +52,7 @@ jobs:
             fi
             ready=0
             for i in $(seq 1 60); do
-              features=$(curl -fsS localhost:4000/api/features || true)
+              features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features || true)
               case "$features" in
                 *hipAnalysisGemini*) ready=1; break ;;
               esac
@@ -71,12 +71,12 @@ jobs:
             fi
             grep -q '^HIP_ANALYSIS_GEMINI=on$' .env
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null; then break; fi
               sleep 3
             done
-            features=$(curl -fsS localhost:4000/api/features)
+            features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features)
             echo "$features" | tr ',' '\n' | grep hipAnalysisGemini
             echo "$features" | grep -q '"hipAnalysisGemini":true'

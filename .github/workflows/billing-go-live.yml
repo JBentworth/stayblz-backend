@@ -29,7 +29,7 @@ jobs:
           script: |
             set -eu
             cd ~/stayblz-backend
-            echo "GOLIVE health $(curl -fsS localhost:4000/api/health)"
+            echo "GOLIVE health $(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health)"
             echo "GOLIVE provider $(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2- || echo unset)"
             node <<'NODE'
             const fs = require("fs");
@@ -129,7 +129,7 @@ jobs:
               process.exit(1);
             });
             NODE
-            curl -fsS localhost:4000/api/pay/processor | node -e '
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/pay/processor | node -e '
               let body = "";
               process.stdin.on("data", (chunk) => { body += chunk; });
               process.stdin.on("end", () => {
@@ -171,6 +171,6 @@ jobs:
               process.exit(1);
             });
             NODE
-            pay_code=$(curl -s -o /tmp/stayblz-pay-check.json -w "%{http_code}" -X POST localhost:4000/api/billing/subscriptions -H "Content-Type: application/json" -d '{"planId":"tv_pass"}' || true)
+            pay_code=$(curl -s -o /tmp/stayblz-pay-check.json -w "%{http_code}" -X POST localhost:$(bash scripts/active-api-port.sh)/api/billing/subscriptions -H "Content-Type: application/json" -d '{"planId":"tv_pass"}' || true)
             echo "GOLIVE pay_endpoint status ${pay_code}"
             node -e 'const fs=require("fs"); const text=fs.readFileSync("/tmp/stayblz-pay-check.json","utf8"); let code=""; try { code=JSON.parse(text).code||""; } catch {} console.log("GOLIVE pay_endpoint code", code || "none", "mode_mismatch", /billing_mode_mismatch/.test(text)); if (/billing_mode_mismatch/.test(text)) process.exit(1);'

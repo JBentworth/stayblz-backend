@@ -31,18 +31,18 @@ jobs:
             fi
             grep -q '^FEATURE_CLAIM_GAME_TRACK_TRAINERS=off$' .env
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null; then break; fi
               sleep 3
             done
-            curl -fsS localhost:4000/api/health
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health
             echo
-            features=$(curl -fsS localhost:4000/api/features)
+            features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features)
             echo "$features"
             echo
             if ! echo "$features" | grep -q '"claimGameTrackTrainers":false'; then
-              echo "::error::Claim Game track trainers are still on after the reload. Check: pm2 logs stayblz-api --lines 50"
+              echo "::error::Claim Game track trainers are still on after the reload. Check: pm2 logs "$(bash scripts/active-api-name.sh)" --lines 50"
               exit 1
             fi
