@@ -844,6 +844,8 @@ type CareerHorseRow = {
   name?: string | null;
   sire?: string | null;
   formfav_name?: string | null;
+  formfav_code?: string | null;
+  formfav_key?: string | null;
 };
 
 async function careerLookup(work: () => PromiseLike<{ data: CareerHorseRow | null; error: { message?: string } | null }>) {
@@ -856,12 +858,12 @@ async function careerLookup(work: () => PromiseLike<{ data: CareerHorseRow | nul
 
 /** Career summary lookup: an owned community horse, or this member's Virtual Stable horse. */
 export async function resolveCareerHorse(viewer: string, id: string) {
-  const owned = await careerLookup(() => supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", id).maybeSingle());
+  const owned = await careerLookup(() => supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name,formfav_code,formfav_key").eq("id", id).maybeSingle());
   if (owned) return owned;
   const virtual = await careerLookup(() =>
     supabase
       .from("virtual_horses")
-      .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name")
+      .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name,formfav_code,formfav_key")
       .eq("id", id)
       .eq("user_id", viewer)
       .maybeSingle(),
@@ -870,7 +872,7 @@ export async function resolveCareerHorse(viewer: string, id: string) {
     const linked = await careerLookup(() =>
       supabase
         .from("owner_horses")
-        .select("id,owner_id,name,sire,formfav_name")
+        .select("id,owner_id,name,sire,formfav_name,formfav_code,formfav_key")
         .eq("id", virtual.community_horse_id)
         .maybeSingle(),
     );
@@ -880,7 +882,7 @@ export async function resolveCareerHorse(viewer: string, id: string) {
     const tracked = await careerLookup(() =>
       supabase
         .from("virtual_horses")
-        .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name")
+        .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name,formfav_code,formfav_key")
         .eq("racing_horse_id", id)
         .eq("user_id", viewer)
         .limit(1)
@@ -893,6 +895,8 @@ export async function resolveCareerHorse(viewer: string, id: string) {
       name: tracked.name ?? "",
       sire: tracked.sire ?? "",
       formfav_name: tracked.formfav_name ?? null,
+      formfav_code: tracked.formfav_code ?? null,
+      formfav_key: tracked.formfav_key ?? null,
     };
   }
   return {
@@ -901,5 +905,7 @@ export async function resolveCareerHorse(viewer: string, id: string) {
     name: virtual.name ?? "",
     sire: virtual.sire ?? "",
     formfav_name: virtual.formfav_name ?? null,
+    formfav_code: virtual.formfav_code ?? null,
+    formfav_key: virtual.formfav_key ?? null,
   };
 }

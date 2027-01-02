@@ -16,6 +16,21 @@ import { normalizeUsPhoneE164, normalizePhoneE164, sendSms, smsAvailable } from 
 import { sendAlertSms, alertSmsConfigured } from "./alertSms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml, transactionalEmailConfigured } from "./transactionalEmail";
 import { communityStorage } from "./communityStorage";
+import { allLimited } from "./limitConcurrency";
+import { withBusyBackoff } from "./dbBusy";
+
+const HANDOFF_LIST_COLUMNS =
+  "id,sender_id,recipient_role,recipient_name,recipient_phone,recipient_email,note,token,status,sent_at,opened_at,accepted_at,accepted_by,declined_at,canceled_at,returned_at,last_reminded_at,reminder_count,sms_status,email_status";
+const IN_CHUNK = 80;
+
+async function readInChunks<T>(ids: string[], run: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return [];
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) chunks.push(unique.slice(i, i + IN_CHUNK));
+  const pages = await allLimited(2, chunks.map((chunk) => () => run(chunk)));
+  return pages.flat();
+}
 
 export const HANDOFF_ROLES = ["trainer", "breeding_farm"] as const;
 export type HandoffRole = "trainer" | "breeding_farm" | "sale" | "auction_consignment";
@@ -113,19 +128,28 @@ async function ownedHorseIds(userId: string, ids: string[]) {
 async function horseSummaries(ids: string[]) {
   const cleanIds = [...new Set(ids.filter((id) => typeof id === "string" && UUID_RE.test(id)))];
   if (!cleanIds.length) return new Map<string, Row>();
-  const { data, error } = await supabase
-    .from("owner_horses")
-    .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,cover_image_id")
-    .in("id", cleanIds);
-  if (error) throw error;
-  const photos = await supabase.from("owner_horse_images").select("id,horse_id,position,kind").in("horse_id", cleanIds).order("position");
+  const [horses, photos] = await Promise.all([
+    readInChunks(cleanIds, async (chunk) => {
+      const { data, error } = await supabase
+        .from("owner_horses")
+        .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,cover_image_id")
+        .in("id", chunk);
+      if (error) throw error;
+      return (data ?? []) as Row[];
+    }),
+    readInChunks(cleanIds, async (chunk) => {
+      const photos = await supabase.from("owner_horse_images").select("id,horse_id,position,kind").in("horse_id", chunk).order("position");
+      return (photos.error ? [] : photos.data ?? []) as Row[];
+    }),
+  ]);
+  photos.sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
   const firstPhoto = new Map<string, string>();
-  for (const img of (photos.error ? [] : photos.data ?? []) as Row[]) {
+  for (const img of photos) {
     if (img.kind && img.kind !== "photo") continue;
     if (!firstPhoto.has(img.horse_id)) firstPhoto.set(img.horse_id, img.id);
   }
   const map = new Map<string, Row>();
-  for (const h of (data ?? []) as Row[]) {
+  for (const h of horses) {
     map.set(h.id, {
       id: h.id,
       name: h.name,
@@ -148,13 +172,17 @@ async function horseSummaries(ids: string[]) {
 async function linksFor(handoffIds: string[]) {
   const map = new Map<string, Row[]>();
   if (!handoffIds.length) return map;
-  const { data, error } = await supabase
-    .from("horse_handoff_horses")
-    .select("id,handoff_id,horse_id,returned_at,return_strategy,strategy_updated_at")
-    .in("handoff_id", handoffIds)
-    .order("created_at");
-  if (error) throw error;
-  for (const row of (data ?? []) as Row[]) {
+  const rows = await readInChunks(handoffIds, async (chunk) => {
+    const { data, error } = await supabase
+      .from("horse_handoff_horses")
+      .select("id,handoff_id,horse_id,returned_at,return_strategy,strategy_updated_at,created_at")
+      .in("handoff_id", chunk)
+      .order("created_at");
+    if (error) throw error;
+    return (data ?? []) as Row[];
+  });
+  rows.sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")));
+  for (const row of rows) {
     const list = map.get(row.handoff_id) ?? [];
     list.push(row);
     map.set(row.handoff_id, list);
@@ -464,9 +492,11 @@ export async function createHandoff(userId: string, body: Row, idempotencyKey?: 
 }
 
 export async function listSent(userId: string) {
-  const { data, error } = await supabase.from("horse_handoffs").select("*").eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
-  if (error) throw error;
-  return ownerViews((data ?? []) as Row[]);
+  return withBusyBackoff(async () => {
+    const { data, error } = await supabase.from("horse_handoffs").select(HANDOFF_LIST_COLUMNS).eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
+    if (error) throw error;
+    return ownerViews((data ?? []) as Row[]);
+  });
 }
 
 async function ownedHandoff(userId: string, id: string) {
@@ -609,7 +639,7 @@ export async function declineHandoff(userId: string, token: unknown) {
 export async function listCare(userId: string) {
   const { data, error } = await supabase
     .from("horse_handoffs")
-    .select("*")
+    .select(HANDOFF_LIST_COLUMNS)
     .eq("accepted_by", userId)
     .in("status", ["accepted", "returned"])
     .order("accepted_at", { ascending: false })

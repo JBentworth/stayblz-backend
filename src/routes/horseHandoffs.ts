@@ -10,7 +10,7 @@ import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
-import { isDatabaseBusy } from "../lib/dbBusy";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 import {
   HandoffError,
   acceptHandoff,
@@ -69,7 +69,7 @@ router.get("/", asyncRoute(async (req, res) => {
   const cached = handoffListCache.get(userId);
   try {
     const handoffs = await Promise.race([
-      listSent(userId),
+      rememberUser(userId, "horse-handoffs", () => listSent(userId)),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
     ]);
     if (handoffs) {
@@ -83,17 +83,28 @@ router.get("/", asyncRoute(async (req, res) => {
     }
     res.json({ handoffs: [], stale: true });
   } catch (error) {
-    if (cached && !isSchemaPending(error) && !isDatabaseBusy(error)) {
-      res.json({ handoffs: cached.handoffs, stale: true });
+    if (isSchemaPending(error)) {
+      fail(res, error, "list");
       return;
     }
-    fail(res, error, "list");
+    try {
+      const handoffs = await listSent(userId);
+      handoffListCache.set(userId, { at: Date.now(), handoffs });
+      res.json({ handoffs });
+    } catch (retryError) {
+      if (cached && !isSchemaPending(retryError)) {
+        res.json({ handoffs: cached.handoffs, stale: true });
+        return;
+      }
+      fail(res, retryError, "list");
+    }
   }
 }));
 
 router.post("/", sendLimit, asyncRoute(async (req, res) => {
   try {
     const created = await createHandoff(me(req).id, (req.body ?? {}) as Record<string, unknown>, req.get("idempotency-key"));
+    forgetUserKey(me(req).id, "horse-handoffs");
     res.status(created.deduplicated ? 200 : 201).json(created);
   } catch (error) {
     fail(res, error, "create");
@@ -102,7 +113,7 @@ router.post("/", sendLimit, asyncRoute(async (req, res) => {
 
 router.get("/care", asyncRoute(async (req, res) => {
   try {
-    res.json({ handoffs: await listCare(me(req).id) });
+    res.json({ handoffs: await rememberUser(me(req).id, "horse-handoffs-care", () => listCare(me(req).id)) });
   } catch (error) {
     fail(res, error, "care list");
   }
@@ -110,7 +121,9 @@ router.get("/care", asyncRoute(async (req, res) => {
 
 router.post("/:id/resend", sendLimit, asyncRoute(async (req, res) => {
   try {
-    res.json({ handoff: await resendHandoff(me(req).id, String(req.params.id)) });
+    const handoff = await resendHandoff(me(req).id, String(req.params.id));
+    forgetUserKey(me(req).id, "horse-handoffs");
+    res.json({ handoff });
   } catch (error) {
     fail(res, error, "resend");
   }
@@ -118,7 +131,9 @@ router.post("/:id/resend", sendLimit, asyncRoute(async (req, res) => {
 
 router.post("/:id/cancel", asyncRoute(async (req, res) => {
   try {
-    res.json({ handoff: await cancelHandoff(me(req).id, String(req.params.id)) });
+    const handoff = await cancelHandoff(me(req).id, String(req.params.id));
+    forgetUserKey(me(req).id, "horse-handoffs");
+    res.json({ handoff });
   } catch (error) {
     fail(res, error, "cancel");
   }
@@ -142,7 +157,10 @@ router.get("/:id/horses/:horseId/photos/:imageId", asyncRoute(async (req, res) =
 
 router.post("/:id/horses/:horseId/return", asyncRoute(async (req, res) => {
   try {
-    res.json(await returnHorse(me(req).id, String(req.params.id), String(req.params.horseId)));
+    const body = await returnHorse(me(req).id, String(req.params.id), String(req.params.horseId));
+    forgetUserKey(me(req).id, "horse-handoffs");
+    forgetUserKey(me(req).id, "horse-handoffs-care");
+    res.json(body);
   } catch (error) {
     fail(res, error, "return");
   }
@@ -150,7 +168,10 @@ router.post("/:id/horses/:horseId/return", asyncRoute(async (req, res) => {
 
 router.patch("/:id/horses/:horseId/strategy", asyncRoute(async (req, res) => {
   try {
-    res.json({ handoff: await setReturnStrategy(me(req).id, String(req.params.id), String(req.params.horseId), (req.body ?? {}) as Record<string, unknown>) });
+    const handoff = await setReturnStrategy(me(req).id, String(req.params.id), String(req.params.horseId), (req.body ?? {}) as Record<string, unknown>);
+    forgetUserKey(me(req).id, "horse-handoffs");
+    forgetUserKey(me(req).id, "horse-handoffs-care");
+    res.json({ handoff });
   } catch (error) {
     fail(res, error, "strategy");
   }
@@ -191,7 +212,9 @@ publicHandoffRoutes.get("/:token/horses/:horseId/photo", lookupLimit, asyncRoute
 
 publicHandoffRoutes.post("/:token/accept", requireAuth, acceptLimit, asyncRoute(async (req, res) => {
   try {
-    res.json(await acceptHandoff(me(req).id, req.params.token));
+    const body = await acceptHandoff(me(req).id, req.params.token);
+    forgetUserKey(me(req).id, "horse-handoffs-care");
+    res.json(body);
   } catch (error) {
     fail(res, error, "accept");
   }
@@ -199,7 +222,9 @@ publicHandoffRoutes.post("/:token/accept", requireAuth, acceptLimit, asyncRoute(
 
 publicHandoffRoutes.post("/:token/decline", requireAuth, acceptLimit, asyncRoute(async (req, res) => {
   try {
-    res.json(await declineHandoff(me(req).id, req.params.token));
+    const body = await declineHandoff(me(req).id, req.params.token);
+    forgetUserKey(me(req).id, "horse-handoffs-care");
+    res.json(body);
   } catch (error) {
     fail(res, error, "decline");
   }

@@ -947,12 +947,12 @@ function unloggedAssistantRunCount(userId: string) {
   return current.count;
 }
 
-async function recordAssistantChatUsage(user: User, model: string) {
+async function recordAssistantChatUsage(user: User, model: string, creditsUsed = 1) {
   try {
     const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
       user_id: user.id,
       feature: "global_assistant",
-      credits_used: 1,
+      credits_used: Math.max(1, creditsUsed),
       overage_cents: 0,
       input_tokens: 0,
       output_tokens: 0,
@@ -974,7 +974,7 @@ async function assistantUsageSnapshot(user: User) {
   try {
     const status = await loadStatus(user);
     const used = status.creditsUsed + unloggedAssistantRunCount(user.id);
-    const remaining = status.complimentary ? null : Math.max(0, status.includedCredits - used);
+    const remaining = status.complimentary ? null : status.creditsRemaining ?? Math.max(0, status.includedCredits - used);
     return {
       used,
       included: status.includedCredits,
@@ -1187,6 +1187,22 @@ export async function runGlobalChat(input: {
   if (!message && attachments.length) message = liveVision ? "What do you see?" : "What do you see in this photo?";
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Stayblz to do.");
   const spoken = normalizeAssistantSpeech(message);
+  const { aiPaidRunsOn, aiRunWeight } = await import("./aiPaidRunsConfig.js");
+  const paidRuns = aiPaidRunsOn();
+  const assistantWeight = assistantQuestionNeedsWebSearch(spoken) || stakesQuestion(spoken)
+    ? aiRunWeight("web_grounded_chat")
+    : aiRunWeight("global_assistant");
+  let reservedPaidRun = false;
+  if (paidRuns) {
+    const { isHelpAsk } = await import("./globalAssistantKnowledge.js");
+    const builtinLikely = isHelpAsk(spoken) && !assistantQuestionNeedsWebSearch(spoken) && !stakesQuestion(spoken);
+    if (!builtinLikely && assistantWeight > 0) {
+      const { assertPaidAiRunAllowed, reserveAiRuns } = await import("./aiCreditLedger.js");
+      await assertPaidAiRunAllowed(input.user, "global_assistant", assistantWeight);
+      await reserveAiRuns(input.user, "global_assistant", assistantWeight);
+      reservedPaidRun = true;
+    }
+  }
   const pageContext = input.pageContext && typeof input.pageContext === "object" ? (input.pageContext as Record<string, unknown>) : null;
   const route = normalizeRoute(input.route ?? pageContext?.route ?? pageContext?.pathname);
   const stream = input.stream;
@@ -1643,8 +1659,27 @@ export async function runGlobalChat(input: {
   } else if (reply && !emittedDelta) emitDelta(reply);
 
   // Only a successful model reply counts. Failed, retry, and degraded stored-data replies do not.
-  if (reply && modelSucceeded && !degraded && !/couldn't reach the AI service/i.test(reply)) {
-    await recordAssistantChatUsage(input.user, "global-assistant");
+  const chargedReply = !!(reply && modelSucceeded && !degraded && !/couldn't reach the AI service/i.test(reply));
+  if (paidRuns && reservedPaidRun && !chargedReply) {
+    const { releaseAiReservation } = await import("./aiCreditLedger.js");
+    await releaseAiReservation(input.user, "global_assistant");
+    reservedPaidRun = false;
+  }
+  if (chargedReply) {
+    if (paidRuns) {
+      const { settleAiReservation, chargeAiRuns } = await import("./aiCreditLedger.js");
+      const reserved = await settleAiReservation(input.user, "global_assistant");
+      reservedPaidRun = false;
+      if (!reserved && assistantWeight > 0) {
+        await chargeAiRuns(input.user.id, assistantWeight, "global_assistant", `usage:${input.user.id}:global_assistant:${Date.now()}`);
+      }
+    }
+    await recordAssistantChatUsage(input.user, "global-assistant", paidRuns ? assistantWeight : 1);
+  }
+  if (paidRuns && reservedPaidRun) {
+    const { releaseAiReservation } = await import("./aiCreditLedger.js");
+    await releaseAiReservation(input.user, "global_assistant");
+    reservedPaidRun = false;
   }
   const usage = await assistantUsageSnapshot(input.user);
   const threadId = await threadReady;

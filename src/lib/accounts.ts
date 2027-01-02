@@ -1,5 +1,5 @@
 import { securityAlert } from "./securityAlerts";
-import { DatabaseBusyError, runAsPriorityRead } from "./dbGate";
+import { runAsSessionRead } from "./dbGate";
 import { supabase } from "./supabase";
 
 /** Database role names. The API reports `customer` as `member` for older clients. */
@@ -134,11 +134,8 @@ async function readAccount(userId: string): Promise<AccountRow | null> {
   const waiting = pendingReads.get(userId);
   if (waiting) return waiting;
   const work = (async () => {
-    const existing = await runAsPriorityRead(async () => supabase.from("accounts").select("*").eq("id", userId).maybeSingle());
-    if (existing.error) {
-      if (/database_busy/i.test(String(existing.error.message ?? ""))) throw new DatabaseBusyError();
-      throw new AccountError("unavailable");
-    }
+    const existing = await runAsSessionRead(async () => supabase.from("accounts").select("*").eq("id", userId).maybeSingle());
+    if (existing.error) throw new AccountError("unavailable");
     if (existing.data && typeof existing.data === "object") {
       const row = existing.data as AccountRow;
       rememberAccount(row);
@@ -168,7 +165,7 @@ async function loadAccount(userId: string): Promise<AccountRow> {
     const existing = await readAccount(userId);
     if (existing) return existing;
     // Existing members are a single indexed read. `ensure_account` still creates a missing row.
-    const created = await call("ensure_account", { p_user: userId });
+    const created = await runAsSessionRead(() => call("ensure_account", { p_user: userId }));
     rememberAccount(created);
     return created;
   })();
