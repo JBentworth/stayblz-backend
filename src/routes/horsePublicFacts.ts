@@ -197,16 +197,18 @@ router.get(
       if (!found) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
       if (found.owner_id && found.owner_id !== viewer.id) {
         const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
+        if (access === "unavailable") {
+          return res.status(503).json({ error: "Career summary is busy. Try again in a moment.", code: "database_busy" });
+        }
         if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
       }
-      res.json(await horsePageExtras(found.id, found));
+      res.json(await horsePageExtras(found.id, found ?? {}));
     } catch (error) {
       console.error("[career-summary]", error instanceof Error ? error.message : error);
-      const busy = isDatabaseBusy(error);
-      return res.status(503).json({
-        error: busy ? "Career summary is busy. Try again in a moment." : "Career summary isn't available right now.",
-        code: busy ? "database_busy" : "career_unavailable",
-      });
+      if (isDatabaseBusy(error)) {
+        return res.status(503).json({ error: "Career summary is busy. Try again in a moment.", code: "database_busy" });
+      }
+      throw error;
     }
   }),
 );

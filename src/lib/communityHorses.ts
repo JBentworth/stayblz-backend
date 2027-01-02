@@ -3,6 +3,7 @@ import { isEarningsSummary, statsFromRaces } from "./earningsRecord";
 import { featureOn } from "./features";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
+import { withBusyBackoff } from "./dbBusy";
 import { linkView } from "./formFavLink";
 import { racingAge } from "./appTime";
 import { publicNote } from "./publicNotes";
@@ -824,50 +825,80 @@ async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
   };
 }
 
+function careerLookupError(error: unknown) {
+  if (error instanceof Error) return error;
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message?: string }).message ?? "career_lookup_failed")
+      : String(error ?? "career_lookup_failed");
+  return Object.assign(new Error(message), error && typeof error === "object" ? error : {});
+}
+
+type CareerHorseRow = {
+  id: string;
+  owner_id?: string;
+  user_id?: string;
+  community_horse_id?: string | null;
+  racing_horse_id?: string | null;
+  name?: string | null;
+  sire?: string | null;
+  formfav_name?: string | null;
+};
+
+async function careerLookup(work: () => PromiseLike<{ data: CareerHorseRow | null; error: { message?: string } | null }>) {
+  return withBusyBackoff(async () => {
+    const result = await work();
+    if (result.error) throw careerLookupError(result.error);
+    return result.data;
+  });
+}
+
 /** Career summary lookup: an owned community horse, or this member's Virtual Stable horse. */
 export async function resolveCareerHorse(viewer: string, id: string) {
-  const owned = await supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", id).maybeSingle();
-  if (owned.error) throw owned.error instanceof Error ? owned.error : Object.assign(new Error(String((owned.error as { message?: string }).message ?? "database_busy")), owned.error);
-  if (owned.data) return owned.data;
-  const virtual = await supabase
-    .from("virtual_horses")
-    .select("id,user_id,community_horse_id,name,sire,formfav_name")
-    .eq("id", id)
-    .eq("user_id", viewer)
-    .maybeSingle();
-  if (virtual.error) throw virtual.error;
-  if (virtual.data?.community_horse_id) {
-    const linked = await supabase
-      .from("owner_horses")
-      .select("id,owner_id,name,sire,formfav_name")
-      .eq("id", virtual.data.community_horse_id)
-      .maybeSingle();
-    if (linked.error) throw linked.error;
-    if (linked.data) return linked.data;
-  }
-  if (!virtual.data) {
-    const tracked = await supabase
+  const owned = await careerLookup(() => supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", id).maybeSingle());
+  if (owned) return owned;
+  const virtual = await careerLookup(() =>
+    supabase
       .from("virtual_horses")
       .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name")
-      .eq("racing_horse_id", id)
+      .eq("id", id)
       .eq("user_id", viewer)
-      .limit(1)
-      .maybeSingle();
-    if (tracked.error) throw tracked.error;
-    if (!tracked.data) return null;
+      .maybeSingle(),
+  );
+  if (virtual?.community_horse_id) {
+    const linked = await careerLookup(() =>
+      supabase
+        .from("owner_horses")
+        .select("id,owner_id,name,sire,formfav_name")
+        .eq("id", virtual.community_horse_id)
+        .maybeSingle(),
+    );
+    if (linked) return linked;
+  }
+  if (!virtual) {
+    const tracked = await careerLookup(() =>
+      supabase
+        .from("virtual_horses")
+        .select("id,user_id,community_horse_id,racing_horse_id,name,sire,formfav_name")
+        .eq("racing_horse_id", id)
+        .eq("user_id", viewer)
+        .limit(1)
+        .maybeSingle(),
+    );
+    if (!tracked) return null;
     return {
-      id: tracked.data.community_horse_id || tracked.data.id,
+      id: tracked.community_horse_id || tracked.id,
       owner_id: viewer,
-      name: tracked.data.name,
-      sire: tracked.data.sire,
-      formfav_name: tracked.data.formfav_name,
+      name: tracked.name ?? "",
+      sire: tracked.sire ?? "",
+      formfav_name: tracked.formfav_name ?? null,
     };
   }
   return {
-    id: virtual.data.id,
+    id: virtual.id,
     owner_id: viewer,
-    name: virtual.data.name,
-    sire: virtual.data.sire,
-    formfav_name: virtual.data.formfav_name,
+    name: virtual.name ?? "",
+    sire: virtual.sire ?? "",
+    formfav_name: virtual.formfav_name ?? null,
   };
 }

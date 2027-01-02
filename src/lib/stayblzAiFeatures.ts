@@ -52,7 +52,7 @@ import {
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
 import { recordHipAiAnalysis } from "./hipAiValue";
-import { BRIEFING_FALLBACK_TIMEOUT_MS, BRIEFING_STORED_TIMEOUT_MS, BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing, buildStoredRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BRIEFING_FALLBACK_TIMEOUT_MS, BRIEFING_GATEWAY_TIMEOUT_MS, BRIEFING_STORED_TIMEOUT_MS, BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing, buildStoredRaceBriefing } from "./stayblzAiRaceBriefing";
 
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
@@ -1306,7 +1306,10 @@ async function storedBriefingAnswer(user: User, input: {
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
   // Stay well under the 25s API timeout. A hung stored read falls back inside 3s; a slow model still falls back before the gateway.
-  const budgetMs = BRIEFING_STORED_TIMEOUT_MS + BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS;
+  const budgetMs = Math.min(
+    BRIEFING_STORED_TIMEOUT_MS + BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS,
+    BRIEFING_GATEWAY_TIMEOUT_MS - 1_000,
+  );
   try {
     return await Promise.race([
       raceBriefingWork(user, body),

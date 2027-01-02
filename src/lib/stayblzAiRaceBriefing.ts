@@ -75,6 +75,8 @@ const BRIEFING_CACHE_MS = 5 * 60_000;
 export const BRIEFING_TOTAL_TIMEOUT_MS = 10_000;
 export const BRIEFING_FALLBACK_TIMEOUT_MS = 2_000;
 export const BRIEFING_STORED_TIMEOUT_MS = 1_200;
+/** Matches the `/api` request timer in `src/app.ts`. Briefing fallback must finish before this. */
+export const BRIEFING_GATEWAY_TIMEOUT_MS = 25_000;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
 export function getLastBriefingTimings() {

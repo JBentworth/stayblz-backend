@@ -198,7 +198,13 @@ export async function horsePageExtras(horseId: string, horse: Row | null | undef
       : Promise.resolve({ data: null, error: null }),
   ]);
   let summary = summaryView(summaries.get(horseId), "unknown");
-  summary = await mergeCareerStarts(safeHorse, summary);
+  try {
+    summary = await mergeCareerStarts(safeHorse, summary);
+  } catch (error) {
+    const { isDatabaseBusy } = await import("./dbBusy.js");
+    if (isDatabaseBusy(error)) throw error;
+    summary = summaryView(summaries.get(horseId), "unknown");
+  }
   const profile = profiles.get(horseId);
   const pending = job.data?.status === "pending" || job.data?.status === "running";
   if (summary.starts == null && pending) summary = { ...summary, status: "pending" };

@@ -480,11 +480,7 @@ test("P3 a rule-style late fee request still proposes the late-fee rule", async 
   assert.equal(asked.data.pendingAction?.kind, "save_late_fee_rule");
 });
 
-test("P3 included runs left decrements only after a successful model reply", async () => {
-  const constraint = await db.query(
-    "select pg_get_constraintdef(oid) as def from pg_constraint where conname='stayblz_ai_usage_logs_feature_check'",
-  );
-  if (constraint.rows[0]) assert.doesNotMatch(constraint.rows[0].def, /global_assistant/);
+test("P3 a built-in how-to answer does not decrement quota", async () => {
   const first = await call("/api/ai/assistant/chat", {
     method: "POST",
     body: { message: "How do I send an invoice?", route: "/dashboard" },
@@ -497,6 +493,60 @@ test("P3 included runs left decrements only after a successful model reply", asy
   });
   assert.equal(second.status, 200, JSON.stringify(second.data));
   assert.equal(second.data.usage.remaining, first.data.usage.remaining);
-  const logged = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
-  assert.equal(logged.rows[0].n, 0);
+});
+
+test("P3 a successful model reply decrements quota by exactly 1", async () => {
+  const constraint = await db.query(
+    "select pg_get_constraintdef(oid) as def from pg_constraint where conname='stayblz_ai_usage_logs_feature_check'",
+  );
+  if (constraint.rows[0]) assert.doesNotMatch(constraint.rows[0].def, /global_assistant/);
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    gemini: process.env.GEMINI_API_KEY,
+    provider: process.env.STAYBLZ_AI_PROVIDER,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  process.env.STAYBLZ_AI_PROVIDER = "gemini";
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (geminiRequest(url)) {
+      const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: json }] } }] })}\n\n`));
+          controller.close();
+        },
+      });
+      return { ok: true, status: 200, body, json: async () => ({ candidates: [{ content: { parts: [{ text: json }] } }] }) };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const before = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How do I send an invoice?", route: "/dashboard" },
+    });
+    assert.equal(before.status, 200, JSON.stringify(before.data));
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "What should I check before a claiming race?", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /claiming price|last start/i);
+    assert.equal(asked.data.degraded, false);
+    assert.equal(asked.data.usage.remaining, before.data.usage.remaining - 1);
+    assert.equal(asked.data.usage.used, before.data.usage.used + 1);
+    const logged = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
+    assert.equal(logged.rows[0].n, 0);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.gemini == null) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous.gemini;
+    if (previous.provider == null) delete process.env.STAYBLZ_AI_PROVIDER;
+    else process.env.STAYBLZ_AI_PROVIDER = previous.provider;
+  }
 });

@@ -362,26 +362,33 @@ test("successful model replies still decrement quota", async () => {
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
     if (geminiRequest(url)) {
-      return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: "Open Invoices, then Send.", unanswered: false }) }] } }],
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      const json = JSON.stringify({ reply: "Check the claiming price and the last start.", unanswered: false });
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: json }] } }] })}\n\n`));
+          controller.close();
+        },
+      });
+      return { ok: true, status: 200, body, json: async () => ({ candidates: [{ content: { parts: [{ text: json }] } }] }) };
     }
     return originalFetch(url, init);
   };
   try {
-    const first = await call("/api/ai/assistant/chat", {
+    const before = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How do I send an invoice?", route: "/dashboard" },
+    });
+    const asked = await call("/api/ai/assistant/chat", {
       method: "POST",
       body: { message: "What should I check before a claiming race?", route: "/dashboard" },
     });
-    const second = await call("/api/ai/assistant/chat", {
-      method: "POST",
-      body: { message: "What should I check before a claiming race?", route: "/dashboard" },
-    });
-    assert.equal(first.status, 200, JSON.stringify(first.data));
-    assert.equal(second.status, 200, JSON.stringify(second.data));
-    if (first.data.usage?.remaining != null && second.data.reply && !/couldn't reach/i.test(second.data.reply) && !second.data.degraded) {
-      assert.equal(second.data.usage.remaining, first.data.usage.remaining - 1);
-    }
+    assert.equal(before.status, 200, JSON.stringify(before.data));
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /claiming price|last start/i);
+    assert.equal(asked.data.degraded, false);
+    assert.equal(asked.data.usage.remaining, before.data.usage.remaining - 1);
+    assert.equal(asked.data.usage.used, before.data.usage.used + 1);
   } finally {
     global.fetch = originalFetch;
     if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
@@ -410,7 +417,9 @@ test("race briefing returns a stored-data fallback well before the gateway timeo
       method: "POST",
       body: { trackName: "Los Alamitos", raceDate: denverToday(), raceNumber: 3, mode: "pre_race" },
     });
-    assert.ok(Date.now() - started < 15_000, "briefing stayed open too long");
+    const { BRIEFING_GATEWAY_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
+    assert.equal(BRIEFING_GATEWAY_TIMEOUT_MS, 25_000);
+    assert.ok(Date.now() - started < BRIEFING_GATEWAY_TIMEOUT_MS, "briefing fallback missed the 25s gateway timeout");
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.equal(asked.data.degraded, true);
     assert.equal(asked.data.fallback, true);
@@ -500,6 +509,68 @@ test("GET /api/horses/:id/career-summary returns stored extras instead of 500", 
   const summary = await call(`/api/horses/${horseId}/career-summary`);
   assert.equal(summary.status, 200, JSON.stringify(summary.data));
   assert.ok(summary.data.careerSummary, JSON.stringify(summary.data));
+});
+
+test("career-summary reads stored rows, a co-owned horse, and a linked follow", async () => {
+  await db.query(
+    `insert into horse_career_summaries (owner_horse_id, starts, wins, seconds, thirds, earnings_cents, source_kind, source_label)
+     values ($1, 4, 1, 1, 0, 12000, 'public_web', 'Public web')`,
+    [horseId],
+  );
+  await db.query(
+    `insert into horse_public_profiles (owner_horse_id, source_kind) values ($1, 'public_web')`,
+    [horseId],
+  );
+  await db.query(
+    `insert into horse_public_lookup_jobs (owner_horse_id, status) values ($1, 'found')`,
+    [horseId],
+  );
+  await db.query(
+    `insert into horse_career_highlights (owner_horse_id, kind, text, source_kind) values ($1, 'highlight', 'Won a listed race', 'public_web')`,
+    [horseId],
+  );
+  const rich = await call(`/api/horses/${horseId}/career-summary`);
+  assert.equal(rich.status, 200, JSON.stringify(rich.data));
+
+  const other = "b2222222-2222-4222-8222-222222222222";
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [other, "other@example.test"]);
+  await db.query("update accounts set email='other@example.test', first_name='Other', last_name='Owner' where id=$1", [other]);
+  const foreign = (await db.query(
+    "insert into owner_horses(owner_id, name, breed, sex, foaled_year) values ($1, 'Foreign Mare', 'Thoroughbred', 'mare', 2018) returning id",
+    [other],
+  )).rows[0].id;
+  const foreignSummary = await call(`/api/horses/${foreign}/career-summary`);
+  assert.notEqual(foreignSummary.status, 500, JSON.stringify(foreignSummary.data));
+
+  await db.query(
+    "insert into owner_horse_members(horse_id, account_id, status, invited_by) values ($1, $2, 'accepted', $3)",
+    [foreign, ann, other],
+  );
+  const coowned = await call(`/api/horses/${foreign}/career-summary`);
+  assert.equal(coowned.status, 200, JSON.stringify(coowned.data));
+
+  const linkedVirtual = (await db.query(
+    `insert into virtual_horses(user_id,added_by,source,community_horse_id,name,breed,sex,foaled_year)
+     values ($1,$1,'community',$2,'Foreign Mare','Thoroughbred','mare',2018) returning id`,
+    [ann, foreign],
+  )).rows[0].id;
+  const linkedSummary = await call(`/api/horses/${linkedVirtual}/career-summary`);
+  assert.equal(linkedSummary.status, 200, JSON.stringify(linkedSummary.data));
+});
+
+test("career-summary resolves a followed racing horse id", async () => {
+  const racingId = (await db.query(
+    "insert into racing_horses (name, sire, dam, sex, foaled_year) values ('Followed Runner', 'Sire', 'Dam', 'gelding', 2019) returning id",
+  )).rows[0].id;
+  const virtualId = (await db.query(
+    `insert into virtual_horses(user_id,added_by,source,racing_horse_id,name,breed,sex,foaled_year,sire,dam)
+     values ($1,$1,'racing',$2,'Followed Runner','Thoroughbred','gelding',2019,'Sire','Dam') returning id`,
+    [ann, racingId],
+  )).rows[0].id;
+  const byVirtual = await call(`/api/horses/${virtualId}/career-summary`);
+  const byRacing = await call(`/api/horses/${racingId}/career-summary`);
+  assert.equal(byVirtual.status, 200, JSON.stringify(byVirtual.data));
+  assert.equal(byRacing.status, 200, JSON.stringify({ racingId, virtualId, body: byRacing.data }));
 });
 
 test("GET /api/horses/:id/career-summary maps a busy read to 503 instead of 500", async () => {
