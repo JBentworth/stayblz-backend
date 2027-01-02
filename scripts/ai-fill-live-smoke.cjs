@@ -6,8 +6,8 @@ const BASE = (process.env.AI_FILL_SMOKE_BASE_URL || "https://stayblz-app.com").r
 const TOKEN = (process.env.AI_FILL_SMOKE_TOKEN || "").trim();
 const EMAIL = (process.env.AI_FILL_SMOKE_EMAIL || "").trim();
 const PASSWORD = process.env.AI_FILL_SMOKE_PASSWORD || "";
-const FILL_BUDGET_MS = Number(process.env.AI_FILL_SMOKE_FILL_BUDGET_MS || 20_000);
-const LOOKUP_BUDGET_MS = Number(process.env.AI_FILL_SMOKE_LOOKUP_BUDGET_MS || 20_000);
+const FILL_BUDGET_MS = Number(process.env.AI_FILL_SMOKE_FILL_BUDGET_MS || 12_000);
+const LOOKUP_BUDGET_MS = Number(process.env.AI_FILL_SMOKE_LOOKUP_BUDGET_MS || 12_000);
 
 const HORSES = [
   {
@@ -53,10 +53,95 @@ function colorOf(value) {
   return raw;
 }
 
-async function request(path, { method = "GET", token, body, timeoutMs }) {
+function setCookieList(headers) {
+  if (!headers) return [];
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const raw = typeof headers.get === "function" ? headers.get("set-cookie") : headers["set-cookie"];
+  if (!raw) return [];
+  return Array.isArray(raw) ? raw : [raw];
+}
+
+function cookieValue(setCookies, name) {
+  for (const row of setCookies) {
+    const first = String(row).split(";")[0];
+    const eq = first.indexOf("=");
+    if (eq < 1) continue;
+    if (first.slice(0, eq).trim() !== name) continue;
+    const value = first.slice(eq + 1).trim();
+    if (!value) continue;
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return null;
+}
+
+function responseShape(json) {
+  if (json == null) return { type: json === null ? "null" : "missing" };
+  if (Array.isArray(json)) return { type: "array", length: json.length };
+  if (typeof json !== "object") return { type: typeof json };
+  const keys = Object.keys(json).sort();
+  const shape = { type: "object", keys };
+  if (json.user && typeof json.user === "object") shape.userKeys = Object.keys(json.user).sort();
+  if (typeof json.error === "string") shape.error = json.error.slice(0, 160);
+  if (typeof json.code === "string") shape.code = json.code;
+  shape.hasToken = typeof json.token === "string" && json.token.length > 0;
+  shape.hasAccessToken = typeof json.access_token === "string" && json.access_token.length > 0;
+  return shape;
+}
+
+function cookieJar(setCookies, jar = {}) {
+  for (const row of setCookies) {
+    const first = String(row).split(";")[0];
+    const eq = first.indexOf("=");
+    if (eq < 1) continue;
+    const name = first.slice(0, eq).trim();
+    if (!name) continue;
+    const value = first.slice(eq + 1).trim();
+    if (!value || /(?:^|;)\s*max-age=0(?:;|$)/i.test(String(row))) {
+      delete jar[name];
+      continue;
+    }
+    jar[name] = value;
+  }
+  return jar;
+}
+
+function cookieHeader(jar) {
+  return Object.entries(jar)
+    .filter(([, value]) => value)
+    .map(([name, value]) => `${name}=${value}`)
+    .join("; ");
+}
+
+function signedInUser(json) {
+  return json && typeof json === "object" && json.user && typeof json.user === "object" ? json.user : null;
+}
+
+function loginSession(status, json, setCookies) {
+  const jar = cookieJar(setCookies);
+  const token = (typeof json?.token === "string" && json.token) || (typeof json?.access_token === "string" && json.access_token) || null;
+  const user = signedInUser(json);
+  return {
+    ok: status === 200 && (!!user || !!token) && (!!jar.stayblz_access || !!token),
+    token,
+    jar,
+    user,
+    shape: {
+      status,
+      cookies: Object.keys(jar).sort(),
+      body: responseShape(json),
+    },
+  };
+}
+
+async function request(path, { method = "GET", token, jar, body, timeoutMs }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
+  const cookies = cookieHeader(jar || {});
   try {
     const response = await fetch(BASE + path, {
       method,
@@ -64,6 +149,7 @@ async function request(path, { method = "GET", token, body, timeoutMs }) {
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: "Bearer " + token } : {}),
+        ...(cookies ? { Cookie: cookies } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -75,25 +161,42 @@ async function request(path, { method = "GET", token, body, timeoutMs }) {
     } catch {
       json = null;
     }
-    return { status: response.status, json, text: text.slice(0, 500), ms: Date.now() - started };
+    return {
+      status: response.status,
+      json,
+      text: text.slice(0, 500),
+      cookies: setCookieList(response.headers),
+      ms: Date.now() - started,
+    };
   } catch (error) {
-    return { status: 0, json: null, text: error instanceof Error ? error.message : "request failed", ms: Date.now() - started };
+    return { status: 0, json: null, text: error instanceof Error ? error.message : "request failed", cookies: [], ms: Date.now() - started };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function signIn() {
-  if (TOKEN) return TOKEN;
+  if (TOKEN) return { token: TOKEN, jar: {} };
   const login = await request("/api/auth/login", {
     method: "POST",
     body: { username: EMAIL, password: PASSWORD, remember: false },
     timeoutMs: 15_000,
   });
-  if (login.status !== 200 || !login.json?.token) {
-    throw new Error(`AI Fill smoke login failed HTTP ${login.status}`);
+  const session = loginSession(login.status, login.json, login.cookies);
+  if (!session.ok) {
+    throw new Error(`AI Fill smoke login failed HTTP ${login.status} shape ${JSON.stringify(session.shape)}`);
   }
-  return login.json.token;
+  const me = await request("/api/auth/me", {
+    method: "GET",
+    token: session.token,
+    jar: session.jar,
+    timeoutMs: 15_000,
+  });
+  cookieJar(me.cookies, session.jar);
+  if (!signedInUser(me.json)) {
+    throw new Error(`AI Fill smoke session check failed HTTP ${me.status} shape ${JSON.stringify({ status: me.status, body: responseShape(me.json) })}`);
+  }
+  return session;
 }
 
 function field(profile, key) {
@@ -141,23 +244,52 @@ async function main() {
   if (!TOKEN && !(EMAIL && PASSWORD)) {
     skip("AI_FILL_SMOKE_TOKEN or AI_FILL_SMOKE_EMAIL/AI_FILL_SMOKE_PASSWORD is not set");
   }
-  const token = await signIn();
+  const session = await signIn();
   const results = [];
   for (const horse of HORSES) {
     const fill = await request("/api/horses/ai-fill", {
       method: "POST",
-      token,
+      token: session.token,
+      jar: session.jar,
       timeoutMs: FILL_BUDGET_MS + 2_000,
       body: { name: horse.name, sire: horse.sire, dam: "", unregistered: false, breed: "", foaledYear: null, returnTo: "/account/horses?edit=new" },
     });
     results.push(checkHorse("ai-fill", horse, fill, FILL_BUDGET_MS));
     const lookup = await request("/api/horses/lookup-public", {
       method: "POST",
-      token,
+      token: session.token,
+      jar: session.jar,
       timeoutMs: LOOKUP_BUDGET_MS + 2_000,
       body: { name: horse.name, sire: horse.sire },
     });
     results.push(checkHorse("lookup-public", horse, lookup, LOOKUP_BUDGET_MS));
+  }
+  const nameOnly = await request("/api/horses/ai-fill", {
+    method: "POST",
+    token: session.token,
+    jar: session.jar,
+    timeoutMs: FILL_BUDGET_MS + 2_000,
+    body: { name: "Bundle Doe", dam: "", unregistered: false, breed: "", foaledYear: null, returnTo: "/account/horses?edit=new" },
+  });
+  results.push(checkHorse("ai-fill-name-only", HORSES[0], nameOnly, FILL_BUDGET_MS));
+  for (const horse of [
+    { name: "Dash For Cash", expect: { sire: "Rocket Wrangler", dam: "Find A Buyer", damSire: "Moon Deck", sex: "stallion", foaledYear: 1973, color: "Sorrel" } },
+    { name: "First Down Dash", expect: { sire: "Dash For Cash", dam: "First Prize Rose", damSire: "Gallant Jet", sex: "stallion", foaledYear: 1984, color: "Sorrel", breed: "Quarter Horse" } },
+  ]) {
+    const fill = await request("/api/horses/ai-fill", {
+      method: "POST",
+      token: session.token,
+      jar: session.jar,
+      timeoutMs: FILL_BUDGET_MS + 2_000,
+      body: { name: horse.name, dam: "", unregistered: false, breed: "", foaledYear: null, returnTo: "/account/horses?edit=new" },
+    });
+    const checked = checkHorse("ai-fill-name-only", horse, fill, FILL_BUDGET_MS);
+    const profile = fill.json?.profile || fill.json?.profileFields || {};
+    if (!profile.registrationNumber && !fill.json?.registrationNumber) {
+      checked.failures.push("registrationNumber missing");
+      checked.ok = false;
+    }
+    results.push(checked);
   }
   const failed = results.filter((row) => !row.ok);
   const report = { ok: failed.length === 0, base: BASE, results };
@@ -168,7 +300,11 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
 }
 
-main().catch((error) => {
-  console.error(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : "smoke failed" }));
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : "smoke failed" }));
+    process.exit(1);
+  });
+}
+
+module.exports = { cookieHeader, cookieJar, cookieValue, loginSession, responseShape, setCookieList, signedInUser };
