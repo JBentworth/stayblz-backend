@@ -261,10 +261,12 @@ export function continueMediaPlaylist(
       wroteSequence = true;
       continue;
     }
-    if (/^#EXT-X-DISCONTINUITY$/i.test(line.trim())) continue;
     if (line.trim() && !line.trim().startsWith("#")) {
       const segmentSequence = sequence + segmentIndex;
-      if (session.discontinuities.includes(segmentSequence)) out.push("#EXT-X-DISCONTINUITY");
+      const previous = out[out.length - 1]?.trim() ?? "";
+      if (session.discontinuities.includes(segmentSequence) && !/^#EXT-X-DISCONTINUITY$/i.test(previous)) {
+        out.push("#EXT-X-DISCONTINUITY");
+      }
       segmentIndex += 1;
     }
     out.push(line);

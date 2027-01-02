@@ -19,6 +19,7 @@ export const BARN_WATCH_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
 const LIVE_STREAM_IDLE_MS = 15_000;
 const MAIN_IDLE_MS = 30_000;
 const FMP4_RETRY_MS = 4_000;
+const FMP4_SEGMENT_RETRY_MS = 6_000;
 const FMP4_RETRY_EVERY_MS = 250;
 const INIT_SESSION_TTL_MS = 5 * 60_000;
 
@@ -206,7 +207,8 @@ async function loadFmp4Part(
   timeoutMs = BARN_WATCH_SEGMENT_TIMEOUT_MS,
   deadlineMs?: number,
 ): Promise<CacheEntry> {
-  const deadline = Math.min(Date.now() + FMP4_RETRY_MS, deadlineMs ?? Number.POSITIVE_INFINITY);
+  const retryMs = /\.m4s$/i.test(target.pathname) ? FMP4_SEGMENT_RETRY_MS : FMP4_RETRY_MS;
+  const deadline = Math.min(Date.now() + retryMs, deadlineMs ?? Number.POSITIVE_INFINITY);
   let entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, boundedTimeout(timeoutMs, deadline));
   if (entry.status === 404 && isInitTarget(target) && Date.now() < deadline) {
     await primeInit(camera, target, deadline);

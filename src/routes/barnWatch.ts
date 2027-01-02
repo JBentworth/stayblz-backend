@@ -1655,6 +1655,9 @@ async function refreshAllowlist(
       seen.add(href);
       try {
         const playlistUrl = new URL(href);
+        // Fetching the camera master opens a new go2rtc HLS session. The shared
+        // session already holds that master, so allowlist refresh stays on media playlists.
+        if (!playlistUrl.searchParams.has("id")) continue;
         const cached = await cachedCameraFetch({
           barnId,
           camera,
