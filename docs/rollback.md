@@ -1,3 +1,7 @@
+# YOUTUBE_API_KEY env workflows
+
+`YOUTUBE_API_KEY` is allowlisted for encrypted env requests and is an optional secret on Update server env. A blank secret leaves the server value untouched. Reverting removes those paths. A value already written on the server stays until it is set again. pm2 stays fork mode with 1 instance.
+
 # Barn Office paid30 net
 
 Pre-merge `main` is `7a68cd2`. Overview `paid30` is the last-30-day barn net after fees. No migration. To roll back the API, redeploy `7a68cd2`.
