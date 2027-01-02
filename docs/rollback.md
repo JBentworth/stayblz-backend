@@ -1,3 +1,7 @@
+# Claim Game Jan 1 live QA
+
+Pre-merge `main` is `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`. Board, picks, and watchlist reads serve the last snapshot within a short budget. Catalog sales, comps status, watch-outs, and first-dam labels are formatted at the API. Claim Game stays free. No migration. To roll back, redeploy `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`.
+
 # Add Horse AI Fill regression fallback
 
 Pre-merge `main` is `d597fda9`. `POST /api/horses/ai-fill` falls back to stored public records and xAI when Gemini fails, times out, or returns no verified profile. Transient failures stay `code: "unavailable"` and are not reported as a true no-match. `POST /api/horses/lookup-public` uses bounded per-provider timeouts, does not cache a transient miss, accepts close sire spellings, and can return a registration number. Saving a community horse persists `registrationNumber`. Live golden checks need `AI_FILL_SMOKE_TOKEN` or `AI_FILL_SMOKE_EMAIL` and `AI_FILL_SMOKE_PASSWORD`. No migration.

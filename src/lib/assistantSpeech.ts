@@ -25,7 +25,10 @@ function envValue(name: string) {
 }
 
 export function speechUnavailableBody() {
-  return { error: "Natural speech isn't ready yet.", code: "speech_unavailable" };
+  return {
+    error: "Stayblz AI is temporarily unavailable, so this reply couldn't be read aloud. You can still read the text on screen.",
+    code: "speech_unavailable",
+  };
 }
 
 export function stripSpeechMarkdown(value: string) {

@@ -20,6 +20,7 @@ test("ops/server-flags.env holds the seeded production flags", () => {
     { key: "FEATURE_CATALOG_BREEDING_STATUS", value: "on" },
     { key: "FEATURE_PREGNANCY_CHECKED_OPEN", value: "on" },
     { key: "FEATURE_BARN_RACING_BOOKS", value: "on" },
+    { key: "FEATURE_BARN_WATCH_TV", value: "on" },
   ]);
 });
 
@@ -48,6 +49,6 @@ test("validate-server-flags.cjs accepts the committed file", () => {
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(
     ok.stdout,
-    "FEATURE_STAKES_UPCOMING_PAST=on\nFEATURE_CLAIM_GAME_VALUATION_V2=on\nFEATURE_PREGNANCY_DELETE=on\nFEATURE_CATALOG_PAYWALL=off\nFEATURE_CATALOG_BREEDING_STATUS=on\nFEATURE_PREGNANCY_CHECKED_OPEN=on\nFEATURE_BARN_RACING_BOOKS=on\n",
+    "FEATURE_STAKES_UPCOMING_PAST=on\nFEATURE_CLAIM_GAME_VALUATION_V2=on\nFEATURE_PREGNANCY_DELETE=on\nFEATURE_CATALOG_PAYWALL=off\nFEATURE_CATALOG_BREEDING_STATUS=on\nFEATURE_PREGNANCY_CHECKED_OPEN=on\nFEATURE_BARN_RACING_BOOKS=on\nFEATURE_BARN_WATCH_TV=on\n",
   );
 });

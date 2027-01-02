@@ -242,9 +242,10 @@ test("P1 late-fee request proposes the late-fee card, not client reminders", asy
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
   assert.doesNotMatch(asked.data.reply, /remind/i);
   assert.notEqual(asked.data.pendingAction?.kind, "send_reminders");
+  assert.notEqual(asked.data.pendingAction?.kind, "save_late_fee_rule");
   assert.match(String(asked.data.pendingAction?.kind ?? ""), /late_fee/);
-  assert.equal(asked.data.pendingAction?.kind, "save_late_fee_rule");
   assert.match(String(asked.data.pendingAction?.title ?? ""), /late[- ]fee/i);
+  assert.match(String(asked.data.pendingAction?.summary ?? ""), /invoice|SQ-1/i);
 });
 
 test("P1 confirm and cancel resolve the barn from the action token", async () => {

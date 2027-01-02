@@ -4,7 +4,7 @@ import { User } from '../types';
 import type { User as ProviderUser } from '@supabase/supabase-js';
 import { accessToken, identity, profile, providerUnavailable, tokenAal, tokenSubject } from '../lib/identity';
 import { accountStore, peekAccount, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
-import { checkedSession, forgetAccount } from '../lib/sessionCache';
+import { checkedSession, forgetAccount, peekStaleSession } from '../lib/sessionCache';
 import { withDatabaseDeadline } from '../lib/dbGate';
 import { noteLastActive } from '../lib/lastActive';
 
@@ -118,14 +118,37 @@ export type SessionCheck =
  * (lib/sessionCache.ts: both checks are a long trip to the database) and dropped the moment Stayblz
  * changes the account or the session.
  */
+function staleClaimGameRead(req: Request, token: string, allowMfaPending: boolean): SessionCheck | null {
+  const stale = peekStaleSession(token);
+  if (!stale) return null;
+  if (stale.account.status !== 'active')
+    return { ok: false, status: 403, body: { code: 'account_suspended', error: suspendedMessage } };
+  const user = profile(stale.user, stale.account, tokenAal(token));
+  if (user.mfaPending && !allowMfaPending)
+    return { ok: false, status: 403, body: { code: 'mfa_required', error: 'Enter your 2-step login code to continue.' } };
+  return { ok: true, user, providerUser: stale.user, account: stale.account };
+}
+
+function allowStaleClaimGameRead(req: Request) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const path = String(req.originalUrl ?? req.url ?? '');
+  return path.startsWith('/api/claim-game');
+}
+
 export async function checkSession(req: Request, allowMfaPending: boolean): Promise<SessionCheck> {
   const token = accessToken(req);
   const demo = getSessionUser(token);
   if (demo) return { ok: true, user: demo };
   if (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
     return { ok: false, status: 401, body: { error: 'Sign in to continue.' } };
-  if (stillUnavailable(token))
+  const staleOk = allowStaleClaimGameRead(req);
+  if (stillUnavailable(token)) {
+    if (staleOk) {
+      const stale = staleClaimGameRead(req, token, allowMfaPending);
+      if (stale) return stale;
+    }
     return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
+  }
   try {
     const checked = await withDatabaseDeadline(6_000, () => checkedSession(token, async () => {
       // The account row is an indexed primary-key read. Start it beside the provider check so a
@@ -151,6 +174,10 @@ export async function checkSession(req: Request, allowMfaPending: boolean): Prom
     if (reason instanceof Refused && reason.kind === 'signed_out')
       return { ok: false, status: 401, body: { error: 'Sign in with a verified account to continue.' } };
     rememberUnavailable(token);
+    if (staleOk) {
+      const stale = staleClaimGameRead(req, token, allowMfaPending);
+      if (stale) return stale;
+    }
     return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
   }
 }

@@ -3,6 +3,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { ClaimGameUnavailable, addDays, claimHorseKey, dayOf, isHistoricalRace } from "./claimGame";
 import { maxClaimSaleUsd, parseClaimMoney } from "./claimSaleComps";
+import { cleanWatchOuts, formatCatalogSale, formatSalesHistory } from "./claimGameFormat";
 
 /**
  * A value report is the claiming sheet an admin imports.
@@ -989,11 +990,12 @@ export function valueFromRow(row: Row): ClaimValue {
     earningsToTag: ratioNumber(row.earnings_to_tag),
     salesHistory: {
       salesPq: text(sales.sales_pq ?? sales.salesPq, 200),
-      catalogSales: text(sales.catalog_sales ?? sales.catalogSales, 2000),
+      catalogSales: formatCatalogSale(sales.catalog_sales ?? sales.catalogSales) ?? text(sales.catalog_sales ?? sales.catalogSales, 2000),
+      catalogSale: formatSalesHistory(sales)?.catalogSale ?? null,
       maxSalePriceUsd: maxClaimSaleUsd({
         maxSalePriceUsd: sales.max_sale_price_usd ?? sales.maxSalePriceUsd,
         salesPq: sales.sales_pq ?? sales.salesPq,
-        catalogSales: sales.catalog_sales ?? sales.catalogSales,
+        catalogSales: formatCatalogSale(sales.catalog_sales ?? sales.catalogSales) ?? sales.catalog_sales ?? sales.catalogSales,
         whyValue: row.why_value,
       }),
       sources: strings(sales.sources, 8),
@@ -1049,7 +1051,7 @@ export function valueFromRow(row: Row): ClaimValue {
     hrnUrl: https(row.hrn_url),
     formfavCode: code,
     blackTypeNotes: blackParts.length ? blackParts.join("\n") : null,
-    riskNotes: riskParts.length ? riskParts.join("\n") : null,
+    riskNotes: cleanWatchOuts(riskParts.length ? riskParts.join("\n") : null, 400),
   };
 }
 
@@ -1075,9 +1077,9 @@ export function boardValueFromRow(row: Row): ClaimValue {
     },
     whyValue: boardText(value.whyValue, 180),
     blackTypeNotes: boardText(value.blackTypeNotes, 220),
-    riskNotes: boardText(value.riskNotes, 160),
+    riskNotes: cleanWatchOuts(value.riskNotes, 160),
     notCheckedNotes: value.notCheckedNotes.slice(0, 4).map((note) => boardText(note, 160) ?? note),
-    salesHistory: {
+    salesHistory: formatSalesHistory(value.salesHistory) ?? {
       salesPq: value.salesHistory.salesPq ?? null,
       catalogSales: value.salesHistory.catalogSales ?? null,
       maxSalePriceUsd: value.salesHistory.maxSalePriceUsd ?? null,

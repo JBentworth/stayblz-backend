@@ -140,6 +140,12 @@ let lastRun: { startedAt: string; finishedAt: string | null; calls: number; days
   null;
 let clock: () => Date = () => new Date();
 
+/** For tests: put one stored race day into the in-memory index. */
+export function putIndexedDayForTests(day: Day) {
+  if (process.env.NODE_ENV !== "test") return;
+  days.set(`${day.code}/${day.date}`, day);
+}
+
 /** For tests: forget everything (and optionally pretend it's another moment). */
 export function resetIndex(now?: () => Date) {
   days.clear();
