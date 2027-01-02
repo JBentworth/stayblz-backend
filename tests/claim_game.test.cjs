@@ -218,7 +218,9 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
   );
   await card("los-alamitos", soon, 1, { track: "Los Alamitos", name: "Claiming", raceClass: "Claiming $10,000", claiming: "$10,000", purse: "27000" });
   await entry("los-alamitos", soon, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
-  await entry("los-alamitos", yesterday, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
+  // Utah can already be the next calendar day while Los Alamitos is still on yesterday's date.
+  const archived = game.addDays(game.trackLocalToday("Los Alamitos", "los-alamitos"), -1);
+  await entry("los-alamitos", archived, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
   await card("los-alamitos", soon, 2, { track: "Los Alamitos", name: "Maiden Optional Claiming", raceClass: "Maiden Optional Claiming $30,000", claiming: "$30,000", conditions: "Maiden optional claiming" });
   await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 5, sire: "Other Sire", dam: "Other Dam" });
   await card("los-alamitos", soon, 3, { track: "Los Alamitos", raceClass: "Claiming $75,000", claiming: "$75,000" });
