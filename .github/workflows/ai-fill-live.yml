@@ -1,0 +1,91 @@
+# Hourly live check of Add Horse AI Fill and lookup-public against production.
+# Opens or updates a GitHub issue labeled ai-fill-down on failure, and closes it on recovery.
+name: AI Fill live golden checks
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ai-fill-live
+  cancel-in-progress: false
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check smoke secrets
+        id: secrets
+        env:
+          AI_FILL_SMOKE_TOKEN: ${{ secrets.AI_FILL_SMOKE_TOKEN }}
+          AI_FILL_SMOKE_EMAIL: ${{ secrets.AI_FILL_SMOKE_EMAIL }}
+          AI_FILL_SMOKE_PASSWORD: ${{ secrets.AI_FILL_SMOKE_PASSWORD }}
+        run: |
+          if [ -z "${AI_FILL_SMOKE_TOKEN}" ] && { [ -z "${AI_FILL_SMOKE_EMAIL}" ] || [ -z "${AI_FILL_SMOKE_PASSWORD}" ]; }; then
+            echo "::warning title=AI Fill live checks skipped::Add GitHub Actions secrets AI_FILL_SMOKE_TOKEN or AI_FILL_SMOKE_EMAIL and AI_FILL_SMOKE_PASSWORD."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run golden horse checks
+        id: smoke
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          AI_FILL_SMOKE_BASE_URL: https://stayblz-app.com
+          AI_FILL_SMOKE_TOKEN: ${{ secrets.AI_FILL_SMOKE_TOKEN }}
+          AI_FILL_SMOKE_EMAIL: ${{ secrets.AI_FILL_SMOKE_EMAIL }}
+          AI_FILL_SMOKE_PASSWORD: ${{ secrets.AI_FILL_SMOKE_PASSWORD }}
+        run: |
+          set +e
+          node scripts/ai-fill-live-smoke.cjs | tee ai-fill-live-smoke.json
+          code=${PIPESTATUS[0]}
+          echo "ok=$([ "$code" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Open or update ai-fill-down issue
+        if: steps.secrets.outputs.ready == 'true' && failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create ai-fill-down --color B60205 --description "Live Add Horse AI Fill or lookup-public golden checks failed" 2>/dev/null || true
+          REPORT=$(cat ai-fill-live-smoke.json 2>/dev/null || echo '{"ok":false,"error":"no smoke report"}')
+          TITLE="AI Fill live golden checks failed"
+          BODY=$(printf '%s\n' \
+            "Live Add Horse AI Fill / lookup-public golden checks failed against https://stayblz-app.com." \
+            "" \
+            "- Run: ${RUN_URL}" \
+            "" \
+            '```json' \
+            "${REPORT}" \
+            '```')
+          EXISTING=$(gh issue list --label ai-fill-down --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+            gh issue edit "$EXISTING" --add-label ai-fill-down --title "$TITLE"
+            echo "Updated issue #$EXISTING"
+          else
+            gh issue create --title "$TITLE" --label ai-fill-down --body "$BODY"
+          fi
+      - name: Close recovered ai-fill-down issue
+        if: steps.secrets.outputs.ready == 'true' && success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh issue list --label ai-fill-down --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "Live AI Fill golden checks passed again. Closing. Run: ${RUN_URL}"
+            gh issue close "$EXISTING"
+          fi
