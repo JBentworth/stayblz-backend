@@ -15,7 +15,7 @@ const PAGE = 1000;
 const MAX_PAGES = 20;
 
 export type FeatureOutcome = {
-  feature: StayblzAiFeature;
+  feature: StayblzAiFeature | "global_assistant";
   runs: number;
   accounts: number;
   repeatAccounts: number;
@@ -31,7 +31,7 @@ export type OutcomeReport = {
   features: FeatureOutcome[];
 };
 
-function staffSafeEmpty(feature: StayblzAiFeature): FeatureOutcome {
+function staffSafeEmpty(feature: StayblzAiFeature | "global_assistant"): FeatureOutcome {
   return {
     feature,
     runs: 0,
@@ -78,10 +78,10 @@ export async function loadFeatureOutcomes(input: {
   periodEnd: string;
   usageRows: Row[];
 }): Promise<OutcomeReport> {
-  const byFeature = new Map<StayblzAiFeature, { runs: number; users: Map<string, number>; times: { userId: string; at: number }[] }>();
-  for (const feature of FEATURES) byFeature.set(feature, { runs: 0, users: new Map(), times: [] });
+  const byFeature = new Map<string, { runs: number; users: Map<string, number>; times: { userId: string; at: number }[] }>();
+  for (const feature of [...FEATURES, "global_assistant"]) byFeature.set(feature, { runs: 0, users: new Map(), times: [] });
   for (const row of input.usageRows) {
-    const feature = String(row.feature ?? "") as StayblzAiFeature;
+    const feature = String(row.feature ?? "");
     const bucket = byFeature.get(feature);
     if (!bucket) continue;
     const userId = String(row.user_id ?? "");
@@ -165,9 +165,9 @@ export async function loadFeatureOutcomes(input: {
         ].filter((row) => row.userId && Number.isFinite(row.at));
   const scored = briefings.missing || briefings.failed ? null : briefings.rows.filter((row) => row.scored_at);
 
-  const features = FEATURES.map((feature) => {
+  const features = [...FEATURES, "global_assistant"].map((feature) => {
     const bucket = byFeature.get(feature)!;
-    const outcome = staffSafeEmpty(feature);
+    const outcome = staffSafeEmpty(feature as StayblzAiFeature);
     outcome.runs = bucket.runs;
     outcome.accounts = bucket.users.size;
     outcome.repeatAccounts = [...bucket.users.values()].filter((count) => count >= 2).length;
