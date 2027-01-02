@@ -9,16 +9,18 @@ import {
   onClaimPicksForget,
   overlayClaimEntries,
   peekClaimBoardEntries,
+  restoreClaimBoardSnapshot,
   startStillUpcoming,
   type BoardEntry,
 } from "./claimGame";
+import { loadClaimPicksSnapshot, writeClaimPicksSnapshot } from "./claimGameSnapshot";
 import { horseNameKey } from "./entriesEnrich";
 import { sanitizeClaimText } from "./claimGamePolish";
 import { careerStartsCount, claimGameValuationCacheTag, pickBestCareerRecord, reconcileTagMultiples } from "./claimPickScore";
 import { aggregateStakesCredentials } from "./claimPickStakes";
 import { boardValueFromRow, cachedValueRow, careerFactFor, indexCareerFacts, loadRecentCareerRows } from "./claimGameValue";
 import { collectClaimSaleComps, collectSireSaleComps, maxClaimSaleUsd, parseClaimMoney, type ClaimSaleComp } from "./claimSaleComps";
-import { cleanWatchOuts, compsStatusFor, firstDamLine, formatSalesHistory, salesHistoryTextFor } from "./claimGameFormat";
+import { blackTypeNotesWithoutDam, cleanWatchOuts, compsStatusFor, dedupeSaleComps, dedupeSaleLines, firstDamLine, formatSalesHistory, salesHistoryTextFor, stripDamLabel } from "./claimGameFormat";
 import { utahToday } from "./appTime";
 import {
   DEFAULT_SCOUT_RULES,
@@ -203,7 +205,7 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
-    damBlackTypeText: facts.firstDamText,
+    damBlackTypeText: stripDamLabel(facts.firstDamText),
     studFee: cached ?? scoreInputFor(entry).studFee,
   });
   const resolved = { ...card, commercialResolved: true };
@@ -387,7 +389,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     catalogSales: saleInput.catalogSales,
     maxSalePriceUsd: saleInput.maxSalePriceUsd,
   });
-  const salesHistoryText = salesHistoryTextFor(formattedSales ?? saleInput);
+  const salesHistoryText = dedupeSaleLines(salesHistoryTextFor(formattedSales ?? saleInput));
   const currentPrice = claimingAmount(entry);
   const record = pickBestCareerRecord(text(row?.record_text), text(entry.value?.record), text(entry.profileCareer?.record));
   const rawWhyValue = text(row?.why_value) ?? text(entry.value?.whyValue) ?? text(entry.summaryNotes);
@@ -395,7 +397,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
   const riskFlags = Array.isArray(row?.risk_flags) ? row.risk_flags.map((item: unknown) => text(item)).filter((item: string | null): item is string => !!item) : (entry.value?.riskFlags ?? []);
   const briefNotes = [
     reconcileTagMultiples(text(brief?.summary_notes), currentPrice),
-    sanitizeOwnBlackType(text(brief?.black_type_notes), entry),
+    blackTypeNotesWithoutDam(sanitizeOwnBlackType(text(brief?.black_type_notes), entry), damRecord, damName),
     text(brief?.cross_notes),
     text(brief?.re_entered_note),
     text(brief?.manager_notes),
@@ -436,8 +438,8 @@ function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<type
     salePrice,
     saleComps: (() => {
       const own = collectClaimSaleComps(saleInput);
-      if (own.length) return own;
-      return entry.sireSaleComps?.length ? entry.sireSaleComps : [];
+      if (own.length) return dedupeSaleComps(own);
+      return entry.sireSaleComps?.length ? dedupeSaleComps(entry.sireSaleComps) : [];
     })(),
     salesHistory: formattedSales || carriedSales || saleInput.salesPq || saleInput.catalogSales || saleInput.maxSalePriceUsd != null
       ? {
@@ -648,7 +650,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     ownStakesPlaced: card.ownStakesPlaced ?? entry.ownStakesPlaced ?? null,
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
-    damBlackTypeText: scored.facts.firstDamText,
+    damBlackTypeText: stripDamLabel(scored.facts.firstDamText),
     firstDamText: scored.facts.firstDamText,
     firstDamLine: scored.facts.firstDamLine,
     salesHistoryText: scored.facts.salesHistoryText,
@@ -945,6 +947,7 @@ type PicksBody = {
   picks: AnnotatedPick[];
   nearMisses: AnnotatedPick[];
   rulesSummary: RulesSummary;
+  stale?: boolean;
 };
 
 const picksMemo = new Map<string, { at: number; body: PicksBody }>();
@@ -952,7 +955,7 @@ const PICKS_MEMO_MS = 10 * 60_000;
 const picksFast = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_FAST_MS = 60_000;
 export const PICKS_STALE_MS = 10 * 60_000;
-const PICKS_WAIT_MS = process.env.NODE_ENV === "test" ? 12_000 : 8_000;
+const PICKS_WAIT_MS = process.env.NODE_ENV === "test" ? 2_500 : 2_500;
 let lastPicksOkAt = 0;
 let lastPicksErrorAt = 0;
 let lastSharedPicks: PicksBody | null = null;
@@ -1075,6 +1078,18 @@ export function resetClaimPicksSharedScoredPool() {
   sharedScoredPool = null;
   sharedScoredInflight = null;
   sharedScoredBuilds = 0;
+}
+
+/** Tests: drop in-memory picks so the next read has to use the persisted snapshot. */
+export function clearClaimPicksMemory() {
+  picksMemo.clear();
+  picksFast.clear();
+  picksRefresh.clear();
+  picksCompute.clear();
+  lastSharedPicks = null;
+  lastPicksOkAt = 0;
+  diskPicks = null;
+  resetClaimPicksSharedScoredPool();
 }
 
 /** Drop this member's short picks answers after a watchlist, review, or scout-rule write. */
@@ -1255,7 +1270,20 @@ async function computeClaimPicksUncached(
 function notePicksOk(body: PicksBody) {
   lastPicksOkAt = Date.now();
   lastSharedPicks = body;
+  void writeClaimPicksSnapshot(body).catch(() => undefined);
   return body;
+}
+
+let diskPicks: PicksBody | null = null;
+
+async function loadDiskPicks() {
+  if (diskPicks) return diskPicks;
+  const saved = await loadClaimPicksSnapshot();
+  if (!saved?.body || typeof saved.body !== "object") return null;
+  diskPicks = saved.body as PicksBody;
+  lastSharedPicks = lastSharedPicks ?? diskPicks;
+  lastPicksOkAt = lastPicksOkAt || saved.savedAt || Date.now();
+  return diskPicks;
 }
 
 function stalePicksFor(userId: string, limit: number, rules: ScoutRules | null | undefined, window: PicksWindow) {
@@ -1263,7 +1291,8 @@ function stalePicksFor(userId: string, limit: number, rules: ScoutRules | null |
     const stale = readFastPicks(picksFastKey(userId, limit, rules, window), PICKS_STALE_MS);
     if (stale) return currentPicksBody(stale.body);
   }
-  if (lastSharedPicks && Date.now() - lastPicksOkAt <= PICKS_STALE_MS) return currentPicksBody(lastSharedPicks);
+  if (lastSharedPicks) return { ...currentPicksBody(lastSharedPicks), stale: true };
+  if (diskPicks) return { ...currentPicksBody(diskPicks), stale: true };
   return null;
 }
 
@@ -1288,6 +1317,8 @@ async function withPicksDeadline<T>(work: Promise<T>, fallback: () => T | null):
 
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
+  await restoreClaimBoardSnapshot().catch(() => false);
+  const disk = await loadDiskPicks();
   const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
   if (peekedRules && picksFastOn()) {
     const fastKey = picksFastKey(userId, limit, peekedRules, window);

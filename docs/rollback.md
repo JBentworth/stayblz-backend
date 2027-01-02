@@ -1,3 +1,15 @@
+# Claim Game cold snapshot and filtered board budget
+
+Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.
+
+To roll this back, revert the squash-merge, or deploy `a25f10ea`. Rollback SHA: `a25f10ea`.
+
+# AI Fill registration number and name-only lookup
+
+Pre-merge `main` is `2c3b9add`. Stored AI Fill now maps registration numbers from `owner_horses`, registry evidence, care claims, registry filing prefill, and sale hips. A stored match missing a number asks the live provider for that field only. Registered lookup accepts a name with no sire. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2c3b9add`. Rollback SHA: `2c3b9add`.
+
 # AI Fill live lookup unavailable
 
 Pre-merge `main` is `0b58b790`. Gemini and xAI 401/402/403, 429, 5xx, and timeouts are classified on AI Fill and lookup-public. Stored Stayblz records still fill when live lookup is down. A miss with no stored data returns `code: "live_lookup_unavailable"`. Health probe 402 is `payment_required`. No migration.

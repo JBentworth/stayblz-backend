@@ -94,12 +94,58 @@ export function formatSalesHistory(history: unknown): FormattedSalesHistory | nu
   return { salesPq, catalogSales, catalogSale, maxSalePriceUsd };
 }
 
+export function dedupeSaleLines(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw) return null;
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/\s*·\s*/)) {
+    const line = part.trim();
+    if (!line) continue;
+    const key = line.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(line);
+  }
+  return kept.length ? kept.join(" · ") : null;
+}
+
+export function dedupeSaleComps<T extends { priceUsd?: number | null; text?: string | null }>(comps: T[] | null | undefined): T[] {
+  if (!Array.isArray(comps)) return [];
+  const kept: T[] = [];
+  const seen = new Set<string>();
+  for (const comp of comps) {
+    const price = typeof comp?.priceUsd === "number" ? String(comp.priceUsd) : "";
+    const label = text(comp?.text)?.toLowerCase() ?? "";
+    const key = `${price}|${label}`;
+    if (seen.has(key) || (price && [...seen].some((item) => item.startsWith(`${price}|`)))) continue;
+    seen.add(key);
+    kept.push(comp);
+  }
+  return kept;
+}
+
+export function withoutRepeatedSaleText(value: unknown, salesText: unknown): string | null {
+  const raw = text(value);
+  const sales = text(salesText);
+  if (!raw) return null;
+  if (!sales) return raw;
+  const saleKeys = new Set(
+    sales.split(/\s*·\s*/).map((part) => part.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim()).filter(Boolean),
+  );
+  const kept = raw.split(/(?<=\.)\s+|\n+/).map((part) => part.trim()).filter((part) => {
+    if (!part) return false;
+    const key = part.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim();
+    if (saleKeys.has(key)) return false;
+    return ![...saleKeys].some((sale) => sale.length >= 8 && key.includes(sale));
+  });
+  return kept.length ? kept.join(" ") : null;
+}
+
 export function salesHistoryTextFor(history: unknown): string | null {
   const sales = formatSalesHistory(history);
-  if (!sales) return null;
-  const lines = [sales.salesPq, sales.catalogSales]
-    .filter((line, index, all): line is string => !!line && all.indexOf(line) === index);
-  return lines.length ? lines.join(" · ") : null;
+  if (!sales) return dedupeSaleLines(typeof history === "string" ? history : null);
+  return dedupeSaleLines([sales.salesPq, sales.catalogSales].filter(Boolean).join(" · "));
 }
 
 function clipAtBoundary(value: string, max: number) {
@@ -243,6 +289,9 @@ export function slimTargetItem(item: Record<string, unknown>) {
   const damRecord = item.firstDamText ?? item.damBlackTypeText;
   next.firstDamLine = item.firstDamLine ?? firstDamLine(damRecord, item.dam);
   next.firstDamText = firstDamLine(damRecord, item.dam) ?? item.firstDamText ?? null;
+  next.damBlackTypeText = stripDamLabel(item.damBlackTypeText) ?? stripDamLabel(damRecord);
+  if (next.salesHistoryText) next.salesHistoryText = dedupeSaleLines(next.salesHistoryText);
+  if (typeof next.whySummary === "string") next.whySummary = withoutRepeatedSaleText(next.whySummary, next.salesHistoryText) ?? next.whySummary;
   next.compsStatus = item.compsStatus ?? compsStatusFor({
     compCount: typeof item.compCount === "number" ? item.compCount : null,
     comps: item.comps,

@@ -119,6 +119,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   let geminiRejectThinking = false;
   let geminiRawBody = null;
   let geminiRetryPayload = null;
+  let geminiRegistrationPayload = null;
   let lastGeminiPrompt = "";
   let xaiCalls = 0;
   let xaiMode = "fail";
@@ -190,6 +191,12 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
         }
         if (body.generationConfig?.thinkingConfig) {
           assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+        }
+        if (/published AQHA registration number/i.test(lastGeminiPrompt) && geminiRegistrationPayload) {
+          return new Response(JSON.stringify(geminiBody(geminiRegistrationPayload, true, false)), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
         }
         if (geminiStatus !== 200) {
           return new Response(JSON.stringify({ error: { message: "unavailable" } }), {
@@ -434,9 +441,10 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     );
   });
 
-  test("registered mode needs a name and sire, unregistered mode needs a sire and dam", () => {
-    assert.equal(parseHorseAiFillBody({ name: "Perfect Practice" }).ok, false);
-    assert.match(parseHorseAiFillBody({ name: "Perfect Practice" }).error, /name and sire/);
+  test("registered mode needs a name, unregistered mode needs a sire and dam", () => {
+    assert.equal(parseHorseAiFillBody({ name: "Perfect Practice" }).ok, true);
+    assert.equal(parseHorseAiFillBody({}).ok, false);
+    assert.match(parseHorseAiFillBody({}).error, /registered name/);
     assert.equal(parseHorseAiFillBody({ unregistered: true, sire: "One Famous Eagle" }).ok, false);
     assert.match(parseHorseAiFillBody({ sire: "One Famous Eagle", dam: "Cashing In" }).value.mode, /unregistered/);
     assert.equal(parseHorseAiFillBody({ name: "Perfect Practice", sire: "One Famous Eagle" }).value.mode, "registered");
@@ -461,9 +469,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   test("missing required fields return 400 before Gemini or billing", async () => {
     process.env.FEATURE_HORSE_AI_FILL = "on";
     geminiCalls = 0;
-    const registered = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice" });
+    const registered = await post("/api/horses/ai-fill", payer, {});
     assert.equal(registered.status, 400, JSON.stringify(registered.data));
-    assert.match(registered.data.error, /name and sire/);
+    assert.match(registered.data.error, /registered name/);
     const unregistered = await post("/api/horses/ai-fill", payer, { unregistered: true, sire: "One Famous Eagle" });
     assert.equal(unregistered.status, 400, JSON.stringify(unregistered.data));
     assert.match(unregistered.data.error, /sire and dam/);
@@ -1605,5 +1613,70 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     delete process.env.STAYBLZ_AI_BASE_URL;
     delete process.env.STAYBLZ_AI_MODEL;
     delete process.env.HORSE_AI_FILL_HEALTH_TOKEN;
+  });
+
+  test("stored Bundle Doe without a registration number is filled by the provider", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 503;
+    xaiMode = "fail";
+    resetHorseAiFillSpendForTests();
+    await db.query("delete from owner_horses where owner_id=$1 and name='Bundle Doe No Reg'", [cam]);
+    await db.query(
+      `insert into owner_horses (owner_id, name, breed, sex, foaled_year, color, sire, dam, dam_sire, registration_number, status, visibility)
+       values ($1, 'Bundle Doe No Reg', 'Quarter Horse', 'mare', 2004, 'Sorrel', 'Hennessy', 'Oh Whatta Knockout', 'Holland Ease', '', 'breeding', 'private')`,
+      [cam],
+    );
+    geminiRegistrationPayload = { registrationNumber: "4847210" };
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe No Reg", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.provider, "stored");
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(fill.data.profile.registrationNumber, "4847210");
+    assert.equal(fill.data.fieldConfidence.registrationNumber, "provider");
+    geminiRegistrationPayload = null;
+    geminiStatus = 200;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("name-only AI Fill matches the unique inventory horse", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 503;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(fill.data.profile.registrationNumber, "4847210");
+    geminiStatus = 200;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("Dash For Cash mocked provider returns a registration number", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 200;
+    geminiPayload = {
+      name: "Dash For Cash",
+      breed: "Quarter Horse",
+      sex: "stallion",
+      foaledYear: 1973,
+      color: "Sorrel",
+      sire: "Rocket Wrangler",
+      dam: "Find A Buyer",
+      damSire: "Moon Deck",
+      registrationNumber: "0444444",
+    };
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Dash For Cash", sire: "Rocket Wrangler" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.provider, "gemini");
+    assert.equal(fill.data.profile.registrationNumber, "0444444");
+    assert.equal(fill.data.fieldConfidence.registrationNumber, "provider");
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
 });
