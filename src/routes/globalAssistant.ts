@@ -36,6 +36,7 @@ import {
 import { ASSISTANT_CHAT_JSON_LIMIT, parseAssistantAttachments } from "../lib/globalAssistantVision";
 import {
   SPEECH_TEXT_MAX,
+  speechRequestTimeoutMs,
   speechUnavailableBody,
   stripSpeechMarkdown,
   synthesizeAssistantSpeech,
@@ -144,17 +145,27 @@ router.post(
       res.status(400).json({ error: "Type or paste the words to speak.", code: "speech_text_required" });
       return;
     }
+    const timeoutMs = speechRequestTimeoutMs();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const audio = await synthesizeAssistantSpeech(spoken);
+      const audio = await Promise.race([
+        synthesizeAssistantSpeech(spoken, timeoutMs),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
       if (!audio) {
-        res.status(503).json(speechUnavailableBody());
+        if (!res.headersSent) res.status(503).json(speechUnavailableBody());
         return;
       }
       res.set("Content-Type", audio.contentType);
       res.set("Cache-Control", "no-store");
       res.send(audio.bytes);
     } catch {
-      res.status(503).json(speechUnavailableBody());
+      if (!res.headersSent) res.status(503).json(speechUnavailableBody());
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }),
 );

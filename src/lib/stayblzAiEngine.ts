@@ -4,6 +4,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
 import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
+import { noteStayblzAiProvider, outcomeFromHttp } from "./stayblzAiProviderStatus";
 import type { User } from "../types";
 
 /**
@@ -190,7 +191,7 @@ export function aiConnection(): AiConnection | null {
 }
 
 export function aiConfigured() {
-  return aiConnection() != null;
+  return geminiFlashConnection() != null || aiConnection() != null;
 }
 
 const GEMINI_HOST_NAME = "generativelanguage.googleapis.com";
@@ -722,10 +723,138 @@ function logModelFailure(input: { host: string; model: string; status?: number |
   console.warn(`[stayblz-ai] model call failed host=${input.host || "unknown"} model=${input.model} status=${status} error=${input.errorType}${code} feature=${input.feature}`);
 }
 
+function providerNameFor(connection: AiConnection): "xai" | "openai" {
+  const host = hostOf(connection.baseUrl);
+  if (host === "api.openai.com" || connection.source === "openai") return "openai";
+  return "xai";
+}
+
+function geminiShouldFallback(status: number | null, timeout: boolean) {
+  if (timeout) return true;
+  if (status == null) return true;
+  return status === 402 || status === 429 || status >= 500;
+}
+
+function geminiTexts(body: Record<string, unknown>) {
+  const candidates = Array.isArray(body.candidates) ? body.candidates : [];
+  const texts: string[] = [];
+  for (const candidate of candidates) {
+    const content = candidate && typeof candidate === "object" ? (candidate as Record<string, unknown>).content : null;
+    const parts = content && typeof content === "object" && Array.isArray((content as Record<string, unknown>).parts)
+      ? ((content as Record<string, unknown>).parts as unknown[])
+      : [];
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      const row = part as Record<string, unknown>;
+      if (row.thought === true) continue;
+      if (typeof row.text === "string" && row.text.trim()) texts.push(row.text);
+    }
+  }
+  return texts;
+}
+
+function geminiThinkingConfig(model: string) {
+  if (/gemini-3/i.test(model)) return { thinkingLevel: "minimal" };
+  return { thinkingBudget: 0 };
+}
+
+async function geminiJson(
+  connection: GeminiAssistantConnection,
+  instructions: string,
+  facts: unknown,
+  timeoutMs: number,
+  feature: string,
+): Promise<
+  | { ok: true; json: Record<string, unknown>; inputTokens: number; outputTokens: number; model: string }
+  | { ok: false; status: number | null; timeout: boolean }
+> {
+  const models = [connection.model, DEFAULT_GEMINI_TIER1_MODEL].filter((model, index, list) => list.indexOf(model) === index);
+  let lastStatus: number | null = null;
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0,
+        responseMimeType: "application/json",
+        thinkingConfig: geminiThinkingConfig(model),
+      };
+      const post = (config: Record<string, unknown>) =>
+        fetch(`https://${GEMINI_HOST_NAME}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": connection.apiKey,
+            "User-Agent": "StayblzAI/1.0",
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: `${GUARDRAILS} ${instructions}` }] },
+            contents: [{ role: "user", parts: [{ text: JSON.stringify(facts) }] }],
+            generationConfig: config,
+          }),
+        });
+      let response = await post(generationConfig);
+      if (response.status === 400) {
+        const retryConfig = { ...generationConfig };
+        delete retryConfig.thinkingConfig;
+        response = await post(retryConfig);
+      }
+      lastStatus = response.status;
+      if (response.status === 404 && model !== DEFAULT_GEMINI_TIER1_MODEL) continue;
+      if (!response.ok) {
+        noteStayblzAiProvider("gemini", outcomeFromHttp(response.status), response.status);
+        logModelFailure({ host: GEMINI_HOST_NAME, model, status: response.status, errorType: "http", feature });
+        return { ok: false, status: response.status, timeout: false };
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      const content = geminiTexts(body).join("\n");
+      if (!content) {
+        noteStayblzAiProvider("gemini", "error", response.status);
+        logModelFailure({ host: GEMINI_HOST_NAME, model, status: response.status, errorType: "empty", feature });
+        return { ok: false, status: response.status, timeout: false };
+      }
+      try {
+        const json = parseModelJson(content);
+        const usage = body.usageMetadata && typeof body.usageMetadata === "object" ? (body.usageMetadata as Record<string, unknown>) : {};
+        noteStayblzAiProvider("gemini", "ok", response.status);
+        return {
+          ok: true,
+          json,
+          inputTokens: Math.max(0, Math.min(2_000_000, Number(usage.promptTokenCount ?? 0) || 0)),
+          outputTokens: Math.max(0, Math.min(2_000_000, Number(usage.candidatesTokenCount ?? 0) || 0)),
+          model,
+        };
+      } catch {
+        noteStayblzAiProvider("gemini", "error", response.status);
+        logModelFailure({ host: GEMINI_HOST_NAME, model, status: response.status, errorType: "syntax", feature });
+        return { ok: false, status: response.status, timeout: false };
+      }
+    } catch (error) {
+      const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
+      const timeout = name === "AbortError";
+      noteStayblzAiProvider("gemini", timeout ? "timeout" : "error", lastStatus);
+      logModelFailure({
+        host: GEMINI_HOST_NAME,
+        model,
+        errorType: timeout ? "timeout" : "exception",
+        errorCode: name || null,
+        feature,
+      });
+      return { ok: false, status: lastStatus, timeout };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  noteStayblzAiProvider("gemini", lastStatus == null ? "error" : outcomeFromHttp(lastStatus), lastStatus);
+  return { ok: false, status: lastStatus, timeout: false };
+}
+
 async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000, feature = "stayblz_ai") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const host = hostOf(connection.baseUrl);
+  const provider = providerNameFor(connection);
   try {
     const response = await fetch(`${connection.baseUrl}/chat/completions`, {
       method: "POST",
@@ -746,6 +875,7 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
       }),
     });
     if (!response.ok) {
+      noteStayblzAiProvider(provider, outcomeFromHttp(response.status), response.status);
       logModelFailure({ host, model: connection.model, status: response.status, errorType: "http", feature });
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
     }
@@ -755,9 +885,11 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     };
     const content = body.choices?.[0]?.message?.content;
     if (!content) {
+      noteStayblzAiProvider(provider, "error", response.status);
       logModelFailure({ host, model: connection.model, status: response.status, errorType: "empty", feature });
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
     }
+    noteStayblzAiProvider(provider, "ok", response.status);
     return {
       json: parseModelJson(content),
       inputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.prompt_tokens ?? 0) || 0)),
@@ -768,9 +900,11 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
     const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
     if (error instanceof SyntaxError) {
+      noteStayblzAiProvider(provider, "error", null);
       logModelFailure({ host, model: connection.model, errorType: "syntax", errorCode: code || null, feature });
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
     }
+    noteStayblzAiProvider(provider, name === "AbortError" ? "timeout" : "error", null);
     logModelFailure({
       host,
       model: connection.model,
@@ -886,17 +1020,35 @@ export async function runStayblzAi(
 ) {
   const status = await loadStatus(user);
   assertAccess(status);
+  const timeoutMs = options?.timeoutMs ?? 25000;
+  const gemini = geminiFlashConnection();
   const connection = aiConnection();
-  if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
-  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000, feature);
+  if (!gemini && !connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
+  let completed: { json: Record<string, unknown>; inputTokens: number; outputTokens: number };
+  let model: string;
+  if (gemini) {
+    const modeled = await geminiJson(gemini, instructions, facts, timeoutMs, feature);
+    if (modeled.ok) {
+      completed = modeled;
+      model = modeled.model;
+    } else if (connection && geminiShouldFallback(modeled.status, modeled.timeout)) {
+      completed = await chat(connection, instructions, facts, timeoutMs, feature);
+      model = connection.model;
+    } else {
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+  } else {
+    completed = await chat(connection!, instructions, facts, timeoutMs, feature);
+    model = connection!.model;
+  }
   if (options?.meter === false) {
     return {
       json: completed.json,
       usage: null,
       tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens },
-      model: connection.model,
+      model,
     };
   }
-  const usage = await meter(user, feature, completed, connection.model, status.complimentary || status.paywallsOff);
-  return { json: completed.json, usage, tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens }, model: connection.model };
+  const usage = await meter(user, feature, completed, model, status.complimentary || status.paywallsOff);
+  return { json: completed.json, usage, tokens: { inputTokens: completed.inputTokens, outputTokens: completed.outputTokens }, model };
 }

@@ -59,6 +59,7 @@ import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, raceRefreshHealth, settleRaceData } from "./lib/formFav";
+import { stayblzAiProviderStatus } from "./lib/stayblzAiProviderStatus";
 import { indexStatus } from "./lib/formFavIndex";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
@@ -370,6 +371,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed,
     horseLookup: await horseLookupHealth().catch(() => null),
+    stayblzAi: stayblzAiProviderStatus(),
     catalogCoverage: await catalogCoverageHealth().catch(() => null),
     time: new Date().toISOString(),
   });
