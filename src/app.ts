@@ -18,6 +18,7 @@ import {
 import memberMessages from "./routes/memberMessages";
 import watchlistRoutes from "./routes/watchlist";
 import adminRoutes from "./routes/admin";
+import adminClaimGameRoutes from "./routes/adminClaimGame";
 import jamesonAdminRoutes from "./routes/jamesonAdmin";
 import contentReportRoutes from "./routes/contentReports";
 import appleIapRoutes from "./routes/appleIap";
@@ -592,6 +593,7 @@ app.use("/api/admin/race-videos", raceVideoAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin/jameson", jamesonAdminRoutes);
+app.use("/api/admin/claim-game", adminClaimGameRoutes);
 app.use("/api/admin", adminRoutes);
 
 // Pretty horse link on this API. The share URL that crawlers fetch is /api/public/horses/:id/card.
