@@ -1,3 +1,9 @@
+# AI Fill stored records and provider health
+
+Pre-merge `main` is `7c12ba71`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `7c12ba71`. Rollback SHA: `7c12ba71`.
+
 # Add Horse AI Fill regression fallback
 
 Pre-merge `main` is `d597fda9`. `POST /api/horses/ai-fill` falls back to stored public records and xAI when Gemini fails, times out, or returns no verified profile. Transient failures stay `code: "unavailable"` and are not reported as a true no-match. `POST /api/horses/lookup-public` uses bounded per-provider timeouts, does not cache a transient miss, accepts close sire spellings, and can return a registration number. Saving a community horse persists `registrationNumber`. Live golden checks need `AI_FILL_SMOKE_TOKEN` or `AI_FILL_SMOKE_EMAIL` and `AI_FILL_SMOKE_PASSWORD`. No migration.

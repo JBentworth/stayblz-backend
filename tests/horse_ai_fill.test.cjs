@@ -1412,4 +1412,52 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     geminiStatus = 200;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
+
+  test("stored Stayblz records fill Bundle Doe when both AI providers fail", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiStatus = 503;
+    xaiMode = "fail";
+    resetHorseAiFillSpendForTests();
+    await db.query(
+      `insert into owner_horses (owner_id, name, breed, sex, foaled_year, color, sire, dam, dam_sire, registration_number, status, visibility)
+       values ($1, 'Bundle Doe', 'Quarter Horse', 'mare', 2004, 'Sorrel', 'Hennessy', 'Oh Whatta Knockout', 'Holland Ease', '4847210', 'breeding', 'private')`,
+      [cam],
+    );
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.provider, "stored");
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(fill.data.profile.registrationNumber, "4847210");
+    assert.equal(fill.data.profile.breed, "Quarter Horse");
+    assert.equal(fill.data.profile.sex, "mare");
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(fill.data.profile.dam, "Oh Whatta Knockout");
+    assert.equal(fill.data.profile.damSire, "Holland Ease");
+    assert.equal(geminiCalls, 0);
+    geminiStatus = 200;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("AI Fill health is admin-only and never returns secrets", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    const member = await fetch(origin + "/api/horses/ai-fill/health", { headers: { Authorization: "Bearer " + payer } });
+    assert.equal(member.status, 403);
+    const adminSession = auth.createSession({ id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "admin", email: "ben@example.test" });
+    const admin = await fetch(origin + "/api/horses/ai-fill/health", { headers: { Authorization: "Bearer " + adminSession } });
+    const body = await admin.json();
+    auth.destroySession(adminSession);
+    assert.equal(admin.status, 200, JSON.stringify(body));
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.gemini.keyPresent, "boolean");
+    assert.equal(body.gemini.model, "gemini-3.8-flash");
+    assert.equal(JSON.stringify(body).includes("test-gemini-key"), false);
+    process.env.HORSE_AI_FILL_HEALTH_TOKEN = "health-token-for-tests";
+    const token = await fetch(origin + "/api/horses/ai-fill/health", { headers: { Authorization: "Bearer health-token-for-tests" } });
+    assert.equal(token.status, 200);
+    delete process.env.HORSE_AI_FILL_HEALTH_TOKEN;
+  });
 });
