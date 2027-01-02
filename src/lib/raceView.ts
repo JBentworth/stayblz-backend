@@ -6,6 +6,7 @@ import { schemaMissing } from "./schemaGap";
 import { horseKey } from "./formFavIndex";
 import { canonicalTrackKey } from "./raceVideoChannels";
 import { findVideo, loadVideosForDates, type RaceVideoRef, type VideoRow } from "./raceVideoLookup";
+import { siteWatchForTrack } from "./raceVideoSiteWatch";
 
 export type RaceIdParts = {
   code: "gallops" | "harness";
@@ -43,6 +44,7 @@ export type RaceView = {
   purse: number | null;
   fieldSize: number | null;
   video: RaceVideoRef | null;
+  siteWatch: { label: string; url: string; provider: string; kind: string } | null;
   runners: RaceRunner[];
 };
 
@@ -127,7 +129,11 @@ export async function loadRaceView(input: { raceId?: string; track?: string; dat
       .eq("race_number", parts!.raceNumber)
       .limit(40),
   )) ?? []) as Record<string, unknown>[];
-  const race = races.find((row) => String(row.race_date).slice(0, 10) === parts!.date && canonicalTrackKey(String(row.track ?? "")) === parts!.trackKey && (!row.code || row.code === parts!.code)) ?? null;
+  const named = races.filter((row) => String(row.race_date).slice(0, 10) === parts!.date && canonicalTrackKey(String(row.track ?? "")) === parts!.trackKey && (!row.code || row.code === parts!.code));
+  const race =
+    named.find((row) => input.track && String(row.track ?? "").toLowerCase() === input.track.trim().toLowerCase()) ??
+    named[0] ??
+    null;
 
   const cards = ((await quiet(() =>
     supabase
@@ -242,7 +248,13 @@ export async function loadRaceView(input: { raceId?: string; track?: string; dat
     surface: surfaceOf(card, race),
     purse: purse && purse > 0 ? purse : null,
     fieldSize: int(race?.field_size) ?? int(card?.field_size) ?? (runners.length || null),
-    video: findVideo(videos, track, parts.date, parts.raceNumber),
+    video: findVideo(videos, track, parts.date, parts.raceNumber, text(race?.start_time, 40) ?? text(card?.start_time, 40)),
+    siteWatch: videoWatch(track),
     runners,
   };
+}
+
+function videoWatch(track: string | null) {
+  const site = siteWatchForTrack(track);
+  return site ? { label: site.label, url: site.url, provider: site.provider, kind: site.kind } : null;
 }

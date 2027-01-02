@@ -10,7 +10,9 @@ import { VIDEO_ID, parseFeed, type YouTubeVideo } from "./youtubeFeed";
 import { parsePlaylistItems, playlistNextPageToken, uploadsPlaylistId } from "./youtubeWorkouts";
 import { horseKey } from "./formFavIndex";
 import { raceVideoChannels, canonicalTrackKey, type RaceVideoChannel } from "./raceVideoChannels";
-import { parseRaceUploads, preferMatch, foldStakes, type ChannelUpload, type ParsedRaceVideo } from "./raceVideoMatch";
+import { parseRaceUploads, preferMatch, foldStakes, resolveRaceDate, type ChannelUpload, type ParsedRaceVideo } from "./raceVideoMatch";
+import { cardSessionOfRace, matchBroadcastUploads, type BroadcastRace } from "./raceVideoBroadcast";
+import { storeLibraryUploads } from "./raceVideoLibrary";
 
 const RSS_PARALLEL = 4;
 const PLAYLIST_PAGE = 50;
@@ -36,6 +38,8 @@ type StoredRace = {
   race_number: number | null;
   race_name: string | null;
   code: string;
+  start_time: string | null;
+  distance: string | null;
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -100,14 +104,14 @@ async function fetchPlaylistPage(channelId: string, key: string, pageToken?: str
 }
 
 async function fillDescriptions(uploads: ChannelUpload[], key: string, budget: { used: number; max: number }) {
-  const need = uploads.filter((upload) => !upload.description || upload.durationSec == null);
+  const need = uploads.filter((upload) => !upload.description || upload.durationSec == null || upload.actualStartTime == null);
   for (let i = 0; i < need.length; i += 50) {
     if (budget.used >= budget.max) break;
     const batch = need.slice(i, i + 50);
     const params = new URLSearchParams({
-      part: "snippet,contentDetails",
+      part: "snippet,contentDetails,liveStreamingDetails,status",
       id: batch.map((upload) => upload.videoId).join(","),
-      fields: "items(id,snippet(description),contentDetails(duration))",
+      fields: "items(id,snippet(description),contentDetails(duration),liveStreamingDetails(actualStartTime,actualEndTime),status(embeddable))",
       key,
     });
     const response = await fetch(`https://www.googleapis.com/youtube/v3/videos?${params}`, {
@@ -116,7 +120,15 @@ async function fillDescriptions(uploads: ChannelUpload[], key: string, budget: {
     });
     budget.used += 1;
     if (!response.ok) continue;
-    const json = (await response.json()) as { items?: { id?: string; snippet?: { description?: string }; contentDetails?: { duration?: string } }[] };
+    const json = (await response.json()) as {
+      items?: {
+        id?: string;
+        snippet?: { description?: string };
+        contentDetails?: { duration?: string };
+        liveStreamingDetails?: { actualStartTime?: string; actualEndTime?: string };
+        status?: { embeddable?: boolean };
+      }[];
+    };
     const byId = new Map((json.items ?? []).map((item) => [item.id, item]));
     for (const upload of batch) {
       const item = byId.get(upload.videoId);
@@ -127,6 +139,9 @@ async function fillDescriptions(uploads: ChannelUpload[], key: string, budget: {
         const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(duration);
         if (m) upload.durationSec = Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0);
       }
+      if (typeof item.liveStreamingDetails?.actualStartTime === "string") upload.actualStartTime = item.liveStreamingDetails.actualStartTime;
+      if (typeof item.liveStreamingDetails?.actualEndTime === "string") upload.actualEndTime = item.liveStreamingDetails.actualEndTime;
+      if (typeof item.status?.embeddable === "boolean") upload.embeddable = item.status.embeddable;
     }
   }
 }
@@ -179,14 +194,51 @@ async function loadStoredRaces(dates: string[]): Promise<StoredRace[]> {
   if (!dates.length) return [];
   const { data, error } = await supabase
     .from("formfav_races")
-    .select("id,race_date,track,race_number,race_name,code")
+    .select("id,race_date,track,race_number,race_name,code,start_time,distance")
     .in("race_date", dates)
     .limit(8000);
   if (error) {
     if (schemaMissing(error)) return [];
     throw error;
   }
-  return ((data ?? []) as StoredRace[]).map((row) => ({ ...row, race_date: String(row.race_date).slice(0, 10) }));
+  return ((data ?? []) as StoredRace[]).map((row) => ({
+    ...row,
+    race_date: String(row.race_date).slice(0, 10),
+    start_time: row.start_time ? String(row.start_time) : null,
+    distance: row.distance ? String(row.distance) : null,
+  }));
+}
+
+async function loadOffTimes(dates: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!dates.length) return out;
+  const { data, error } = await supabase
+    .from("results_archive_races")
+    .select("race_date,track_name,race_number,off_time")
+    .in("race_date", dates)
+    .limit(8000);
+  if (error) {
+    if (schemaMissing(error)) return out;
+    throw error;
+  }
+  for (const row of data ?? []) {
+    const off = typeof row.off_time === "string" ? row.off_time.trim() : "";
+    if (!off || !row.race_number) continue;
+    out.set(`${canonicalTrackKey(String(row.track_name ?? ""))}|${String(row.race_date).slice(0, 10)}|${row.race_number}`, off);
+  }
+  return out;
+}
+
+function asBroadcastRaces(races: StoredRace[], offTimes: Map<string, string>): BroadcastRace[] {
+  return races.map((race) => ({
+    raceDate: race.race_date,
+    track: race.track,
+    raceNumber: race.race_number,
+    startTime: race.start_time,
+    offTime: offTimes.get(`${canonicalTrackKey(race.track ?? "")}|${race.race_date}|${race.race_number}`) ?? null,
+    distance: race.distance,
+    code: race.code,
+  }));
 }
 
 function resolveStakes(parsed: ParsedRaceVideo, races: StoredRace[]): ParsedRaceVideo | null {
@@ -209,14 +261,18 @@ function resolveStakes(parsed: ParsedRaceVideo, races: StoredRace[]): ParsedRace
   } as ParsedRaceVideo & { code?: string };
 }
 
-async function linkRunners(raceVideoId: string, raceDate: string, trackKey: string, raceNumber: number) {
+async function linkRunners(raceVideoId: string, raceDate: string, trackKey: string, raceNumber: number, session = "") {
   const { data: races } = await supabase
     .from("formfav_races")
-    .select("id,track,code,race_number")
+    .select("id,track,code,race_number,start_time")
     .eq("race_date", raceDate)
     .eq("race_number", raceNumber)
     .limit(40);
-  const race = (races ?? []).find((row) => canonicalTrackKey(String(row.track ?? "")) === trackKey);
+  const race = (races ?? []).find((row) => {
+    if (canonicalTrackKey(String(row.track ?? "")) !== trackKey) return false;
+    if (!session) return true;
+    return cardSessionOfRace(String(row.track ?? ""), row.start_time ? String(row.start_time) : null) === session;
+  });
   if (!race) return;
   const { data: starts } = await supabase.from("formfav_starts").select("horse_id,position").eq("race_id", race.id).limit(40);
   const horseIds = [...new Set((starts ?? []).map((row) => row.horse_id).filter((id) => Number.isInteger(id)))];
@@ -260,6 +316,7 @@ async function storeMatch(match: ParsedRaceVideo & { raceNumber: number }) {
     title: match.title,
     published_at: match.publishedAt,
     duration_sec: match.durationSec,
+    session: match.session ?? "",
     updated_at: new Date().toISOString(),
   };
   const existing = await supabase
@@ -268,6 +325,7 @@ async function storeMatch(match: ParsedRaceVideo & { raceNumber: number }) {
     .eq("track_key", match.trackKey)
     .eq("race_date", match.raceDate)
     .eq("race_number", match.raceNumber)
+    .eq("session", match.session ?? "")
     .maybeSingle();
   if (existing.error && schemaMissing(existing.error)) throw existing.error;
   if (existing.data) {
@@ -276,19 +334,19 @@ async function storeMatch(match: ParsedRaceVideo & { raceNumber: number }) {
         ? true
         : Number(existing.data.confidence) > match.confidence;
     if (keep) {
-      await linkRunners(existing.data.id, match.raceDate, match.trackKey, match.raceNumber);
+      await linkRunners(existing.data.id, match.raceDate, match.trackKey, match.raceNumber, match.session ?? "");
       return existing.data.id as string;
     }
     const updated = await supabase.from("race_videos").update(row).eq("id", existing.data.id).select("id").maybeSingle();
     if (updated.error) throw updated.error;
     const id = (updated.data?.id ?? existing.data.id) as string;
-    await linkRunners(id, match.raceDate, match.trackKey, match.raceNumber);
+    await linkRunners(id, match.raceDate, match.trackKey, match.raceNumber, match.session ?? "");
     return id;
   }
   const inserted = await supabase.from("race_videos").insert(row).select("id").maybeSingle();
   if (inserted.error) throw inserted.error;
   const id = inserted.data?.id as string;
-  if (id) await linkRunners(id, match.raceDate, match.trackKey, match.raceNumber);
+  if (id) await linkRunners(id, match.raceDate, match.trackKey, match.raceNumber, match.session ?? "");
   return id;
 }
 
@@ -318,19 +376,27 @@ export async function runRaceVideoIndex(opts: { lookbackDays?: number; now?: num
     uploads.push(...loaded.flat());
   }
 
-  const parsed = parseRaceUploads(uploads, channels);
-  const dates = [...new Set(parsed.map((row) => row.raceDate))];
+  const usable = uploads.filter((upload) => upload.embeddable !== false);
+  await storeLibraryUploads(usable).catch(() => 0);
+
+  const parsed = parseRaceUploads(usable, channels);
+  const dates = [...new Set([
+    ...parsed.map((row) => row.raceDate),
+    ...usable.map((upload) => resolveRaceDate(upload.title, upload.description, upload.actualStartTime || upload.publishedAt)?.date).filter((day): day is string => !!day),
+  ])];
   const races = await loadStoredRaces(dates);
+  const offTimes = await loadOffTimes(dates).catch(() => new Map<string, string>());
+  const timed = matchBroadcastUploads(usable, channels, asBroadcastRaces(races, offTimes));
   const chosen = new Map<string, ParsedRaceVideo & { raceNumber: number }>();
   let unmatched = 0;
-  for (const row of parsed) {
+  for (const row of [...parsed, ...timed]) {
     const resolved = resolveStakes(row, races);
     if (!resolved?.raceNumber) {
       unmatched += 1;
       continue;
     }
     const ready = resolved as ParsedRaceVideo & { raceNumber: number };
-    const slot = `${ready.trackKey}|${ready.raceDate}|${ready.raceNumber}`;
+    const slot = `${ready.trackKey}|${ready.raceDate}|${ready.raceNumber}|${ready.session ?? ""}`;
     const prev = chosen.get(slot);
     chosen.set(slot, prev ? (preferMatch(prev, ready) as ParsedRaceVideo & { raceNumber: number }) : ready);
   }

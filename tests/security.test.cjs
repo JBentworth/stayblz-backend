@@ -150,6 +150,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing-horses/races/:raceId', // same race watch view by stable race id
   'GET /api/search/upcoming-entries', // stored race entries and results by horse name; 404 while FEATURE_SEARCH_UPCOMING_ENTRIES_1223 is off
   'GET /api/search/past-races', // searchable horses, results, and past races with official video references
+  'GET /api/search/race-videos', // official track YouTube uploads by track and date, including unmatched replays
   'GET /h/:id', // same HTML card on the short link
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',

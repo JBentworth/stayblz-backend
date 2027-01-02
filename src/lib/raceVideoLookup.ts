@@ -2,6 +2,7 @@
 import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { canonicalTrackKey } from "./raceVideoChannels";
+import { cardSessionOfRace } from "./raceVideoBroadcast";
 import { raceClipEmbedUrl } from "./youtubeRaceChapters";
 import type { HistoryRace, HistoryVideo } from "./publicHorseHistory";
 
@@ -18,6 +19,7 @@ export type RaceVideoRef = {
   watchUrl: string;
   title: string | null;
   matchReason: string | null;
+  session: "" | "day" | "night";
 };
 
 export type VideoRow = {
@@ -36,6 +38,7 @@ export type VideoRow = {
   confidence: number;
   title: string | null;
   match_reason: string | null;
+  session?: string | null;
 };
 
 function readSegments(row: VideoRow): RaceVideoRef["segments"] {
@@ -78,6 +81,7 @@ export function videoRef(row: VideoRow): RaceVideoRef {
     watchUrl: `https://www.youtube.com/watch?v=${row.video_id}`,
     title: row.title,
     matchReason: row.match_reason,
+    session: row.session === "day" || row.session === "night" ? row.session : "",
   };
 }
 
@@ -100,11 +104,18 @@ function dateOnly(value: unknown): string {
 
 export async function loadVideosForDates(dates: string[]): Promise<VideoRow[]> {
   if (!dates.length) return [];
-  const { data, error } = await supabase
-    .from("race_videos")
-    .select("id,track,track_key,race_date,race_number,video_id,start_sec,end_sec,parade_start_sec,parade_end_sec,segments,source_type,confidence,title,match_reason")
-    .in("race_date", dates)
-    .limit(4000);
+  const columns =
+    "id,track,track_key,race_date,race_number,video_id,start_sec,end_sec,parade_start_sec,parade_end_sec,segments,source_type,confidence,title,match_reason,session";
+  let { data, error } = await supabase.from("race_videos").select(columns).in("race_date", dates).limit(4000);
+  if (error && schemaMissing(error)) {
+    const fallback = await supabase
+      .from("race_videos")
+      .select("id,track,track_key,race_date,race_number,video_id,start_sec,end_sec,parade_start_sec,parade_end_sec,segments,source_type,confidence,title,match_reason")
+      .in("race_date", dates)
+      .limit(4000);
+    data = (fallback.data ?? []).map((row) => ({ ...row, session: "" }));
+    error = fallback.error;
+  }
   if (error) {
     if (schemaMissing(error)) return [];
     throw error;
@@ -112,25 +123,65 @@ export async function loadVideosForDates(dates: string[]): Promise<VideoRow[]> {
   return ((data ?? []) as VideoRow[]).map((row) => ({ ...row, race_date: dateOnly(row.race_date) }));
 }
 
-export function findVideo(rows: VideoRow[], track: string | null, date: string, raceNumber: number | null): RaceVideoRef | null {
+export function findVideo(
+  rows: VideoRow[],
+  track: string | null,
+  date: string,
+  raceNumber: number | null,
+  startTime?: string | null,
+): RaceVideoRef | null {
   if (!track || !raceNumber) return null;
   const key = canonicalTrackKey(track);
   const day = dateOnly(date);
-  const hit = rows.find((row) => dateOnly(row.race_date) === day && row.race_number === raceNumber && (row.track_key === key || canonicalTrackKey(row.track) === key));
-  return hit ? videoRef(hit) : null;
+  const session = cardSessionOfRace(track, startTime ?? null);
+  const hits = rows.filter((row) => dateOnly(row.race_date) === day && row.race_number === raceNumber && (row.track_key === key || canonicalTrackKey(row.track) === key));
+  if (!hits.length) return null;
+  if (session) {
+    const timed = hits.find((row) => (row.session ?? "") === session);
+    if (timed) return videoRef(timed);
+    if (hits.some((row) => row.session === "day" || row.session === "night")) return null;
+  }
+  if (hits.length > 1 && hits.some((row) => row.session === "day" || row.session === "night")) return null;
+  return videoRef(hits[0]);
 }
 
-export function historyVideoKey(race: Pick<HistoryRace, "date" | "raceNumber" | "track">) {
-  return `${race.date}|${race.raceNumber}|${canonicalTrackKey(race.track ?? "")}`;
+export function historyVideoKey(race: Pick<HistoryRace, "date" | "raceNumber" | "track"> & { startTime?: string | null }) {
+  const session = cardSessionOfRace(race.track, race.startTime ?? null);
+  return `${race.date}|${race.raceNumber}|${canonicalTrackKey(race.track ?? "")}|${session}`;
 }
 
 export async function videosForHistoryRaces(races: HistoryRace[]): Promise<Map<string, HistoryVideo>> {
   const dates = [...new Set(races.filter((race) => race.status === "finished" && race.date).map((race) => race.date))];
   const rows = await loadVideosForDates(dates).catch(() => [] as VideoRow[]);
+  const starts = await loadRaceStarts(dates).catch(() => new Map<string, string>());
   const out = new Map<string, HistoryVideo>();
   for (const race of races) {
-    const ref = findVideo(rows, race.track, race.date, race.raceNumber);
-    if (ref) out.set(historyVideoKey(race), historyVideoFromRef(ref));
+    const base = `${race.date}|${race.raceNumber}|${canonicalTrackKey(race.track ?? "")}`;
+    const startTime = starts.get(base) ?? null;
+    const ref = findVideo(rows, race.track, race.date, race.raceNumber, startTime);
+    if (!ref) continue;
+    const video = historyVideoFromRef(ref);
+    out.set(historyVideoKey({ ...race, startTime }), video);
+    if (![...rows].some((row) => row.race_number === race.raceNumber && (row.session === "day" || row.session === "night") && row.session !== ref.session && canonicalTrackKey(row.track) === canonicalTrackKey(race.track ?? ""))) {
+      out.set(`${base}|`, video);
+    }
+  }
+  return out;
+}
+
+async function loadRaceStarts(dates: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!dates.length) return out;
+  const { data, error } = await supabase.from("formfav_races").select("race_date,track,race_number,start_time").in("race_date", dates).limit(8000);
+  if (error) {
+    if (schemaMissing(error)) return out;
+    throw error;
+  }
+  for (const row of data ?? []) {
+    if (!row.start_time || !row.race_number) continue;
+    const key = `${String(row.race_date).slice(0, 10)}|${row.race_number}|${canonicalTrackKey(String(row.track ?? ""))}|${cardSessionOfRace(String(row.track ?? ""), String(row.start_time))}`;
+    out.set(`${String(row.race_date).slice(0, 10)}|${row.race_number}|${canonicalTrackKey(String(row.track ?? ""))}`, String(row.start_time));
+    out.set(key, String(row.start_time));
   }
   return out;
 }

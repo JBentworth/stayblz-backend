@@ -15,7 +15,18 @@ export type StoredClipMeta = {
 };
 
 const META_PREFIX = "ytmeta:";
-const RACE_IN_LABEL = /\b(?:race|r)\s*#?\s*(\d{1,2})\b/i;
+const RACE_IN_LABEL = /\b(?:race|r)\s*#?\s*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i;
+const WORD_RACE: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
+
+function raceNumberFromLabel(label: string): number | null {
+  const race = RACE_IN_LABEL.exec(label);
+  if (!race) return null;
+  const raw = race[1].toLowerCase();
+  const raceNumber = WORD_RACE[raw] ?? Number(raw);
+  return Number.isInteger(raceNumber) && raceNumber >= 1 && raceNumber <= 20 ? raceNumber : null;
+}
 const TIME = /(?:(\d{1,2}):)?(\d{1,2}):(\d{2})/;
 
 function secondsOf(stamp: string): number | null {
@@ -42,11 +53,9 @@ export function parseRaceChapters(text: string): RaceChapter[] {
     const label = (timeFirst?.[2] ?? timeLast?.[1] ?? "").trim();
     if (!stamp || !label) continue;
     if (/\b(post\s+)?parade\b/i.test(label)) continue;
-    const race = RACE_IN_LABEL.exec(label);
+    const raceNumber = raceNumberFromLabel(label);
     const startSeconds = secondsOf(stamp);
-    if (!race || startSeconds == null) continue;
-    const raceNumber = Number(race[1]);
-    if (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 20) continue;
+    if (raceNumber == null || startSeconds == null) continue;
     if (!found.has(raceNumber)) found.set(raceNumber, { raceNumber, startSeconds, label: label.slice(0, 120) });
   }
   return [...found.values()].sort((a, b) => a.startSeconds - b.startSeconds || a.raceNumber - b.raceNumber);
@@ -72,11 +81,9 @@ export function parseParadeChapters(text: string): ParadeChapter[] {
     const stamp = timeFirst?.[1] ?? timeLast?.[2] ?? null;
     const label = (timeFirst?.[2] ?? timeLast?.[1] ?? "").trim();
     if (!stamp || !label || !PARADE_IN_LABEL.test(label)) continue;
-    const race = RACE_IN_LABEL.exec(label);
+    const raceNumber = raceNumberFromLabel(label);
     const startSeconds = secondsOf(stamp);
-    if (!race || startSeconds == null) continue;
-    const raceNumber = Number(race[1]);
-    if (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 20) continue;
+    if (raceNumber == null || startSeconds == null) continue;
     if (!found.has(raceNumber)) found.set(raceNumber, { raceNumber, startSeconds, label: label.slice(0, 120) });
   }
   return [...found.values()].sort((a, b) => a.startSeconds - b.startSeconds || a.raceNumber - b.raceNumber);

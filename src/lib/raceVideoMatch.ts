@@ -22,6 +22,9 @@ export type ChannelUpload = {
   description: string;
   publishedAt: string;
   durationSec?: number | null;
+  actualStartTime?: string | null;
+  actualEndTime?: string | null;
+  embeddable?: boolean | null;
 };
 
 export type ParsedRaceVideo = {
@@ -43,12 +46,13 @@ export type ParsedRaceVideo = {
   matchReason: string;
   publishedAt: string;
   durationSec: number | null;
+  session?: "" | "day" | "night";
 };
 
 const SKIP =
-  /\b(preview|handicapping|talking horses|oaklawn today|fair grounds today|workout|work of the day|draw|interview|podcast|highlight reel|drone footage|qualifier|seminar|giveaway|live stream of night|replay show|brad thomas)\b/i;
+  /\b(preview|handicapping|talking horses|oaklawn today|fair grounds today|workout|work of the day|draw|interview|podcast|highlight reel|drone footage|qualifier|seminar|giveaway|replay show|brad thomas)\b/i;
 const FULL_DAY =
-  /full\s*card|live\s*stream|\blive racing\b|day at the races|america'?s day at the races|\breplays?\b|second delay|lone star live|kentucky downs racing live/i;
+  /full\s*card|live\s*stream|\blive racing\b|day at the races|america'?s day at the races|\breplays?\b|second delay|lone star live|kentucky downs racing live|nighttime|daytime meet|winter meet|winter daytime|winter thoroughbred/i;
 const RACE_NUMBER =
   /\brace\s*(?:number\s*)?#?\s*(\d{1,2})\b|\bR(?:ACE)?\s*0?(\d{1,2})\b|\bR0?(\d{1,2})\b|PL#\d+_RACE\s*(\d{1,2})\b/i;
 const PROGRAM_DATE = /\b(?:program\s+)?(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\b/;
@@ -212,6 +216,7 @@ export function parseRaceUpload(upload: ChannelUpload, opts: { channels?: RaceVi
         matchReason: `per-race replay; track ${track}; race ${raceNumber}; ${date.reason}`,
         publishedAt: upload.publishedAt,
         durationSec,
+        session: "",
       },
     ];
   }
@@ -251,6 +256,7 @@ export function parseRaceUpload(upload: ChannelUpload, opts: { channels?: RaceVi
           : `broadcast chapter "${chapter.label}"; ${date.reason}`,
         publishedAt: upload.publishedAt,
         durationSec,
+        session: /\bnight/i.test(upload.title) ? "night" : /\b(daytime|day card|winter meet|closing day)\b/i.test(upload.title) ? "day" : "",
       });
     }
     return out;
@@ -278,6 +284,7 @@ export function parseRaceUpload(upload: ChannelUpload, opts: { channels?: RaceVi
         matchReason: `stakes replay "${stakes}"; ${date.reason}`,
         publishedAt: upload.publishedAt,
         durationSec,
+        session: "",
       },
     ];
   }

@@ -9,6 +9,7 @@ import { loadPublicHorseHistory } from "./publicHorseHistory";
 import { publicHorseRaceRef } from "./horseShare";
 import { canonicalTrackKey } from "./raceVideoChannels";
 import { findVideo, loadVideosForDates, type RaceVideoRef, type VideoRow } from "./raceVideoLookup";
+import { siteWatchForTrack } from "./raceVideoSiteWatch";
 import { makeRaceId, racePathFor } from "./raceView";
 
 export type { RaceVideoRef };
@@ -26,7 +27,13 @@ export type PastRace = {
   raceId: string | null;
   racePath: string | null;
   video: RaceVideoRef | null;
+  siteWatch: { label: string; url: string; provider: string; kind: string } | null;
 };
+
+function watchLink(track: string | null) {
+  const site = siteWatchForTrack(track);
+  return site ? { label: site.label, url: site.url, provider: site.provider, kind: site.kind } : null;
+}
 
 export function resolveHorseQuery(input: { id?: string; code?: string; name?: string }): { code: "gallops" | "harness"; name: string } | null {
   if (input.id) {
@@ -81,6 +88,7 @@ export async function horsePastRaces(input: {
     raceId: race.track && race.raceNumber ? makeRaceId(horse.code, race.date, race.track, race.raceNumber) : null,
     racePath: race.track && race.raceNumber ? racePathFor(makeRaceId(horse.code, race.date, race.track, race.raceNumber)) : null,
     video: findVideo(videos, race.track, race.date, race.raceNumber),
+    siteWatch: watchLink(race.track),
   }));
   return {
     horse: {
@@ -173,6 +181,7 @@ export async function searchPastRaces(input: {
         raceId: row.track && row.race_number ? makeRaceId(row.code, row.race_date, row.track, row.race_number) : null,
         racePath: row.track && row.race_number ? racePathFor(makeRaceId(row.code, row.race_date, row.track, row.race_number)) : null,
         video: findVideo(videos, row.track, row.race_date, row.race_number),
+        siteWatch: watchLink(row.track),
       };
     });
     return {
@@ -224,6 +233,7 @@ export async function searchPastRaces(input: {
     raceId: row.track && row.race_number ? makeRaceId(row.code, row.race_date, row.track, row.race_number) : null,
     racePath: row.track && row.race_number ? racePathFor(makeRaceId(row.code, row.race_date, row.track, row.race_number)) : null,
     video: findVideo(videos, row.track, row.race_date, row.race_number),
+    siteWatch: watchLink(row.track),
   }));
   return {
     query: q || null,
