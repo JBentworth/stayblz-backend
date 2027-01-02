@@ -252,7 +252,7 @@ export function tabsFromXlsx(body: Buffer): SheetTab[] {
     const tag = match[0]!;
     const id = tag.match(/\bId="([^"]+)"/i)?.[1];
     const target = tag.match(/\bTarget="([^"]+)"/i)?.[1];
-    if (id && target) targets.set(id, target.replace(/^\//, "").replace(/^xl\//, "xl/"));
+    if (id && target) targets.set(id, target.replace(/^\//, ""));
   }
   const tabs: SheetTab[] = [];
   const listed: { name: string; rid: string; file?: string }[] = sheets.length
@@ -541,17 +541,19 @@ export function parseWorkbook(tabs: SheetTab[], sheetName?: string, mapping?: Co
 }
 
 export function parseMultipart(body: Buffer, contentType: string): { fields: Record<string, string>; file?: { filename: string; mime: string; body: Buffer } } {
-  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  const type = typeof contentType === "string" ? contentType : "";
+  const payload = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
+  const boundaryMatch = type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
   const boundary = (boundaryMatch?.[1] || boundaryMatch?.[2] || "").trim();
   if (!boundary) throw new Error("multipart");
   const sep = Buffer.from(`--${boundary}`);
   const fields: Record<string, string> = {};
   let file: { filename: string; mime: string; body: Buffer } | undefined;
-  let start = body.indexOf(sep);
+  let start = payload.indexOf(sep);
   while (start >= 0) {
-    const next = body.indexOf(sep, start + sep.length);
+    const next = payload.indexOf(sep, start + sep.length);
     if (next < 0) break;
-    let part = body.subarray(start + sep.length, next);
+    let part = payload.subarray(start + sep.length, next);
     if (part.subarray(0, 2).equals(Buffer.from("\r\n"))) part = part.subarray(2);
     if (part.subarray(part.length - 2).equals(Buffer.from("\r\n"))) part = part.subarray(0, part.length - 2);
     const split = part.indexOf(Buffer.from("\r\n\r\n"));
@@ -614,11 +616,11 @@ function sharedStringsXml(xml: Buffer | undefined): string[] {
 function decodeXml(value: string) {
   return value
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">");
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
 }
 
 function unzip(body: Buffer): Record<string, Buffer> {
