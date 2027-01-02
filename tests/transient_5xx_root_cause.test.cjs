@@ -126,6 +126,44 @@ test("GET /api/workspace/billing/split-rules maps a busy read to 503, not 500", 
   }
 });
 
+test("GET /api/workspace/billing/split-rules maps a connection failure to 503", async () => {
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    if (table === "barn_charge_split_rules") {
+      throw Object.assign(new Error("fetch failed: ECONNREFUSED"), { code: "PGRST000" });
+    }
+    return originalFrom(table);
+  };
+  try {
+    const response = await fetch(origin + "/api/workspace/billing/split-rules", {
+      headers: { Authorization: "Bearer " + token, "X-Stayblz-Stable": stableA },
+    });
+    const body = await response.json();
+    assert.equal(response.status, 503, JSON.stringify(body));
+    assert.equal(body.code, "split_rules_unavailable");
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
+
+test("GET /api/workspace/billing/split-rules keeps an unexpected error as 500", async () => {
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    if (table === "barn_charge_split_rules") throw new Error("column barn_charge_split_rules.mode is invalid");
+    return originalFrom(table);
+  };
+  try {
+    const response = await fetch(origin + "/api/workspace/billing/split-rules", {
+      headers: { Authorization: "Bearer " + token, "X-Stayblz-Stable": stableA },
+    });
+    const body = await response.json();
+    assert.equal(response.status, 500, JSON.stringify(body));
+    assert.equal(body.code, "split_rules_unavailable");
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
+
 test("GET /api/workspaces renews an expired access cookie when the refresh cookie is present", async () => {
   clearRefreshGraceCache();
   const member = {
@@ -191,6 +229,105 @@ test("GET /api/workspaces renews an expired access cookie when the refresh cooki
     identity.user = originalUser;
     identity.client = originalClient;
     Object.assign(accountStore, originalStore);
+    clearRefreshGraceCache();
+  }
+});
+
+test("concurrent refreshes with different tokens each keep their own session", async () => {
+  clearRefreshGraceCache();
+  const users = {
+    "refresh-ann": {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      email: "ann-refresh@example.test",
+      access: "access-ann-token",
+      refresh: "rotated-ann-token",
+    },
+    "refresh-bea": {
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      email: "bea-refresh@example.test",
+      access: "access-bea-token",
+      refresh: "rotated-bea-token",
+    },
+  };
+  const originalFetch = global.fetch;
+  const originalLoad = accountStore.load;
+  accountStore.load = async (id) => ({
+    id,
+    email: id.startsWith("aaaaaaaa") ? "ann-refresh@example.test" : "bea-refresh@example.test",
+    first_name: "Test",
+    last_name: "User",
+    country: "US",
+    racing_role: "trainer",
+    platform_role: "customer",
+    acting_role: null,
+    status: "active",
+    status_reason: "",
+    community_roles: [],
+    organisation: "",
+    city: "",
+    bio: "",
+    terms_version: "2026-11-10",
+    terms_accepted_at: null,
+    marketing_opt_in: false,
+    updates_seen_at: null,
+    updates_popup: true,
+    created_at: "2026-11-01T00:00:00Z",
+    updated_at: "2026-11-01T00:00:00Z",
+  });
+  global.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("/auth/v1/token") && url.includes("grant_type=refresh_token")) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const user = users[body.refresh_token];
+      if (!user) {
+        return new Response(JSON.stringify({ error: "invalid_grant", error_description: "Invalid Refresh Token" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return new Response(
+        JSON.stringify({
+          access_token: user.access,
+          refresh_token: user.refresh,
+          expires_in: 3600,
+          token_type: "bearer",
+          user: {
+            id: user.id,
+            email: user.email,
+            email_confirmed_at: "2026-11-01T00:00:00Z",
+            app_metadata: {},
+            user_metadata: {},
+            aud: "authenticated",
+            role: "authenticated",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return originalFetch(input, init);
+  };
+  try {
+    const refresh = (token) =>
+      fetch(origin + "/api/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: "stayblz_refresh=" + token },
+        body: "{}",
+      });
+    const [annRes, beaRes] = await Promise.all([refresh("refresh-ann"), refresh("refresh-bea")]);
+    const annBody = await annRes.json();
+    const beaBody = await beaRes.json();
+    assert.equal(annRes.status, 200, JSON.stringify(annBody));
+    assert.equal(beaRes.status, 200, JSON.stringify(beaBody));
+    assert.equal(annBody.user.id, users["refresh-ann"].id);
+    assert.equal(beaBody.user.id, users["refresh-bea"].id);
+    assert.ok(annRes.headers.getSetCookie().some((cookie) => cookie.startsWith("stayblz_access=access-ann-token")));
+    assert.ok(beaRes.headers.getSetCookie().some((cookie) => cookie.startsWith("stayblz_access=access-bea-token")));
+    assert.equal(annRes.headers.getSetCookie().some((cookie) => cookie.includes("access-bea-token")), false);
+    assert.equal(beaRes.headers.getSetCookie().some((cookie) => cookie.includes("access-ann-token")), false);
+  } finally {
+    global.fetch = originalFetch;
+    accountStore.load = originalLoad;
     clearRefreshGraceCache();
   }
 });

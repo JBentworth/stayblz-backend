@@ -20,14 +20,37 @@ router.use((req, res, next) => {
   next();
 });
 
+const TRANSIENT_DB_CODES = new Set([
+  "57014",
+  "57P01",
+  "53300",
+  "08000",
+  "08001",
+  "08003",
+  "08004",
+  "08006",
+  "08007",
+  "PGRST000",
+  "PGRST001",
+  "PGRST002",
+  "PGRST003",
+]);
+
+function isTransientSplitRulesFailure(error: unknown) {
+  if (isDatabaseBusy(error)) return true;
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  if (TRANSIENT_DB_CODES.has(code)) return true;
+  const message = "message" in error ? String((error as { message?: unknown }).message ?? "") : "";
+  return /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET|fetch failed|connection.*(refused|reset|terminated)|socket hang up/i.test(message);
+}
+
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   console.error("[split-rules]", error);
-  // A PostgREST or gate failure is a thrown error object, not a BillingError.
-  // Billing routes already map that to 503 billing_unavailable. Split rules used
-  // to fall through to 500 split_rules_unavailable for the same busy read.
-  const busy = isDatabaseBusy(error) || (error !== null && typeof error === "object");
-  res.status(busy ? 503 : 500).json({ error: "Split rules are unavailable right now.", code: "split_rules_unavailable" });
+  // Busy, timeout, and connection failures are transient. Anything else stays 500.
+  const status = isTransientSplitRulesFailure(error) ? 503 : 500;
+  res.status(status).json({ error: "Split rules are unavailable right now.", code: "split_rules_unavailable" });
 }
 
 router.get("/", asyncRoute(async (req, res) => {

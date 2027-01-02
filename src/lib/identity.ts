@@ -8,32 +8,29 @@ import { supabase } from "./supabase";
 import type { User } from "../types";
 import { effectiveRole, toApiRole, type AccountRow } from "./accounts";
 
-let identityClient: ReturnType<typeof createClient> | null = null;
-
 export const identity = {
-  client: () => {
-    if (!identityClient) {
-      identityClient = createClient(
-        process.env.SUPABASE_URL!,
-        process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_SECRET_KEY!,
-        {
-          global: {
-            fetch: (input, init) =>
-              fetch(input, {
-                ...init,
-                signal: init?.signal ?? AbortSignal.timeout(15000),
-              }),
-          },
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-            detectSessionInUrl: false,
-          },
+  // A new client per call. auth-js keeps the last session on the client and,
+  // without a lock, hands one in-flight refresh to every concurrent caller.
+  // Sharing one process-wide client would mix two users' refresh tokens.
+  client: () =>
+    createClient(
+      process.env.SUPABASE_URL!,
+      process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_SECRET_KEY!,
+      {
+        global: {
+          fetch: (input, init) =>
+            fetch(input, {
+              ...init,
+              signal: init?.signal ?? AbortSignal.timeout(15000),
+            }),
         },
-      );
-    }
-    return identityClient;
-  },
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      },
+    ),
   user: (token: string) => supabase.auth.getUser(token),
   /** Calls the provider's user-scoped auth API (2-step login) with the caller's own token. */
   async gotrue(
