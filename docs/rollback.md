@@ -1,3 +1,9 @@
+# Claim Game card sales rows, score slider fields, and optionalClaim filter
+
+Pre-merge `main` is `425be2bd`. Race Entries cards carry Stayblz Score slider fields. Background enrichment attaches `salesHistoryRows` from stored auction hips and sales history. `optionalClaim=include|exclude|only` filters the snapshot board. Claim Game stays free. No migration.
+
+To roll this back, revert the squash-merge, or deploy `425be2bd`. Rollback SHA: `425be2bda70ea35c1f095cec24bd48a7043196d8`.
+
 # Claim Game cold snapshot and filtered board budget
 
 Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.
