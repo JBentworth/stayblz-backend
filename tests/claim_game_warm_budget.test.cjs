@@ -232,7 +232,12 @@ test("dam-filtered cards show the first-dam line once and one auction row per sa
   const horse = boardEntries(board.data).find((row) => row.horseName === "Promise Me Amelody");
   assert.ok(horse, JSON.stringify(board.data.entries));
   assert.match(String(horse.firstDamLine || ""), /First dam \(Acqua Fresh\)/);
+  assert.match(String(horse.firstDamText || ""), /1st GP Seleccion/);
+  assert.match(String(horse.damBlackTypeText || ""), /1st GP Seleccion/);
   assert.equal(String(horse.firstDamText || "").includes("First dam"), false);
+  assert.match(String(horse.salesHistoryText || ""), /SARAUG'24 \$230K/);
+  assert.match(String(horse.salesHistory?.salesPq || ""), /SARAUG'24/);
+  assert.match(String(horse.salesHistory?.catalogSales || ""), /Hip 373/);
   assert.equal(String(horse.blackTypeNotes || "").includes("1st GP Seleccion"), false);
   assert.equal(Array.isArray(horse.auctionRows), true);
   assert.equal(horse.auctionRows.length, 2);
