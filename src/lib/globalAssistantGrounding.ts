@@ -53,6 +53,46 @@ function fold(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+/** Case, punctuation, apostrophes, and spacing folded for stallion-name matching. */
+export function foldStallionName(value: string) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[''`´’]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const COMPARISON_NOISE = /^(pros?|cons?|compare|comparison|versus|vs|stallions?|table|columns?|and|or|the|a|an)$/i;
+
+/** Names from a comma or "and" stallion comparison, with Pros/Cons column text removed. */
+export function parseStallionComparisonNames(message: string) {
+  const cleaned = String(message ?? "")
+    .replace(/\bpros?\s*\/\s*cons?\b/gi, " ")
+    .replace(/\bmarkdown table\b[\s\S]*$/i, " ")
+    .replace(/\bcolumns?\b[\s\S]*$/i, " ")
+    .replace(/[?!]+/g, " ");
+  const names: string[] = [];
+  for (const part of cleaned.split(/,|\band\b|\bvs\.?\b|\bversus\b/i)) {
+    const name = part
+      .replace(/\b(pros?|cons?|compare|comparison|versus|vs\.?|stallions?)\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!name || name.length < 3 || COMPARISON_NOISE.test(name)) continue;
+    if (!/[A-Za-z]/.test(name)) continue;
+    if (!names.some((row) => foldStallionName(row) === foldStallionName(name))) names.push(name);
+  }
+  return names.slice(0, 6);
+}
+
+export function stallionNamesMatch(left: string, right: string) {
+  const a = foldStallionName(left);
+  const b = foldStallionName(right);
+  if (!a || !b) return false;
+  return a === b || a.includes(b) || b.includes(a);
+}
+
 async function quiet<T>(
   read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>,
 ) {
@@ -221,23 +261,57 @@ async function loadPublishedStallionRows(signal: AbortSignal) {
 
 export function stallionComparisonAsk(message: string) {
   const text = String(message ?? "");
-  const named = (text.match(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b/g) ?? []).length;
-  return named >= 2 && (/\b(pros?\s*\/\s*cons?|compare|comparison|versus|vs\.?)\b/i.test(text) || (/\bpros?\b/i.test(text) && /\bcons?\b/i.test(text)));
+  const named = parseStallionComparisonNames(text);
+  const titled = (text.match(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b/g) ?? []).length;
+  return (named.length >= 2 || titled >= 2) && (/\b(pros?\s*\/\s*cons?|compare|comparison|versus|vs\.?)\b/i.test(text) || (/\bpros?\b/i.test(text) && /\bcons?\b/i.test(text)));
+}
+
+function matchPublishedStallions(published: Row[], names: string[]) {
+  const found: Record<string, unknown>[] = [];
+  for (const name of names) {
+    const exact = published.filter((row) => foldStallionName(text(row.name, 80)) === foldStallionName(name));
+    const pool = exact.length ? exact : published.filter((row) => stallionNamesMatch(text(row.name, 80), name));
+    for (const row of pool) {
+      const fact = stallionFact(row, "Stayblz Stallion Directory");
+      if (fact && !found.some((item) => foldStallionName(String(item.name ?? "")) === foldStallionName(String(fact.name)))) found.push(fact);
+    }
+  }
+  return found.slice(0, 6);
+}
+
+async function lookupPublishedStallionsByName(names: string[], signal: AbortSignal) {
+  const found: Row[] = [];
+  for (const name of names) {
+    const words = foldStallionName(name).split(" ").filter((word) => word.length >= 3);
+    const like = words.length ? `%${words.join("%")}%` : `%${name.replace(/[%_]/g, "")}%`;
+    const rows =
+      ((await quiet<Row[]>(() =>
+        supabase
+          .from("stallions")
+          .select(STALLION_COLS)
+          .eq("status", "published")
+          .ilike("name", like)
+          .limit(12)
+          .abortSignal(signal),
+      )) ?? []) as Row[];
+    for (const row of rows) {
+      if (!found.some((item) => String(item.id ?? "") === String(row.id ?? ""))) found.push(row);
+    }
+  }
+  return found;
 }
 
 export async function loadPublishedStallions(names: string[], signal: AbortSignal) {
   if (!names.length) return [] as Record<string, unknown>[];
-  const published = await loadPublishedStallionRows(signal);
-  const found: Record<string, unknown>[] = [];
-  for (const name of names) {
-    const needle = fold(name);
-    for (const row of published) {
-      if (!fold(text(row.name, 80)).includes(needle) && !needle.includes(fold(text(row.name, 80)))) continue;
-      const fact = stallionFact(row, "Stayblz Stallion Directory");
-      if (fact && !found.some((item) => fold(String(item.name ?? "")) === fold(String(fact.name)))) found.push(fact);
-    }
+  const peeked = peekPublishedStallionRows();
+  if (peeked?.length) {
+    const matched = matchPublishedStallions(peeked as Row[], names);
+    if (matched.length) return matched;
   }
-  return found.slice(0, 6);
+  const namedRows = await lookupPublishedStallionsByName(names, signal);
+  if (namedRows.length) return matchPublishedStallions(namedRows, names);
+  const published = await loadPublishedStallionRows(signal);
+  return matchPublishedStallions(published, names);
 }
 
 async function loadDirectoryMatches(message: string, signal: AbortSignal) {
@@ -542,7 +616,11 @@ export async function loadLiveStayblzFacts(input: {
 }): Promise<LiveStayblzFacts> {
   const lookupMs = assistantLookupMs();
   return withDatabaseDeadline(lookupMs, async () => {
-    const names = extractLookupNames(input.message, input.context);
+    const comparisonNames = stallionComparisonAsk(input.message) ? parseStallionComparisonNames(input.message) : [];
+    const names = [...extractLookupNames(input.message, input.context)];
+    for (const name of comparisonNames) {
+      if (!names.some((row) => foldStallionName(row) === foldStallionName(name))) names.push(name);
+    }
     const ask = parseStallionAsk(input.message);
     const horseFacts = input.context.horses
       .filter((horse) => names.some((name) => fold(name) === fold(horse.name)) || input.message.toLowerCase().includes(horse.name.toLowerCase()))
@@ -558,7 +636,7 @@ export async function loadLiveStayblzFacts(input: {
       }));
     const directoryAsk = ask.directory;
     const comparisonAsk = stallionComparisonAsk(input.message);
-    const namedAsk = names.length > 0;
+    const namedAsk = names.length > 0 || comparisonNames.length > 0;
     const directoryMs = assistantDirectoryLookupMs();
     const raceAsk = wantsRaceLookup(input.message) && namedAsk && !directoryAsk;
     const claimAsk = /\bclaim/i.test(input.message);
@@ -668,4 +746,21 @@ export function groundedWeekendStakesReply(facts: LiveStayblzFacts, todayLabel: 
   });
   const when = window.weekendOnly ? "this weekend" : window.label;
   return `These stakes are on the Stayblz card for ${when}, as of ${todayLabel}:\n\n${lines.join("\n")}`;
+}
+
+export function emptyStakesReply(message: string) {
+  const breed = askedStakesBreed(message);
+  const age = askedStakesAge(message);
+  const sex = askedStakesSex(message);
+  const window = stakesWindowForMessage(message || "stakes");
+  const bits: string[] = [];
+  if (age === 2) bits.push("2-year-old");
+  else if (age === 3) bits.push("3-year-old");
+  else if (age != null) bits.push(`${age}-year-old`);
+  if (sex) bits.push(sex);
+  if (breed === "QH") bits.push("Quarter Horse");
+  else if (breed === "TB") bits.push("Thoroughbred");
+  bits.push("stakes");
+  const when = window.weekendOnly ? "this weekend" : window.label;
+  return `No stored ${bits.join(" ")} found in ${when}.`;
 }

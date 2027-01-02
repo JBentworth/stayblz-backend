@@ -17,6 +17,7 @@ import { sendAlertSms, alertSmsConfigured } from "./alertSms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml, transactionalEmailConfigured } from "./transactionalEmail";
 import { communityStorage } from "./communityStorage";
 import { allLimited } from "./limitConcurrency";
+import { withBusyBackoff } from "./dbBusy";
 
 const HANDOFF_LIST_COLUMNS =
   "id,sender_id,recipient_role,recipient_name,recipient_phone,recipient_email,note,token,status,sent_at,opened_at,accepted_at,accepted_by,declined_at,canceled_at,returned_at,last_reminded_at,reminder_count,sms_status,email_status";
@@ -491,9 +492,11 @@ export async function createHandoff(userId: string, body: Row, idempotencyKey?: 
 }
 
 export async function listSent(userId: string) {
-  const { data, error } = await supabase.from("horse_handoffs").select(HANDOFF_LIST_COLUMNS).eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
-  if (error) throw error;
-  return ownerViews((data ?? []) as Row[]);
+  return withBusyBackoff(async () => {
+    const { data, error } = await supabase.from("horse_handoffs").select(HANDOFF_LIST_COLUMNS).eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
+    if (error) throw error;
+    return ownerViews((data ?? []) as Row[]);
+  });
 }
 
 async function ownedHandoff(userId: string, id: string) {

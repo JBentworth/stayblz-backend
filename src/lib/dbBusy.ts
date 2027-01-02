@@ -21,32 +21,6 @@ export function isDatabaseBusy(error: unknown): boolean {
   );
 }
 
-const TRANSIENT_DB_CODES = new Set([
-  "57014",
-  "57P01",
-  "53300",
-  "08000",
-  "08001",
-  "08003",
-  "08004",
-  "08006",
-  "08007",
-  "PGRST000",
-  "PGRST001",
-  "PGRST002",
-  "PGRST003",
-]);
-
-/** Busy, timeout, or a dropped PostgREST/Postgres connection. Schema bugs stay out. */
-export function isTransientDbFailure(error: unknown): boolean {
-  if (isDatabaseBusy(error)) return true;
-  if (!error || typeof error !== "object") return false;
-  const code = "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
-  if (TRANSIENT_DB_CODES.has(code)) return true;
-  const message = "message" in error ? String((error as { message?: unknown }).message ?? "") : "";
-  return /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET|fetch failed|connection.*(refused|reset|terminated)|socket hang up/i.test(message);
-}
-
 /** 200–500ms on the first retry, then a short extra wait. Tests can pass a tiny cap. */
 export function busyBackoffMs(attempt: number, capMs = 1_200): number {
   const base = Math.min(capMs, 200 * 2 ** Math.max(0, attempt));

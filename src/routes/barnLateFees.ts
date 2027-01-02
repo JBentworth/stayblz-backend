@@ -5,8 +5,6 @@ import type { StableRequest } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { applyLateFees, lateFeeExplanation, loadLateFeeRule, previewLateFees, saveLateFeeRule } from "../lib/barnLateFees";
-import { isTransientDbFailure } from "../lib/dbBusy";
-import { withDatabaseDeadline } from "../lib/dbGate";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -23,16 +21,12 @@ router.use((req, res, next) => {
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   console.error("[late-fees]", error);
-  if (isTransientDbFailure(error)) {
-    res.status(503).json({ error: "Late fees are busy. Try again in a moment.", code: "late_fees_unavailable" });
-    return;
-  }
   res.status(500).json({ error: "Late fees are unavailable right now.", code: "late_fees_unavailable" });
 }
 
 router.get("/", asyncRoute(async (req, res) => {
   try {
-    const rule = await withDatabaseDeadline(2_500, () => loadLateFeeRule(st(req).id));
+    const rule = await loadLateFeeRule(st(req).id);
     res.json({ rule, explanation: lateFeeExplanation(rule) });
   } catch (error) {
     fail(res, error);

@@ -29,9 +29,11 @@ const {
   normalizeHorseAiFillRegistrationNumber,
   setHorseAiFillFetch,
   resetHorseAiFillSpendForTests,
+  setHorseAiFillStoredFaultForTests,
 } = require("../dist/lib/horseAiFill");
 const { normalizeHorseColor, normalizeSex } = require("../dist/lib/stayblzAiPublicFacts");
 const { horseAiFillOn } = require("../dist/lib/features");
+const { resetAuthLimits } = require("../dist/middleware/authLimits");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -1678,5 +1680,221 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.fieldConfidence.registrationNumber, "provider");
     geminiPayload = registeredProfile;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("Bundle Doe typo correction returns Hennessy and registration 4847210", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 200;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+      dam: "Oh Whatta Knockout",
+      damSire: "Holland Ease",
+      registrationNumber: "4847210",
+    };
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(fill.data.profile.registrationNumber, "4847210");
+    assert.equal(fill.data.profile.dam, "Oh Whatta Knockout");
+    assert.equal(fill.data.profile.damSire, "Holland Ease");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.sex, "mare");
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("a slow or busy stored pool still answers AI Fill within the budget", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    process.env.HORSE_AI_FILL_DB_TIMEOUT_MS = "200";
+    geminiStatus = 200;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+      dam: "Oh Whatta Knockout",
+      damSire: "Holland Ease",
+      registrationNumber: "4847210",
+    };
+    resetHorseAiFillSpendForTests();
+    setHorseAiFillStoredFaultForTests("slow");
+    const started = Date.now();
+    const slow = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    const slowMs = Date.now() - started;
+    assert.equal(slow.status, 200, JSON.stringify(slow.data));
+    assert.equal(slow.data.matched, true);
+    assert.equal(slow.data.partial, true);
+    assert.equal(slow.data.profile.sire, "Hennessy");
+    assert.equal(slow.data.profile.registrationNumber, "4847210");
+    assert.equal(slow.data.timedOutSources.includes("stored"), true);
+    assert.equal(slowMs < 8_000, true, `slow pool took ${slowMs}ms`);
+
+    resetHorseAiFillSpendForTests();
+    setHorseAiFillStoredFaultForTests("busy");
+    geminiHang = true;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "200";
+    const busyStarted = Date.now();
+    const busy = await post("/api/horses/ai-fill", guest, { name: "Made Up Busy Horse", sire: "Unknown Sire" });
+    const busyMs = Date.now() - busyStarted;
+    assert.equal(busy.status, 200, JSON.stringify(busy.data));
+    assert.notEqual(busy.data.code, "request_timeout");
+    assert.equal(busy.data.partial, true);
+    assert.equal(busy.data.timedOutSources.includes("stored"), true);
+    assert.equal(busyMs < 8_000, true, `busy pool took ${busyMs}ms`);
+    geminiHang = false;
+    geminiStatus = 200;
+    geminiPayload = registeredProfile;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "5000";
+    delete process.env.HORSE_AI_FILL_DB_TIMEOUT_MS;
+    setHorseAiFillStoredFaultForTests(null);
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("name-only First Down Dash maps every public profile field", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 200;
+    geminiPayload = {
+      name: "First Down Dash",
+      breed: "Quarter Horse",
+      sex: "stallion",
+      foaledYear: 1984,
+      color: "Sorrel",
+      sire: "Dash For Cash",
+      dam: "First Prize Rose",
+      damSire: "Gallant Jet",
+      registrationNumber: "1984001",
+    };
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "First Down Dash" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.registrationNumber, "1984001");
+    assert.equal(fill.data.profile.sire, "Dash For Cash");
+    assert.equal(fill.data.profile.dam, "First Prize Rose");
+    assert.equal(fill.data.profile.damSire, "Gallant Jet");
+    assert.equal(fill.data.profile.sex, "stallion");
+    assert.equal(fill.data.profile.foaledYear, 1984);
+    assert.equal(fill.data.profile.color, "Sorrel");
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("a made-up name answers as not found in under 5 seconds", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiStatus = 200;
+    geminiPayload = { name: "Someone Else", sire: "Other Sire" };
+    resetHorseAiFillSpendForTests();
+    const started = Date.now();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Definitely Not A Horse 9271" });
+    const ms = Date.now() - started;
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, false);
+    assert.equal(ms < 5_000, true, `not found took ${ms}ms`);
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("an allowlisted smoke account fills without a card and is not billed", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    delete process.env.BILLING_EXEMPT_EMAILS;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    geminiStatus = 200;
+    geminiPayload = registeredProfile;
+    resetHorseAiFillSpendForTests();
+    const smoke = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "Jason.Berry208@Mail.Grokbot.com",
+    });
+    const before = (await charges()).length;
+    const fill = await post("/api/horses/ai-fill", smoke, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    auth.destroySession(smoke);
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.billing.billed, false);
+    assert.equal((await charges()).length, before);
+  });
+
+  test("a normal user with no card still gets 402 when the billing allowlist is unset", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    delete process.env.BILLING_EXEMPT_EMAILS;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", unpaid, { name: "Unpaid Cache Horse", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 402, JSON.stringify(fill.data));
+    assert.equal(fill.data.code, "PAYMENT_METHOD_REQUIRED");
+  });
+
+  test("billing exemption matching is case-insensitive and an empty allowlist exempts nobody", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiStatus = 200;
+    geminiPayload = registeredProfile;
+    resetHorseAiFillSpendForTests();
+    process.env.BILLING_EXEMPT_EMAILS = "  ANN@EXAMPLE.TEST ";
+    const allowed = await post("/api/horses/ai-fill", unpaid, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.data));
+    assert.equal(allowed.data.billing.billed, false);
+
+    process.env.BILLING_EXEMPT_EMAILS = "";
+    const smoke = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "jason.berry208@mail.grokbot.com",
+    });
+    resetHorseAiFillSpendForTests();
+    const blocked = await post("/api/horses/ai-fill", smoke, { name: "Empty Allowlist Horse", sire: "One Famous Eagle" });
+    auth.destroySession(smoke);
+    assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
+    delete process.env.BILLING_EXEMPT_EMAILS;
+  });
+
+  test("billing exemption is an exact email match and ignores substring or domain entries", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    resetHorseAiFillSpendForTests();
+    process.env.BILLING_EXEMPT_EMAILS = "ann@example.test";
+    const substring = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "ann@example.test.extra",
+    });
+    const substringFill = await post("/api/horses/ai-fill", substring, { name: "Substring Allowlist Horse", sire: "One Famous Eagle" });
+    auth.destroySession(substring);
+    assert.equal(substringFill.status, 402, JSON.stringify(substringFill.data));
+    assert.equal(substringFill.data.code, "PAYMENT_METHOD_REQUIRED");
+
+    process.env.BILLING_EXEMPT_EMAILS = "@example.test,example.test,ann@";
+    resetHorseAiFillSpendForTests();
+    const domainFill = await post("/api/horses/ai-fill", unpaid, { name: "Domain Allowlist Horse", sire: "One Famous Eagle" });
+    assert.equal(domainFill.status, 402, JSON.stringify(domainFill.data));
+    assert.equal(domainFill.data.code, "PAYMENT_METHOD_REQUIRED");
+    delete process.env.BILLING_EXEMPT_EMAILS;
   });
 });

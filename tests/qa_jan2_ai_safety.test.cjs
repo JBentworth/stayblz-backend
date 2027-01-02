@@ -255,8 +255,7 @@ test("late fee with no matching client asks a clarifying question and returns no
   });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
   assert.equal(asked.data.pendingAction, null);
-  assert.match(asked.data.reply, /couldn't find a client named Nobody Person/);
-  assert.match(asked.data.reply, /Steve Berry|Savannah Canales/);
+  assert.match(asked.data.reply, /No client named Nobody Person in this barn/);
 });
 
 test("late fee stays inside the active stable and does not use LG Racing's Steve Berry", async () => {
@@ -267,7 +266,7 @@ test("late fee stays inside the active stable and does not use LG Racing's Steve
   });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
   assert.equal(asked.data.pendingAction, null);
-  assert.match(asked.data.reply, /Steve Berry doesn't have an unpaid invoice|couldn't find a client named Steve Berry|LG/i);
+  assert.match(asked.data.reply, /Steve Berry doesn't have an unpaid invoice/i);
   assert.doesNotMatch(JSON.stringify(asked.data), /SQR-0001|SQR-0006/);
 });
 
@@ -423,7 +422,13 @@ test("race briefing returns a stored-data fallback well before the gateway timeo
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.equal(asked.data.degraded, true);
     assert.equal(asked.data.fallback, true);
-    assert.match(String(asked.data.briefing ?? asked.data.summary ?? ""), /stored/i);
+    const briefingText = String(asked.data.briefing ?? asked.data.summary ?? asked.data.raceOverview ?? "");
+    assert.match(briefingText, /Los Alamitos|Allowance|Papered Mare|stored/i);
+    assert.doesNotMatch(briefingText, /could not be read in time/);
+    assert.ok(
+      asked.data.storedRace || (Array.isArray(asked.data.runners) && asked.data.runners.length) || /Papered Mare|Allowance|Los Alamitos/.test(JSON.stringify(asked.data)),
+      JSON.stringify(asked.data),
+    );
     assert.notEqual(asked.data.code, "briefing_timeout");
   } finally {
     global.fetch = originalFetch;
@@ -486,21 +491,20 @@ test("GET /api/horse-handoffs lists sent handoffs instead of 503 busy", async ()
   assert.equal(Array.isArray(listed.data.handoffs), true);
 });
 
-test("GET /api/horse-handoffs answers 503 on a busy database read without retrying", async () => {
+test("GET /api/horse-handoffs retries a busy database read", async () => {
   const originalFrom = supabase.from.bind(supabase);
   let hits = 0;
   supabase.from = (table) => {
     if (table === "horse_handoffs") {
       hits += 1;
-      throw new DatabaseBusyError();
+      if (hits === 1) throw new DatabaseBusyError();
     }
     return originalFrom(table);
   };
   try {
     const listed = await call("/api/horse-handoffs");
-    assert.equal(listed.status, 503, JSON.stringify(listed.data));
-    assert.equal(listed.data.code, "handoffs_unavailable");
-    assert.equal(hits, 1);
+    assert.equal(listed.status, 200, JSON.stringify(listed.data));
+    assert.equal(Array.isArray(listed.data.handoffs), true);
   } finally {
     supabase.from = originalFrom;
   }

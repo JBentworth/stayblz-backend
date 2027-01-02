@@ -1,8 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { BillingError } from "./billing/errors";
+import { withAcquireTimeout, withDatabaseDeadline } from "./dbGate";
+import { isDatabaseBusy } from "./dbBusy";
 import { aiConnection } from "./stayblzAiEngine";
 import { webSearchEnabled } from "./stayblzAiSearch";
 import {
   horseWebComplimentary,
+  horseWebUnbilled,
+  noteHorseWebBillingExemption,
   horseWebLiveDecision,
   horseWebPriceCents,
   horseWebReturnTo,
@@ -62,7 +67,11 @@ export type HorseWebLookupOptions = {
   /** require: stop with 402 before a live call. skip: leave the live call out. */
   billing?: "require" | "skip";
   returnTo?: string | null;
+  /** Caps Gemini and xAI for this lookup. lookup-public uses the remaining AI Fill budget. */
+  timeoutMs?: number;
 };
+
+const timeoutOverride = new AsyncLocalStorage<number>();
 
 export type HorseWebRace = {
   date: string | null;
@@ -150,11 +159,15 @@ const EMPTY: HorseWebProfile = {
 };
 
 function timeoutMs() {
+  const over = timeoutOverride.getStore();
+  if (over) return over;
   const raw = Number(process.env.HORSE_WEB_ENRICH_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_TIMEOUT_MS;
 }
 
 function xaiTimeoutMs() {
+  const over = timeoutOverride.getStore();
+  if (over) return over;
   const raw = Number(process.env.HORSE_WEB_XAI_TIMEOUT_MS);
   if (Number.isFinite(raw) && raw >= 50 && raw <= 120_000) return raw;
   const shared = Number(process.env.HORSE_WEB_ENRICH_TIMEOUT_MS);
@@ -793,8 +806,14 @@ function withBilling(profile: HorseWebProfile, billing: HorseWebBillingMeta): Ho
 
 /** Search public pages for one horse. Unknown stays empty. Gemini first, then xAI. */
 export async function searchPublicHorseProfile(query: HorseWebQuery, options?: HorseWebLookupOptions): Promise<HorseWebProfile> {
+  const cap = options?.timeoutMs;
+  if (cap && cap >= 50 && timeoutOverride.getStore() == null) {
+    return timeoutOverride.run(Math.min(120_000, Math.floor(cap)), () => searchPublicHorseProfile(query, { ...options, timeoutMs: undefined }));
+  }
   const actor = options?.actor ?? null;
   const complimentary = actor ? horseWebComplimentary(actor) : false;
+  const unbilled = actor ? horseWebUnbilled(actor) : false;
+  if (actor && unbilled) noteHorseWebBillingExemption(actor);
   const priceCents = horseWebPriceCents();
   const pack = (profile: HorseWebProfile, flags: { cached: boolean; billed: boolean }) =>
     withBilling(profile, { billed: flags.billed, priceCents, cached: flags.cached, complimentary });
@@ -808,11 +827,12 @@ export async function searchPublicHorseProfile(query: HorseWebQuery, options?: H
   }
   const userId = text(options?.userId ?? actor?.id, 80);
   const billing = options?.billing;
-  if (billing && actor && !complimentary && userCapOpen(userId) && liveProviderOpen()) {
+  if (billing && actor && !unbilled && userCapOpen(userId) && liveProviderOpen()) {
     try {
-      await horseWebLiveDecision(actor, options?.returnTo || horseWebReturnTo());
+      await withAcquireTimeout(400, () => withDatabaseDeadline(2_000, () => horseWebLiveDecision(actor, options?.returnTo || horseWebReturnTo())));
     } catch (error) {
       if (billing === "skip" && error instanceof BillingError) return pack(blankProfile(), { cached: false, billed: false });
+      if (isDatabaseBusy(error)) return pack(blankProfile(), { cached: false, billed: false });
       throw error;
     }
   }
@@ -827,7 +847,7 @@ export async function searchPublicHorseProfile(query: HorseWebQuery, options?: H
     console.warn("[horse-web] skipped user_daily_cap");
     return pack(blankProfile("user_daily_cap"), { cached: false, billed: false });
   }
-  const billable = !!billing && !!actor && !complimentary;
+  const billable = !!billing && !!actor && !unbilled;
   const stableId = options?.stableId ?? null;
   const run = (async (): Promise<SharedRun> => {
     const result = await runLiveSearch(query, name, key, userId);

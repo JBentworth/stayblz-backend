@@ -247,15 +247,8 @@ test("a track trainer snapshot is reused in the same Denver month and rebuilt in
     assert.equal(sameMonth.data.updatedAt, firstUpdated);
     trainers.setTrackTrainersClock(new Date("2027-01-02T18:00:00Z"));
     const nextMonth = await call("/api/claim-game/track-trainers?track=Tampa%20Bay%20Downs");
-    assert.deepEqual(nextMonth.data.trainers.map((row) => row.name), ["Linda Rice"]);
-    assert.equal(nextMonth.data.stale, true);
-    let rebuilt = nextMonth;
-    for (let i = 0; i < 40 && !rebuilt.data.trainers.some((row) => row.name === "Mark Shuman"); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      rebuilt = await call("/api/claim-game/track-trainers?track=Tampa%20Bay%20Downs");
-    }
-    assert.deepEqual(rebuilt.data.trainers.map((row) => row.name), ["Linda Rice", "Mark Shuman"]);
-    assert.notEqual(rebuilt.data.updatedAt, firstUpdated);
+    assert.deepEqual(nextMonth.data.trainers.map((row) => row.name), ["Linda Rice", "Mark Shuman"]);
+    assert.notEqual(nextMonth.data.updatedAt, firstUpdated);
   } finally {
     trainers.setTrackTrainersClock(null);
     if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;

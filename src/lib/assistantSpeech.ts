@@ -148,7 +148,15 @@ async function geminiSpeechOnce(text: string, key: string, model: string, voice:
         },
       }),
     });
-    if (!response.ok) return { audio: null, status: response.status, timeout: false };
+    if (!response.ok) {
+      const { noteAiProviderHttp } = await import("./aiProviderOutcomes.js");
+      noteAiProviderHttp("gemini", response.status);
+      return { audio: null, status: response.status, timeout: false };
+    }
+    {
+      const { noteAiProviderHttp } = await import("./aiProviderOutcomes.js");
+      noteAiProviderHttp("gemini", response.status);
+    }
     const body = await readJson(response);
     const candidates = Array.isArray(body?.candidates) ? body.candidates : [];
     const first = candidates[0] && typeof candidates[0] === "object" ? (candidates[0] as Record<string, unknown>) : null;
@@ -292,7 +300,13 @@ async function xaiSpeech(text: string, key: string, deadline: number): Promise<A
     });
     if (!response.ok) {
       noteStayblzAiProvider("xai", outcomeFromHttp(response.status), response.status);
+      const { noteAiProviderHttp } = await import("./aiProviderOutcomes.js");
+      noteAiProviderHttp("xai", response.status);
       return null;
+    }
+    {
+      const { noteAiProviderHttp } = await import("./aiProviderOutcomes.js");
+      noteAiProviderHttp("xai", response.status);
     }
     const type = (response.headers.get("content-type") ?? "").toLowerCase();
     if (type.includes("application/json")) {

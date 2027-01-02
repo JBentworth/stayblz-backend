@@ -329,7 +329,7 @@ async function selectRows(table: string, full: string, base: string, build: (col
 }
 
 async function publishedRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
-  const days = await rows(() => supabase.from("racing_days").select("id,track_id").eq("race_date", raceDate).eq("status", "published").limit(80));
+  const days = await rows(() => supabase.from("racing_days").select("id,track_id").eq("race_date", raceDate).eq("status", "published").limit(200));
   if (!days.length) return null;
   const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
   const tracks = trackIds.length
@@ -421,7 +421,7 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
     "formfav_cards",
     "code,slug,track,country,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status,timezone",
     "code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status",
-    (columns) => supabase.from("formfav_cards").select(columns).eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
+    (columns) => supabase.from("formfav_cards").select(columns).eq("race_date", raceDate).eq("race_number", raceNumber).limit(200),
   );
   const want = foldTrack(trackName);
   const matched = cards.filter((card) => foldTrack(String(card.track ?? "")) === want || foldTrack(String(card.slug ?? "")) === want);
@@ -617,12 +617,26 @@ function mergeRunnerFacts(base: GroundRunner, extra: GroundRunner | undefined): 
   };
 }
 
+async function settledRace(work: Promise<GroundRace | null>) {
+  try {
+    return await work;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadStoredRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
-  const [racing, saved] = await Promise.all([
-    publishedRace(trackName, raceDate, raceNumber),
-    formFavRace(trackName, raceDate, raceNumber),
-  ]);
+  // Read the published racing card first. FormFav archive reads can be slow or fail, and used to
+  // discard a racing card that had already loaded when Promise.all rejected or the 1.2s budget expired.
+  const racing = await settledRace(publishedRace(trackName, raceDate, raceNumber));
   if (racing?.runners.length) {
+    const saved = await Promise.race([
+      settledRace(formFavRace(trackName, raceDate, raceNumber)),
+      new Promise<null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), 400);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
     if (!saved?.runners.length) return racing;
     const extra = new Map(saved.runners.map((runner) => [fold(runner.horseName), runner]));
     const runners = racing.runners.map((runner) => mergeRunnerFacts(runner, extra.get(fold(runner.horseName))));
@@ -643,8 +657,9 @@ export async function loadStoredRace(trackName: string, raceDate: string, raceNu
       pastPerformancesOnFile: runners.some((runner) => !!runner.form || !!runner.last20 || runner.tags.length > 0),
     };
   }
+  const saved = await settledRace(formFavRace(trackName, raceDate, raceNumber));
   if (saved?.runners.length) return saved;
-  const ahead = await entriesAheadRace(trackName, raceDate, raceNumber);
+  const ahead = await settledRace(entriesAheadRace(trackName, raceDate, raceNumber));
   if (ahead?.runners.length) return ahead;
   return racing ?? saved;
 }
