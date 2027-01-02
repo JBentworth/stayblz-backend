@@ -46,6 +46,7 @@ export type PrefillBody = {
   applySignature?: boolean;
   signedRoles?: string[];
   signedSpotIds?: string[];
+  signatures?: { who: string; method: "typed" | "drawn"; typedName?: string; pngBase64?: string }[];
   breeding?: { mares?: { name?: string; registrationNumber?: string }[] };
   lease?: { lesseeName?: string; lesseeMemberId?: string };
 };

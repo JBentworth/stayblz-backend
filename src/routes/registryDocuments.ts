@@ -352,8 +352,13 @@ function readBody(req: Request): PrefillBody {
     paymentMethod: payment === "card" || payment === "general_account" || payment === "aqha_account" || payment === "check" || payment === "money_order" || payment === "hand" ? payment : null,
     card: payment === "card" ? readCard(body.card) : undefined,
     applySignature: body.applySignature === true || body.sign === true,
-    signedRoles: Array.isArray(body.signedRoles) ? body.signedRoles.filter((item) => typeof item === "string").slice(0, 8) : [],
+    signedRoles: Array.isArray(body.signedRoles) && body.signedRoles.length
+      ? body.signedRoles.filter((item) => typeof item === "string").slice(0, 8)
+      : Array.isArray(body.signatures)
+        ? body.signatures.flatMap((item) => (item && typeof item === "object" && typeof (item as { who?: unknown }).who === "string" ? [(item as { who: string }).who] : [])).slice(0, 8)
+        : [],
     signedSpotIds: Array.isArray(body.signedSpotIds) ? body.signedSpotIds.filter((item) => typeof item === "string").slice(0, 8) : [],
+    signatures: readRoleSignatures(body.signatures),
     breeding: body.breeding as PrefillBody["breeding"],
     lease: body.lease as PrefillBody["lease"],
   };
@@ -380,14 +385,44 @@ async function signatureFor(userId: string, body: PrefillBody, raw: Record<strin
   }
 }
 
+function readRoleSignatures(value: unknown): NonNullable<PrefillBody["signatures"]> {
+  if (!Array.isArray(value)) return [];
+  const rows: NonNullable<PrefillBody["signatures"]> = [];
+  for (const item of value.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.who !== "string" || !row.who.trim()) continue;
+    if (row.method === "typed" && typeof row.typedName === "string" && row.typedName.trim()) {
+      rows.push({ who: row.who.trim(), method: "typed", typedName: row.typedName.trim() });
+    } else if (row.method === "drawn" && typeof row.pngBase64 === "string" && row.pngBase64) {
+      rows.push({ who: row.who.trim(), method: "drawn", pngBase64: row.pngBase64 });
+    }
+  }
+  return rows;
+}
+
+function roleSignaturesOf(body: PrefillBody): { who: string; signature: FillSignature }[] {
+  const rows: { who: string; signature: FillSignature }[] = [];
+  for (const row of body.signatures ?? []) {
+    if (row.method === "typed" && row.typedName) rows.push({ who: row.who, signature: { method: "typed", typedName: row.typedName } });
+    else if (row.method === "drawn") {
+      const png = pngFromPayload(row.pngBase64);
+      if (png) rows.push({ who: row.who, signature: { method: "drawn", png } });
+    }
+  }
+  return rows;
+}
+
 async function filledPdf(key: string, values: Record<string, string>, body: PrefillBody, req: Request, userId: string) {
-  const signature = await signatureFor(userId, body, (req.body ?? {}) as Record<string, unknown>);
+  const roleSignatures = roleSignaturesOf(body);
+  const signature = (await signatureFor(userId, body, (req.body ?? {}) as Record<string, unknown>)) ?? roleSignatures[0]?.signature ?? null;
   return fillRegistryPdf(key, values, body.confirmedDates ?? [], {
     fillDate: body.confirmDate === true || body.fillDate === true,
     signature,
     payment: { method: body.paymentMethod, card: body.card },
     signedRoles: body.signedRoles,
     signedSpotIds: body.signedSpotIds,
+    roleSignatures,
   });
 }
 

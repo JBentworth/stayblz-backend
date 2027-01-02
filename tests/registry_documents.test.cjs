@@ -471,6 +471,23 @@ test("owner profile, name-change mapping, wizard answers, coverage, signature, o
   const leaseText = await pdfText(leasePdf.buf);
   assert.equal((leaseText.match(/7000001/g) ?? []).length, 2);
   assert.equal((leaseText.match(/7000002/g) ?? []).length, 2);
+  const bothSigned = await call(ann, `/api/my-horses/${leaseHorse}/registry-documents/aqha_registration_lease_form/prefill`, {
+    body: {
+      answers: { "Name of lessee": "QA Lessee", "Lessee AQHA Member ID": "7000002" },
+      confirmDate: true,
+      applySignature: true,
+      paymentMethod: "hand",
+      signatures: [
+        { who: "Owner", method: "typed", typedName: "Ann Archer" },
+        { who: "Lessee", method: "typed", typedName: "QA Lessee" },
+      ],
+    },
+  });
+  assert.equal(bothSigned.status, 200, bothSigned.buf.slice(0, 80).toString());
+  assert.equal(bothSigned.headers["x-stayblz-signer-name"], "Ann Archer");
+  const bothText = await pdfText(bothSigned.buf);
+  assert.match(bothText, /Ann Archer/);
+  assert.match(bothText, /QA Lessee/);
 
   const removed = await call(ann, "/api/registry-documents/signature", { method: "DELETE" });
   assert.equal(removed.status, 200);

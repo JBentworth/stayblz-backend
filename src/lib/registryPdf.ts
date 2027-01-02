@@ -43,6 +43,7 @@ export type FillOptions = {
   payment?: FillPayment | null;
   signedRoles?: string[];
   signedSpotIds?: string[];
+  roleSignatures?: { who: string; signature: FillSignature }[];
 };
 
 const assets = JSON.parse(readFileSync(path.resolve(__dirname, "../../data/registry-pdf-assets.json"), "utf8")) as Record<
@@ -475,7 +476,10 @@ async function applySignature(pdf: PDFDocument, key: string, signature: FillSign
     return true;
   });
   if (spots.length) {
-    for (const spot of spots) await stampSpot(pdf, spot, signature);
+    for (const spot of spots) {
+      const role = (options.roleSignatures ?? []).find((row) => rolesMatch(row.who, spot.who) || rolesMatch(row.who, spot.id));
+      await stampSpot(pdf, spot, role?.signature ?? signature);
+    }
     return;
   }
   const form = pdf.getForm();
