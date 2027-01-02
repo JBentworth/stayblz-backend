@@ -40,7 +40,7 @@ https://<tunnel-host>/api/stream.m3u8?src=<camera-name>
 https://<tunnel-host>/api/frame.jpeg?src=<camera-name>
 ```
 
-The barn uploads each quality once. Stayblz caches that playlist and its segments in memory and fans the same bytes out to every viewer. Viewers never pull from the barn per person. Main quality is fetched only while someone is watching it.
+The barn uploads each quality once. Stayblz may briefly share a master playlist and an fMP4 init across viewers of the same camera. Live media playlists are not cached, and live segments are fetched per go2rtc session so a reused segment URL cannot replay an earlier body. Viewers never pull from the barn per person. Main quality is fetched only while someone is watching it. If go2rtc ends a session, the proxy returns a fresh master playlist for the same camera and playback token.
 
 A go2rtc master playlist may point at a relative variant such as `hls/playlist.m3u8?id=...`. The proxy resolves that relative URI against the camera's upstream directory, keeps the session `id` query, and rewrites the variant and its segments to Stayblz paths. Use the plain `.m3u8` URL.
 

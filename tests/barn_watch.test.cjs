@@ -1129,7 +1129,7 @@ test("go2rtc fMP4 keeps the mp4 query and serves init.mp4 and segment.m4s as vid
   }
 });
 
-test("a restarted proxy refreshes a live go2rtc session and returns 410 when that session is gone", async () => {
+test("a restarted proxy refreshes a live go2rtc session and serves a fresh master when that session is gone", async () => {
   process.env.FEATURE_BARN_WATCH = "on";
   const prefix = "/secret-prefix/api";
   let session = "sess-live";
@@ -1164,8 +1164,11 @@ test("a restarted proxy refreshes a live go2rtc session and returns 410 when tha
     barnWatchCache.resetBarnWatchCache();
     session = "sess-next";
     const gone = await call(`/api/barns/${barnId}/cameras/foalingstall1/hls/hls/playlist.m3u8?id=sess-live`, { token: ownerToken });
-    assert.equal(gone.status, 410, gone.text);
-    assert.equal(gone.data.code, "barn_watch_session_gone");
+    assert.equal(gone.status, 200, gone.text);
+    assert.match(String(gone.headers.get("content-type")), /mpegurl/);
+    assert.equal(gone.headers.get("cache-control"), "no-store");
+    assert.match(gone.text, /hls\/playlist\.m3u8\?id=sess-next/);
+    assert.equal(gone.text.includes("sess-live"), false);
   } finally {
     await new Promise((resolve) => go2rtc.close(resolve));
   }
