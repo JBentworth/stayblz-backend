@@ -13,10 +13,12 @@ import {
   BARN_WATCH_TOKEN_TTL_MS,
   barnMembershipRole,
   barnWatchEventsForBarn,
+  cameraStatus,
   camerasForBarn,
   eventSeverity,
   hydrateBarnWatchEventLog,
   isBarnWatchCameraId,
+  probeCamera,
   type BarnWatchEvent,
 } from "./barnWatch";
 import { cameraHeartbeat, HEARTBEAT_STALE_MS } from "./barnWatchIngest";
@@ -717,7 +719,10 @@ function cameraHealth(barnId: string, cameraId: string, now: number) {
   const stored = cameraWatchFor(barnId, cameraId);
   const lastSeenMs = beat?.lastSeenMs ?? stored?.lastSeenMs ?? 0;
   const videoOk = beat?.videoOk ?? stored?.videoOk ?? null;
-  const stale = !lastSeenMs || now - lastSeenMs > HEARTBEAT_STALE_MS;
+  // A missing heartbeat is not an offline camera. Watch-mode cameras keep the
+  // watchdog off, so they may never send one. The workspace grid decides live
+  // from the HLS probe, and the TV snapshot uses that same probe for status.
+  const stale = Boolean(lastSeenMs) && now - lastSeenMs > HEARTBEAT_STALE_MS;
   return {
     lastHeartbeatAt: lastSeenMs ? new Date(lastSeenMs).toISOString() : null,
     videoOk,
@@ -749,12 +754,13 @@ export async function barnWatchTvSnapshot(session: BarnWatchTvSession) {
   const barn = await supabase.from("member_stables").select("name").eq("id", session.barnId).maybeSingle();
   if (barn.error) throw new BarnWatchTvStoreError();
   const mares = await maresForBarn(session.barnId);
-  const cameras = camerasForBarn(session.barnId).map((camera) => {
+  const cameras = await Promise.all(camerasForBarn(session.barnId).map(async (camera) => {
     const saved = savedModes.get(camera.id);
     const mode: MonitorMode = saved?.mode ?? "watch";
     const health = cameraHealth(session.barnId, camera.id, now);
     const mare = mares.byCamera.get(camera.id) ?? null;
-    const status = health.stale || health.videoOk === false ? "offline" : camera.isTest ? "test" : "live";
+    const ok = await probeCamera(session.barnId, camera);
+    const status = cameraStatus(camera, ok);
     return {
       id: camera.id,
       name: camera.name,
@@ -766,7 +772,7 @@ export async function barnWatchTvSnapshot(session: BarnWatchTvSession) {
       mare,
       health,
     };
-  });
+  }));
 
   const modeByCamera = new Map(cameras.map((camera) => [camera.id, camera.mode]));
   const nameByCamera = new Map(cameras.map((camera) => [camera.id, camera.name]));

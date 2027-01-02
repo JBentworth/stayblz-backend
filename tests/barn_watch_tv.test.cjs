@@ -356,6 +356,34 @@ test("Just-watch cameras are never reported as foaling", async () => {
   assert.equal(snapshot.data.alerts.some((alert) => alert.cameraId === "foalingstall2" && alert.type === "foaling"), false);
 });
 
+test("a watch camera with the watchdog off stays live when its stream probes", async () => {
+  const monitoring = await call(`/api/barns/${barnId}/cameras/foalingstall2/monitoring`, { token: ownerToken });
+  assert.equal(monitoring.status, 200, JSON.stringify(monitoring.data));
+  assert.equal(monitoring.data.mode, "watch");
+  assert.equal(monitoring.data.watchdogEnabled, false);
+
+  const workspace = await call(`/api/barns/${barnId}/cameras`, { token: ownerToken });
+  assert.equal(workspace.status, 200, JSON.stringify(workspace.data));
+  assert.equal(workspace.data.find((camera) => camera.id === "foalingstall1").status, "live");
+  assert.equal(workspace.data.find((camera) => camera.id === "foalingstall2").status, "live");
+
+  const { cookie } = await pairAndClaim();
+  const snapshot = await call("/api/tv/barn-watch/snapshot", { cookie });
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  const stall1 = snapshot.data.cameras.find((camera) => camera.id === "foalingstall1");
+  const stall2 = snapshot.data.cameras.find((camera) => camera.id === "foalingstall2");
+  assert.equal(stall1.mode, "foaling");
+  assert.equal(stall1.status, "live");
+  assert.equal(stall2.mode, "watch");
+  assert.equal(stall2.status, "live");
+  assert.equal(stall2.health.lastHeartbeatAt, null);
+  assert.equal(stall2.health.stale, false);
+
+  const token = await call("/api/tv/barn-watch/cameras/foalingstall2/token", { method: "POST", cookie });
+  assert.equal(token.status, 200, JSON.stringify(token.data));
+  assert.match(token.data.playbackPath, new RegExp(`/api/barns/${barnId}/cameras/foalingstall2/hls/index\\.m3u8\\?t=`));
+});
+
 test("accepted invitees cannot approve or revoke TVs", async () => {
   const invited = await call(`/api/barns/${barnId}/watch-invites`, {
     method: "POST",
