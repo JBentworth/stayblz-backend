@@ -465,6 +465,16 @@ export async function barnWatchCanConfigure(user: User, barnId: string) {
   }
 }
 
+/** Barn membership owner only. Managers and platform admins are not included. */
+export async function barnWatchIsMembershipOwner(user: User, barnId: string) {
+  if (user.passwordSetupRequired) return false;
+  try {
+    return (await barnMembershipRole(user.id, barnId)) === "owner";
+  } catch {
+    return false;
+  }
+}
+
 export async function barnWatchUserHasAccess(userId: string, barnId: string) {
   try {
     const role = await barnMembershipRole(userId, barnId);

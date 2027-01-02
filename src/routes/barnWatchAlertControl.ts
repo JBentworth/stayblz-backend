@@ -9,7 +9,7 @@ import { isUuid } from "../middleware/stable";
 import {
   barnWatchMemberAccess,
   barnWatchCanHandleAlerts,
-  barnWatchCanConfigure,
+  barnWatchIsMembershipOwner,
   barnWatchOn,
   barnWatchEventById,
   cameraForBarn,
@@ -156,8 +156,8 @@ router.get(
       hidden(res);
       return;
     }
-    if (!(await barnWatchCanConfigure((req as AuthenticatedRequest).user, barnId))) {
-      fail(res, 403, "Only this barn's owner and managers can read alert labels.", "barn_watch_staff_only");
+    if (!(await barnWatchIsMembershipOwner((req as AuthenticatedRequest).user, barnId))) {
+      fail(res, 403, "Only this barn's owner can read alert labels.", "barn_watch_owner_only");
       return;
     }
     await hydrateAlertState(barnId);

@@ -33,9 +33,11 @@ const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
 const member = "c3333333-3333-4333-8333-333333333333";
 const stranger = "d4444444-4444-4444-8444-444444444444";
+const viewer = "e5555555-5555-4555-8555-555555555555";
+const admin = "f6666666-6666-4666-8666-666666666666";
 
 let database, db, server, origin, barnId;
-let ownerToken, managerToken, memberToken, strangerToken;
+let ownerToken, managerToken, memberToken, strangerToken, viewerToken, adminToken;
 const tokens = [];
 let clock = Date.parse("2027-01-01T15:00:00.000Z");
 let eventSeq = 0;
@@ -71,10 +73,13 @@ before(async () => {
     [manager, "manager-control@example.test"],
     [member, "member-control@example.test"],
     [stranger, "stranger-control@example.test"],
+    [viewer, "viewer-control@example.test"],
+    [admin, "admin-control@example.test"],
   ]) {
     await db.query("insert into auth.users(id, email) values ($1, $2)", [id, email]);
     await db.query("update accounts set email=$2, first_name=$3, last_name='Watch' where id=$1", [id, email, email.split("@")[0]]);
   }
+  await db.query("update accounts set platform_role='admin' where id=$1", [admin]);
   barnId = (await db.query("insert into member_stables(name, owner_id) values ('Watch Barn', $1) returning id", [owner])).rows[0].id;
   await db.query(
     "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Owner','owner'), ($1,$3,'Manager','manager'), ($1,$4,'Member','member')",
@@ -84,7 +89,9 @@ before(async () => {
   managerToken = auth.createSession({ id: manager, username: "manager-control@example.test", displayName: "Manager", role: "member", email: "manager-control@example.test" });
   memberToken = auth.createSession({ id: member, username: "member-control@example.test", displayName: "Member", role: "member", email: "member-control@example.test" });
   strangerToken = auth.createSession({ id: stranger, username: "stranger-control@example.test", displayName: "Stranger", role: "member", email: "stranger-control@example.test" });
-  tokens.push(ownerToken, managerToken, memberToken, strangerToken);
+  viewerToken = auth.createSession({ id: viewer, username: "viewer-control@example.test", displayName: "Viewer", role: "member", email: "viewer-control@example.test" });
+  adminToken = auth.createSession({ id: admin, username: "admin-control@example.test", displayName: "Admin", role: "admin", email: "admin-control@example.test" });
+  tokens.push(ownerToken, managerToken, memberToken, strangerToken, viewerToken, adminToken);
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
@@ -96,6 +103,7 @@ after(async () => {
   delete process.env.FEATURE_BARN_WATCH_CALLS;
   delete process.env.BARN_CAMERAS_JSON;
   delete process.env.BARN_WATCH_DEVICE_KEYS_JSON;
+  delete process.env.BARN_WATCH_VIEWERS_JSON;
   delete process.env.ESCALATION_SECONDS;
   barnWatchEscalation.useBarnWatchEscalationFetch(null);
   barnWatchCalls.useBarnWatchCallFetch(null);
@@ -141,11 +149,13 @@ async function arm() {
 async function postEvent({ type, severity, camera = "stall-1", ts, snapshot } = {}) {
   eventSeq += 1;
   const at = ts ?? new Date(Date.parse("2027-01-01T16:00:00.000Z") + eventSeq * 1000).toISOString();
-  return call("/api/barn-watch/device/events", {
+  const posted = await call("/api/barn-watch/device/events", {
     method: "POST",
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
     body: { id: `evt-control-${eventSeq}-${type}-${severity}`, ts: at, camera, type, severity, details: {}, ...(snapshot ? { snapshot } : {}) },
   });
+  assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  return posted;
 }
 
 async function noticeCount() {
@@ -171,6 +181,11 @@ test("migration 023 files exist and grant service_role", () => {
   assert.match(sql, /char_length\(note\) <= 500/);
   assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_alert_labels to service_role/);
   assert.match(sql, /notify pgrst, 'reload schema'/);
+  const down = fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.down.sql", "utf8");
+  assert.equal(/\bdelete\b/i.test(down), false);
+  assert.match(down, /drop column if exists snapshot_ref/);
+  assert.match(down, /drop column if exists action/);
+  assert.match(down, /drop constraint if exists barn_watch_alert_labels_action_check/);
 });
 
 test("migration 022 files exist and grant service_role", () => {
@@ -769,8 +784,9 @@ test("false_alarm on a warning foaling event acks and does not quiet later foali
   assert.equal(decision.suppressedReason, null);
 });
 
-test("alert labels are manager-only and include snapshot URLs", async () => {
+test("alert labels are owner-only and include snapshot URLs", async () => {
   await arm();
+  process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [viewer] });
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
   const event = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
   const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
@@ -780,17 +796,20 @@ test("alert labels are manager-only and include snapshot URLs", async () => {
   });
   assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
   assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`)).status, 401);
-  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: memberToken })).status, 403);
-  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: strangerToken })).status, 403);
-  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: managerToken });
+  for (const token of [managerToken, memberToken, viewerToken, strangerToken, adminToken]) {
+    assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token })).status, 403);
+    assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token })).status, 403);
+  }
+  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   const row = listed.data.labels.find((label) => label.eventId === event.data.eventId);
   assert.equal(row.reason, "lighting_or_shadow");
   assert.equal(row.hasSnapshot, true);
   assert.equal(row.snapshotUrl, `/api/barns/${barnId}/watch-events/${event.data.eventId}/snapshot.jpg`);
   assert.equal(row.userId, member);
-  const ownerListed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
-  assert.equal(ownerListed.status, 200, JSON.stringify(ownerListed.data));
+  const csv = await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token: ownerToken });
+  assert.equal(csv.status, 200, csv.text);
+  delete process.env.BARN_WATCH_VIEWERS_JSON;
 });
 
 test("false_alarm still acks when the label write fails", async () => {
@@ -907,7 +926,8 @@ test("alert label export includes notes from every action and csv", async () => 
   });
   assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
   assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: memberToken })).status, 403);
-  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: managerToken });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: managerToken })).status, 403);
+  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   const row = listed.data.labels.find((label) => label.eventId === event.data.eventId);
   assert.equal(row.action, "real");
@@ -919,6 +939,68 @@ test("alert label export includes notes from every action and csv", async () => 
   assert.match(csv.text, /^id,eventId,barnId,cameraId,type,action,reason,note,userId,at,hasSnapshot,snapshotUrl/);
   assert.match(csv.text, /looked fine/);
   assert.match(csv.text, /,real,/);
+});
+
+test("alert label csv prefixes formula cells", async () => {
+  await arm();
+  const notes = ["=HYPERLINK(\"http://evil.example\",\"x\")", "+1", "-2", "@x"];
+  const posted = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: notes.map((note, index) => ({
+      id: `evt-csv-formula-${index}`,
+      ts: new Date(Date.parse("2027-01-01T16:10:00.000Z") + index * 1000).toISOString(),
+      camera: "stall-1",
+      type: "restless",
+      severity: "warning",
+      details: {},
+    })),
+  });
+  assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  const eventIds = (posted.data.results ?? posted.data.events ?? []).map((row) => row.eventId);
+  assert.equal(eventIds.length, notes.length, JSON.stringify(posted.data));
+  for (const [index, note] of notes.entries()) {
+    const tapped = await call(`/api/barn-watch/${barnId}/alerts/${eventIds[index]}/action`, {
+      method: "POST",
+      token: memberToken,
+      body: { action: "real", note },
+    });
+    assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  }
+  const csv = await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token: ownerToken });
+  assert.equal(csv.status, 200, csv.text);
+  assert.match(csv.text, /"'=HYPERLINK\(""http:\/\/evil.example"",""x""\)"/);
+  assert.match(csv.text, /,'\+1,/);
+  assert.match(csv.text, /,'-2,/);
+  assert.match(csv.text, /,'@x,/);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token: managerToken })).status, 403);
+
+  const escaped = barnWatchAlertControl.barnWatchAlertLabelsCsv([
+    { id: "1", eventId: "e1", barnId, cameraId: "stall-1", type: "restless", action: "real", reason: null, note: "\tleading tab", userId: member, at: "2027-01-01T16:00:00.000Z", hasSnapshot: false, snapshotUrl: null },
+    { id: "2", eventId: "e2", barnId, cameraId: "stall-1", type: "restless", action: "real", reason: null, note: "\rleading cr", userId: member, at: "2027-01-01T16:00:01.000Z", hasSnapshot: false, snapshotUrl: null },
+  ]);
+  assert.match(escaped, /,'\tleading tab,/);
+  assert.match(escaped, /"'\rleading cr"/);
+});
+
+test("023 down drops added columns without deleting label rows", async () => {
+  const eventId = randomUUID();
+  await db.query(
+    "insert into barn_watch_alert_labels(event_id, stable_id, camera_id, event_type, action, reason, note, user_id, has_snapshot) values ($1,$2,'stall-1','up_down','real',null,'keep this note',$3,false)",
+    [eventId, barnId, member],
+  );
+  const before = await db.query("select count(*)::int as n from barn_watch_alert_labels");
+  assert.ok(before.rows[0].n > 0);
+  await db.exec(fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.down.sql", "utf8"));
+  const after = await db.query("select count(*)::int as n from barn_watch_alert_labels");
+  assert.equal(after.rows[0].n, before.rows[0].n);
+  const kept = await db.query("select note from barn_watch_alert_labels where event_id=$1", [eventId]);
+  assert.equal(kept.rows[0].note, "keep this note");
+  const columns = await db.query(
+    "select column_name from information_schema.columns where table_name='barn_watch_alert_labels' and column_name in ('action','snapshot_ref')",
+  );
+  assert.equal(columns.rows.length, 0);
+  await db.exec(fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.sql", "utf8"));
 });
 
 test("a note on a critical down_long does not quiet later critical events", async () => {

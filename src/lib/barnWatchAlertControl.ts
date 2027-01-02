@@ -910,8 +910,9 @@ export async function listBarnWatchAlertLabels(barnId: string) {
 export function barnWatchAlertLabelsCsv(rows: Awaited<ReturnType<typeof listBarnWatchAlertLabels>>) {
   const header = ["id", "eventId", "barnId", "cameraId", "type", "action", "reason", "note", "userId", "at", "hasSnapshot", "snapshotUrl"];
   const escape = (value: unknown) => {
-    const text = value == null ? "" : String(value);
-    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    let text = value == null ? "" : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   return [header.join(","), ...rows.map((row) => header.map((key) => escape(row[key as keyof typeof row])).join(","))].join("\n") + "\n";
 }
