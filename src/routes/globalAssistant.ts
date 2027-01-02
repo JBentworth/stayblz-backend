@@ -41,6 +41,7 @@ import {
   stripSpeechMarkdown,
   synthesizeAssistantSpeech,
 } from "../lib/assistantSpeech";
+import { AI_BUDGET_CODE, AI_BUDGET_MESSAGE, takeAiDailyBudget } from "../lib/aiSpendGuard";
 
 const router = Router();
 router.use(requireAuth);
@@ -147,6 +148,11 @@ router.post(
     }
     const timeoutMs = speechRequestTimeoutMs();
     let timer: NodeJS.Timeout | undefined;
+    const budget = takeAiDailyBudget(me(req).id);
+    if (!budget.ok) {
+      res.status(429).json({ error: AI_BUDGET_MESSAGE, code: AI_BUDGET_CODE });
+      return;
+    }
     try {
       const audio = await Promise.race([
         synthesizeAssistantSpeech(spoken, timeoutMs),
