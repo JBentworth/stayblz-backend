@@ -593,6 +593,8 @@ const MIGRATIONS = [
   "202701090018_barn_watch_night_profile.sql",
   // False-alarm labels for detector backtesting.
   "202701090022_barn_watch_alert_labels.sql",
+  // Not applied to production. Official race-replay references for horse past races.
+  "202701090023_race_videos.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
