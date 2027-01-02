@@ -9,10 +9,19 @@
     { "acroform": "COUNTRY", "source": "owner.country", "label": "Country" },
     { "acroform": "ZIP CODE", "source": "owner.zip", "label": "ZIP" },
     { "acroform": "PHONE NUMBER", "source": "owner.phone", "label": "Phone" },
-    { "acroform": "EMAIL ADDRESS", "source": "owner.email", "label": "Email" }
+    { "acroform": "EMAIL ADDRESS", "source": "owner.email", "label": "Email" },
+    { "acroform": "Breeding Year", "source": "embryo.year", "label": "Breeding year" }
   ],
   "checks": [
     { "acroform": "CHECK", "source": "payment.method", "when": "check" },
-    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" },
+    { "acroform": "LIFETIME EMBRYO ENROLLMENT", "source": "embryo.lifetime", "when": "lifetime" },
+    { "acroform": "EMBRYO ENROLLMENT FOR ONE BREEDING SEASON", "source": "embryo.year", "when": "*" },
+    { "acroform": "LIFETIME ENROLLMENT", "source": "embryo.lifetime", "when": "lifetime" },
+    { "acroform": "ANNUAL ENROLLMENT", "source": "embryo.season", "when": "annual" }
+  ],
+  "signatures": [
+    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 400, "width": 250, "height": 24, "field": "Owner signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.7, "y": 127.8, "width": 169.2, "height": 13.6, "field": "Cardholder signature" }
   ]
 }

@@ -4,8 +4,11 @@
     { "acroform": "B", "source": "proposed_names.1", "label": "Second name choice" },
     { "acroform": "DAM", "source": "horse.dam_name", "label": "Dam" },
     { "acroform": "Reg No", "source": "horse.dam_reg", "label": "Dam registration number" },
+    { "acroform": "Dam Owners Name", "source": "horse.dam_owner", "label": "Dam owner" },
     { "acroform": "SIRE", "source": "horse.sire_name", "label": "Sire" },
     { "acroform": "Reg No_2", "source": "horse.sire_reg", "label": "Sire registration number" },
+    { "acroform": "Sire Owners Name", "source": "horse.sire_owner", "label": "Sire owner" },
+    { "acroform": "STATECOUNTRY BORN", "source": "horse.foaling_state_country", "label": "State or country born" },
     { "acroform": "AQHA ID", "source": "owner.member_id", "label": "Owner AQHA ID" },
     { "acroform": "ADDRESS 1", "source": "owner.address", "label": "Owner address" },
     { "acroform": "ADDRESS 2", "source": "owner.address_line2", "label": "Owner address line 2" },
@@ -13,7 +16,8 @@
     { "acroform": "PHONE", "source": "owner.phone", "label": "Owner phone" },
     { "acroform": "EMAIL", "source": "owner.email", "label": "Owner email" },
     { "acroform": "Color of Horse", "source": "horse.color", "label": "Color" },
-    { "acroform": "Microchip number place manufacturer label HERE if possible", "source": "horse.microchip", "label": "Microchip" }
+    { "acroform": "Microchip number place manufacturer label HERE if possible", "source": "horse.microchip", "label": "Microchip" },
+    { "acroform": "PERMIT NO", "source": "breeding.permit", "label": "Permit number" }
   ],
   "checks": [
     { "acroform": "Stallion", "source": "horse.sex", "when": "stallion" },
@@ -27,6 +31,17 @@
     { "acroform": "3 Year  180", "source": "choice.membership", "when": "36-month" },
     { "acroform": "Life  1500", "source": "choice.membership", "when": "life" },
     { "acroform": "CHECK", "source": "payment.method", "when": "check" },
-    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" },
+    { "acroform": "Live CoverPasture Breeding", "source": "breeding.method", "when": "live" },
+    { "acroform": "Transported Semen", "source": "breeding.method", "when": "transported" },
+    { "acroform": "Frozen Semen", "source": "breeding.method", "when": "frozen" },
+    { "acroform": "Fresh Semen", "source": "breeding.method", "when": "fresh" },
+    { "acroform": "ICSI Frozen Semen", "source": "breeding.method", "when": "icsi frozen" },
+    { "acroform": "ICSI Fresh Semen", "source": "breeding.method", "when": "icsi fresh" }
+  ],
+  "signatures": [
+    { "id": "dam-foaling", "who": "You", "owner": true, "page": 1, "x": 36, "y": 568, "width": 250, "height": 20, "field": "Dam owner foaling signature" },
+    { "id": "stallion-breeding", "who": "Stallion owner", "owner": false, "page": 1, "x": 318, "y": 500, "width": 250, "height": 20, "field": "Stallion owner breeding signature" },
+    { "id": "dam-breeding", "who": "Mare owner at breeding", "owner": false, "page": 1, "x": 318, "y": 400, "width": 250, "height": 20, "field": "Dam owner breeding signature" }
   ]
 }

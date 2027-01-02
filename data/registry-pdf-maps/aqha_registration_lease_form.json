@@ -12,11 +12,19 @@
     { "acroform": "ADDRESS_2", "source": "lease.lessee_address", "label": "Lessee address" },
     { "acroform": "CITY STATE_2", "source": "lease.lessee_city_state", "label": "Lessee city and state" },
     { "acroform": "ZIP CODE_2", "source": "lease.lessee_zip", "label": "Lessee ZIP" },
+    { "acroform": "AQHA MEMBER ID_3", "source": "owner.member_id", "label": "Owner AQHA ID at signature" },
     { "acroform": "DATE", "source": "form.date", "label": "Owner date" },
+    { "acroform": "AQHA MEMBER ID_4", "source": "lease.lessee_member_id", "label": "Lessee AQHA ID at signature" },
     { "acroform": "DATE_2", "source": "form.date", "label": "Lessee date" }
   ],
   "checks": [
     { "acroform": "CHECK", "source": "payment.method", "when": "check" },
-    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" },
+    { "acroform": "LEASE FEE", "source": "choice.fees", "when": "lease" }
+  ],
+  "signatures": [
+    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 292, "width": 250, "height": 22, "field": "Owner signature" },
+    { "id": "lessee", "who": "Lessee", "owner": false, "page": 1, "x": 60, "y": 258, "width": 250, "height": 22, "field": "Lessee signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.6, "y": 95.4, "width": 169.2, "height": 13.6, "field": "Cardholder signature" }
   ]
 }

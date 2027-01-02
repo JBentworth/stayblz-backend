@@ -19,11 +19,19 @@ const unavailable = (res: Response) => res.status(503).json({ error: "Horse care
 const notFound = (res: Response) => res.status(404).json({ error: "That horse isn't available." });
 
 async function leadHorse(res: Response, horseId: string, viewer: string) {
-  const { data, error } = await supabase
+  let loaded = await supabase
     .from("owner_horses")
     .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,location,registration_number,ownership_status")
     .eq("id", horseId)
     .maybeSingle();
+  if (loaded.error) {
+    loaded = await supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,location,registration_number,ownership_status")
+      .eq("id", horseId)
+      .maybeSingle();
+  }
+  const { data, error } = loaded;
   if (error) {
     unavailable(res);
     return null;

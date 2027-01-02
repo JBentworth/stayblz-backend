@@ -1,4 +1,5 @@
 import type { Resolved } from "./registryCatalog";
+import { applyAnswerAliases } from "./registryAnswers";
 import { cityState, cityStateZip, streetAddress, type OwnerContact } from "./registryOwner";
 
 export type PrefillChoices = {
@@ -111,7 +112,7 @@ function putOwner(values: Resolved, prefix: string, owner: OwnerContact) {
 
 /** Facts already stored on the horse, the owner, a membership, or an open transfer. Nothing is invented. */
 export function prefillValues(input: {
-  horse: { name?: string; sex?: string; color?: string; sire?: string; dam?: string; location?: string; registration_number?: string; description?: string };
+  horse: { name?: string; sex?: string; color?: string; sire?: string; dam?: string; location?: string; registration_number?: string; description?: string; foaled_year?: number | null; state_bred?: string | null; cover_date?: string | null };
   owner: { name: string; email: string; city: string } & Partial<OwnerContact>;
   ownerMemberId: string;
   microchip: string;
@@ -156,8 +157,16 @@ export function prefillValues(input: {
     "horse.dam_name": input.horse.dam ?? "",
     "horse.sire_line": line(input.horse.sire ?? "", ""),
     "horse.dam_line": line(input.horse.dam ?? "", ""),
-    "horse.foaling_state_country": "",
+    "horse.foaling_state_country": (input.horse.state_bred ?? "").trim(),
+    "horse.foaling_date": "",
+    "horse.sire_reg": "",
+    "horse.dam_reg": "",
+    "horse.sire_owner": "",
+    "horse.dam_owner": "",
     "horse.microchip": input.microchip,
+    "breeding.year": (input.horse.cover_date ?? "").slice(0, 4),
+    "breeding.cover_dates": input.horse.cover_date ?? "",
+    "embryo.year": "",
     proposed_names: names.join("\n"),
     "lease.lessee_name": (input.body.lease?.lesseeName ?? "").trim(),
     "lease.lessee_member_id": (input.body.lease?.lesseeMemberId ?? "").trim(),
@@ -191,5 +200,34 @@ export function prefillValues(input: {
     if (key === "proposedNames" || key === "proposed_names") values.proposed_names = proposedNameList(clean).join("\n");
   }
   if (answers.proposedName1) values.proposed_names = proposedNameList([answers.proposedName1, answers.proposedName2 ?? "", answers.proposedName3 ?? ""]).join("\n");
+  applyAnswerAliases(values);
+  if (!values["horse.dam_owner"] && values["owner.full_name"]) values["horse.dam_owner"] = values["owner.full_name"];
+  if (values["breeding.cover_dates"] && !values["breeding.year"]) {
+    const year = values["breeding.cover_dates"].match(/(20\d{2})/);
+    if (year) values["breeding.year"] = year[1];
+  }
+  if (values["embryo.year"] && /^\d{4}$/.test(values["breeding.year"] ?? "") && !values["embryo.lifetime"]) {
+    values["embryo.year"] = values["embryo.year"] || values["breeding.year"];
+  }
+  const lifetime = `${values["embryo.lifetime"] ?? ""} ${values["Lifetime embryo enrollment (checkbox)"] ?? ""}`.toLowerCase();
+  if (/life|yes|true|lifetime/.test(lifetime)) values["embryo.lifetime"] = "lifetime";
+  else if (values["embryo.year"]) values["embryo.season"] = "annual";
+  const method = (values["breeding.method"] ?? "").toLowerCase();
+  if (method) {
+    if (/live|pasture/.test(method)) values["breeding.method"] = "live";
+    else if (/icsi/.test(method) && /frozen/.test(method)) values["breeding.method"] = "icsi frozen";
+    else if (/icsi/.test(method)) values["breeding.method"] = "icsi fresh";
+    else if (/transport/.test(method)) values["breeding.method"] = "transported";
+    else if (/frozen/.test(method)) values["breeding.method"] = "frozen";
+    else if (/fresh/.test(method)) values["breeding.method"] = "fresh";
+  }
+  const reason = (values["duplicate.reason"] ?? "").toLowerCase();
+  if (reason) {
+    if (/never/.test(reason)) values["duplicate.reason"] = "never received";
+    else if (/aqha/.test(reason) && /mail|deliver/.test(reason)) values["duplicate.reason"] = "mailed to aqha";
+    else if (/mail|deliver/.test(reason)) values["duplicate.reason"] = "mailed to";
+    else if (/lost/.test(reason)) values["duplicate.reason"] = "lost";
+    else values["duplicate.reason"] = "other";
+  }
   return values;
 }

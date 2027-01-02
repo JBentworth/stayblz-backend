@@ -2,15 +2,38 @@
   "text": [
     { "acroform": "HORSE NAME", "source": "horse.name", "label": "Horse name" },
     { "acroform": "REGISTRATION NUMBER", "source": "horse.registration_number", "label": "Registration number" },
-    { "acroform": "Provide the correct horse gender", "source": "horse.sex_label", "label": "Gender" },
-    { "acroform": "List the correct microchip number", "source": "horse.microchip", "label": "Microchip" },
+    { "acroform": "Provide the correct horse gender", "source": "correction.color", "label": "Correct color" },
+    { "acroform": "undefined", "source": "correction.gender", "label": "Correct gender" },
+    { "acroform": "List the correct microchip number", "source": "correction.brand", "label": "Brand" },
+    { "acroform": "The microchip location on the reverse side must be completed", "source": "correction.microchip", "label": "Microchip" },
+    { "acroform": "The markings diagram on the reverse side must be completed", "source": "correction.markings", "label": "Markings" },
+    { "acroform": "Specify what is needed", "source": "correction.other", "label": "Other correction" },
     { "acroform": "AQHA MEMBERSHIP ID", "source": "owner.member_id", "label": "Owner AQHA ID" },
     { "acroform": "DATE", "source": "form.date", "label": "Date" },
     { "acroform": "Color of Horse", "source": "horse.color", "label": "Color" },
-    { "acroform": "DAYTIME PHONE", "source": "owner.phone", "label": "Daytime phone" }
+    { "acroform": "Head", "source": "horse.markings_head", "label": "Head" },
+    { "acroform": "Left Fore Leg", "source": "horse.markings_lf", "label": "Left fore" },
+    { "acroform": "Right Fore Leg", "source": "horse.markings_rf", "label": "Right fore" },
+    { "acroform": "Left Hind Leg", "source": "horse.markings_lh", "label": "Left hind" },
+    { "acroform": "Right Hind Leg", "source": "horse.markings_rh", "label": "Right hind" },
+    { "acroform": "Color of Mane and Tail", "source": "horse.mane_tail", "label": "Mane and tail" },
+    { "acroform": "Left Eye Color", "source": "horse.left_eye", "label": "Left eye" },
+    { "acroform": "Right Eye Color", "source": "horse.right_eye", "label": "Right eye" },
+    { "acroform": "SCARS ANDOR BRANDS  LIST LOCATION ON HORSE", "source": "horse.brands", "label": "Brands" },
+    { "acroform": "MICROCHIP NUMBER PLACE MANUFACTURER LABEL HERE IF POSSIBLE", "source": "horse.microchip", "label": "Microchip diagram" }
   ],
   "checks": [
     { "acroform": "CHECK", "source": "payment.method", "when": "check" },
-    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" }
+    { "acroform": "MONEY ORDER", "source": "payment.method", "when": "money_order" },
+    { "acroform": "COLOR", "source": "correction.color", "when": "*" },
+    { "acroform": "GENDER", "source": "correction.gender", "when": "*" },
+    { "acroform": "BRAND", "source": "correction.brand", "when": "*" },
+    { "acroform": "MICROCHIP", "source": "correction.microchip", "when": "*" },
+    { "acroform": "MARKINGS", "source": "correction.markings", "when": "*" },
+    { "acroform": "OTHER", "source": "correction.other", "when": "*" }
+  ],
+  "signatures": [
+    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 240, "width": 240, "height": 22, "field": "Owner signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.4, "y": 90.4, "width": 169.6, "height": 13.6, "field": "Signature1_es_:signer:signature" }
   ]
 }
