@@ -1791,8 +1791,8 @@ export async function fillHorseWithGemini(input: {
       code: "unavailable",
     });
   }
-  const budget = takeAiDailyBudget(input.actor.id);
-  if (!budget.ok) {
+  const dailyBudget = takeAiDailyBudget(input.actor.id);
+  if (!dailyBudget.ok) {
     return resultOf({
       request: input.request,
       matched: false,
