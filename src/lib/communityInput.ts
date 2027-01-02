@@ -77,7 +77,7 @@ export function horseInput(body: Record<string, unknown>) {
     name: clean(body.name, 80, "horse's name", 1),
     breed: clean(body.breed, 60, "breed", 1),
     sex: oneOf(body.sex, HORSE_SEXES, "sex", ""),
-    foaled_year: optionalInt(body.foaledYear, 1980, thisYear, "foaling year"),
+    foaled_year: optionalInt(body.foaledYear, 1950, thisYear, "foaling year"),
     color: clean(body.color, 40, "colour"),
     sire: clean(body.sire, 80, "sire"),
     dam: clean(body.dam, 80, "dam"),
@@ -91,6 +91,9 @@ export function horseInput(body: Record<string, unknown>) {
     location: clean(body.location, 80, "location"),
     description: clean(body.description, 4000, "description", 0, true),
     visibility: horseVisibility(body.visibility, "inherit"),
+    ...("registrationNumber" in body || "registration_number" in body
+      ? { registration_number: clean(body.registrationNumber ?? body.registration_number, 40, "registration number") }
+      : {}),
   };
 }
 

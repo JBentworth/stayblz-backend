@@ -229,6 +229,9 @@ const server = app.listen(port, '0.0.0.0', () => {
   server.headersTimeout = 125_000;
   server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
+  void import('./lib/horseWebEnrich.js').then(({ clearHorseWebEmptyCache }) => {
+    clearHorseWebEmptyCache();
+  });
   startEventLoopLagMonitor();
   void import('./lib/barnWatchCache.js').then(({ startBarnWatchMemLog }) => {
     startBarnWatchMemLog();

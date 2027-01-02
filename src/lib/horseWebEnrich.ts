@@ -31,7 +31,8 @@ export type { HorseWebActor, HorseWebBillingMeta };
  * member waits for a card and a stored Stayblz price approval, then records one charge.
  */
 
-const DEFAULT_TIMEOUT_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_XAI_TIMEOUT_MS = 10_000;
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
@@ -82,6 +83,7 @@ export type HorseWebProfile = {
   sire: string | null;
   dam: string | null;
   damSire: string | null;
+  registrationNumber: string | null;
   sireNotes: string | null;
   owner: string | null;
   trainer: string | null;
@@ -99,6 +101,7 @@ export type HorseWebProfile = {
   sources: string[];
   searchSource: "gemini" | "xai" | null;
   skippedReason: HorseWebSkipReason | null;
+  transient: boolean;
   webLookupBilling?: HorseWebBillingMeta | null;
 };
 
@@ -115,6 +118,7 @@ const EMPTY: HorseWebProfile = {
   sire: null,
   dam: null,
   damSire: null,
+  registrationNumber: null,
   sireNotes: null,
   owner: null,
   trainer: null,
@@ -132,12 +136,21 @@ const EMPTY: HorseWebProfile = {
   sources: [],
   searchSource: null,
   skippedReason: null,
+  transient: false,
   webLookupBilling: null,
 };
 
 function timeoutMs() {
   const raw = Number(process.env.HORSE_WEB_ENRICH_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_TIMEOUT_MS;
+}
+
+function xaiTimeoutMs() {
+  const raw = Number(process.env.HORSE_WEB_XAI_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 50 && raw <= 120_000) return raw;
+  const shared = Number(process.env.HORSE_WEB_ENRICH_TIMEOUT_MS);
+  if (Number.isFinite(shared) && shared >= 50 && shared <= 120_000) return shared;
+  return DEFAULT_XAI_TIMEOUT_MS;
 }
 
 function searchAllowed() {
@@ -190,7 +203,7 @@ function whole(value: unknown, max: number) {
 
 function yearOf(value: unknown) {
   const year = whole(value, 2100);
-  return year && year >= 1980 ? year : null;
+  return year && year >= 1950 ? year : null;
 }
 
 function httpsUrl(value: unknown) {
@@ -278,6 +291,7 @@ export function parseHorseWebProfile(raw: string): HorseWebProfile | null {
     sire: text(parsed.sire, 80),
     dam: text(parsed.dam, 80),
     damSire: text(parsed.damSire ?? parsed.damsire, 80),
+    registrationNumber: text(parsed.registrationNumber ?? parsed.registration_number ?? parsed.registration, 40),
     sireNotes: text(parsed.sireNotes, 240),
     owner: text(parsed.owner, 80),
     trainer: text(parsed.trainer, 80),
@@ -295,6 +309,7 @@ export function parseHorseWebProfile(raw: string): HorseWebProfile | null {
     sources: sources.length ? sources : links.map((link) => link.label),
     searchSource: null,
     skippedReason: null,
+    transient: false,
   };
 }
 
@@ -312,7 +327,7 @@ function profileUseful(profile: HorseWebProfile) {
   if (profile.referenceLinks.length || profile.raceHistory.length || profile.suggestedBio) return true;
   const values = [
     profile.breed, profile.sex, profile.color, profile.foalingDate, profile.foaledIn, profile.breeder, profile.equibaseRefNo,
-    profile.sire, profile.dam, profile.damSire, profile.sireNotes, profile.owner, profile.trainer, profile.jockey,
+    profile.sire, profile.dam, profile.damSire, profile.registrationNumber, profile.sireNotes, profile.owner, profile.trainer, profile.jockey,
     profile.careerEarnings, profile.peakSpeedFigure, profile.seasonSummary,
   ];
   if (values.some((value) => !!value)) return true;
@@ -376,7 +391,9 @@ function promptFor(query: HorseWebQuery, name: string) {
     query.color ? `Color: ${query.color}.` : "",
     "Search the open web, including Equibase, AQHA, The Jockey Club, PedigreeQuery, BloodHorse, stud farm pages, auction catalogs, race charts, and news.",
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
-    "Return JSON only with these keys: breed, sex, color, foalingDate, foalingYear, foaledIn, breeder, equibaseRefNo, sire, dam, damSire, sireNotes, owner, trainer, jockey, careerStarts, careerWins, careerSeconds, careerThirds, careerEarnings, peakSpeedFigure, seasonSummary, raceHistory, suggestedBio, referenceLinks, sources.",
+    "Minor spelling variations or typos in a typed sire still count as the same horse. Return the official published sire spelling.",
+    "Return JSON only with these keys: breed, sex, color, foalingDate, foalingYear, foaledIn, breeder, equibaseRefNo, sire, dam, damSire, registrationNumber, sireNotes, owner, trainer, jockey, careerStarts, careerWins, careerSeconds, careerThirds, careerEarnings, peakSpeedFigure, seasonSummary, raceHistory, suggestedBio, referenceLinks, sources.",
+    "registrationNumber is the published registry number only, with no AQHA/QH/# labels.",
     "raceHistory is [{ date, track, race, finish, speedFigure, chartUrl }]. referenceLinks is [{ label, url }].",
     "Copy a fact only when a public page you actually found published it. Leave every unknown field null or empty. Do not invent a pedigree, a result, earnings, a speed figure, or a URL.",
   ]
@@ -434,44 +451,72 @@ async function callGemini(model: string, prompt: string, signal: AbortSignal, ke
   return { status: response.status, profile: profile ? noteSource(profile, "gemini", "Google Search") : EMPTY };
 }
 
-async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
-  const key = geminiKey();
-  if (!key) return EMPTY;
-  const model = geminiModel();
-  const first = await callGemini(model, prompt, signal, key);
-  if (first.profile.used) return first.profile;
-  if (first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
-    const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, signal, key);
-    if (second.profile.used) return second.profile;
+type ProviderSearch = { profile: HorseWebProfile; failed: boolean };
+
+async function withProviderTimeout<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearTimeout(timer);
   }
-  return EMPTY;
 }
 
-async function searchXai(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
-  if (!webSearchEnabled()) return EMPTY;
-  const connection = aiConnection();
-  if (!connection) return EMPTY;
-  const response = await fetch(`${connection.baseUrl}/responses`, {
-    method: "POST",
-    signal,
-    headers: {
-      Authorization: `Bearer ${connection.apiKey}`,
-      "Content-Type": "application/json",
-      "User-Agent": "StayblzAI/1.0",
-    },
-    body: JSON.stringify({
-      model: xaiWebModel(connection.model),
-      input: prompt,
-      tools: [{ type: "web_search" }],
-    }),
-  });
-  if (!response.ok) {
-    warnStatus("xAI", response.status);
-    return EMPTY;
+async function searchGemini(prompt: string): Promise<ProviderSearch> {
+  const key = geminiKey();
+  if (!key) return { profile: EMPTY, failed: true };
+  try {
+    return await withProviderTimeout(timeoutMs(), async (signal) => {
+      const model = geminiModel();
+      const first = await callGemini(model, prompt, signal, key);
+      if (first.profile.used) return { profile: first.profile, failed: false };
+      if (first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
+        const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, signal, key);
+        if (second.profile.used) return { profile: second.profile, failed: false };
+        if (second.status !== 200) return { profile: EMPTY, failed: true };
+      }
+      if (first.status !== 200) return { profile: EMPTY, failed: true };
+      return { profile: EMPTY, failed: false };
+    });
+  } catch (error) {
+    warnStatus("Gemini", aborted(error) ? 408 : 0);
+    return { profile: EMPTY, failed: true };
   }
-  const body = (await response.json()) as Record<string, unknown>;
-  const profile = profileFromModel(outputText(body), []);
-  return profile ? noteSource(profile, "xai", "xAI web search") : EMPTY;
+}
+
+async function searchXai(prompt: string): Promise<ProviderSearch> {
+  if (!webSearchEnabled()) return { profile: EMPTY, failed: true };
+  const connection = aiConnection();
+  if (!connection) return { profile: EMPTY, failed: true };
+  try {
+    return await withProviderTimeout(xaiTimeoutMs(), async (signal) => {
+      const response = await fetch(`${connection.baseUrl}/responses`, {
+        method: "POST",
+        signal,
+        headers: {
+          Authorization: `Bearer ${connection.apiKey}`,
+          "Content-Type": "application/json",
+          "User-Agent": "StayblzAI/1.0",
+        },
+        body: JSON.stringify({
+          model: xaiWebModel(connection.model),
+          input: prompt,
+          tools: [{ type: "web_search" }],
+        }),
+      });
+      if (!response.ok) {
+        warnStatus("xAI", response.status);
+        return { profile: EMPTY, failed: true };
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      const profile = profileFromModel(outputText(body), []);
+      return { profile: profile ? noteSource(profile, "xai", "xAI web search") : EMPTY, failed: false };
+    });
+  } catch (error) {
+    warnStatus("xAI", aborted(error) ? 408 : 0);
+    return { profile: EMPTY, failed: true };
+  }
 }
 
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -496,8 +541,8 @@ const spend = {
   users: new Map<string, DayCount>(),
 };
 
-function blankProfile(skippedReason: HorseWebSkipReason | null = null): HorseWebProfile {
-  return { ...EMPTY, raceHistory: [], referenceLinks: [], sources: [], skippedReason };
+function blankProfile(skippedReason: HorseWebSkipReason | null = null, transient = false): HorseWebProfile {
+  return { ...EMPTY, raceHistory: [], referenceLinks: [], sources: [], skippedReason, transient };
 }
 
 function cloneProfile(profile: HorseWebProfile): HorseWebProfile {
@@ -568,9 +613,10 @@ function readCache(key: string) {
 }
 
 function writeCache(key: string, profile: HorseWebProfile) {
+  if (profile.transient) return;
   const ttl = profile.used ? positiveTtl() : Math.min(EMPTY_CACHE_TTL_MS, positiveTtl());
   if (ttl <= 0) return;
-  const stored = cloneProfile({ ...profile, skippedReason: null, webLookupBilling: null });
+  const stored = cloneProfile({ ...profile, skippedReason: null, webLookupBilling: null, transient: false });
   resultCache.delete(key);
   resultCache.set(key, { profile: stored, expires: Date.now() + ttl });
   while (resultCache.size > CACHE_MAX) {
@@ -651,12 +697,18 @@ export function resetHorseWebSpendForTests() {
   spend.users.clear();
 }
 
+/** Drop cached empty lookups so a previous transient miss cannot stick as "no public records". */
+export function clearHorseWebEmptyCache() {
+  for (const [key, entry] of resultCache) {
+    if (!entry.profile.used) resultCache.delete(key);
+  }
+}
+
 async function runLiveSearch(query: HorseWebQuery, name: string, key: string | null, userId: string | null): Promise<LiveRun> {
   const prompt = promptFor(query, name);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs());
   let attempted = false;
   let provider: "gemini" | "xai" | null = null;
+  let transient = false;
   const finish = (profile: HorseWebProfile): LiveRun => ({
     profile: profile.skippedReason ? profile : cloneProfile(profile),
     attempted,
@@ -671,30 +723,27 @@ async function runLiveSearch(query: HorseWebQuery, name: string, key: string | n
       if (takeProvider("gemini")) {
         attempted = true;
         provider = "gemini";
-        try {
-          const gemini = await searchGemini(prompt, controller.signal);
-          if (gemini.used) return remember(gemini);
-        } catch (error) {
-          if (aborted(error)) return remember(blankProfile());
-        }
+        const gemini = await searchGemini(prompt);
+        if (gemini.profile.used) return remember(gemini.profile);
+        if (gemini.failed) transient = true;
       }
     }
     if (!webSearchEnabled() || !takeProvider("xai")) {
       if (!attempted) {
         refundUserSlot(userId);
         console.warn("[horse-web] skipped provider_daily_cap");
-        return finish(blankProfile("provider_daily_cap"));
+        return finish(blankProfile("provider_daily_cap", true));
       }
-      return remember(blankProfile());
+      return remember(blankProfile(null, transient));
     }
     attempted = true;
     provider = "xai";
-    const found = await searchXai(prompt, controller.signal);
-    return remember(found.used ? found : blankProfile());
+    const found = await searchXai(prompt);
+    if (found.profile.used) return remember(found.profile);
+    if (found.failed) transient = true;
+    return remember(blankProfile(null, transient));
   } catch {
-    return remember(blankProfile());
-  } finally {
-    clearTimeout(timer);
+    return remember(blankProfile(null, true));
   }
 }
 

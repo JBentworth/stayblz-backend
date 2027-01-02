@@ -70,6 +70,9 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
         if (target.hostname === "generativelanguage.googleapis.com") {
           assert.equal(target.search, "");
           assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
+          if (geminiMode === "fail") {
+            return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } });
+          }
           if (geminiMode === "empty") {
             return new Response(JSON.stringify(geminiBody({})), { status: 200, headers: { "content-type": "application/json" } });
           }
@@ -77,6 +80,9 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
         }
         if (target.hostname === "api.x.ai") {
           assert.equal(target.pathname, "/v1/responses");
+          if (xaiMode === "fail") {
+            return new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } });
+          }
           if (xaiMode === "empty") {
             return new Response(JSON.stringify({ output_text: "{}" }), { status: 200, headers: { "content-type": "application/json" } });
           }
@@ -134,6 +140,20 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
       const otherSire = await searchPublicHorseProfile({ name: "Cache Horse", breed: "Quarter Horse", sire: "Other Sire" });
       assert.equal(calls.length, 3);
       assert.equal(hosts("api.x.ai").length, 0);
+    });
+
+    test("a transient provider failure is not cached as a miss", async () => {
+      reset({ gemini: "empty", xai: "empty" });
+      geminiMode = "fail";
+      xaiMode = "fail";
+      const first = await searchPublicHorseProfile({ name: "Broken Horse", sire: "Hennesey" });
+      assert.equal(first.used, false);
+      assert.equal(first.transient, true);
+      const callsAfterFirst = calls.length;
+      const second = await searchPublicHorseProfile({ name: "Broken Horse", sire: "Hennesey" });
+      assert.equal(second.used, false);
+      assert.equal(second.transient, true);
+      assert.equal(calls.length > callsAfterFirst, true);
     });
 
     test("an empty web result is cached so the same horse is not fetched again", async () => {
