@@ -342,9 +342,20 @@ const SCREEN_FOR_PATH: Record<string, string> = {
 };
 
 export function stripAssistantRoutePaths(reply: string) {
-  return reply.replace(/(^|[\s(])(\/(?:stallions|claim-game|stayblz-data|my-racing|dashboard|account\/horses|workspace\/billing|nominations))(?=$|[\s).,;:!?])/g, (_all, lead: string, path: string) => {
+  return reply.replace(/(^|[\s])(\/(?:stallions|claim-game|stayblz-data|my-racing|dashboard|account\/horses|workspace\/billing|nominations))(?=$|[\s).,;:!?])/g, (_all, lead: string, path: string) => {
     return `${lead}${SCREEN_FOR_PATH[path] ?? path}`;
   });
+}
+
+/** Keep Markdown table cells free of literal HTML breaks the UI prints as text. */
+export function normalizeAssistantTableCells(reply: string) {
+  return String(reply ?? "")
+    .split("\n")
+    .map((line) => {
+      if (!/^\s*\|/.test(line)) return line.replace(/<br\s*\/?>/gi, "\n");
+      return line.replace(/<br\s*\/?>/gi, "; ");
+    })
+    .join("\n");
 }
 
 export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {

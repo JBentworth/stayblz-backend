@@ -6,6 +6,7 @@
  * Tests stay offline unless a test sets GEMINI_API_KEY and mocks fetch.
  */
 import { assistantWebSearchEnabled, geminiAssistantConnection, geminiFlashConnection, routeGeminiTier, type GeminiRoute } from "./stayblzAiEngine";
+import { noteAiProviderHttp, noteAiProviderOutcome } from "./aiProviderOutcomes";
 import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import type { AssistantImageAttachment } from "./globalAssistantVision";
@@ -427,8 +428,10 @@ export async function callGeminiFlash(input: {
     }
     if (response.status === 404 && model !== GEMINI_NOT_FOUND_FALLBACK) continue;
     if (!response.ok) {
+      noteAiProviderHttp("gemini", response.status);
       return { ok: false, status: response.status, retryable: response.status === 429 || response.status >= 500, model };
     }
+    noteAiProviderHttp("gemini", response.status);
     let raw = "";
     let inputTokens = 0;
     let outputTokens = 0;

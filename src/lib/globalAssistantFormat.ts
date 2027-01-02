@@ -117,15 +117,16 @@ export function formatDirectoryTable(
     const fee = row.studFee == null ? "fee not listed" : `$${Number(row.studFee).toLocaleString("en-US")}`;
     const values = columns.map((column) => {
       const key = column.toLowerCase();
-      if (/\bstallion|name|horse\b/.test(key)) return String(row.name ?? "");
+      const clean = (value: string) => value.replace(/<br\s*\/?>/gi, "; ").replace(/\s+/g, " ").trim();
+      if (/\bstallion|name|horse\b/.test(key)) return clean(String(row.name ?? ""));
       if (/\bfee|stud\b/.test(key)) return fee;
       if (/\bpros?\b/.test(key)) {
         const highlights = Array.isArray(row.highlights) ? row.highlights.map((item) => String(item)).filter(Boolean) : [];
-        return highlights[0] || whyFor(row);
+        return clean(highlights[0] || whyFor(row));
       }
-      if (/\bcons?\b/.test(key)) return String(row.cons ?? row.caution ?? "Not listed");
-      if (/\bwhy|reason|fit\b/.test(key)) return whyFor(row);
-      if (/\bfarm\b/.test(key)) return String(row.farm ?? "");
+      if (/\bcons?\b/.test(key)) return clean(String(row.cons ?? row.caution ?? "Not listed"));
+      if (/\bwhy|reason|fit\b/.test(key)) return clean(whyFor(row));
+      if (/\bfarm\b/.test(key)) return clean(String(row.farm ?? ""));
       return "";
     });
     return `| ${values.join(" | ")} |`;

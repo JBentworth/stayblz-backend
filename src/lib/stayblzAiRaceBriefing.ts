@@ -734,8 +734,17 @@ export async function buildStoredRaceBriefing(user: User, input: {
   const storedRace = await loadStoredRace(input.trackName, input.raceDate, input.raceNumber);
   const usage = await usageSnapshot(user, "race_briefing");
   const factHeadline = `${titleCaseTrack(storedRace?.trackName ?? input.trackName)} race ${input.raceNumber}`;
+  const storedFacts = storedRace
+    ? [
+        `${storedRace.trackName} race ${storedRace.raceNumber}${storedRace.raceName ? ` (${storedRace.raceName})` : ""}`,
+        storedRace.conditions ? `Conditions: ${storedRace.conditions}` : "",
+        storedRace.runners.length ? `Entries: ${storedRace.runners.map((runner) => runner.horseName).join(", ")}` : "",
+      ]
+        .filter(Boolean)
+        .join(". ")
+    : "";
   const briefing = storedRace
-    ? "This view uses the stored race facts. The full briefing can follow."
+    ? `${storedFacts}. This view uses the stored race facts. The full briefing can follow.`
     : "Live briefing unavailable, and this race card is not on file yet.";
   const projectedOrder = fallbackOrder(storedRace);
   const runners = (storedRace?.runners ?? []).map((runner) => ({
