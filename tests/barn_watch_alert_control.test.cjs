@@ -723,7 +723,10 @@ test("false_alarm requires a reason and rejects a long note", async () => {
 for (const reason of FALSE_ALARM_REASONS) {
   test(`false_alarm ${reason} acks a non-critical alert and quiets later events of that type`, async () => {
     await arm();
-    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+    const jpeg = Buffer.from(
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+      "base64",
+    ).toString("base64");
     const first = await postEvent({ type: "restless", severity: "warning", snapshot: jpeg });
     assert.equal(first.status, 200, JSON.stringify(first.data));
     const tapped = await call(`/api/barn-watch/${barnId}/alerts/${first.data.eventId}/action`, {
@@ -796,7 +799,10 @@ test("false_alarm on a warning foaling event acks and does not quiet later foali
 test("alert labels are owner-only and include snapshot URLs", async () => {
   await arm();
   process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [viewer] });
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const jpeg = Buffer.from(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+    "base64",
+  ).toString("base64");
   const event = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
   const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
     method: "POST",
@@ -819,6 +825,61 @@ test("alert labels are owner-only and include snapshot URLs", async () => {
   const csv = await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token: ownerToken });
   assert.equal(csv.status, 200, csv.text);
   delete process.env.BARN_WATCH_VIEWERS_JSON;
+});
+
+test("alert labels record hasSnapshot from durable snapshot presence", async () => {
+  await arm();
+  const jpeg = Buffer.from(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+    "base64",
+  ).toString("base64");
+
+  const bare = await postEvent({ type: "restless", severity: "warning" });
+  const bareStored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [bare.data.eventId]);
+  assert.equal(bareStored.rows.length, 0);
+  const bareTap = await call(`/api/barn-watch/${barnId}/alerts/${bare.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "real", note: "no image" },
+  });
+  assert.equal(bareTap.status, 200, JSON.stringify(bareTap.data));
+  const bareListed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
+  assert.equal(bareListed.status, 200, JSON.stringify(bareListed.data));
+  const bareRow = bareListed.data.labels.find((label) => label.eventId === bare.data.eventId);
+  assert.equal(bareRow.hasSnapshot, false);
+  assert.equal(bareRow.snapshotUrl, null);
+  const bareLabel = await db.query(
+    "select has_snapshot, snapshot_ref from barn_watch_alert_labels where event_id=$1",
+    [bare.data.eventId],
+  );
+  assert.equal(bareLabel.rows.length, 1);
+  assert.equal(bareLabel.rows[0].has_snapshot, false);
+  assert.equal(bareLabel.rows[0].snapshot_ref, null);
+
+  const snapped = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
+  const snappedStored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [snapped.data.eventId]);
+  assert.equal(snappedStored.rows.length, 1);
+  barnWatchFeedback.forgetBarnWatchFeedbackMemory();
+  barnWatchIngest.forgetBarnWatchIngestSnapshots();
+  assert.equal(barnWatchFeedback.memoryHasEventSnapshot(barnId, snapped.data.eventId), false);
+  const snappedTap = await call(`/api/barn-watch/${barnId}/alerts/${snapped.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "real", note: "stored image" },
+  });
+  assert.equal(snappedTap.status, 200, JSON.stringify(snappedTap.data));
+  const snappedListed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: ownerToken });
+  assert.equal(snappedListed.status, 200, JSON.stringify(snappedListed.data));
+  const snappedRow = snappedListed.data.labels.find((label) => label.eventId === snapped.data.eventId);
+  assert.equal(snappedRow.hasSnapshot, true);
+  assert.equal(snappedRow.snapshotUrl, `/api/barns/${barnId}/watch-events/${snapped.data.eventId}/snapshot.jpg`);
+  const snappedLabel = await db.query(
+    "select has_snapshot, snapshot_ref from barn_watch_alert_labels where event_id=$1",
+    [snapped.data.eventId],
+  );
+  assert.equal(snappedLabel.rows.length, 1);
+  assert.equal(snappedLabel.rows[0].has_snapshot, true);
+  assert.equal(snappedLabel.rows[0].snapshot_ref, `/api/barns/${barnId}/watch-events/${snapped.data.eventId}/snapshot.jpg`);
 });
 
 test("false_alarm still acks when the label write fails", async () => {

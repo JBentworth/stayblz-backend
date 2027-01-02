@@ -1096,12 +1096,13 @@ export function storeBarnWatchEvent(event: BarnWatchEvent) {
   events.push(event);
   if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
   void persistBarnWatchEvent(event);
+  const ingestSnap = (event as BarnWatchEvent & { snapshot?: unknown }).snapshot;
   logBarnWatch("event accepted", {
     barnId: event.barnId,
     cameraId: event.cameraId,
     type: event.type,
     confidence: event.confidence,
     at: event.at,
-    hasSnapshot: Boolean(event.snapshotUrl),
+    hasSnapshot: typeof ingestSnap === "string" && ingestSnap.startsWith("memory:"),
   });
 }
