@@ -542,6 +542,26 @@ test("clear-all acknowledges open non-critical alerts and leaves critical ones",
   assert.equal(barnWatch.barnWatchEventById(critical.data.eventId).acknowledgedAt, null);
 });
 
+async function storeAlertEvent(type, severity) {
+  const at = new Date(clock).toISOString();
+  const event = {
+    id: randomUUID(),
+    barnId,
+    cameraId: "stall-1",
+    type,
+    confidence: 0.99,
+    snapshotUrl: null,
+    at,
+    receivedAt: at,
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    severity,
+  };
+  barnWatch.storeBarnWatchEvent(event);
+  await barnWatchEventStore.persistBarnWatchEvent(event);
+  return barnWatch.barnWatchEventById(event.id);
+}
+
 async function storeFoalingWarning(type) {
   const at = new Date(clock).toISOString();
   const event = {
@@ -1114,4 +1134,131 @@ test("a note on a critical down_long does not quiet later critical events", asyn
   const later = await postEvent({ type: "down_long", severity: "critical" });
   assert.equal(later.data.suppressedReason, null);
   assert.equal(Boolean(barnWatchEscalation.stagedEscalation(later.data.eventId)), true);
+});
+
+test("a follow-up note stores the note and does not repeat the alert action", async () => {
+  await arm();
+  const event = await storeAlertEvent("up_down", "warning");
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "normal" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  const quietUntil = tapped.data.quietUntil;
+  const actionAt = tapped.data.actionAt;
+  assert.equal(Date.parse(quietUntil) - clock, 60 * 60 * 1000);
+
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    body: { note: "stood up" },
+  })).status, 401);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: strangerToken,
+    body: { note: "stood up" },
+  })).status, 403);
+  process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [viewer] });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: viewerToken,
+    body: { note: "viewer note" },
+  })).status, 403);
+  delete process.env.BARN_WATCH_VIEWERS_JSON;
+
+  const tooLong = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: memberToken,
+    body: { note: "x".repeat(501) },
+  });
+  assert.equal(tooLong.status, 400);
+  assert.equal(tooLong.data.code, "barn_watch_alert_note_invalid");
+
+  clock += 60 * 1000;
+  const noted = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: memberToken,
+    body: { note: "  stood up after the ping  " },
+  });
+  assert.equal(noted.status, 200, JSON.stringify(noted.data));
+  assert.equal(noted.data.note, "stood up after the ping");
+  assert.equal(noted.data.feedbackNote, "stood up after the ping");
+  assert.equal(noted.data.feedbackBy, member);
+  assert.equal(noted.data.action, "normal");
+  assert.equal(noted.data.actionAt, actionAt);
+  assert.equal(noted.data.feedbackAction, "normal");
+
+  const stored = barnWatch.barnWatchEventById(event.id);
+  assert.equal(stored.alertAction, "normal");
+  assert.equal(stored.alertActionAt, actionAt);
+  assert.equal(stored.feedbackNote, "stood up after the ping");
+  assert.equal(stored.feedbackBy, member);
+
+  const labels = await db.query(
+    "select action, note, user_id from barn_watch_alert_labels where event_id=$1 order by labeled_at",
+    [event.id],
+  );
+  assert.equal(labels.rows.at(-1).note, "stood up after the ping");
+  assert.equal(labels.rows.at(-1).user_id, member);
+  assert.equal(labels.rows.at(-1).action, "normal");
+
+  const feedback = await db.query("select label from barn_watch_event_feedback where event_id=$1", [event.id]);
+  assert.equal(feedback.rows.length, 1);
+  const audit = await db.query("select action from barn_watch_alert_actions where event_id=$1", [event.id]);
+  assert.equal(audit.rows.length, 1);
+  assert.equal(audit.rows[0].action, "normal");
+
+  const quiet = await db.query(
+    "select quiet_until, tap_count from barn_watch_quiet_windows where stable_id=$1 and camera_id='stall-1' and event_type='up_down'",
+    [barnId],
+  );
+  assert.equal(quiet.rows[0].tap_count, 1);
+  assert.equal(new Date(quiet.rows[0].quiet_until).toISOString(), new Date(quietUntil).toISOString());
+});
+
+test("a follow-up note does not restart a cleaning pause that was already cleared", async () => {
+  await arm();
+  const event = await storeAlertEvent("restless", "warning");
+  const cleaned = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "cleaning", pauseMinutes: 30 },
+  });
+  assert.equal(cleaned.status, 200, JSON.stringify(cleaned.data));
+  assert.equal(Boolean(cleaned.data.pausedUntil), true);
+  const cleared = await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
+    method: "DELETE",
+    token: ownerToken,
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+  assert.equal(cleared.data.pausedUntil, null);
+
+  const noted = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: ownerToken,
+    body: { note: "bedding the stall" },
+  });
+  assert.equal(noted.status, 200, JSON.stringify(noted.data));
+  assert.equal(noted.data.feedbackNote, "bedding the stall");
+  assert.equal(noted.data.action, "cleaning");
+  assert.equal(noted.data.actionAt, cleaned.data.actionAt);
+
+  const monitoring = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: ownerToken });
+  assert.equal(monitoring.data.pausedUntil, null);
+  const feedback = await db.query("select label from barn_watch_event_feedback where event_id=$1", [event.id]);
+  assert.equal(feedback.rows.length, 1);
+});
+
+test("a follow-up note needs an earlier cleaning, normal, or real action", async () => {
+  await arm();
+  const event = await storeAlertEvent("restless", "warning");
+  const early = await call(`/api/barn-watch/${barnId}/alerts/${event.id}/note`, {
+    method: "POST",
+    token: memberToken,
+    body: { note: "too soon" },
+  });
+  assert.equal(early.status, 400);
+  assert.equal(early.data.code, "barn_watch_alert_note_action_required");
+  const labels = await db.query("select id from barn_watch_alert_labels where event_id=$1", [event.id]);
+  assert.equal(labels.rows.length, 0);
 });

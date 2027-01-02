@@ -34,6 +34,7 @@ import {
   parseAlertNote,
   parseFalseAlarmLabelReason,
   parsePauseMinutes,
+  saveAlertNote,
   startCameraPause,
 } from "../lib/barnWatchAlertControl";
 
@@ -231,6 +232,53 @@ router.post(
     });
     if (!saved) {
       hidden(res);
+      return;
+    }
+    res.json(saved);
+  }),
+);
+
+router.post(
+  "/:barnId/alerts/:eventId/note",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const eventId = String(req.params.eventId ?? "");
+    if (!isUuid(barnId) || !isUuid(eventId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
+    const parsedNote = parseAlertNote(req.body?.note);
+    if (!parsedNote.ok) {
+      res.status(400).json({
+        error: "Note must be 500 characters or fewer.",
+        code: "barn_watch_alert_note_invalid",
+      });
+      return;
+    }
+    if (!parsedNote.note) {
+      fail(res, 400, "Add a note.", "barn_watch_alert_note_required");
+      return;
+    }
+    await hydrateAlertState(barnId);
+    const event = barnWatchEventById(eventId);
+    if (!event || event.barnId !== barnId) {
+      hidden(res);
+      return;
+    }
+    const saved = await saveAlertNote({
+      barnId,
+      eventId,
+      userId: (req as AuthenticatedRequest).user.id,
+      note: parsedNote.note,
+    });
+    if (!saved) {
+      hidden(res);
+      return;
+    }
+    if ("error" in saved) {
+      fail(res, 400, "Take an alert action before adding a note.", "barn_watch_alert_note_action_required");
       return;
     }
     res.json(saved);

@@ -1045,6 +1045,54 @@ export async function applyAlertAction(input: {
   };
 }
 
+/** Store a follow-up note on an alert that already has an action. No pause, quiet, ack, or training write. */
+export async function saveAlertNote(input: {
+  barnId: string;
+  eventId: string;
+  userId: string;
+  note: string;
+}) {
+  await hydrateBarnWatchAlertControl();
+  await hydrateBarnWatchAlertLabels();
+  const event = barnWatchEventById(input.eventId);
+  if (!event || event.barnId !== input.barnId) return null;
+  const action = parseAlertAction(event.alertAction);
+  if (action !== "cleaning" && action !== "normal" && action !== "real") {
+    return { error: "action_required" as const };
+  }
+  const at = nowIso();
+  const hasSnapshot = await eventHasSnapshot(event);
+  await persistAlertLabel({
+    id: randomUUID(),
+    eventId: event.id,
+    barnId: event.barnId,
+    cameraId: event.cameraId,
+    type: event.type,
+    action,
+    reason: null,
+    note: input.note,
+    userId: input.userId,
+    at,
+    hasSnapshot,
+    snapshotRef: snapshotRefFor(event, hasSnapshot),
+  });
+  return {
+    eventId: event.id,
+    cameraId: event.cameraId,
+    type: event.type,
+    action,
+    actionBy: event.alertActionBy ?? null,
+    actionAt: event.alertActionAt ?? null,
+    acknowledged: Boolean(event.acknowledgedAt),
+    note: input.note,
+    feedbackReason: event.feedbackReason ?? null,
+    feedbackNote: event.feedbackNote ?? input.note,
+    feedbackAction: event.feedbackAction ?? action,
+    feedbackBy: event.feedbackBy ?? input.userId,
+    feedbackAt: event.feedbackAt ?? at,
+  };
+}
+
 export async function clearNonCriticalAlerts(input: {
   barnId: string;
   cameraId?: string | null;
