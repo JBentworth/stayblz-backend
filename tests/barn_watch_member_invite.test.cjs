@@ -1,5 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const http = require("node:http");
 const { installDatabase } = require("./support/pgrest.cjs");
 
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
@@ -14,6 +15,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const barnWatch = require("../dist/lib/barnWatch");
+const barnWatchCache = require("../dist/lib/barnWatchCache");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -25,6 +27,7 @@ const blocked = "b8888888-8888-4888-8888-888888888888";
 
 let database, db, server, origin, barnId, otherBarnId;
 let ownerToken, managerToken, memberToken, strangerToken, groomToken;
+let upstream, upstreamOrigin;
 const tokens = [];
 
 async function camerasJson(map) {
@@ -98,6 +101,23 @@ before(async () => {
   groomToken = auth.createSession({ id: groom, username: "groom@example.test", displayName: "Eduardo Araujo", role: "member", email: "groom@example.test" });
   tokens.push(ownerToken, managerToken, memberToken, strangerToken, groomToken);
 
+  upstream = http.createServer((req, res) => {
+    if (req.url === "/live.m3u8") {
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
+      res.end("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n");
+      return;
+    }
+    if (req.url === "/seg0.ts") {
+      res.writeHead(200, { "Content-Type": "video/mp2t" });
+      res.end(Buffer.from("segment-bytes"));
+      return;
+    }
+    res.writeHead(404);
+    res.end("missing");
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  upstreamOrigin = "http://127.0.0.1:" + upstream.address().port;
+
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
@@ -108,8 +128,16 @@ after(async () => {
   delete process.env.FEATURE_BARN_WATCH;
   delete process.env.BARN_CAMERAS_JSON;
   await new Promise((resolve) => server.close(resolve));
+  await new Promise((resolve) => upstream.close(resolve));
   await database.close();
 });
+
+async function liveCameras() {
+  await camerasJson({
+    [barnId]: [{ id: "stall-1", name: "Foaling stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+    [otherBarnId]: [{ id: "stall-2", name: "Other stall", upstreamHlsUrl: upstreamOrigin + "/live.m3u8" }],
+  });
+}
 
 test("owner and manager search Stayblz members without private fields", async () => {
   await camerasJson({
@@ -248,4 +276,63 @@ test("manager can invite by userId, decline works, and blocked people cannot be 
   const managerTargets = await call(`/api/barn-watch/invite-targets?userId=${groom}`, { token: managerToken });
   assert.equal(managerTargets.status, 200, JSON.stringify(managerTargets.data));
   assert.equal(managerTargets.data.barns.some((row) => row.barnId === barnId && row.role === "manager"), true);
+});
+
+test("accepted userId invite survives a process memory reset", async () => {
+  await liveCameras();
+  const invited = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { userId: groom },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal((await call(`/api/barns/watch-invites/id/${invited.data.id}/accept`, { method: "POST", token: groomToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: groomToken })).status, 200);
+
+  const access = require("../dist/lib/barnWatchAccess");
+  access.resetBarnWatchAccessMemory();
+  barnWatchCache.resetBarnWatchCache();
+
+  const viewers = (await db.query("select user_id from barn_watch_viewers where barn_id=$1 and user_id=$2", [barnId, groom])).rows;
+  assert.equal(viewers.length, 1);
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: groomToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: groomToken })).status, 200);
+  const minted = await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: groomToken });
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+  const playlist = await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8?t=${encodeURIComponent(minted.data.token)}`);
+  assert.equal(playlist.status, 200, String(playlist.data));
+});
+
+test("revoke cuts camera, monitoring, token mint, and existing playback tokens immediately", async () => {
+  await liveCameras();
+  const invited = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { userId: groom },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  assert.equal((await call(`/api/barns/watch-invites/id/${invited.data.id}/accept`, { method: "POST", token: groomToken })).status, 200);
+
+  const minted = await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: groomToken });
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+  const playbackToken = minted.data.token;
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: groomToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: groomToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8`, { token: groomToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8?t=${encodeURIComponent(playbackToken)}`)).status, 200);
+
+  assert.equal((await call(`/api/barns/${barnId}/watch-invites/${invited.data.id}`, { method: "DELETE", token: ownerToken })).status, 200);
+
+  const cameras = await call(`/api/barns/${barnId}/cameras`, { token: groomToken });
+  assert.equal([401, 403].includes(cameras.status), true, JSON.stringify(cameras.data));
+  const monitoring = await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, { token: groomToken });
+  assert.equal([401, 403].includes(monitoring.status), true, JSON.stringify(monitoring.data));
+  const remint = await call(`/api/barns/${barnId}/cameras/stall-1/token`, { method: "POST", token: groomToken });
+  assert.equal([401, 403].includes(remint.status), true, JSON.stringify(remint.data));
+  const sessionPlaylist = await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8`, { token: groomToken });
+  assert.equal([401, 403].includes(sessionPlaylist.status), true, String(sessionPlaylist.data));
+  const tokenPlaylist = await call(`/api/barns/${barnId}/cameras/stall-1/hls/index.m3u8?t=${encodeURIComponent(playbackToken)}`);
+  assert.equal([401, 403].includes(tokenPlaylist.status), true, String(tokenPlaylist.data));
+  const viewers = (await db.query("select user_id from barn_watch_viewers where barn_id=$1 and user_id=$2", [barnId, groom])).rows;
+  assert.equal(viewers.length, 0);
 });
