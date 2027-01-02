@@ -119,6 +119,7 @@ import {
   recordFeedback,
   resetCameraTraining,
 } from "../lib/barnWatchFeedback";
+import { scheduleBarnWatchEventCapture } from "../lib/barnWatchEventCapture";
 import { settingsAuditFor } from "../lib/barnWatchSettingsStore";
 import { hydrateBarnWatchEscalations } from "../lib/barnWatchEscalation";
 import { deliverBarnWatchFanout, sendWatchInviteNotice } from "../lib/barnWatchAlerts";
@@ -871,7 +872,7 @@ router.get(
     const { hydrateBarnWatchAlertLabels } = await import("../lib/barnWatchAlertControl.js");
     await hydrateBarnWatchAlertLabels();
     const activeOnly = String(req.query.active ?? "") === "1";
-    const listed = listedWatchEvents(barnId, activeOnly).map((event) => ({
+    const listed = (await listedWatchEvents(barnId, activeOnly)).map((event) => ({
       ...event,
       severity: eventSeverity(event.type, event.severity),
       acknowledged: Boolean(event.acknowledgedBy || event.resolvedAt),
@@ -1234,9 +1235,10 @@ router.get(
       return;
     }
     if (!(await requireBarnMember(req, res, barnId))) return;
+    await hydrateBarnWatchEventLog();
     await hydrateBarnWatchFeedback(barnId);
     const event = barnWatchEventById(eventId);
-    if (!event || event.barnId !== barnId) {
+    if (event && event.barnId !== barnId) {
       hidden(res);
       return;
     }
@@ -1246,7 +1248,8 @@ router.get(
       return;
     }
     res.setHeader("Content-Type", "image/jpeg");
-    res.setHeader("Cache-Control", "private, max-age=60");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.send(jpeg);
   }),
 );
@@ -1608,6 +1611,7 @@ router.post(
     const saved = { id: "", ...stored };
     storeBarnWatchEvent(saved);
     await persistEventRecord(saved, null);
+    scheduleBarnWatchEventCapture({ event: saved, hasWatcherJpeg: false });
     const camera = cameraForBarn(barnId, cameraId);
     const delivery = horseNotVisible
       ? await deliverBarnWatchAlert(saved, camera?.name ?? cameraId)
@@ -2044,6 +2048,11 @@ barnWatchDevice.post(
       });
       if (!stored.duplicate) {
         await persistEventRecord(stored.event, parsed.event.snapshotJpeg, parsed.event.clientEventId);
+        scheduleBarnWatchEventCapture({
+          event: stored.event,
+          duplicate: false,
+          hasWatcherJpeg: Boolean(parsed.event.snapshotJpeg),
+        });
       }
       if (!stored.duplicate && stored.event.suppressedReason) {
         results.push({
