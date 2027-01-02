@@ -15,6 +15,7 @@ import { horseWebComplimentary } from "../lib/horseWebBilling";
 import { lookupHorsePublic } from "../lib/horsePublicLookup";
 import { horseWebLiveDecision } from "../lib/horseWebBilling";
 import { isDatabaseBusy } from "../lib/dbBusy";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 
 const router = Router();
 const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
@@ -202,7 +203,7 @@ router.get(
         }
         if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
       }
-      res.json(await horsePageExtras(found.id, found ?? {}));
+      res.json(await rememberUser(viewer.id, `career-summary:${found.id}`, () => horsePageExtras(found.id, found ?? {})));
     } catch (error) {
       console.error("[career-summary]", error instanceof Error ? error.message : error);
       if (isDatabaseBusy(error)) {
@@ -226,6 +227,7 @@ router.put(
     if (!access || (access.role !== "lead" && access.role !== "coowner")) return res.status(403).json({ error: "Only the owner can edit this career summary.", code: "owner_required" });
     try {
       const summary = await ownerEditSummary(horseId, (req.body ?? {}) as Record<string, unknown>);
+      forgetUserKey(viewer.id, `career-summary:${horseId}`);
       res.json({ careerSummary: summary });
     } catch (error) {
       if (error && typeof error === "object" && schemaMissing(error as { code?: string; message?: string })) {
