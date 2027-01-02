@@ -120,12 +120,28 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   let geminiRawBody = null;
   let geminiRetryPayload = null;
   let lastGeminiPrompt = "";
+  let xaiCalls = 0;
+  let xaiMode = "fail";
+  let xaiPayload = null;
   const originalFetch = global.fetch;
 
   before(async () => {
     global.fetch = async (url, init) => {
       const target = new URL(String(url));
       if (target.hostname === "127.0.0.1" || target.hostname === "localhost") return originalFetch(url, init);
+      if (target.hostname === "api.x.ai") {
+        xaiCalls += 1;
+        if (xaiMode === "fail") {
+          return new Response(JSON.stringify({ error: { message: "unavailable" } }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ output_text: JSON.stringify(xaiPayload ?? {}) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (target.hostname === "generativelanguage.googleapis.com") {
         geminiCalls += 1;
         assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
@@ -212,6 +228,12 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     geminiRejectThinking = false;
     geminiRawBody = null;
     geminiRetryPayload = null;
+    xaiCalls = 0;
+    xaiMode = "fail";
+    xaiPayload = null;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_API_KEY;
+    delete process.env.STAYBLZ_AI_BASE_URL;
     for (const session of [unpaid, payer, guest]) auth.destroySession(session);
     if (server) await new Promise((resolve) => server.close(resolve));
     if (database) await database.close();
@@ -670,7 +692,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "5000";
   });
 
-  test("a 400 on thinkingConfig retries once without thinking and still fills", async () => {
+  test("grounded Gemini search fills without thinkingConfig", async () => {
     process.env.FEATURE_HORSE_AI_FILL = "on";
     geminiCalls = 0;
     geminiRejectThinking = true;
@@ -681,7 +703,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.status, 200, JSON.stringify(fill.data));
     assert.equal(fill.data.matched, true);
     assert.equal(fill.data.profile.dam, "Cashing In");
-    assert.equal(geminiCalls, 2);
+    assert.equal(fill.data.provider, "gemini");
+    assert.equal(fill.data.transient, false);
+    assert.equal(geminiCalls, 1);
     geminiRejectThinking = false;
   });
 
@@ -1041,6 +1065,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.color, "Sorrel");
     assert.equal(fill.data.profile.sire, "Hennessy");
     assert.match(fill.data.note, /Sire spelling was corrected to Hennessy/);
+    assert.equal(fill.data.provider, "gemini");
     assert.equal(geminiCalls, 1);
     geminiPayload = registeredProfile;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
@@ -1254,6 +1279,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.damSire, "Holland Ease");
     assert.equal(fill.data.profile.status, "breeding");
     assert.equal(fill.data.profile.registrationNumber, "4847210");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.sex, "mare");
     assert.equal(fill.data.filledFields.includes("registrationNumber"), true);
     assert.match(fill.data.note, /Sire spelling was corrected to Hennessy/);
     assert.match(lastGeminiPrompt, /registrationNumber/);
@@ -1308,6 +1336,80 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(junk.data.profile.registrationNumber, null);
     assert.equal(junk.data.filledFields.includes("registrationNumber"), false);
     geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("a Gemini failure or timeout falls back to xAI and still fills Bundle Doe", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
+    process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+    process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+    geminiCalls = 0;
+    geminiStatus = 503;
+    xaiCalls = 0;
+    xaiMode = "profile";
+    xaiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+      dam: "Oh Whatta Knockout",
+      damSire: "Holland Ease",
+      registrationNumber: "4847210",
+    };
+    resetHorseAiFillSpendForTests();
+    const failed = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(failed.status, 200, JSON.stringify(failed.data));
+    assert.equal(failed.data.matched, true);
+    assert.equal(failed.data.provider, "xai");
+    assert.equal(failed.data.profile.sire, "Hennessy");
+    assert.equal(failed.data.profile.registrationNumber, "4847210");
+    assert.equal(failed.data.transient, false);
+    assert.equal(xaiCalls, 1);
+    assert.equal(failed.data.providerFailures.some((row) => row.provider === "gemini"), true);
+
+    geminiStatus = 200;
+    geminiHang = true;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "200";
+    xaiCalls = 0;
+    resetHorseAiFillSpendForTests();
+    const timed = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(timed.status, 200, JSON.stringify(timed.data));
+    assert.equal(timed.data.matched, true);
+    assert.equal(timed.data.provider, "xai");
+    assert.equal(timed.data.profile.registrationNumber, "4847210");
+    geminiHang = false;
+    geminiStatus = 200;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "5000";
+    xaiMode = "fail";
+    xaiPayload = null;
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_API_KEY;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.STAYBLZ_AI_MODEL;
+  });
+
+  test("a transient lookup failure is not reported as no public records", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiStatus = 503;
+    xaiMode = "fail";
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, false);
+    assert.equal(fill.data.transient, true);
+    assert.equal(fill.data.code, "unavailable");
+    assert.match(fill.data.note, /could not finish/);
+    assert.doesNotMatch(String(fill.data.note), /no public records/i);
+    geminiStatus = 200;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
 });

@@ -149,6 +149,18 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(usage.rows[0].n, 0);
   });
 
+  test("a transient lookup-public failure is not reported as no public records", async () => {
+    searchMode = "timeout";
+    resetHorseWebSpendForTests();
+    const timed = await call("/api/horses/lookup-public", { body: { name: "Unknown Transient Horse", sire: "Hennesey" } });
+    assert.equal(timed.status, 200, JSON.stringify(timed.data));
+    assert.equal(timed.data.matched, false);
+    assert.equal(timed.data.transient, true);
+    assert.equal(timed.data.lookupStatus, "unavailable");
+    searchMode = "ok";
+    resetHorseWebSpendForTests();
+  });
+
   test("a timed-out or invalid web search falls back to Stayblz database facts", async () => {
     searchMode = "timeout";
     resetHorseWebSpendForTests();
@@ -187,6 +199,37 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     const blank = await db.query("select sire, color from owner_horses where id=$1", [opted.data.horse.id]);
     assert.equal(blank.rows[0].sire, "");
     assert.equal(blank.rows[0].color, "");
+  });
+
+  test("saving a horse persists the registration number", async () => {
+    const created = await call("/api/community/horses", {
+      body: {
+        name: "Bundle Doe",
+        breed: "Quarter Horse",
+        sire: "Hennessy",
+        dam: "Oh Whatta Knockout",
+        registrationNumber: "4847210",
+        autoEnrich: false,
+      },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.equal(created.data.horse.registrationNumber, "4847210");
+    const stored = await db.query("select registration_number from owner_horses where id=$1", [created.data.horse.id]);
+    assert.equal(stored.rows[0].registration_number, "4847210");
+    const patched = await call(`/api/community/horses/${created.data.horse.id}`, {
+      method: "PATCH",
+      body: {
+        name: "Bundle Doe",
+        breed: "Quarter Horse",
+        sire: "Hennessy",
+        dam: "Oh Whatta Knockout",
+        registrationNumber: "4847210",
+        status: "breeding",
+        visibility: "inherit",
+      },
+    });
+    assert.equal(patched.status, 200, JSON.stringify(patched.data));
+    assert.equal(patched.data.horse.registrationNumber, "4847210");
   });
 
   test("Fill from public info includes the richer web fields, and listing drafts stay on stored facts", async () => {

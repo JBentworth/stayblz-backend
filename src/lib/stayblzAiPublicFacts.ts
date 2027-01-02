@@ -69,6 +69,7 @@ export type PublicFactsResult = {
   searchSource: string | null;
   liveWebSkipped: HorseWebSkipReason | null;
   liveWebNote: string | null;
+  liveWebFailed: boolean;
   webLookupBilling: HorseWebBillingMeta | null;
 };
 
@@ -83,7 +84,36 @@ function text(value: unknown, max = 160) {
 
 function yearOf(value: unknown) {
   const year = typeof value === "number" ? value : typeof value === "string" && /^\d{4}$/.test(value.trim()) ? Number(value) : null;
-  return year && year >= 1980 && year <= 2100 ? year : null;
+  return year && year >= 1950 && year <= 2100 ? year : null;
+}
+
+function compactName(value: string) {
+  return value.replace(/\s+/g, "");
+}
+
+function sireAgrees(left: unknown, right: unknown) {
+  const a = fold(left);
+  const b = fold(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const compactA = compactName(a);
+  const compactB = compactName(b);
+  if (Math.abs(compactA.length - compactB.length) > 2) return false;
+  const budget = Math.max(compactA.length, compactB.length) <= 6 ? 1 : 2;
+  const distance = (x: string, y: string) => {
+    const prev = Array.from({ length: y.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= x.length; i += 1) {
+      let diagonal = prev[0];
+      prev[0] = i;
+      for (let j = 1; j <= y.length; j += 1) {
+        const next = prev[j];
+        prev[j] = x[i - 1] === y[j - 1] ? diagonal : Math.min(prev[j], prev[j - 1], diagonal) + 1;
+        diagonal = next;
+      }
+    }
+    return prev[y.length];
+  };
+  return distance(compactA, compactB) <= budget;
 }
 
 function fold(value: unknown) {
@@ -115,7 +145,7 @@ async function maybe(build: () => PromiseLike<{ data: Row | null; error: { code?
 }
 
 function parentsAgree(ask: PublicFactsQuery, row: { sire?: unknown; dam?: unknown; year?: unknown; foaled_year?: unknown; foaling_year?: unknown }) {
-  if (ask.sire && text(row.sire) && fold(ask.sire) !== fold(row.sire)) return false;
+  if (ask.sire && text(row.sire) && !sireAgrees(ask.sire, row.sire)) return false;
   if (ask.dam && text(row.dam) && fold(ask.dam) !== fold(row.dam)) return false;
   const year = yearOf(row.year ?? row.foaled_year ?? row.foaling_year);
   if (ask.year && year && ask.year !== year) return false;
@@ -541,6 +571,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     searchSource: null,
     liveWebSkipped: null,
     liveWebNote: null,
+    liveWebFailed: false,
     webLookupBilling: null,
   };
   if (!name) return empty;
@@ -595,6 +626,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     searchSource: null,
     liveWebSkipped: null,
     liveWebNote: null,
+    liveWebFailed: false,
     webLookupBilling: null,
   };
 }
@@ -669,6 +701,7 @@ function profileFieldsFrom(suggestions: PublicFactsResult["suggestions"], web: H
     location: suggestions.location?.value ?? null,
     stateBred: stateCodeFromFoaledIn(web?.foaledIn),
     description: web?.suggestedBio ?? null,
+    registrationNumber: web?.registrationNumber ?? null,
   };
   return fields;
 }
@@ -720,6 +753,7 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
     found.liveWebSkipped = web.skippedReason;
     found.liveWebNote = liveWebNote(web.skippedReason);
   }
+  found.liveWebFailed = web.transient === true;
   if (!web.used) return found;
   const source = web.sources[0] || "Public web search";
   fillSuggestion(found, "breed", web.breed, source);
@@ -729,6 +763,7 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
   fillSuggestion(found, "sire", web.sire, source);
   fillSuggestion(found, "dam", web.dam, source);
   fillSuggestion(found, "damSire", web.damSire, source);
+  fillSuggestion(found, "registrationNumber", web.registrationNumber, source);
   fillSuggestion(found, "trainer", web.trainer, source);
   const extras: Array<[string, string | null]> = [
     ["Breeder", web.breeder],
@@ -779,11 +814,17 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
 }
 
 export function lookupPublicPayload(name: string, found: PublicFactsResult) {
+  const matched = found.facts.length > 0 || Object.values(found.suggestions).some(Boolean);
+  const transient = !matched && found.liveWebFailed;
   return {
     horseName: name,
-    matched: found.facts.length > 0 || Object.values(found.suggestions).some(Boolean),
+    matched,
+    lookupStatus: matched ? "found" : transient ? "unavailable" : "not_found",
+    transient,
+    provider: found.searchSource,
     suggestions: found.suggestions,
     profileFields: found.profileFields,
+    registrationNumber: found.profileFields.registrationNumber ?? found.suggestions.registrationNumber?.value ?? null,
     facts: found.facts,
     raceHistory: found.raceHistory,
     suggestedBio: found.suggestedBio,
@@ -800,6 +841,7 @@ export function lookupPublicPayload(name: string, found: PublicFactsResult) {
     searchSource: found.searchSource,
     liveWebSkipped: found.liveWebSkipped,
     liveWebNote: found.liveWebNote,
+    liveWebFailed: found.liveWebFailed,
     webLookupBilling: found.webLookupBilling,
   };
 }
@@ -818,6 +860,7 @@ export async function fillBlankHorseFields(horse: Row, found: PublicFactsResult)
   if (blank(horse.sire) && fields.sire) patch.sire = String(fields.sire).slice(0, 80);
   if (blank(horse.dam) && fields.dam) patch.dam = String(fields.dam).slice(0, 80);
   if (blank(horse.dam_sire) && fields.damSire) patch.dam_sire = String(fields.damSire).slice(0, 80);
+  if (blank(horse.registration_number) && fields.registrationNumber) patch.registration_number = String(fields.registrationNumber).slice(0, 40);
   if (blank(horse.trainer) && fields.trainer) patch.trainer = String(fields.trainer).slice(0, 80);
   if (blank(horse.location) && fields.location) patch.location = String(fields.location).slice(0, 80);
   if (blank(horse.state_bred) && fields.stateBred) patch.state_bred = fields.stateBred;
