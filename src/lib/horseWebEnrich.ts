@@ -15,6 +15,7 @@ import {
   liveLookupUnavailable,
   type LiveLookupProviderFailure,
 } from "./liveLookupFailure";
+import { callHorseLookupProvider, resetHorseLookupBreakerForTests } from "./horseLookupProvider";
 
 export type { HorseWebActor, HorseWebBillingMeta };
 
@@ -433,7 +434,7 @@ function profileFromModel(raw: string, grounded: HorseWebLink[]) {
 
 async function callGemini(model: string, prompt: string, signal: AbortSignal, key: string): Promise<{ status: number; profile: HorseWebProfile }> {
   const endpoint = new URL(`${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`);
-  const response = await fetch(endpoint, {
+  const response = await callHorseLookupProvider("gemini", () => fetch(endpoint, {
     method: "POST",
     signal,
     headers: {
@@ -445,7 +446,7 @@ async function callGemini(model: string, prompt: string, signal: AbortSignal, ke
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
     }),
-  });
+  }));
   if (!response.ok) {
     warnStatus("Gemini", response.status, model);
     return { status: response.status, profile: EMPTY };
@@ -508,7 +509,7 @@ async function searchXai(prompt: string): Promise<ProviderSearch> {
   if (!connection) return { profile: EMPTY, failed: true, status: null, timedOut: false };
   try {
     return await withProviderTimeout(xaiTimeoutMs(), async (signal) => {
-      const response = await fetch(`${connection.baseUrl}/responses`, {
+      const response = await callHorseLookupProvider("xai", () => fetch(`${connection.baseUrl}/responses`, {
         method: "POST",
         signal,
         headers: {
@@ -521,7 +522,7 @@ async function searchXai(prompt: string): Promise<ProviderSearch> {
           input: prompt,
           tools: [{ type: "web_search" }],
         }),
-      });
+      }));
       if (!response.ok) {
         warnStatus("xAI", response.status);
         return { profile: EMPTY, failed: true, status: response.status, timedOut: response.status === 408 };
@@ -726,6 +727,7 @@ export function resetHorseWebSpendForTests() {
   spend.gemini = { day: "", count: 0 };
   spend.xai = { day: "", count: 0 };
   spend.users.clear();
+  resetHorseLookupBreakerForTests();
 }
 
 /** Drop cached empty lookups so a previous transient miss cannot stick as "no public records". */

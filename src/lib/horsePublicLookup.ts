@@ -21,6 +21,7 @@ import {
   type HorseLookupQuery,
   type LookupStatus,
 } from "./horsePublicLookupParse";
+import { callHorseLookupProvider, resetHorseLookupBreakerForTests } from "./horseLookupProvider";
 
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
@@ -111,6 +112,7 @@ export function resetHorsePublicLookupForTests() {
   sawPaymentRequired = null;
   lastProviderOutcome.gemini = { status: "unknown", at: null, httpStatus: null };
   lastProviderOutcome.xai = { status: "unknown", at: null, httpStatus: null };
+  resetHorseLookupBreakerForTests();
 }
 
 export function geminiCooloffMs() {
@@ -396,61 +398,53 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
     ...(grounded ? { tools: [{ google_search: {} }] } : {}),
     generationConfig: thinking ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 8192 } : { maxOutputTokens: 8192 },
   });
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      const response = await withProviderSlot(async () => {
-        const blocked = blockedStatus();
-        if (blocked) {
-          noteProviderOutcome("gemini", blocked === 403 ? "quota" : "payment_required", blocked);
-          return new Response("", { status: blocked });
-        }
-        const live = await withTimeout(timeoutMs(), (signal) => send()(endpoint, {
-          method: "POST",
-          signal,
-          headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
-          body: payload,
-        }));
-        if (live.status === 402 || live.status === 403) {
-          const detail = await live.clone().text().catch(() => "");
-          const quota = quotaError(live.status, detail);
-          if (quota) tripGemini(quota);
-        }
-        noteProviderOutcome("gemini", outcomeFromHttp(live.status), live.status);
-        return live;
-      });
-      if (response.status === 429) {
-        console.warn(`[horse-public-lookup] Gemini returned HTTP 429 for ${model}`);
-        if (attempt < 3) await sleep(retryDelayMs(attempt));
-        continue;
+  try {
+    const response = await withProviderSlot(async () => {
+      const blocked = blockedStatus();
+      if (blocked) {
+        noteProviderOutcome("gemini", blocked === 403 ? "quota" : "payment_required", blocked);
+        return new Response("", { status: blocked });
       }
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        const blocked = quotaError(response.status, detail);
-        if (blocked) {
-          tripGemini(blocked);
-          noteProviderOutcome("gemini", blocked, response.status);
-          if (detail) console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
-          return { status: response.status, body: null };
-        }
-        if (response.status === 403 && lastProviderOutcome.gemini.status === "quota") {
-          return { status: response.status, body: null };
-        }
-        if (response.status === 402 && lastProviderOutcome.gemini.status === "payment_required") {
-          return { status: response.status, body: null };
-        }
-        noteProviderOutcome("gemini", "error", response.status);
-        console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
+      const live = await callHorseLookupProvider("gemini", () => withTimeout(timeoutMs(), (signal) => send()(endpoint, {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
+        body: payload,
+      })));
+      if (live.status === 402 || live.status === 403) {
+        const detail = await live.clone().text().catch(() => "");
+        const quota = quotaError(live.status, detail);
+        if (quota) tripGemini(quota);
+      }
+      noteProviderOutcome("gemini", outcomeFromHttp(live.status), live.status);
+      return live;
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      const blocked = quotaError(response.status, detail);
+      if (blocked) {
+        tripGemini(blocked);
+        noteProviderOutcome("gemini", blocked, response.status);
+        if (detail) console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
         return { status: response.status, body: null };
       }
-      noteProviderOutcome("gemini", "ok", response.status);
-      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-    } catch (error) {
-      const status = aborted(error) ? 408 : 0;
-      noteProviderOutcome("gemini", outcomeFromHttp(status), status || null);
-      return { status, body: null };
+      if (response.status === 403 && lastProviderOutcome.gemini.status === "quota") {
+        return { status: response.status, body: null };
+      }
+      if (response.status === 402 && lastProviderOutcome.gemini.status === "payment_required") {
+        return { status: response.status, body: null };
+      }
+      noteProviderOutcome("gemini", response.status === 429 ? "error" : "error", response.status);
+      console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
+      return { status: response.status, body: null };
     }
+    noteProviderOutcome("gemini", "ok", response.status);
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  } catch (error) {
+    const status = aborted(error) ? 408 : 0;
+    noteProviderOutcome("gemini", outcomeFromHttp(status), status || null);
+    return { status, body: null };
   }
-  return { status: 429, body: null };
 }
 
 async function geminiResearch(prompt: string): Promise<LiveAnswer | { error: string }> {
@@ -493,12 +487,12 @@ async function xaiExtract(prompt: string): Promise<{ text: string | null; status
   const connection = aiConnection();
   if (!connection) return { text: null, status: 0 };
   try {
-    const response = await withProviderSlot(() => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
+    const response = await withProviderSlot(() => callHorseLookupProvider("xai", () => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt }),
-    })));
+    }))));
     noteProviderOutcome("xai", outcomeFromHttp(response.status), response.status);
     if (!response.ok) return { text: null, status: response.status };
     const body = (await response.json()) as Record<string, unknown>;
@@ -542,12 +536,12 @@ async function xaiResearch(prompt: string): Promise<LiveAnswer | { error: string
   const connection = aiConnection();
   if (!connection) return { error: "xai_key_missing" };
   try {
-    const response = await withProviderSlot(() => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
+    const response = await withProviderSlot(() => callHorseLookupProvider("xai", () => withTimeout(timeoutMs(), (signal) => send()(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal,
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt, tools: [{ type: "web_search" }] }),
-    })));
+    }))));
     noteProviderOutcome("xai", outcomeFromHttp(response.status), response.status);
     if (!response.ok) return { error: `xai_http_${response.status}` };
     const body = (await response.json()) as Record<string, unknown>;
@@ -757,7 +751,7 @@ export async function lookupHorsePublic(
         }
       }
       const paymentRequired = errors.find((reason) => reason === "xai_http_402" || reason === "gemini_http_402");
-      if (paymentRequired) return fail(paymentRequired);
+      if (paymentRequired && !notes.length) return fail(paymentRequired);
       if (!notes.length) {
         const reason = errors.includes("timeout") ? "timeout" : errors[0] || "lookup_failed";
         return fail(reason);

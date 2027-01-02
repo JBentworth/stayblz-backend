@@ -9,10 +9,10 @@
  * Uses the same key and model as horse web search: GEMINI_API_KEY, then
  * GEMINI_HORSE_SEARCH_MODEL, else GEMINI_MODEL, else gemini-3.8-flash.
  * A 404 on that default tries gemini-3.5-flash-lite once. Grounded search
- * starts without thinkingConfig. A Gemini miss or failure falls back to xAI
- * web search, then verified stored public records. Transient failures are
- * not reported as a true no-match. Tests stay offline unless a fetch stub
- * is installed.
+ * starts without thinkingConfig. Stored public records run first. A stored
+ * miss tries Gemini, then xAI only as a last resort. A 401, 402, or 429 opens
+ * the shared provider breaker. Transient failures are not reported as a true
+ * no-match. Tests stay offline unless a fetch stub is installed.
  */
 import { z } from "zod";
 import {
@@ -36,6 +36,7 @@ import {
   type LiveLookupFailureCode,
   type LiveLookupSource,
 } from "./liveLookupFailure";
+import { callHorseLookupProvider, horseLookupBreakerSnapshot, resetHorseLookupBreakerForTests } from "./horseLookupProvider";
 
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
@@ -164,6 +165,7 @@ export function resetHorseAiFillSpendForTests() {
   if (process.env.NODE_ENV !== "test") return;
   spend.gemini = { day: "", count: 0 };
   spend.users.clear();
+  resetHorseLookupBreakerForTests();
 }
 
 function geminiKey() {
@@ -1034,7 +1036,7 @@ function jsonOnlyPrompt(input: HorseAiFillRequest) {
 async function callGemini(model: string, prompt: string, key: string, signal: AbortSignal, thinking: boolean) {
   const endpoint = `${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const send = fetcher ?? fetch;
-  return send(endpoint, {
+  return callHorseLookupProvider("gemini", () => send(endpoint, {
     method: "POST",
     signal,
     headers: {
@@ -1049,7 +1051,7 @@ async function callGemini(model: string, prompt: string, key: string, signal: Ab
         ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 8192 }
         : { maxOutputTokens: 8192 },
     }),
-  });
+  }));
 }
 
 function parseAnswerTexts(input: HorseAiFillRequest, texts: string[], grounded: HorseAiFillGrounding) {
@@ -1364,7 +1366,7 @@ async function lookupHorseAiFillXai(input: HorseAiFillRequest): Promise<{
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), xaiTimeoutMs());
   try {
-    const response = await send(`${connection.baseUrl}/responses`, {
+    const response = await callHorseLookupProvider("xai", () => send(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal: controller.signal,
       headers: {
@@ -1377,7 +1379,7 @@ async function lookupHorseAiFillXai(input: HorseAiFillRequest): Promise<{
         input: promptFor(input),
         tools: [{ type: "web_search" }],
       }),
-    });
+    }));
     if (!response.ok) {
       console.warn(`[horse-ai-fill] xAI returned HTTP ${response.status}`);
       return { profile: null, grounded: [], transient: true, status: response.status, reason: `xAI returned HTTP ${response.status}.` };
@@ -1453,7 +1455,7 @@ async function lookupRegistrationNumber(input: HorseAiFillRequest, profile: Hors
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), xaiTimeoutMs());
   try {
-    const response = await send(`${connection.baseUrl}/responses`, {
+    const response = await callHorseLookupProvider("xai", () => send(`${connection.baseUrl}/responses`, {
       method: "POST",
       signal: controller.signal,
       headers: {
@@ -1466,7 +1468,7 @@ async function lookupRegistrationNumber(input: HorseAiFillRequest, profile: Hors
         input: prompt,
         tools: [{ type: "web_search" }],
       }),
-    });
+    }));
     if (!response.ok) return null;
     const body = (await response.json()) as Record<string, unknown>;
     const record = readFillRecords(xaiOutputText(body))[0] ?? {};
@@ -1592,6 +1594,7 @@ export function horseAiFillHealthSnapshot() {
     gemini: { ...providerHealth.gemini, explicitModel: !!explicitGeminiModel() },
     xai: { ...providerHealth.xai, webSearchEnabled: webSearchEnabled() },
     stored: { ...providerHealth.stored },
+    breaker: horseLookupBreakerSnapshot(),
   };
 }
 
@@ -1716,6 +1719,12 @@ export async function fillHorseWithGemini(input: {
     });
   };
 
+  const storedStarted = Date.now();
+  const stored = await storedHorseAiFill(input.request, input.actor.id);
+  noteProvider("stored", !!stored, Date.now() - storedStarted, stored ? null : "No verified stored public records matched.");
+  if (stored) return finishMatch(stored, ["Stayblz records"], "stored", false);
+  failures.push(failureOf("stored", "No verified stored public records matched."));
+
   if (geminiAllowed) {
     const geminiStarted = Date.now();
     const lookup = await lookupHorseAiFill(input.request);
@@ -1729,12 +1738,6 @@ export async function fillHorseWithGemini(input: {
   noteProvider("xai", !!xai.profile, Date.now() - xaiStarted, xai.profile ? null : xai.reason);
   if (xai.profile) return finishMatch(xai.profile, xai.grounded, "xai");
   failures.push(failureOf("xai", xai.reason ?? "xAI lookup failed.", xai.status, xai.reason === "xAI timed out."));
-
-  const storedStarted = Date.now();
-  const stored = await storedHorseAiFill(input.request, input.actor.id);
-  noteProvider("stored", !!stored, Date.now() - storedStarted, stored ? null : "No verified stored public records matched.");
-  if (stored) return finishMatch(stored, ["Stayblz records"], "stored", true);
-  failures.push(failureOf("stored", "No verified stored public records matched."));
 
   if (!geminiAllowed) {
     logFillOutcome({ matched: false, transient: false, provider: "none", failures, providerFailures: failures, horse: input.request.name || chargeName(input.request) });

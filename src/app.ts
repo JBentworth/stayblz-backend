@@ -405,6 +405,7 @@ async function horseLookupHealth() {
     xaiAt: providers.xaiAt,
     xaiHttpStatus: providers.xaiHttpStatus,
     providers: providers.last,
+    breaker: (await import("./lib/horseLookupProvider.js")).horseLookupBreakerSnapshot(),
     emptyRate: total ? Number(((count("not_found") + count("error")) / total).toFixed(4)) : 0,
     successRate: total ? Number(((count("found") + count("partial")) / total).toFixed(4)) : 0,
   };

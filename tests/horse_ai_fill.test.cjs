@@ -32,6 +32,7 @@ const {
 } = require("../dist/lib/horseAiFill");
 const { normalizeHorseColor, normalizeSex } = require("../dist/lib/stayblzAiPublicFacts");
 const { horseAiFillOn } = require("../dist/lib/features");
+const { resetAuthLimits } = require("../dist/middleware/authLimits");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -1471,8 +1472,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.foaledYear, 2004);
     assert.equal(fill.data.profile.dam, "Oh Whatta Knockout");
     assert.equal(fill.data.profile.damSire, "Holland Ease");
-    assert.equal(fill.data.liveLookupUnavailable, true);
+    assert.equal(fill.data.liveLookupUnavailable, false);
     assert.equal(fill.data.source, "stayblz_records");
+    assert.equal(geminiCalls, 0);
     geminiStatus = 200;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
@@ -1485,6 +1487,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
     process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
     geminiCalls = 0;
+    xaiCalls = 0;
     geminiStatus = 402;
     xaiMode = "payment";
     resetHorseAiFillSpendForTests();
@@ -1492,7 +1495,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.status, 200, JSON.stringify(fill.data));
     assert.equal(fill.data.matched, true);
     assert.equal(fill.data.provider, "stored");
-    assert.equal(fill.data.liveLookupUnavailable, true);
+    assert.equal(fill.data.liveLookupUnavailable, false);
     assert.equal(fill.data.source, "stayblz_records");
     assert.equal(fill.data.profile.sire, "Hennessy");
     assert.equal(fill.data.profile.registrationNumber, "4847210");
@@ -1501,8 +1504,8 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.sex, "mare");
     assert.equal(fill.data.profile.dam, "Oh Whatta Knockout");
     assert.equal(fill.data.profile.damSire, "Holland Ease");
-    assert.equal(fill.data.providerFailures.some((row) => row.provider === "gemini" && row.code === "provider_payment_required"), true);
-    assert.equal(fill.data.providerFailures.some((row) => row.provider === "xai" && row.code === "provider_payment_required"), true);
+    assert.equal(geminiCalls, 0);
+    assert.equal(xaiCalls, 0);
     geminiStatus = 200;
     xaiMode = "fail";
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
@@ -1525,9 +1528,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     const limited = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
     assert.equal(limited.status, 200, JSON.stringify(limited.data));
     assert.equal(limited.data.matched, true);
-    assert.equal(limited.data.liveLookupUnavailable, true);
+    assert.equal(limited.data.provider, "stored");
+    assert.equal(limited.data.liveLookupUnavailable, false);
     assert.equal(limited.data.source, "stayblz_records");
-    assert.equal(limited.data.providerFailures.some((row) => row.code === "rate_limited"), true);
 
     geminiHang = true;
     process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "200";
@@ -1537,9 +1540,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     const timed = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
     assert.equal(timed.status, 200, JSON.stringify(timed.data));
     assert.equal(timed.data.matched, true);
+    assert.equal(timed.data.provider, "stored");
     assert.equal(timed.data.profile.registrationNumber, "4847210");
-    assert.equal(timed.data.liveLookupUnavailable, true);
-    assert.equal(timed.data.providerFailures.some((row) => row.code === "timeout"), true);
+    assert.equal(timed.data.liveLookupUnavailable, false);
     geminiHang = false;
     geminiStatus = 200;
     xaiMode = "fail";
@@ -1678,5 +1681,99 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.fieldConfidence.registrationNumber, "provider");
     geminiPayload = registeredProfile;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("stored records answer before Gemini", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiStatus = 200;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+      registrationNumber: "4847210",
+    };
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.provider, "stored");
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(geminiCalls, 0);
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("xAI 402 is skipped after the first hit", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
+    process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+    process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+    process.env.HORSE_LOOKUP_BREAKER_MS = "900000";
+    geminiStatus = 503;
+    xaiMode = "payment";
+    xaiCalls = 0;
+    resetHorseAiFillSpendForTests();
+    const first = await post("/api/horses/ai-fill", guest, { name: "No Stored Breaker Horse", sire: "Unknown Sire" });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.matched, false);
+    const afterFirst = xaiCalls;
+    assert.equal(afterFirst >= 1, true);
+    const second = await post("/api/horses/ai-fill", guest, { name: "No Stored Breaker Horse Two", sire: "Unknown Sire" });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(xaiCalls, afterFirst);
+    geminiStatus = 200;
+    xaiMode = "fail";
+    delete process.env.HORSE_LOOKUP_BREAKER_MS;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_API_KEY;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.STAYBLZ_AI_MODEL;
+  });
+
+  test("Gemini alone fills the golden horses when xAI returns 402", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
+    process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+    process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+    geminiStatus = 200;
+    xaiMode = "payment";
+    await db.query("delete from owner_horses where owner_id=$1 and name in ('Bundle Doe', 'Dash For Cash', 'First Down Dash')", [cam]);
+    const horses = [
+      { name: "Bundle Doe", sire: "Hennesey", profile: { name: "Bundle Doe", breed: "Quarter Horse", sex: "Mare", foaledYear: 2004, color: "Sorrel", sire: "Hennessy", dam: "Oh Whatta Knockout", damSire: "Holland Ease", registrationNumber: "4847210" } },
+      { name: "Dash For Cash", sire: "Rocket Wrangler", profile: { name: "Dash For Cash", breed: "Quarter Horse", sex: "stallion", foaledYear: 1973, color: "Sorrel", sire: "Rocket Wrangler", dam: "Find A Buyer", damSire: "Moon Deck", registrationNumber: "0444444" } },
+      { name: "First Down Dash", sire: "Dash For Cash", profile: { name: "First Down Dash", breed: "Quarter Horse", sex: "stallion", foaledYear: 1984, color: "Sorrel", sire: "Dash For Cash", dam: "First Prize Rose", damSire: "Gallant Jet", registrationNumber: "1984001" } },
+    ];
+    for (const horse of horses) {
+      resetHorseAiFillSpendForTests();
+      geminiPayload = horse.profile;
+      xaiCalls = 0;
+      const fill = await post("/api/horses/ai-fill", guest, { name: horse.name, sire: horse.sire });
+      assert.equal(fill.status, 200, JSON.stringify(fill.data));
+      assert.equal(fill.data.matched, true);
+      assert.equal(fill.data.provider, "gemini");
+      assert.equal(fill.data.profile.sire, horse.profile.sire);
+      assert.equal(fill.data.profile.registrationNumber, horse.profile.registrationNumber);
+      assert.equal(xaiCalls, 0);
+    }
+    geminiPayload = registeredProfile;
+    xaiMode = "fail";
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_API_KEY;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.STAYBLZ_AI_MODEL;
   });
 });
