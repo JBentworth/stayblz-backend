@@ -47,6 +47,7 @@ async function startLightSchedulers() {
     { startHubRefresh },
     { startMembershipReminders },
     { startWorkoutIngest },
+    { startRaceVideoIndex },
     { startAuctionSchedule },
     { onCalendarPass, startPublicCalendarSchedule },
     { runHouseCatalogs },
@@ -83,6 +84,7 @@ async function startLightSchedulers() {
     import('./lib/nominationHubRefresh.js'),
     import('./lib/membershipReminders.js'),
     import('./lib/workoutIngest.js'),
+    import('./lib/raceVideoIndex.js'),
     import('./lib/auction/schedule.js'),
     import('./lib/auction/publicCalendar.js'),
     import('./lib/auction/hipSync.js'),
@@ -124,6 +126,7 @@ async function startLightSchedulers() {
   if (startBarnAssistantSchedules()) console.log('Anna monthly billing schedules on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
+  if (startRaceVideoIndex()) console.log('Race video index on (startup backfill, then every 6 hours).');
   if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
   onCalendarPass(() => runHouseCatalogs());
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');

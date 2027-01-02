@@ -41,6 +41,7 @@ export function parseRaceChapters(text: string): RaceChapter[] {
     const stamp = timeFirst?.[1] ?? timeLast?.[2] ?? null;
     const label = (timeFirst?.[2] ?? timeLast?.[1] ?? "").trim();
     if (!stamp || !label) continue;
+    if (/\b(post\s+)?parade\b/i.test(label)) continue;
     const race = RACE_IN_LABEL.exec(label);
     const startSeconds = secondsOf(stamp);
     if (!race || startSeconds == null) continue;
@@ -49,6 +50,44 @@ export function parseRaceChapters(text: string): RaceChapter[] {
     if (!found.has(raceNumber)) found.set(raceNumber, { raceNumber, startSeconds, label: label.slice(0, 120) });
   }
   return [...found.values()].sort((a, b) => a.startSeconds - b.startSeconds || a.raceNumber - b.raceNumber);
+}
+
+const PARADE_IN_LABEL = /\b(?:post\s+)?parade\b/i;
+
+export type ParadeChapter = {
+  raceNumber: number;
+  startSeconds: number;
+  label: string;
+};
+
+/** Chapters whose label names a race and says post parade. Nothing is inferred from a race chapter alone. */
+export function parseParadeChapters(text: string): ParadeChapter[] {
+  if (!text) return [];
+  const found = new Map<number, ParadeChapter>();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    if (!line) continue;
+    const timeFirst = /^((?:\d{1,2}:)?\d{1,2}:\d{2})\s*[-–:]?\s*(.+)$/.exec(line);
+    const timeLast = /^(.+?)\s+((?:\d{1,2}:)?\d{1,2}:\d{2})$/.exec(line);
+    const stamp = timeFirst?.[1] ?? timeLast?.[2] ?? null;
+    const label = (timeFirst?.[2] ?? timeLast?.[1] ?? "").trim();
+    if (!stamp || !label || !PARADE_IN_LABEL.test(label)) continue;
+    const race = RACE_IN_LABEL.exec(label);
+    const startSeconds = secondsOf(stamp);
+    if (!race || startSeconds == null) continue;
+    const raceNumber = Number(race[1]);
+    if (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 20) continue;
+    if (!found.has(raceNumber)) found.set(raceNumber, { raceNumber, startSeconds, label: label.slice(0, 120) });
+  }
+  return [...found.values()].sort((a, b) => a.startSeconds - b.startSeconds || a.raceNumber - b.raceNumber);
+}
+
+/** Parade window only when a parade chapter and a later race chapter both exist. */
+export function paradeWindow(paradeChapters: ParadeChapter[], raceNumber: number, raceStartSeconds: number | null): { startSeconds: number; endSeconds: number } | null {
+  if (raceStartSeconds == null) return null;
+  const parade = paradeChapters.find((chapter) => chapter.raceNumber === raceNumber);
+  if (!parade || parade.startSeconds >= raceStartSeconds) return null;
+  return { startSeconds: parade.startSeconds, endSeconds: raceStartSeconds };
 }
 
 export function encodeClipMeta(description: string, chapters = parseRaceChapters(description)): string {

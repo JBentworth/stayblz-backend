@@ -11,6 +11,7 @@ import { horseKey } from "./formFavIndex";
 import { channelIdsForTrack, foldTrackName, tvChannel } from "./tvChannels";
 import { raceDayOf } from "./youtubeFeed";
 import { clipWindow, decodeClipMeta, raceClipEmbedUrl } from "./youtubeRaceChapters";
+import { historyVideoKey, videosForHistoryRaces } from "./raceVideoLookup";
 import { horsePhotoRefreshing, loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
 import { horseNameKey } from "./claimValueProfile";
 import {
@@ -958,8 +959,9 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     webPrice = 10;
   }
   await fillRacingHorseEarnings(name, races);
+  const indexedVideos = await videosForHistoryRaces(races).catch(() => new Map());
   for (const race of races) {
-    race.video = matchVideo(race, name, clips);
+    race.video = indexedVideos.get(historyVideoKey(race)) ?? matchVideo(race, name, clips);
     race.replayUrl = race.video?.embedUrl ?? null;
     race.finish = race.finishPosition;
     race.race = race.race ?? race.raceClass ?? race.raceType;

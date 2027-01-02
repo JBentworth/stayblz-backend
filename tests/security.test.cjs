@@ -145,7 +145,11 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing-horses/share', // race-data horse by code and name
   'GET /api/public/racing-horses/history', // stored race history and matched Stayblz TV clips; public fields only
   'GET /api/public/racing-horses/history/chart', // in-app race chart for a public horse page; 404 while FEATURE_HORSE_PAGE_HISTORY_1223 is off
+  'GET /api/public/racing-horses/past-races', // a horse's finished races and official YouTube references; public fields only
+  'GET /api/public/racing-horses/race', // one race's details, official video reference, and full field
+  'GET /api/public/racing-horses/races/:raceId', // same race watch view by stable race id
   'GET /api/search/upcoming-entries', // stored race entries and results by horse name; 404 while FEATURE_SEARCH_UPCOMING_ENTRIES_1223 is off
+  'GET /api/search/past-races', // searchable horses, results, and past races with official video references
   'GET /h/:id', // same HTML card on the short link
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
