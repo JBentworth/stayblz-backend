@@ -12,6 +12,7 @@ import {
   type BarnWatchCameraConfig,
   type BarnWatchQuality,
 } from "./barnWatch";
+import { resetBarnWatchSessions } from "./barnWatchSession";
 
 export const BARN_WATCH_SNAPSHOT_TTL_MS = 4_000;
 export const BARN_WATCH_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
@@ -134,6 +135,7 @@ export function resetBarnWatchCache() {
   liveSubs.clear();
   mainWatch.clear();
   upstreamFetches = 0;
+  resetBarnWatchSessions();
 }
 
 export function barnWatchUpstreamFetches() {

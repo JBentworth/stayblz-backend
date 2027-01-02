@@ -28,6 +28,7 @@ import {
   barnWatchOn,
   barnWatchPreviewAllowed,
   cameraForBarn,
+  cameraQualityUrl,
   cameraStatus,
   camerasForBarn,
   contentTypeFor,
@@ -79,6 +80,15 @@ import {
   barnWatchInviteAccount,
 } from "../lib/barnWatch";
 import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMainWatch } from "../lib/barnWatchCache";
+import {
+  clientSessionId,
+  continueMediaPlaylist,
+  ensureBarnWatchSession,
+  mapClientTarget,
+  noteBarnWatchViewer,
+  retryWhileStarting,
+  stabilizePlaylistIds,
+} from "../lib/barnWatchSession";
 import {
   addDiscoveredCamera,
   createPairingCode,
@@ -1722,6 +1732,7 @@ router.get(
       }
     }
     if (quality === "main") noteMainWatch(barnId, cameraId);
+    noteBarnWatchViewer(barnId, cameraId, quality);
     const requestUrl = new URL(req.originalUrl, "http://barn-watch.local");
     const target = resolveProxyTarget(camera, splat, requestUrl.searchParams, requestUrl.search);
     if (!target) {
@@ -1729,23 +1740,48 @@ router.get(
       return;
     }
     const token = typeof req.query.t === "string" ? req.query.t : null;
-    if (!isAllowedTarget(barnId, camera, target, quality)) {
+    const clientId = target.searchParams.get("id");
+    let session = await ensureBarnWatchSession(barnId, camera, quality, clientId);
+    let upstreamTarget = mapClientTarget(target, session);
+    if (!isAllowedTarget(barnId, camera, upstreamTarget, quality)) {
       await refreshAllowlist(barnId, camera, token, quality);
     }
-    const sessionBound = target.searchParams.has("id") || /\.m3u8$/i.test(target.pathname);
+    const sessionBound = upstreamTarget.searchParams.has("id") || /\.m3u8$/i.test(upstreamTarget.pathname);
     // After a process restart the in-memory allowlist is empty. A signed-in viewer
     // may still be polling the previous go2rtc session URL, which resolveProxyTarget
     // already constrained to this camera's upstream origin.
-    const recoveringSession = !isAllowedTarget(barnId, camera, target, quality);
+    const recoveringSession = !isAllowedTarget(barnId, camera, upstreamTarget, quality);
     if (recoveringSession && !sessionBound) {
       hidden(res);
       return;
     }
 
-    const playlistGuess = /\.m3u8$/i.test(target.pathname) || splat.endsWith("index.m3u8") || splat.endsWith(".m3u8");
+    const playlistGuess = /\.m3u8$/i.test(upstreamTarget.pathname) || splat.endsWith("index.m3u8") || splat.endsWith(".m3u8");
+    const masterRequest = splat === "index.m3u8" || splat === "main/index.m3u8" || splat === "main";
+    if (masterRequest && session?.masterText) {
+      const rewritten = rewritePlaylist({
+        text: session.masterText,
+        playlistUrl: new URL(cameraQualityUrl(camera, quality) || upstreamTarget.toString()),
+        barnId,
+        cameraId,
+        camera,
+        token,
+        quality,
+      });
+      res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(stabilizePlaylistIds(rewritten, session.clientId, session.upstreamId));
+      return;
+    }
+    const load = () => cachedCameraFetch({ barnId, camera, quality, target: upstreamTarget, playlist: playlistGuess });
     let cached;
     try {
-      cached = await cachedCameraFetch({ barnId, camera, quality, target, playlist: playlistGuess });
+      cached = await retryWhileStarting(load);
+      if ((cached.status === 404 || cached.status === 410) && sessionBound) {
+        session = await ensureBarnWatchSession(barnId, camera, quality, session?.clientId || clientId);
+        upstreamTarget = mapClientTarget(target, session);
+        cached = await retryWhileStarting(load);
+      }
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       const tooLarge = error instanceof Error && (error as { code?: string }).code === "too_large";
@@ -1753,21 +1789,21 @@ router.get(
       return;
     }
 
-    if (cached.status === 404 && isFmp4Part(target)) {
+    if (cached.status === 404 && isFmp4Part(upstreamTarget)) {
       res.setHeader("Retry-After", "1");
       fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
       return;
     }
-    if (cached.status === 404) {
+    if (cached.status === 404 || cached.status === 410) {
       if (sessionBound) {
-        fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
+        fail(res, 502, "The barn camera is unavailable.", "barn_watch_upstream");
         return;
       }
       hidden(res);
       return;
     }
     if (recoveringSession && cached.status >= 200 && cached.status < 300) {
-      rememberAllowedTarget(barnId, camera.id, target, quality);
+      rememberAllowedTarget(barnId, camera.id, upstreamTarget, quality);
     }
     if (cached.status < 200 || cached.status >= 300) {
       fail(res, 502, "The barn camera is unavailable.", "barn_watch_upstream");
@@ -1775,7 +1811,7 @@ router.get(
     }
 
     try {
-      if (isPlaylistTarget(target, cached.contentType) || playlistGuess) {
+      if (isPlaylistTarget(upstreamTarget, cached.contentType) || playlistGuess) {
         const text = cached.body.toString("utf8");
         if (!text.includes("#EXTM3U")) {
           fail(res, 502, "The barn camera is unavailable.", "barn_watch_upstream");
@@ -1783,16 +1819,18 @@ router.get(
         }
         const rewritten = rewritePlaylist({
           text,
-          playlistUrl: target,
+          playlistUrl: upstreamTarget,
           barnId,
           cameraId,
           camera,
           token,
           quality,
         });
+        const stableId = clientSessionId(barnId, cameraId, quality);
+        const continued = continueMediaPlaylist(barnId, cameraId, quality, rewritten);
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
         res.setHeader("Cache-Control", "no-store");
-        res.send(rewritten);
+        res.send(stabilizePlaylistIds(continued, stableId, session?.upstreamId ?? null));
         return;
       }
       res.setHeader("Content-Type", contentTypeFor(target, cached.contentType));
