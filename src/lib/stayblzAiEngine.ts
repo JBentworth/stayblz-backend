@@ -194,6 +194,17 @@ export function aiConfigured() {
   return geminiFlashConnection() != null || aiConnection() != null;
 }
 
+/**
+ * Invoice drafts use Gemini first when GEMINI_API_KEY is set.
+ * Other Stayblz AI tools keep the xAI/OpenAI order unless
+ * STAYBLZ_AI_TOOLS_GEMINI is exactly on.
+ */
+export function stayblzAiGeminiFirst(feature: StayblzAiFeature) {
+  if (!geminiFlashConnection()) return false;
+  if (feature === "invoice_draft") return true;
+  return (process.env.STAYBLZ_AI_TOOLS_GEMINI ?? "").trim().toLowerCase() === "on";
+}
+
 const GEMINI_HOST_NAME = "generativelanguage.googleapis.com";
 /** Flash-tier default. This billed project already uses gemini-3.8-flash; gemini-2.5-flash 404s on new keys. */
 const DEFAULT_GEMINI_CHAT_MODEL = "gemini-3.8-flash";
@@ -1021,7 +1032,7 @@ export async function runStayblzAi(
   const status = await loadStatus(user);
   assertAccess(status);
   const timeoutMs = options?.timeoutMs ?? 25000;
-  const gemini = geminiFlashConnection();
+  const gemini = stayblzAiGeminiFirst(feature) ? geminiFlashConnection() : null;
   const connection = aiConnection();
   if (!gemini && !connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
   let completed: { json: Record<string, unknown>; inputTokens: number; outputTokens: number };

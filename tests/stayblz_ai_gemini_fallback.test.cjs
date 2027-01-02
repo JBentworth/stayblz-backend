@@ -16,6 +16,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const providers = require("../dist/lib/stayblzAiProviderStatus");
 const speech = require("../dist/lib/assistantSpeech");
+const engine = require("../dist/lib/stayblzAiEngine");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 let database, db, server, origin, token;
@@ -53,6 +54,7 @@ beforeEach(() => {
   delete process.env.STAYBLZ_AI_BASE_URL;
   delete process.env.STAYBLZ_AI_MODEL;
   delete process.env.SPEECH_REQUEST_TIMEOUT_MS;
+  delete process.env.STAYBLZ_AI_TOOLS_GEMINI;
 });
 
 async function call(path, { method = "GET", body, raw = false } = {}) {
@@ -290,4 +292,53 @@ test("default speech request timeout stays about 8 seconds", () => {
   delete process.env.SPEECH_REQUEST_TIMEOUT_MS;
   assert.equal(speech.SPEECH_REQUEST_TIMEOUT_MS, 8000);
   assert.equal(speech.speechRequestTimeoutMs(), 8000);
+});
+
+test("provider order is Gemini first only for invoice drafts and speech", async () => {
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+  process.env.STAYBLZ_AI_MODEL = "gemini-3.8-flash";
+  process.env.XAI_API_KEY = "test-xai-key";
+  process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  delete process.env.STAYBLZ_AI_TOOLS_GEMINI;
+
+  assert.equal(engine.stayblzAiGeminiFirst("invoice_draft"), true);
+  for (const feature of ["barn_copilot", "sale_hip_analyze", "stallion_match", "race_briefing", "listing_writer", "claiming_value"]) {
+    assert.equal(engine.stayblzAiGeminiFirst(feature), false, feature);
+  }
+
+  const user = { id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" };
+  const hostsFor = async (feature) => {
+    const mocked = mockFetch(async (url) => {
+      const host = new URL(url).hostname;
+      if (host === "generativelanguage.googleapis.com") {
+        return new Response(JSON.stringify(geminiInvoiceJson()), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(xaiInvoiceJson()), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    try {
+      await engine.runStayblzAi(user, feature, "Return JSON.", { note: "Farrier reset, $40." }, { meter: false });
+      return mocked.calls.map((row) => new URL(row.url).hostname);
+    } finally {
+      mocked.restore();
+    }
+  };
+
+  assert.deepEqual(await hostsFor("invoice_draft"), ["generativelanguage.googleapis.com"]);
+  for (const feature of ["barn_copilot", "sale_hip_analyze", "stallion_match", "race_briefing", "listing_writer", "claiming_value"]) {
+    assert.deepEqual(await hostsFor(feature), ["api.x.ai"], feature);
+  }
+
+  const speechMock = mockFetch(async (url) => {
+    const host = new URL(url).hostname;
+    assert.equal(host, "generativelanguage.googleapis.com");
+    return new Response(JSON.stringify(geminiSpeechJson()), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  try {
+    const spoken = await call("/api/ai/assistant/speech", { method: "POST", raw: true, body: { text: "Read this aloud." } });
+    assert.equal(spoken.status, 200);
+    assert.deepEqual(speechMock.calls.map((row) => new URL(row.url).hostname), ["generativelanguage.googleapis.com"]);
+  } finally {
+    speechMock.restore();
+  }
 });
