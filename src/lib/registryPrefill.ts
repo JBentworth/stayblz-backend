@@ -184,6 +184,7 @@ export function prefillValues(input: {
   if (rush) values["choice.rush"] = "rush";
   if (choices.overnight) values["choice.overnight"] = choices.overnight;
   if (choices.membership) values["choice.membership"] = choices.membership;
+  values["choice.fees"] = values["choice.fees"] ?? "";
   const payment = input.body.paymentMethod;
   if (payment === "card" || payment === "general_account" || payment === "aqha_account" || payment === "check" || payment === "money_order") {
     values["payment.method"] = payment === "aqha_account" ? "general_account" : payment;

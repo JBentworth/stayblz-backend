@@ -21,7 +21,7 @@
     { "acroform": "ANNUAL ENROLLMENT", "source": "embryo.season", "when": "annual" }
   ],
   "signatures": [
-    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 400, "width": 250, "height": 24, "field": "Owner signature" },
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 400, "width": 250, "height": 24, "field": "Owner signature" },
     { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 306.7, "y": 127.8, "width": 169.2, "height": 13.6, "field": "Cardholder signature" }
   ]
 }

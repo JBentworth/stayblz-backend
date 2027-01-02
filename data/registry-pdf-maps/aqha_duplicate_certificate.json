@@ -9,7 +9,10 @@
     { "acroform": "ZIP CODE", "source": "owner.zip", "label": "ZIP" },
     { "acroform": "Color of Horse", "source": "horse.color", "label": "Color" },
     { "acroform": "MICROCHIP NUMBER PLACE MANUFACTURER LABEL HERE IF POSSIBLE", "source": "horse.microchip", "label": "Microchip" },
-    { "acroform": "NAME OF THE SECONDARY PARTY", "source": "duplicate.secondary", "label": "Secondary party" },
+    { "acroform": "NAME OF THE SECONDARY PARTY", "source": "duplicate.secondary_name", "label": "Secondary party name" },
+    { "acroform": "ADDRESS", "source": "duplicate.secondary_address", "label": "Secondary party address" },
+    { "acroform": "SCARS ANDOR BRANDS  LIST LOCATION ON HORSE", "source": "horse.brands", "label": "Scars and brands" },
+    { "acroform": "OTHER UNUSUAL MARKINGS OR COLOR", "source": "horse.marks_notes", "label": "Other markings" },
     { "acroform": "Head", "source": "horse.markings_head", "label": "Head" },
     { "acroform": "Left Fore Leg", "source": "horse.markings_lf", "label": "Left fore" },
     { "acroform": "Right Fore Leg", "source": "horse.markings_rf", "label": "Right fore" },
@@ -30,10 +33,15 @@
     { "acroform": "I never received the certificate from AQHA", "source": "duplicate.reason", "when": "never received" },
     { "acroform": "I mailed or delivered the certificate to AQHA", "source": "duplicate.reason", "when": "mailed to aqha" },
     { "acroform": "I mailed or delivered the certificate to", "source": "duplicate.reason", "when": "mailed to" },
-    { "acroform": "Other", "source": "duplicate.reason", "when": "other" }
+    { "acroform": "Other", "source": "duplicate.reason", "when": "other" },
+    { "acroform": "Left Nuchal Ligament", "source": "horse.microchip_location", "when": "left" },
+    { "acroform": "Right Nuchal Ligament", "source": "horse.microchip_location", "when": "right" },
+    { "acroform": "Upper Lip", "source": "horse.microchip_location", "when": "lip" },
+    { "acroform": "Other_3", "source": "horse.microchip_location", "when": "other" },
+    { "acroform": "DUPLICATE FEE", "source": "choice.fees", "when": "duplicate" }
   ],
   "signatures": [
-    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 60, "y": 340, "width": 190, "height": 24, "field": "Record owner signature" },
+    { "id": "owner", "who": "Owner", "owner": true, "page": 1, "x": 60, "y": 340, "width": 190, "height": 24, "field": "Record owner signature" },
     { "id": "secondary", "who": "Secondary party", "owner": false, "page": 1, "x": 60, "y": 100, "width": 190, "height": 24, "field": "Secondary party signature" }
   ]
 }

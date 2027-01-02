@@ -98,6 +98,14 @@ const LABEL_SOURCE: Record<string, string> = {
   "scars and/or brands - location on horse": "horse.brands",
   "part 1: what happened to the certificate (lost / never received / mailed to aqha / mailed to other individual / other)": "duplicate.reason",
   "part 1: name and address of secondary party (if given to someone)": "duplicate.secondary",
+  "secondary party name": "duplicate.secondary_name",
+  "secondary party address": "duplicate.secondary_address",
+  "location of microchip (left nuchal ligament / right nuchal ligament / upper lip / other)": "horse.microchip_location",
+  "demographics: breeding intention": "choice.demographics",
+  "markings: no markings / dorsal stripe / excessive white": "choice.markings",
+  "rush / overnight options": "choice.rush_label",
+  "stallion stands south of the equator (checkbox)": "choice.hemisphere",
+  "fee selections (stallion fee, per-mare fee, late fee, 12-month membership)": "choice.fees",
   "lifetime embryo enrollment (checkbox)": "embryo.lifetime",
   "embryo enrollment for one breeding season: breeding year": "embryo.year",
   "genetic testing selections (dna/pv, panel, hypp, coat color)": "choice.genetic",
@@ -153,6 +161,32 @@ export function applyAnswerAliases(values: Record<string, string>) {
   }
   if (values["lease.lessee_name"] && !values["buyer.full_name"]) values["buyer.full_name"] = values["lease.lessee_name"];
   if (values["buyer.full_name"] && !values["lease.lessee_name"]) values["lease.lessee_name"] = values["buyer.full_name"];
+  const secondary = (values["duplicate.secondary"] ?? "").trim();
+  if (secondary && !values["duplicate.secondary_name"]) {
+    const split = secondary.split(/\n|,(?=\s*\d)|\s{2,}/).map((part) => part.trim()).filter(Boolean);
+    values["duplicate.secondary_name"] = split[0] ?? secondary;
+    if (!values["duplicate.secondary_address"] && split.length > 1) values["duplicate.secondary_address"] = split.slice(1).join(", ");
+  }
+  const membership = (values["choice.membership"] ?? "").toLowerCase();
+  if (membership) {
+    if (/3\s*year|36/.test(membership)) values["choice.membership"] = "36-month";
+    else if (/12/.test(membership)) values["choice.membership"] = "12-month";
+    else if (/life/.test(membership)) values["choice.membership"] = "life";
+  }
+  const hemisphere = (values["choice.hemisphere"] ?? "").toLowerCase();
+  if (/yes|south|true|equator/.test(hemisphere)) values["choice.hemisphere"] = "south";
+  const microchip = (values["horse.microchip_location"] ?? "").toLowerCase();
+  if (microchip) {
+    if (/left/.test(microchip)) values["horse.microchip_location"] = "left";
+    else if (/right/.test(microchip)) values["horse.microchip_location"] = "right";
+    else if (/lip/.test(microchip)) values["horse.microchip_location"] = "lip";
+    else if (/other/.test(microchip)) values["horse.microchip_location"] = "other";
+  }
+  const rush = (values["choice.rush_label"] ?? "").toLowerCase();
+  if (/rush/.test(rush)) values["choice.rush"] = "rush";
+  if (/overnight/.test(rush) && /international/.test(rush)) values["choice.overnight"] = "international";
+  else if (/2-?day|two/.test(rush)) values["choice.overnight"] = "two_day";
+  else if (/overnight/.test(rush)) values["choice.overnight"] = "us";
   if (values["buyer.member_id"] && !values["lease.lessee_member_id"]) values["lease.lessee_member_id"] = values["buyer.member_id"];
   if (values["buyer.address"] && !values["lease.lessee_address"]) values["lease.lessee_address"] = values["buyer.address"];
   if ((values["buyer.city_state"] || values["buyer.city"]) && !values["lease.lessee_city_state"]) {

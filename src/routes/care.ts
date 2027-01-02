@@ -204,6 +204,36 @@ myHorses.get(
   }),
 );
 
+myHorses.put(
+  "/:id/markings/confirm",
+  asyncRoute(async (req, res) => {
+    const viewer = me(req).id;
+    const horse = await supabase.from("owner_horses").select("id,owner_id").eq("id", req.params.id).maybeSingle();
+    if (horse.error) return unavailable(res, horse.error);
+    if (!horse.data || horse.data.owner_id !== viewer) return notFound(res);
+    const found = await supabase.from("registry_filings").select("id,markings,markings_status").eq("owner_horse_id", horse.data.id).order("updated_at", { ascending: false }).limit(1);
+    if (found.error) return unavailable(res, found.error);
+    const row = found.data?.[0];
+    if (!row?.markings) return res.status(422).json({ error: "There are no markings waiting for confirmation.", code: "markings_missing" });
+    const description = typeof req.body?.description === "string" ? req.body.description.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 500) : "";
+    const markings = description ? { ...(typeof row.markings === "object" && row.markings ? row.markings : {}), description } : row.markings;
+    const saved = await supabase
+      .from("registry_filings")
+      .update({ markings, markings_status: "confirmed", updated_at: new Date().toISOString() })
+      .eq("id", row.id)
+      .select("markings,markings_status")
+      .maybeSingle();
+    if (saved.error && /markings_status|check constraint|23514/i.test(`${saved.error.code ?? ""} ${saved.error.message ?? ""}`)) {
+      return res.status(503).json({
+        error: "Marking confirmation needs migrations/202701020001_registry_markings_confirmed.sql applied on this server.",
+        code: "schema_pending",
+      });
+    }
+    if (saved.error || !saved.data) return unavailable(res, saved.error);
+    res.json({ status: saved.data.markings_status ?? "confirmed", markings: saved.data.markings, svg: "" });
+  }),
+);
+
 const claimFile = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
 
 myHorses.post(

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { PDFCheckBox, PDFDocument, PDFTextField, StandardFonts, rgb } from "pdf-lib";
+import { PDFCheckBox, PDFDocument, PDFName, PDFTextField, StandardFonts, rgb } from "pdf-lib";
 import type { Resolved } from "./registryCatalog";
 import { parseDateRange, parseFormDate } from "./registryAnswers";
 import type { PrefillCard } from "./registryPrefill";
@@ -78,8 +78,21 @@ export async function acroformNames(key: string) {
   return pdf.getForm().getFields().map((field) => field.getName());
 }
 
+function spotsOverlap(a: MapSignature, b: MapSignature) {
+  if (a.page !== b.page) return false;
+  const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return overlapX > 12 && overlapY > 4;
+}
+
 export function signatureSpots(key: string): MapSignature[] {
-  return pdfMap(key)?.signatures ?? [];
+  const spots = pdfMap(key)?.signatures ?? (key === "aqha_international_registration_application" ? INTERNATIONAL_SIGNATURE_SPOTS : []);
+  const kept: MapSignature[] = [];
+  for (const spot of spots) {
+    if (kept.some((prior) => prior.id === spot.id || spotsOverlap(prior, spot))) continue;
+    kept.push(spot);
+  }
+  return kept;
 }
 
 function lookup(values: Resolved, source: string) {
@@ -216,25 +229,121 @@ function chosenCheck(values: Resolved, row: MapCheck) {
   return false;
 }
 
-async function ensureSignatureFields(pdf: PDFDocument, spots: MapSignature[]) {
-  const form = pdf.getForm();
-  const pages = pdf.getPages();
-  for (const spot of spots) {
-    const name = spot.field || `${spot.who} signature`;
-    try {
-      form.getField(name);
-      continue;
-    } catch {
-      // Printed signature lines on several AQHA forms have no AcroForm widget.
+const COLOR_OPTIONS: Record<string, string> = {
+  bay: "Option1",
+  "bay roan": "Option2",
+  black: "Option3",
+  "blue roan": "Option4",
+  brown: "Option5",
+  buckskin: "Option6",
+  chestnut: "Option7",
+  cremello: "Option8",
+  dun: "Option9",
+  gray: "Option10",
+  grey: "Option10",
+  grullo: "Option11",
+  palomino: "Option12",
+  perlino: "Option13",
+  "red dun": "Option14",
+  "red roan": "Option15",
+  sorrel: "Option16",
+  white: "Option17",
+};
+
+function selectColor(form: ReturnType<PDFDocument["getForm"]>, color: string) {
+  const want = COLOR_OPTIONS[color.trim().toLowerCase()];
+  if (!want) return;
+  try {
+    const field = form.getCheckBox("Colors");
+    for (const widget of field.acroField.getWidgets()) {
+      const on = widget.getOnValue();
+      widget.setAppearanceState(on && on.toString() === `/${want}` ? on : PDFName.of("Off"));
     }
-    try {
-      const field = form.createTextField(name);
-      const page = pages[spot.page - 1] ?? pages[0];
-      field.addToPage(page, { x: spot.x, y: spot.y, width: spot.width, height: spot.height, borderWidth: 0 });
-    } catch {
-      // A form that rejects a new widget still receives a drawn signature below.
+    field.acroField.dict.set(PDFName.of("V"), PDFName.of(want));
+  } catch {
+    // A form without the color row stays blank.
+  }
+}
+
+async function paintSelectedColor(pdf: PDFDocument, color: string) {
+  const want = COLOR_OPTIONS[color.trim().toLowerCase()];
+  if (!want) return;
+  try {
+    const field = pdf.getForm().getCheckBox("Colors");
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    for (const widget of field.acroField.getWidgets()) {
+      const on = widget.getOnValue();
+      if (!on || on.toString() !== `/${want}`) continue;
+      const rect = widget.getRectangle();
+      const page = pdf.getPages().find((item) => item.ref === widget.P()) ?? pdf.getPages()[0];
+      page.drawText("X", { x: rect.x + 0.5, y: rect.y + 0.4, size: 7, font, color: rgb(0.05, 0.05, 0.08) });
+    }
+  } catch {
+    // Painted later with the other boxes when the widget state stuck.
+  }
+}
+
+async function paintForm(pdf: PDFDocument) {
+  const form = pdf.getForm();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const pages = pdf.getPages();
+  for (const field of form.getFields()) {
+    for (const widget of field.acroField.getWidgets()) {
+      const rect = widget.getRectangle();
+      const page = pages.find((item) => item.ref === widget.P()) ?? pages[0];
+      if (field instanceof PDFTextField) {
+        const value = (field.getText() ?? "").replace(/\s+/g, " ").trim();
+        if (!value) continue;
+        const size = Math.max(7, Math.min(10, rect.height - 4));
+        page.drawText(value.slice(0, 90), {
+          x: rect.x + 2,
+          y: rect.y + Math.max(2, (rect.height - size) / 2),
+          size,
+          font,
+          color: rgb(0.05, 0.05, 0.08),
+        });
+      } else if (field instanceof PDFCheckBox) {
+        const state = widget.getAppearanceState()?.toString() ?? "";
+        if (!state || state === "/Off") continue;
+        page.drawText("X", {
+          x: rect.x + 1,
+          y: rect.y + 0.5,
+          size: Math.max(6, Math.min(8, rect.height)),
+          font,
+          color: rgb(0.05, 0.05, 0.08),
+        });
+      }
     }
   }
+}
+
+async function paintTransferInterests(pdf: PDFDocument, values: Resolved) {
+  const current = `${lookup(values, "choice.interests")} ${values["choice.interests"] ?? ""}`.toLowerCase();
+  if (!current.trim()) return;
+  const page = pdf.getPages()[1];
+  if (!page) return;
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const marks: { when: string; x: number; y: number }[] = [
+    { when: "racing", x: 60, y: 898 },
+    { when: "showing", x: 60, y: 873 },
+    { when: "ranch", x: 60, y: 903 },
+  ];
+  for (const mark of marks) {
+    if (!current.includes(mark.when)) continue;
+    page.drawText("X", { x: mark.x, y: mark.y, size: 8, font, color: rgb(0.05, 0.05, 0.08) });
+  }
+}
+
+async function finalPdf(pdf: PDFDocument) {
+  const baked = await pdf.save({ useObjectStreams: false });
+  const filled = await PDFDocument.load(baked);
+  const out = await PDFDocument.create();
+  const pages = await out.embedPdf(filled, filled.getPageIndices());
+  for (const page of pages) {
+    const next = out.addPage([page.width, page.height]);
+    next.drawPage(page);
+  }
+  return Buffer.from(await out.save({ useObjectStreams: false }));
 }
 
 async function stampSpot(pdf: PDFDocument, spot: MapSignature, signature: FillSignature) {
@@ -271,10 +380,8 @@ async function stampSpot(pdf: PDFDocument, spot: MapSignature, signature: FillSi
 }
 
 async function applySignature(pdf: PDFDocument, key: string, signature: FillSignature, paymentMethod?: string | null) {
-  const map = pdfMap(key);
-  const spots = (map?.signatures ?? []).filter((spot) => spot.owner || (paymentMethod === "card" && /cardholder/i.test(spot.who)));
+  const spots = signatureSpots(key).filter((spot) => spot.owner || (paymentMethod === "card" && /cardholder/i.test(spot.who)));
   if (spots.length) {
-    await ensureSignatureFields(pdf, map?.signatures ?? []);
     for (const spot of spots) await stampSpot(pdf, spot, signature);
     return;
   }
@@ -364,6 +471,13 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
   if (!bytes || !map) return null;
   const pdf = await PDFDocument.load(bytes);
   const form = pdf.getForm();
+  if (key === "aqha_stallion_breeding_report" && !values["choice.fees"]) values["choice.fees"] = "stallion";
+  if (key === "aqha_stallion_breeding_report" && values["breeding.mare_name"] && !/mare/.test(values["choice.fees"] ?? "")) {
+    values["choice.fees"] = `${values["choice.fees"]} mare`.trim();
+  }
+  if (key === "aqha_duplicate_certificate" && !values["choice.fees"]) values["choice.fees"] = "duplicate";
+  if (key === "aqha_registration_lease_form" && !values["choice.fees"]) values["choice.fees"] = "lease";
+  if (key === "aqha_corrected_certificate" && !values["choice.fees"]) values["choice.fees"] = "correction";
   const confirmed = new Set(confirmedDates);
   const dateReady = options.fillDate || confirmed.has("form.date") || confirmed.has("today") || confirmed.has("date") || !!values["form.date"];
   for (const row of map.text) {
@@ -397,15 +511,25 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
   }
   const payment = options.payment?.method || values["payment.method"];
   if (payment === "card" && options.payment?.card) fillCard(form, options.payment.card);
-  if (map.signatures?.length) await ensureSignatureFields(pdf, map.signatures);
+  if (key === "aqha_registration_application") selectColor(form, values["horse.color"] ?? "");
+  if (key === "aqha_transfer_report") {
+    try {
+      form.getCheckBox("TRANSFER FEE").check();
+    } catch {
+      // The fee box is optional on older copies of the form.
+    }
+  }
   if (options.signature) await applySignature(pdf, key, options.signature, payment);
   try {
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     form.updateFieldAppearances(font);
   } catch {
-    // Appearance streams are optional; field values are still stored.
+    // Appearance streams are optional; painted text below is what the download shows.
   }
-  return Buffer.from(await pdf.save());
+  await paintForm(pdf);
+  if (key === "aqha_registration_application") await paintSelectedColor(pdf, values["horse.color"] ?? "");
+  if (key === "aqha_transfer_report") await paintTransferInterests(pdf, values);
+  return finalPdf(pdf);
 }
 
 export async function valuesPdf(input: { title: string; horseName: string; rows: { label: string; value: string }[]; signature?: FillSignature | null }) {
@@ -433,9 +557,9 @@ export async function valuesPdf(input: { title: string; horseName: string; rows:
     const scale = Math.min(280 / image.width, 28 / image.height);
     page.drawImage(image, { x: 48, y: 56, width: image.width * scale, height: image.height * scale });
   }
-  return Buffer.from(await pdf.save());
+  return Buffer.from(await pdf.save({ useObjectStreams: false }));
 }
 
 export const INTERNATIONAL_SIGNATURE_SPOTS: MapSignature[] = [
-  { id: "owner", who: "You", owner: true, page: 1, x: 48, y: 56, width: 280, height: 28, field: "Signature of Owner or Authorized Agent" },
+  { id: "owner", who: "Owner", owner: true, page: 1, x: 48, y: 56, width: 280, height: 28, field: "Signature of Owner or Authorized Agent" },
 ];
