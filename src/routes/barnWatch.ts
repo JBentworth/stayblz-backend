@@ -31,6 +31,7 @@ import {
   cameraQualityUrl,
   cameraStatus,
   camerasForBarn,
+  camerasFromEnvCount,
   contentTypeFor,
   createWatchInvite,
   deviceKeyMatches,
@@ -94,14 +95,20 @@ import {
 } from "../lib/barnWatchSession";
 import {
   addDiscoveredCamera,
+  capacitySnapshot,
   createPairingCode,
   deviceCameraSecrets,
   deviceForKey,
+  hydrateBarnWatchDevices,
   listDevices,
   listDiscovered,
   pairDevice,
+  removeAddedCamera,
+  renameAddedCamera,
+  revokeDevice,
   saveDiscovered,
 } from "../lib/barnWatchDevices";
+import { barnWatchSelfServeOn } from "../lib/barnWatchSelfServe";
 import {
   CLIP_MAX_BYTES,
   clipById,
@@ -226,6 +233,11 @@ router.use((req, res, next) => {
   });
 });
 
+router.use(asyncRoute(async (_req, _res, next) => {
+  await hydrateBarnWatchDevices();
+  next();
+}));
+
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 function validatedTvHlsToken(req: Request) {
@@ -307,6 +319,20 @@ async function requireBarnAlertHandler(req: Request, res: Response, barnId: stri
     return false;
   }
   return true;
+}
+
+async function requireCameraOwner(req: Request, res: Response, barnId: string) {
+  if (!(await barnWatchIsOwner((req as AuthenticatedRequest).user, barnId))) {
+    fail(res, 403, "Only this barn's owner can add cameras.", "barn_watch_owner_only");
+    return false;
+  }
+  return true;
+}
+
+function requireSelfServe(res: Response) {
+  if (barnWatchSelfServeOn()) return true;
+  hidden(res);
+  return false;
 }
 
 function inviteOut(invite: Awaited<ReturnType<typeof createWatchInvite>>, includeLink = false) {
@@ -1397,8 +1423,8 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
-    res.json(createPairingCode(barnId));
+    if (!(await requireCameraOwner(req, res, barnId))) return;
+    res.json(await createPairingCode(barnId, (req as AuthenticatedRequest).user.id));
   }),
 );
 
@@ -1411,8 +1437,29 @@ router.get(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
     res.json(listDevices(barnId));
+  }),
+);
+
+router.post(
+  "/:barnId/watch-devices/:deviceId/revoke",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const deviceId = String(req.params.deviceId ?? "");
+    if (!isUuid(barnId) || !isUuid(deviceId)) {
+      hidden(res);
+      return;
+    }
+    if (!requireSelfServe(res)) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
+    const revoked = await revokeDevice(barnId, deviceId, (req as AuthenticatedRequest).user.id);
+    if (!revoked) {
+      hidden(res);
+      return;
+    }
+    res.json(revoked);
   }),
 );
 
@@ -1453,7 +1500,7 @@ router.get(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
     res.json(listDiscovered(barnId).map(({ ip: _ip, ...camera }) => camera));
   }),
 );
@@ -1468,20 +1515,28 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireOwner(req, res, barnId))) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
     const name = typeof req.body?.name === "string" ? req.body.name : "";
-    const added = addDiscoveredCamera({
+    const requestedMode = typeof req.body?.mode === "string" ? req.body.mode : "watch";
+    const added = await addDiscoveredCamera({
       barnId,
       discoveredId,
       name,
       username: typeof req.body?.username === "string" ? req.body.username : undefined,
       password: typeof req.body?.password === "string" ? req.body.password : undefined,
+      mode: requestedMode,
+      envCameraCount: camerasFromEnvCount(),
     });
     if (!added) {
       hidden(res);
       return;
     }
-    if (typeof req.body?.mode === "string") {
+    if ("error" in added) {
+      fail(res, 400, "Battery cameras are not suitable for foal watch.", "barn_watch_battery_unsuitable");
+      return;
+    }
+    const mode = barnWatchSelfServeOn() ? (requestedMode === "foaling" || requestedMode === "security" || requestedMode === "vet_alert" ? requestedMode : "watch") : requestedMode;
+    if (barnWatchSelfServeOn() || typeof req.body?.mode === "string") {
       const { getMonitoring, hydrateBarnWatchMonitor, parseMonitoring, saveMonitoring } = await import("../lib/barnWatchMonitor.js");
       await hydrateBarnWatchMonitor();
       const { barnWatchMonitorLoaded } = await import("../lib/barnWatchMonitor.js");
@@ -1489,7 +1544,7 @@ router.post(
         fail(res, 503, "Camera settings could not be loaded, so nothing was saved.", "barn_watch_settings_unavailable");
         return;
       }
-      const parsed = parseMonitoring({ mode: req.body.mode }, getMonitoring(barnId, added.id));
+      const parsed = parseMonitoring({ mode }, getMonitoring(barnId, added.id));
       if (parsed) {
         const saved = await saveMonitoring(barnId, added.id, parsed, {
           actorUserId: (req as AuthenticatedRequest).user.id,
@@ -1501,7 +1556,78 @@ router.post(
         }
       }
     }
-    res.status(201).json({ id: added.id, name: added.name });
+    res.status(201).json({ id: added.id, name: added.name, mode: added.mode, status: added.status });
+  }),
+);
+
+router.get(
+  "/:barnId/camera-capacity",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    if (!isUuid(barnId)) {
+      hidden(res);
+      return;
+    }
+    if (!requireSelfServe(res)) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
+    res.json(capacitySnapshot(barnId, camerasFromEnvCount()));
+  }),
+);
+
+router.patch(
+  "/:barnId/cameras/:cameraId",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!requireSelfServe(res)) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
+    const name = typeof req.body?.name === "string" ? req.body.name : "";
+    if (!name.trim()) {
+      fail(res, 400, "Send the camera name.", "barn_watch_camera_name");
+      return;
+    }
+    const renamed = await renameAddedCamera(barnId, cameraId, name);
+    if (!renamed) {
+      hidden(res);
+      return;
+    }
+    res.json(renamed);
+  }),
+);
+
+router.delete(
+  "/:barnId/cameras/:cameraId",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!requireSelfServe(res)) return;
+    if (!(await requireCameraOwner(req, res, barnId))) return;
+    const removed = await removeAddedCamera(barnId, cameraId);
+    if (!removed) {
+      hidden(res);
+      return;
+    }
+    const { getMonitoring, hydrateBarnWatchMonitor, parseMonitoring, saveMonitoring } = await import("../lib/barnWatchMonitor.js");
+    await hydrateBarnWatchMonitor();
+    const parsed = parseMonitoring({ mode: "watch", watchdogEnabled: false }, getMonitoring(barnId, cameraId));
+    if (parsed) {
+      await saveMonitoring(barnId, cameraId, parsed, {
+        actorUserId: (req as AuthenticatedRequest).user.id,
+        source: "camera_remove",
+      });
+    }
+    res.json(removed);
   }),
 );
 
@@ -1874,6 +2000,10 @@ barnWatchDevice.use((_req, res, next) => {
   }
   next();
 });
+barnWatchDevice.use(asyncRoute(async (_req, _res, next) => {
+  await hydrateBarnWatchDevices();
+  next();
+}));
 barnWatchDevice.get(
   "/device/tuning",
   asyncRoute(async (req, res) => {
@@ -1905,10 +2035,14 @@ barnWatchDevice.get(
     const secrets = new Map(deviceCameraSecrets(barnId).map((row) => [row.id, row]));
     res.json({
       ...config,
-      cameras: config.cameras.map((camera) => ({
-        ...camera,
-        ...(secrets.get(camera.id) ?? {}),
-      })),
+      cameras: config.cameras.map((camera) => {
+        const extra = secrets.get(camera.id) ?? {};
+        if (barnWatchSelfServeOn()) {
+          const { username: _username, password: _password, ...safe } = extra as Record<string, unknown>;
+          return { ...camera, ...safe };
+        }
+        return { ...camera, ...extra };
+      }),
     });
   }),
 );
@@ -1925,7 +2059,7 @@ barnWatchDevice.post(
       fail(res, 400, "Send the pairing code and a device name.", "barn_watch_pair_invalid");
       return;
     }
-    const paired = pairDevice({ code, deviceName, hwInfo: req.body?.hwInfo });
+    const paired = await pairDevice({ code, deviceName, hwInfo: req.body?.hwInfo });
     if (!paired) {
       fail(res, 401, "That pairing code is not valid.", "barn_watch_pair_invalid");
       return;
@@ -1960,7 +2094,8 @@ barnWatchDevice.post(
       fail(res, 401, "This barn camera device is not authorized.", "barn_watch_device_unauthorized");
       return;
     }
-    const saved = saveDiscovered(auth.barnId, req.body);
+    const paired = deviceForKey(auth.sent);
+    const saved = await saveDiscovered(auth.barnId, req.body, paired?.id ?? null);
     if (!saved) {
       fail(res, 400, "Send the cameras this barn box found.", "barn_watch_discovered_invalid");
       return;

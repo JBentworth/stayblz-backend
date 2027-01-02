@@ -56,6 +56,9 @@ If the tunnel uses Cloudflare Access, put the service token in `upstreamHeaders`
 | --- | --- |
 | `FEATURE_BARN_WATCH` | Exactly `on` to open the routes. Default off. |
 | `FEATURE_BARN_WATCH_CALLS` | Exactly `on` to place foaling voice calls. Default off. |
+| `BARN_WATCH_SELF_SERVE` | Exactly `on` to persist Barn Bridge pairing, discovered cameras, and owner add/rename/remove. Default off. |
+| `BARN_WATCH_MAX_STREAMS` | Per-server live camera limit. Adding past the limit stores the camera as `pending_capacity` and records an owner notice. No spending and no auto-resize. |
+| `BARN_WATCH_BRIDGE_ORIGIN` | Optional go2rtc origin the Barn Bridge publishes to. Stream URLs are built from this origin and the camera stream name. Recorder logins stay on the bridge. |
 | `BARN_CAMERAS_JSON` | Map of barn UUID to that barn's cameras `[{id, name, barnId?, subUrl?, mainUrl?, snapshotUrl?, upstreamHeaders?}]`. A camera is served only under its map key. If `barnId` is set, it must match that key. Supreme Q Racing cameras belong only under that barn's id. `upstreamHlsUrl` is accepted as `subUrl`. |
 | `BARN_WATCH_MAX_SUB_STREAMS` | Max concurrent live sub streams per signed-in viewer. Default 16. |
 | `BARN_WATCH_TEST_STREAM` | `1` forces the public test HLS stream |
@@ -79,7 +82,9 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 ## API
 
-`GET /api/features` reports `barnWatch` and `barnWatchCalls`.
+`GET /api/features` reports `barnWatch`, `barnWatchCalls`, `barnWatchSelfServe`, and `barnWatchTv`.
+
+`GET /api/me/barn-watch/barns` signed-in user → `{barns:[{id, name, cameras:[{id, name, mode, status, thumbnailPath}], alerts:{active, recent}}]}`. Lists every barn the user can watch with the same authorization as `GET /api/barns/:barnId/cameras`: owner or manager membership, or an accepted invite / env grant. A revoked invite drops that barn. Barns the user cannot open are omitted.
 
 `GET /api/barns/:barnId/cameras` → `[{id, name, hasMain, hasSnapshot, status, isTest, playbackPath, mainPlaybackPath, snapshotPath}]`. Viewers get 200 when `FEATURE_BARN_WATCH=on` and 404 when it is off.
 
@@ -135,7 +140,7 @@ During a stall pause, a critical `down_long` sends one push labeled `during clea
 
 `GET/PUT /api/barns/:barnId/cameras/:id/monitoring` owner or manager. Body: `{mode, sensitivity, timezone, schedule, zones, recipients, watchdogEnabled, severityOverrides, profile}`. `profile` is the night watch: `nightStart`/`nightEnd` (default `20:00`–`06:00` in the camera timezone), `nightSensitivity` (`high`, threshold 0.5), `daySensitivity` (`med`, 0.65), confirmation windows, and `minLyingFrameRatio` (0.8). Night cannot be less sensitive than day. Changes are audit-logged.
 
-`GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, effective threshold, `eventTypes`, `eventTypeAliases`, and `profile`. Foaling `eventTypes` are `restless`, `up_down`, `down_long`, `horse_not_visible`, `no_video`, `video_restored`. Watch advertises none. Legacy names are advertised as `mare_down_prolonged` → `down_long`, `foaling_suspected` → `up_down`, `foaling` → `down_long`, and `no_horse` → `horse_not_visible`. Storage keeps `foaling`, `foaling_suspected`, and `mare_down_prolonged` as posted. Top-level `detector.states` are `standing`, `lying`, `not_visible`, and `person_present`. `not_visible` must never be mapped to `down_long` or `up_down`. `profile.active` is `day` or `night` from the event-time clock in the barn timezone. `profile.threshold` and `profile.confirmation` (`upDownConfirmSec`, `downLongSec`) are the values for that active window. Day confirmation defaults are 30s / 180s; night defaults are 15s / 108s.
+`GET /api/barn-watch/device/config?barnId=` device key. Returns each camera's mode, zones, schedule, sensitivity, effective threshold, `eventTypes`, `eventTypeAliases`, and `profile`. When `BARN_WATCH_SELF_SERVE=on`, DB cameras added through the bridge are included and recorder passwords are omitted. Foaling `eventTypes` are `restless`, `up_down`, `down_long`, `horse_not_visible`, `no_video`, `video_restored`. Watch advertises none. Legacy names are advertised as `mare_down_prolonged` → `down_long`, `foaling_suspected` → `up_down`, `foaling` → `down_long`, and `no_horse` → `horse_not_visible`. Storage keeps `foaling`, `foaling_suspected`, and `mare_down_prolonged` as posted. Top-level `detector.states` are `standing`, `lying`, `not_visible`, and `person_present`. `not_visible` must never be mapped to `down_long` or `up_down`. `profile.active` is `day` or `night` from the event-time clock in the barn timezone. `profile.threshold` and `profile.confirmation` (`upDownConfirmSec`, `downLongSec`) are the values for that active window. Day confirmation defaults are 30s / 180s; night defaults are 15s / 108s.
 
 `POST /api/barns/:barnId/watch-events/:id/feedback` `{label:'real'|'false_alarm'|'missed', reason?, note?}`. False alarm `reason` is `chores`, `person`, `animal`, `lighting`, or `other`. Feedback is stored with event id, camera, reason, user, and time. It does not mute any alert.
 
@@ -149,15 +154,35 @@ During a stall pause, a critical `down_long` sends one push labeled `during clea
 
 Monitoring tables are in `migrations/202701090003_barn_watch_monitoring.sql`. That file was applied on 2027-01-01, but the API did not read or write it, so a restart reset every camera to Watch. The API now loads and saves those rows. `GET /api/barns/:barnId/cameras/:id/monitoring/audit` is owner or manager and lists who changed a camera, when, and the old and new values. Extra columns, the audit table, and pending escalations are in `migrations/202701090015_barn_watch_settings.sql` with a down file and apply request `db/apply-requests/202701090015_barn_watch_settings.apply`. Applying 015 adds columns and tables only. It does not change any camera's current mode and does not seed a Stall 1 `down_long` cap. Deploy does not apply 015. Until 015 is applied, mode, sensitivity, threshold, schedule, zones, and recipients still persist on the 003 table. #607 feedback tuning reads those saved values and does not write them back. Training clip bytes stay in memory.
 
-`POST /api/barns/:barnId/watch-devices/pairing-code` owner → `{code, expiresAt}`. The code is 6 characters and lasts 15 minutes.
+## Barn Bridge self-serve
 
-`POST /api/barn-watch/device/pair` no auth, rate-limited, `{code, deviceName, hwInfo}` → `{barnId, deviceId, deviceKey}`. Only the key hash is stored. `BARN_WATCH_DEVICE_KEYS_JSON` remains a fallback.
+A future Stayblz Barn Bridge sits on the barn LAN, pairs by code, connects outbound only, keeps recorder logins locally, and publishes streams to Stayblz go2rtc. Stayblz never port-forwards and never stores recorder passwords. Only barn owners add or remove cameras. New cameras default to `watch` (Just watch). Foaling is used only when the owner picks it. Battery cameras such as Reolink Argus are flagged unsuitable for foal watch.
 
-`POST /api/barn-watch/device/cameras/discovered` device key, `[{ip, mac, model, manufacturer, rtspOk, onvifOk, needsCredentials}]`.
+Phase 1 (this change, no droplet changes): persist pairing, devices, discovery, and added cameras; merge `BARN_CAMERAS_JSON` with DB cameras; owner rename/remove/revoke; capacity notices; watchdog scans DB-camera barns. Hidden unless `BARN_WATCH_SELF_SERVE=on`.
 
-`GET /api/barns/:barnId/watch-devices` and `GET /api/barns/:barnId/discovered-cameras` owner or admin. The browser list omits camera IPs. Heartbeat online means a heartbeat in the last 90 seconds.
+Phase 2: ship the Barn Bridge client, outbound tunnel, and go2rtc publish path.
 
-`POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode, username?, password?}`. Credentials are encrypted at rest, sent only in device config, and never returned to browsers.
+Phase 3: frontend Add cameras wizard and All barns view.
+
+`POST /api/barns/:barnId/watch-devices/pairing-code` owner → `{code, expiresAt}`. The code is 6 characters and lasts 15 minutes. Managers get 403 `Only this barn's owner can add cameras.` When self-serve is on, only the code hash is stored, the code is single-use, and creating a new code replaces the unused code for that barn.
+
+`POST /api/barn-watch/device/pair` no auth, rate-limited, `{code, deviceName, hwInfo}` → `{barnId, deviceId, deviceKey}`. Only the key hash is stored. Expired or reused codes return 401. `BARN_WATCH_DEVICE_KEYS_JSON` remains a fallback.
+
+`POST /api/barn-watch/device/cameras/discovered` device key, `[{ip, mac, model, manufacturer, rtspOk, onvifOk, needsCredentials, recorderId?, channelNumber?, battery?}]`.
+
+`GET /api/barns/:barnId/watch-devices` and `GET /api/barns/:barnId/discovered-cameras` owner only. The browser list omits camera IPs. Discovered rows include `recorderId`, `channelNumber`, `battery`, and `foalWatchSuitable`. Heartbeat online means a heartbeat in the last 90 seconds.
+
+`POST /api/barns/:barnId/discovered-cameras/:id/add` `{name, mode?}`. Default mode is `watch`. `mode: "foaling"` is accepted only when the owner picks it, and is refused for battery cameras. When self-serve is on, username and password are ignored and never stored. The response is `{id, name, mode, status}` where status is `live` or `pending_capacity`.
+
+`GET /api/barns/:barnId/camera-capacity` owner, self-serve on → `{barnId, maxStreams, usedStreams, remaining, pending, notices}`.
+
+`PATCH /api/barns/:barnId/cameras/:cameraId` owner, self-serve on, `{name}` renames a DB camera.
+
+`DELETE /api/barns/:barnId/cameras/:cameraId` owner, self-serve on. Soft-deletes the camera, stops listing and monitoring, and keeps history.
+
+`POST /api/barns/:barnId/watch-devices/:deviceId/revoke` owner, self-serve on. The device key stops working immediately.
+
+`GET /api/barn-watch/device/config` returns DB cameras for the paired bridge. When self-serve is on it includes recorder/channel/stream fields and never returns cloud-stored recorder passwords.
 
 Device routes accept `X-Barn-Watch-Device-Key: <token>` or `Authorization: Bearer <token>`. The key maps to exactly one barn.
 
@@ -197,7 +222,7 @@ Dead-man: every 30 seconds, one process. Heartbeats persist per barn device and 
 
 Critical chain: step 1 in-app and push to current barn members with alerts on; after `ESCALATION_SECONDS`, SMS the on-call list, or barn members when that list is empty; then Telnyx calls in on-call order (put Jason first for Supreme Q), with the same member fallback when on-call is empty. Press 1, reply `SEEN` or `1`, or tap Seen it. Any current member ack stops everyone. After `BARN_WATCH_CALL_ROUNDS`, SMS repeats until acked. If alert delivery throws or a recipient/channel pair fails, the device event response is 503 with `deliveryOk: false`, the failure is logged with barn/camera/event ids, and the owner can see a failed attempt. A retry of the same event id sends only to recipient/channel pairs that have not already succeeded, and it does not restart an escalation that is already running. Concurrent retries claim each pair in `barn_watch_alert_claims` so two processes cannot send the same pair twice. A duplicate post after full success sends nothing new. After a restart, device ingest restores the newest persisted event ids from `barn_watch_device_events`. A failed dedupe read is logged and the event is still accepted. Delivery reloads saved attempts and open escalations before deciding whether anything still needs to be sent. Calls claim the recipient, round, and attempt before dialing, so later rounds can call the same person again. A claim already owned for that round schedules another attempt instead of ending the chain. Watching-restored push honors the saved push opt-out. A claim RPC error is logged with its code; delivery then uses the in-memory claim, and a call claim error still places the call.
 
-Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. Dead-man heartbeats, camera watch state, last events, and outage dedupe are in `migrations/202701090009_barn_watch_deadman.sql` with a down file and apply request `db/apply-requests/202701090009_barn_watch_deadman.apply`. Cross-process alert send claims are in `migrations/202701090016_barn_watch_alert_claims.sql` with a down file and apply request `db/apply-requests/202701090016_barn_watch_alert_claims.apply`. Night profile, stored confidence, and `suppressed_reason` are in `migrations/202701090018_barn_watch_night_profile.sql` with a down file and apply request `db/apply-requests/202701090018_barn_watch_night_profile.apply`. That migration is new for this change, grants `service_role` on the table and functions, and notifies PostgREST to reload schema. Until those tables exist, the API keeps this state in process memory.
+Device tables are in `migrations/202701090004_barn_watch_devices.sql` with a down file. Self-serve pairing hashes, revoke columns, recorder/channel/stream fields, soft delete, and capacity notices are in `migrations/202701090026_barn_watch_self_serve.sql` with a down file and apply request `db/apply-requests/202701090026_barn_watch_self_serve.apply`. 024 is alert notes on main. 025 is taken by open PRs #659 and #646. Deploy does not apply 026. Ingest, attempts, push subscriptions, and test schedules are in `migrations/202701090005_barn_watch_ingest.sql` with a down file. Dead-man heartbeats, camera watch state, last events, and outage dedupe are in `migrations/202701090009_barn_watch_deadman.sql` with a down file and apply request `db/apply-requests/202701090009_barn_watch_deadman.apply`. Cross-process alert send claims are in `migrations/202701090016_barn_watch_alert_claims.sql` with a down file and apply request `db/apply-requests/202701090016_barn_watch_alert_claims.apply`. Night profile, stored confidence, and `suppressed_reason` are in `migrations/202701090018_barn_watch_night_profile.sql` with a down file and apply request `db/apply-requests/202701090018_barn_watch_night_profile.apply`. That migration is new for this change, grants `service_role` on the table and functions, and notifies PostgREST to reload schema. Until those tables exist, the API keeps this state in process memory.
 
 Feedback, training reset, and event JPEG copies are in `migrations/202701090010_barn_watch_feedback.sql` with a down file. The apply request is `db/apply-requests/202701090010_barn_watch_feedback.apply`. Until applied, feedback and snapshots stay in process memory.
 

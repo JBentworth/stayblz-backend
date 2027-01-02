@@ -90,6 +90,7 @@ export function featureFlags() {
     barnWatch: barnWatchOn(),
     barnWatchCalls: barnWatchCallsOn(),
     barnWatchTv: barnWatchTvOn(),
+    barnWatchSelfServe: barnWatchSelfServeOn(),
     quickbooksImport: quickbooksImportOn(),
     stakesUpcomingPast: stakesUpcomingPastOn(),
     jameson: jamesonOn(),
@@ -209,6 +210,11 @@ export function barnWatchCallsOn() {
 /** Off unless the value is exactly "on". Barn Watch TV pairing and the read-only dashboard stay hidden otherwise. */
 export function barnWatchTvOn() {
   return barnWatchOn() && (process.env.FEATURE_BARN_WATCH_TV ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Barn Bridge self-serve pairing stays hidden otherwise. */
+export function barnWatchSelfServeOn() {
+  return (process.env.BARN_WATCH_SELF_SERVE ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
