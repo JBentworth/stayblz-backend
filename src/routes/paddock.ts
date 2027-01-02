@@ -207,7 +207,13 @@ router.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase.rpc("paddock_home", { p_user: user(req).id });
     if (error) return paddockUnavailable(res);
-    res.json({ meetings: ((data ?? []) as Meeting[]).map((m) => withLive(present(m))), maxPeople: PADDOCK_MAX_PEOPLE });
+    const seen = new Set<string>();
+    const meetings = ((data ?? []) as Meeting[]).filter((meeting) => {
+      if (!meeting?.id || seen.has(meeting.id)) return false;
+      seen.add(meeting.id);
+      return true;
+    }).map((m) => withLive(present(m)));
+    res.json({ meetings, maxPeople: PADDOCK_MAX_PEOPLE });
   }),
 );
 

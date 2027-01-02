@@ -590,7 +590,7 @@ export async function loadCatalog(admin: boolean): Promise<Catalog> {
 
 async function readCatalog(admin: boolean): Promise<Catalog> {
   // id is unique, so a table larger than this cap still returns the same races.
-  const raceQuery = supabase.from("nomination_races").select("*").order("id").limit(500);
+  const raceQuery = supabase.from("nomination_races").select("*").order("id").limit(2000);
   const [raceResult, regionResult, trackResult] = await Promise.all([
     admin ? raceQuery : raceQuery.eq("status", "published"),
     supabase.from("nomination_regions").select("id,slug,name,sort").limit(50),
@@ -706,6 +706,22 @@ function dedupeCatalog(catalog: Catalog): Catalog {
 
 function deadlineDedupeKey(row: Record<string, unknown>) {
   return [row.race_id, row.kind ?? "", day(row.due_on) ?? "", row.amount_cents ?? "", String(row.label ?? "").trim().toLowerCase()].join("|");
+}
+
+function presentedDeadlineKey(row: { dueOn?: unknown; label?: unknown; amountCents?: unknown; kind?: unknown; id?: unknown }) {
+  return [row.kind ?? "", row.dueOn ?? "", row.amountCents ?? "", String(row.label ?? "").trim().toLowerCase()].join("|");
+}
+
+function dedupePresentedDeadlines<T extends { dueOn?: unknown; label?: unknown; amountCents?: unknown; kind?: unknown; id?: unknown }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const row of rows) {
+    const key = presentedDeadlineKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(row);
+  }
+  return kept;
 }
 
 /** One payment step per race, date, amount, and label. Seed rows and stored rows can repeat. */
@@ -1201,7 +1217,7 @@ function calendarItems(catalog: Catalog, events: Map<string, Record<string, unkn
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
     const base = {
       raceId: race.id as string,
-      raceName: String(race.name),
+      raceName: cleanRaceName(race.name, race.year, track?.name),
       seriesKey: text(race.series_key),
       trackName: text(track?.name),
     };
@@ -1295,9 +1311,11 @@ export async function raceDetail(raceId: string, admin: boolean) {
   const catalog = await loadCatalog(admin);
   const race = catalog.races.find((row) => row.id === raceId);
   if (!race) throw new NominationError(404, "That race was not found.", "not_found");
-  const deadlines = deadlinesFor(catalog, raceId)
-    .sort((a, b) => Number(a.seq) - Number(b.seq))
-    .map((row) => presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined));
+  const deadlines = dedupePresentedDeadlines(
+    deadlinesFor(catalog, raceId)
+      .sort((a, b) => Number(a.seq) - Number(b.seq))
+      .map((row) => presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined)),
+  );
   const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
   const presented = { ...presentRace(race, track, regionsOf(catalog, raceId)), ...seasonFields(race, deadlinesFor(catalog, raceId)) };
   const counts = await raceDocumentCounts([raceId]);

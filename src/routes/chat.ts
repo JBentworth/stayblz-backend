@@ -21,6 +21,7 @@ import { bumpChat, bumpPeople, bumpTyping, chatVersion, liveParams, membersOf, m
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
 import { rememberUser } from "../lib/userCache";
+import { chatPhotoPlaceholder, presentChatList, presentChatPreview, storedChatPath } from "../lib/chatPresent";
 import {
   dropChatCache,
   dropMediaCache,
@@ -122,6 +123,7 @@ function decorate(kind: ChatKind, me: string, data: any, version?: number) {
   c.typing = typers(kind, c.id, me);
   // The browser sends this back as `v`, so its next updates request can wait for a change.
   data.v = version ?? chatVersion(kind, c.id);
+  data.conversation = presentChatPreview(c) as typeof c;
 }
 
 /** Last-sent errors for uploads: per person, 40 files per 10 minutes. */
@@ -229,7 +231,7 @@ export function chatRoutes(kind: ChatKind) {
         }
       }
       res.setHeader("Cache-Control", "private, max-age=5");
-      res.json({ conversations: rows });
+      res.json({ conversations: presentChatList(rows) });
     }),
   );
 
@@ -480,26 +482,42 @@ export function chatRoutes(kind: ChatKind) {
       let servedType = rule ? data.type : "application/octet-stream";
       let servedName = String(data.name);
       let servedSize = Number(data.size) || 0;
+      const storedPath = storedChatPath(data);
       const openStored = async (storagePath: string) => chatStorage.open(storagePath, range);
+      const sendPlaceholder = () => {
+        const png = chatPhotoPlaceholder();
+        res.status(200);
+        res.setHeader("Content-Type", "image/png");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "private, max-age=60");
+        res.setHeader("Content-Length", String(png.length));
+        res.setHeader("Content-Disposition", "inline; filename=\"photo.png\"");
+        return res.end(png);
+      };
+      if (!storedPath) {
+        if (rule?.image) return sendPlaceholder();
+        return res.status(404).json({ error: "This file is no longer available." });
+      }
       try {
         if (rule?.video && chatVideoTranscodeOn()) {
           try {
-            file = await openStored(playPath(data.path));
+            file = await openStored(playPath(storedPath));
             servedType = "video/mp4";
             servedName = mp4FileName(servedName);
             if (file.size !== null) servedSize = file.size;
           } catch (playError) {
             if ((playError as Error).message === "range_not_satisfiable") throw playError;
-            file = await openStored(data.path);
+            file = await openStored(storedPath);
           }
         } else {
-          file = await openStored(data.path);
+          file = await openStored(storedPath);
         }
       } catch (e) {
         if ((e as Error).message === "range_not_satisfiable") {
           res.setHeader("Content-Range", `bytes */${servedSize}`);
           return res.status(416).end();
         }
+        if (rule?.image) return sendPlaceholder();
         return res.status(404).json({ error: "This file is no longer available." });
       }
       if (servedType === "video/mp4") servedName = mp4FileName(servedName);

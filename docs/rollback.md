@@ -1,3 +1,7 @@
+# Jan 2 live sweep QA
+
+Pre-merge `main` is `0b58b790`. Nominations, community people, Claim Game picks, chat previews, marketplace search and display, horse-search freshness, breeding-report access, paddock and nomination dedupe, and `/api/status` restart degrade are on `cursor/qa-jan2-sweep-d78f`. Migration `migrations/202701090025_qa_jan2_read_indexes.sql` is additive and is not applied by deploy. Pair: `migrations/202701090025_qa_jan2_read_indexes.down.sql`. Apply request: `db/apply-requests/202701090025_qa_jan2_read_indexes.apply`. The Californa location correction is `scripts/marketplace-californa-location.sql` and stays unapplied. To roll back the API, redeploy `0b58b790`.
+
 # AI Fill stored records and provider health
 
 Pre-merge `main` is `2e8685df`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.

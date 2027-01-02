@@ -196,14 +196,14 @@ test("the chat list shows the latest reaction until a newer message; taking it b
   assert.equal(mine.emoji, "❤️");
   assert.equal(mine.mine, true);
   assert.equal(mine.toMe, false);
-  assert.equal(mine.body, "**Bolt** looks sharp");
+  assert.equal(mine.body, "Bolt looks sharp");
   assert.equal(mine.message, benSaid.id);
   const theirs = (await row(ben)).lastReaction;
   assert.equal(theirs.mine, false);
   assert.equal(theirs.toMe, true);
   assert.equal(theirs.byName, "Ann Archer");
   // A reaction doesn't make the chat unread or change the last message.
-  assert.equal((await row(ann)).lastMessage, "**Bolt** looks sharp");
+  assert.equal((await row(ann)).lastMessage, "Bolt looks sharp");
   // The open chat carries it too (its header is the same preview).
   assert.equal((await call(ann, `/api/messages/${annBen}`)).data.conversation.lastReaction.emoji, "❤️");
 
@@ -229,7 +229,7 @@ test("the chat list shows the latest reaction until a newer message; taking it b
   const third = (await say(ben, annBen, tip)).data.message;
   await react(ann, third.id, "🤫");
   const body = (await row(ann)).lastReaction.body;
-  assert.equal(body, tip);
+  assert.equal(body, "Tip for Saturday: (spoiler)");
   assert.equal(plainMessage(body), "Tip for Saturday: (spoiler)");
 });
 

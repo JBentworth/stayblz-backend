@@ -11,6 +11,7 @@ import { contentDisposition, PAPER_FILE_TYPES } from "../lib/horsePapers";
 import { featureGate } from "../lib/features";
 import { breedCode } from "../lib/careNetwork";
 import { confirmedMares, reportDocument, reportRoute, REPORT_STATUSES, type MareRow } from "../lib/breedingReport";
+import { uniqueStrings } from "../lib/labelDedupe";
 import { fillRegistryPdf } from "../lib/registryPdf";
 import { prefillValues } from "../lib/registryPrefill";
 import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
@@ -50,10 +51,10 @@ async function accessFor(viewer: string, stallion: Stallion) {
     const documented = (data ?? []).some((horse) => {
       const breed = breedCode(horse.breed);
       if (breed !== route.breed) return false;
-      const reg = String(horse.registration_number ?? "").trim().toUpperCase();
-      const stallionReg = stallion.registration.trim().toUpperCase();
+      const reg = String(horse.registration_number ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      const stallionReg = stallion.registration.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
       if (stallionReg && reg === stallionReg) return true;
-      return !stallionReg && String(horse.name).trim().toLowerCase() === stallion.name.trim().toLowerCase();
+      return String(horse.name).trim().toLowerCase() === stallion.name.trim().toLowerCase();
     });
     if (documented) return "owner" as const;
   }
@@ -78,6 +79,14 @@ async function accessFor(viewer: string, stallion: Stallion) {
       .limit(1);
     if (farmError) throw farmError;
     if (farm?.length) return "agent" as const;
+    const { data: farmOwner, error: farmOwnerError } = await supabase
+      .from("stallion_farms")
+      .select("id")
+      .eq("id", stallion.farm_id)
+      .eq("owner_id", viewer)
+      .limit(1);
+    if (farmOwnerError) throw farmOwnerError;
+    if (farmOwner?.length) return "owner" as const;
   }
   return null;
 }
@@ -142,6 +151,7 @@ export function mountBreedingReports(router: Router) {
         stallion: { id: stallion.id, name: stallion.name, breed: route.breed },
         seasonYear: season,
         ...reportDocument(route.registry, stallion.name),
+        breedingMethods: uniqueStrings(reportDocument(route.registry, stallion.name).breedingMethods),
         registry: route.registry,
         candidates: await candidates(stallion.id, season),
         report: report

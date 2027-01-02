@@ -1286,9 +1286,13 @@ async function withPicksDeadline<T>(work: Promise<T>, fallback: () => T | null):
   }
 }
 
+const picksLoad = new Map<string, Promise<PicksBody>>();
+
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
-  const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
+  const peekedRules = rulesOverride
+    ? cloneRules(rulesOverride)
+    : peekUser<ScoutRules>(userId, "claim-scout-rules") ?? (picksFastOn() ? await loadScoutRules(userId).catch(() => null) : null);
   if (peekedRules && picksFastOn()) {
     const fastKey = picksFastKey(userId, limit, peekedRules, window);
     const peekedFast = readFastPicks(fastKey, PICKS_FAST_MS);
@@ -1305,19 +1309,28 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
       return notePicksOk(body);
     }
   }
-  try {
-    const body = await withPicksDeadline(
-      computeClaimPicks(userId, limit, rulesOverride, window, started),
-      () => stalePicksFor(userId, limit, peekedRules, window),
-    );
-    return notePicksOk(body);
-  } catch (error) {
-    lastPicksErrorAt = Date.now();
-    const kept = stalePicksFor(userId, limit, peekedRules, window);
-    if (kept) return kept;
-    if (error instanceof ClaimGameUnavailable) throw error;
-    throw new ClaimGameUnavailable("Top 20 picks aren't available right now. Try again.");
-  }
+  const loadKey = `${userId}|${limit}|${window}|${rulesOverride ? JSON.stringify(rulesOverride) : "saved"}`;
+  const running = picksLoad.get(loadKey);
+  if (running) return running;
+  const job = (async () => {
+    try {
+      const body = await withPicksDeadline(
+        computeClaimPicks(userId, limit, rulesOverride, window, started),
+        () => stalePicksFor(userId, limit, peekedRules, window),
+      );
+      return notePicksOk(body);
+    } catch (error) {
+      lastPicksErrorAt = Date.now();
+      const kept = stalePicksFor(userId, limit, peekedRules, window);
+      if (kept) return kept;
+      if (error instanceof ClaimGameUnavailable) throw error;
+      throw new ClaimGameUnavailable("Top 20 picks aren't available right now. Try again.");
+    }
+  })().finally(() => {
+    if (picksLoad.get(loadKey) === job) picksLoad.delete(loadKey);
+  });
+  picksLoad.set(loadKey, job);
+  return job;
 }
 
 /** Score the shared upcoming pool after a board warm-up so the first Top 20 read is cached. */

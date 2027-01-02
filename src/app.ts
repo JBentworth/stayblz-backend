@@ -340,7 +340,11 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     lastOkAt: picks.lastOkAt,
     lastErrorAt: picks.lastErrorAt,
   };
-  const reported = statusResponse(statusCache.database, speed, { stallions, claimGame });
+  const reported = statusResponse(statusCache.database, speed, {
+    stallions,
+    claimGame,
+    restarting: process.env.NODE_ENV !== "test" && process.uptime() < 300,
+  });
   const sheets = raceSheetFreshness();
   res.status(reported.httpStatus).json({
     ok: reported.ok,

@@ -7,6 +7,7 @@ import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { savedReadsEnabled } from "./formFavSaved";
 import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
+import { canonicalTrack, shownTrackName } from "./trackNames";
 import { personGroup } from "./personName";
 import { supabase } from "./supabase";
 
@@ -118,6 +119,8 @@ function tally(starts: Start[]) {
 
 /** One track, whether the stored row used a slug, a short name, or the published name. */
 export function trackVenue(track: string | null | undefined, slug?: string | null) {
+  const canon = canonicalTrack(track) ?? canonicalTrack(slug);
+  if (canon) return { key: canon.key, venue: shownTrackName(track, slug) ?? canon.name };
   const key = hrnSlug(track) ?? hrnSlug(slug) ?? (slug || track || "").trim().toLowerCase();
   if (!key) return null;
   const named = canonicalTrackName(key) ?? canonicalTrackName(track) ?? canonicalTrackName(slug);
@@ -639,7 +642,7 @@ export async function ownRunner(id: number, window?: number) {
       distanceMeters: Number(row.distanceMeters),
     })),
     conditions: group(starts, (start) => start.condition, "condition"),
-    venues: group(starts, (start) => start.track, "venue").slice(0, 30),
+    venues: groupTracks(starts).slice(0, 30),
     spells: [],
     jockeys: group(starts, (start) => start.jockey, "jockeyName").slice(0, 20),
     classProfile: null,

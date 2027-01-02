@@ -356,7 +356,7 @@ export async function loadStallionDirectoryFast(who: string, q: Query) {
       feeCurrency: stallion.fee_currency,
       feeTerms: stallion.fee_terms,
       availability: stallion.availability,
-      methods: stallion.methods,
+      methods: Array.isArray(stallion.methods) ? [...new Set(stallion.methods.map((item) => String(item)))] : stallion.methods,
       firstSeason: stallion.first_season,
       ownerName: claimed ? stallion.owner_name : "",
       raceRecord: stallion.race_record,
