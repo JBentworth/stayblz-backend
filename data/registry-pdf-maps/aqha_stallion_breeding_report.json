@@ -9,9 +9,19 @@
     { "acroform": "STATEPROVINCE", "source": "owner.state", "label": "State" },
     { "acroform": "ZIP CODE", "source": "owner.zip", "label": "ZIP" },
     { "acroform": "Text1", "source": "breeding.mare_name", "label": "Mare name" },
-    { "acroform": "REGISTRATION", "source": "breeding.mare_reg", "label": "Mare registration number" }
+    { "acroform": "REGISTRATION", "source": "breeding.mare_reg", "label": "Mare registration number" },
+    { "acroform": "Text33", "source": "breeding.exposure_dates", "label": "Exposure dates" }
   ],
   "checks": [
-    { "acroform": "CHECK", "source": "payment.method", "when": "check" }
+    { "acroform": "CHECK", "source": "payment.method", "when": "check" },
+    { "acroform": "Check Box13", "source": "breeding.method", "when": "live" },
+    { "acroform": "Check Box23", "source": "breeding.method", "when": "fresh" },
+    { "acroform": "Check Box43", "source": "breeding.method", "when": "transported" },
+    { "acroform": "Check Box53", "source": "breeding.method", "when": "frozen" },
+    { "acroform": "Check Box123", "source": "choice.fees", "when": "stallion" }
+  ],
+  "signatures": [
+    { "id": "owner", "who": "You", "owner": true, "page": 1, "x": 24, "y": 148, "width": 230, "height": 22, "field": "Stallion owner signature" },
+    { "id": "cardholder", "who": "Cardholder", "owner": true, "page": 1, "x": 706.1, "y": 72.7, "width": 180.7, "height": 14.3, "field": "Signature23_es_:signer:signature" }
   ]
 }

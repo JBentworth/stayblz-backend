@@ -21,15 +21,18 @@ import {
   catalogDocument,
   documentsForHorseBreed,
   originalCertificateHint,
+  mailOnly,
+  paymentRequired,
   prefillCoverage,
   publicFees,
   registryOf,
   submissionMethods,
   submissionSteps,
   valueRows,
+  wizardFields,
   type CatalogDocument,
 } from "../lib/registryCatalog";
-import { fillRegistryPdf, pdfAsset, type FillSignature } from "../lib/registryPdf";
+import { fillRegistryPdf, pdfAsset, signatureSpots, valuesPdf, type FillSignature } from "../lib/registryPdf";
 import { prefillValues, proposedNameList, type PrefillBody, type PrefillCard, type PrefillOwner } from "../lib/registryPrefill";
 import { loadOwnerContact } from "../lib/registryOwner";
 import { loadSignature, pngFromPayload } from "../lib/registrySignature";
@@ -75,6 +78,8 @@ type Horse = {
   foaled_year: number | null;
   registry: string;
   ownership_status: string;
+  state_bred?: string | null;
+  cover_date?: string | null;
 };
 
 async function openHorse(res: Response, horseId: string, viewer: string, write: boolean) {
@@ -82,11 +87,23 @@ async function openHorse(res: Response, horseId: string, viewer: string, write: 
     notFound(res);
     return null;
   }
-  const { data, error } = await supabase
-    .from("owner_horses")
-    .select("id,owner_id,name,breed,sex,color,sire,dam,location,registration_number,description,foaled_year,registry,ownership_status")
-    .eq("id", horseId)
-    .maybeSingle();
+  const columns = "id,owner_id,name,breed,sex,color,sire,dam,location,registration_number,description,foaled_year,registry,ownership_status,state_bred,cover_date";
+  let loaded = await supabase.from("owner_horses").select(columns).eq("id", horseId).maybeSingle();
+  if (loaded.error && /state_bred|cover_date|42703|pgrst204|schema cache|could not find/i.test(`${loaded.error.code ?? ""} ${loaded.error.message ?? ""}`)) {
+    loaded = await supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,breed,sex,color,sire,dam,location,registration_number,description,foaled_year,registry,ownership_status")
+      .eq("id", horseId)
+      .maybeSingle();
+  }
+  if (loaded.error) {
+    loaded = await supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,breed,sex,color,sire,dam,location,registration_number,description,foaled_year,registry,ownership_status")
+      .eq("id", horseId)
+      .maybeSingle();
+  }
+  const { data, error } = loaded;
   if (error) {
     unavailable(res);
     return null;
@@ -158,7 +175,13 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
     cardSurcharge: cardSurcharge(doc),
     prefill: coverage,
     filing: filing ? filingView(filing) : null,
-    signaturesRequired: 1,
+    signaturesRequired: Math.max(1, signatureSpots(doc.key).filter((spot) => spot.owner && !/cardholder/i.test(spot.who)).length || 1),
+    signatureSpots: signatureSpots(doc.key),
+    fields: wizardFields(doc),
+    ownerEmail: values["owner.email"] || null,
+    replyToEmail: values["owner.email"] || null,
+    mailOnly: mailOnly(doc),
+    paymentRequired: paymentRequired(doc),
     verifiedOn: doc.verified_on,
     formNumber: doc.form_number_version ?? null,
   };
@@ -260,9 +283,11 @@ function readAnswers(value: unknown) {
   const out: Record<string, string> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     if (typeof item !== "string") continue;
-    const cleanKey = key.replace(/[^\w.:-]/g, "").slice(0, 80);
+    const cleanKey = key.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 120);
     if (!cleanKey) continue;
     out[cleanKey] = item.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
+    const compact = cleanKey.replace(/[^\w.:-]/g, "");
+    if (compact && compact !== cleanKey) out[compact] = out[cleanKey];
   }
   return out;
 }
@@ -422,6 +447,22 @@ export function mountRegistryDocuments(router: Router) {
       const values = await contextFor(opened.horse, body);
       await remember(opened.horse.id, doc.key, me(req).id, "downloaded");
       if (!pdfAsset(doc.key)) {
+        if (doc.registry === "AQHA") {
+          const rows = valueRows(doc, values);
+          const signature = await signatureFor(me(req).id, body, (req.body ?? {}) as Record<string, unknown>);
+          const pdf = await valuesPdf({
+            title: doc.title,
+            horseName: opened.horse.name,
+            rows,
+            signature,
+          });
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", contentDisposition("attachment", `${doc.key}.pdf`));
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Cache-Control", "private, no-store");
+          res.setHeader("X-Stayblz-Form-Mode", "values");
+          return res.end(pdf);
+        }
         return res.json({
           mode: "values",
           officialUrl: doc.online_option_url || doc.official_page_url,
@@ -455,16 +496,22 @@ export function mountRegistryDocuments(router: Router) {
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
       const email = submissionMethods(doc, opened.horse.name).find((method) => method.type === "email");
       if (!email?.to) return res.status(422).json({ error: "That form is not sent by email.", code: "method_not_allowed" });
-      if (!pdfAsset(doc.key)) return res.status(422).json({ error: "That form has no stored PDF to email.", code: "pdf_missing" });
       const body = readBody(req);
       const values = await contextFor(opened.horse, body);
       const signature = await signatureFor(me(req).id, { ...body, applySignature: body.applySignature !== false }, (req.body ?? {}) as Record<string, unknown>);
       if (!signature) return res.status(422).json({ error: "Sign the form before emailing AQHA.", code: "signature_required", signaturesRequired: 1 });
-      const pdf = await filledPdf(doc.key, values, { ...body, applySignature: true }, req, me(req).id);
+      const pdf = pdfAsset(doc.key)
+        ? await filledPdf(doc.key, values, { ...body, applySignature: true }, req, me(req).id)
+        : doc.registry === "AQHA"
+          ? await valuesPdf({ title: doc.title, horseName: opened.horse.name, rows: valueRows(doc, values), signature })
+          : null;
+      if (!pdf && !pdfAsset(doc.key) && doc.registry !== "AQHA") return res.status(422).json({ error: "That form has no stored PDF to email.", code: "pdf_missing" });
       if (!pdf) return unavailable(res);
       const formOwnerEmail = clean(values["owner.email"], 254);
       const account = await loadOwnerContact(me(req).id, "AQHA");
       const ownerEmail = formOwnerEmail || account.email || me(req).email || "";
+      const buyerEmail = clean(values["buyer.email"], 254);
+      const replyEmail = ownerEmail && ownerEmail !== buyerEmail ? ownerEmail : account.email || me(req).email || ownerEmail;
       const filename = `${doc.key}-${opened.horse.name.replace(/[^\w.-]+/g, "_").slice(0, 40) || "horse"}.pdf`;
       if (email.to === AQHA_REGISTRATION_EMAIL && pdf.length > AQHA_EMAIL_ATTACHMENT_MAX_BYTES) {
         return res.status(413).json({
@@ -479,8 +526,8 @@ export function mountRegistryDocuments(router: Router) {
       const certificate = originalCertificateHint(doc, opened.horse.foaled_year);
       const sent = await sendTransactionalEmail({
         to: email.to,
-        cc: ownerEmail ? [ownerEmail] : undefined,
-        replyTo: ownerEmail || undefined,
+        cc: replyEmail ? [replyEmail] : undefined,
+        replyTo: replyEmail || undefined,
         subject: `${opened.horse.name} — ${doc.title}`.slice(0, 140),
         text: `${account.name || "A Stayblz owner"} sent the signed ${doc.title} for ${opened.horse.name}.${certificate.hint ? ` ${certificate.hint}` : ""}`,
         html: stayblzEmailHtml({
@@ -533,8 +580,8 @@ export function mountRegistryDocuments(router: Router) {
       res.json({
         ok: true,
         emailedTo: email.to,
-        cc: ownerEmail || null,
-        replyTo: ownerEmail || null,
+        cc: replyEmail || null,
+        replyTo: replyEmail || null,
         filename,
         sentAt: now,
         submittedAt: now,
@@ -641,7 +688,9 @@ export function mountRegistryDocuments(router: Router) {
       if (!opened) return;
       let query = supabase.from("horse_documents").select("*").eq("horse_id", opened.horse.id).is("deleted_at", null).order("created_at", { ascending: false });
       if (opened.access.role === "provider") query = query.eq("visibility", "care");
-      const { data, error } = await query;
+      let listed = await query;
+      if (listed.error) listed = await query;
+      const { data, error } = listed;
       if (error) return unavailable(res);
       res.json({ documents: (data ?? []).map((row) => documentFileView(row)) });
     }),

@@ -91,11 +91,13 @@ Otherwise:
 }
 ```
 
-`proposedNames` may also be a newline-delimited string. `speed: "rush"` is the same as `choices.rush: true`. `paymentMethod` is `card`, `general_account`, or `aqha_account`. Card numbers are written onto the PDF for that request only and are never stored. `confirmDate` or `fillDate` writes today's date. `answers` override Stayblz values by source key. More than one owner can be named; only one signature is required (`signaturesRequired: 1`).
+`proposedNames` may also be a newline-delimited string. `speed: "rush"` is the same as `choices.rush: true`. `paymentMethod` is `card`, `general_account`, or `aqha_account`. Card numbers are written onto the PDF for that request only and are never stored. Card digits go only into the four card-number boxes on the payment row, never into date boxes. `confirmDate` or `fillDate` writes today's date. `answers` override Stayblz values by source key or by the catalog field label the wizard shows. More than one owner can be named. `signaturesRequired` is the number of owner signature lines on that form. Each document also returns `signatureSpots`, `fields` (with `input` and `choices` for checkbox and choice questions), `ownerEmail`, `replyToEmail`, `mailOnly`, and `paymentRequired`.
 
 Owner street, state, and ZIP come from `billing_profiles` (`line1`, `region`, `postal`). Name, email, city, and `phone_e164` come from `accounts`. AQHA ID comes from `registry_memberships`.
 
-A stored fillable PDF comes back as `application/pdf`. It is not flattened. Signature, card, tax, and date boxes stay empty unless the owner asked to date, sign, or pay by card. Rush, overnight, and membership boxes are checked only when `choices` or `speed` says so.
+A stored fillable PDF comes back as `application/pdf`. It is not flattened. Signature, card, tax, and date boxes stay empty unless the owner asked to date, sign, or pay by card. Rush, overnight, and membership boxes are checked only when `choices` or `speed` says so. AQHA forms without a stored AcroForm PDF, including the International Registration Application, now return a one-page values PDF with an owner signature line so the sign step can finish. Jockey Club forms still return JSON values.
+
+Transfer, Duplicate Certificate, Registration Lease, and Embryo Transfer Enrollment stay mail-only (Embryo can also be filed online). AQHA does not publish an email filing address for those four.
 
 ## Saved signature
 

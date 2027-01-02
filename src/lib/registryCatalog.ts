@@ -10,7 +10,15 @@ export type CatalogFee = {
   note?: string;
 };
 
-export type CatalogField = { label: string; stayblz_source: string | null; required?: boolean | null };
+export type CatalogField = { label: string; stayblz_source: string | null; required?: boolean | null; note?: string | null };
+
+export type WizardField = {
+  label: string;
+  source: string | null;
+  required: boolean;
+  input: "text" | "date" | "choice" | "checkbox" | "signature" | "photo";
+  choices?: { value: string; label: string }[];
+};
 
 export type CatalogDocument = {
   key: string;
@@ -258,6 +266,79 @@ export function valueRows(doc: CatalogDocument, values: Resolved) {
     rows.push({ label: field.label, value, source });
   }
   return rows;
+}
+
+const CHOICE_FIELDS: Record<string, { value: string; label: string }[]> = {
+  "gender (stallion/mare/gelding)": [
+    { value: "stallion", label: "Stallion" },
+    { value: "mare", label: "Mare" },
+    { value: "gelding", label: "Gelding" },
+  ],
+  "breeding method (live cover/transported/frozen/icsi/embryo...)": [
+    { value: "live", label: "Live cover / pasture" },
+    { value: "fresh", label: "Fresh semen" },
+    { value: "transported", label: "Transported semen" },
+    { value: "frozen", label: "Frozen semen" },
+    { value: "icsi fresh", label: "ICSI fresh semen" },
+    { value: "icsi frozen", label: "ICSI frozen semen" },
+  ],
+  "breeding method (live cover/transported semen/frozen semen/icsi/embryo in vivo or in vitro)": [
+    { value: "live", label: "Live cover / pasture" },
+    { value: "fresh", label: "Fresh semen" },
+    { value: "transported", label: "Transported semen" },
+    { value: "frozen", label: "Frozen semen" },
+    { value: "icsi", label: "ICSI" },
+    { value: "embryo", label: "Embryo" },
+  ],
+  "membership selection (3 year/12 month/life)": [
+    { value: "36-month", label: "3 Year" },
+    { value: "12-month", label: "12 Month" },
+    { value: "life", label: "Life" },
+  ],
+  "part 1: what happened to the certificate (lost / never received / mailed to aqha / mailed to other individual / other)": [
+    { value: "lost", label: "I lost the certificate" },
+    { value: "never received", label: "I never received the certificate from AQHA" },
+    { value: "mailed to aqha", label: "I mailed or delivered the certificate to AQHA" },
+    { value: "mailed to", label: "I mailed or delivered the certificate to someone else" },
+    { value: "other", label: "Other" },
+  ],
+  "lifetime embryo enrollment (checkbox)": [
+    { value: "lifetime", label: "Lifetime enrollment" },
+    { value: "annual", label: "One breeding season" },
+  ],
+  "location of microchip (left nuchal ligament / right nuchal ligament / upper lip / other)": [
+    { value: "left", label: "Left Nuchal Ligament" },
+    { value: "right", label: "Right Nuchal Ligament" },
+    { value: "lip", label: "Upper Lip" },
+    { value: "other", label: "Other" },
+  ],
+};
+
+export function wizardFields(doc: CatalogDocument): WizardField[] {
+  return doc.fields.map((field) => {
+    const label = field.label;
+    const key = label.replace(/\s+/g, " ").trim().toLowerCase();
+    const choices = CHOICE_FIELDS[key];
+    const signature = /signature|\bdate\b/i.test(label) && !field.stayblz_source;
+    const photo = /photo/i.test(label);
+    const date = /date|foaled|birthdate/i.test(label);
+    const checkbox = /checkbox|check one|selections/i.test(label);
+    return {
+      label,
+      source: field.stayblz_source,
+      required: field.required === true,
+      input: signature ? "signature" : photo ? "photo" : choices ? (checkbox ? "checkbox" : "choice") : date ? "date" : "text",
+      ...(choices ? { choices } : {}),
+    };
+  });
+}
+
+export function paymentRequired(doc: CatalogDocument) {
+  return doc.registry === "AQHA" && (doc.fees.length > 0 || !!doc.rush_option);
+}
+
+export function mailOnly(doc: CatalogDocument) {
+  return !EMAIL_FILING[doc.key] && !(doc.submission.methods ?? []).includes("email") && !doc.online_option_url;
 }
 
 export function publicFees(doc: CatalogDocument) {

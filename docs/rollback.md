@@ -484,6 +484,12 @@ Pre-merge `main` is `e55be18`. A pedigree-cache dam row's own black type now mar
 
 To roll this back, revert the squash-merge, or deploy `e55be18`. Rollback SHA: `e55be18`.
 
+# AQHA registration document stamps, signatures, and mail-only send
+
+Pre-merge `main` is `11ada02a`. Card numbers stay on the payment row. Wizard labels stamp the matching PDF boxes. Owner signature lines are added where the official form had only a printed rule. Transfer Reply-To stays the owner email. Transfer, Duplicate, Lease, and Embryo stay mail-only. International Registration returns a signable values PDF. No migration. Saved signatures still need `migrations/202612310008_registry_account_signature.sql` if that table is missing; live `GET /api/registry-documents/signature` already returns 200. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `11ada02a`. Rollback SHA: `11ada02a`.
+
 # AQHA registry documents, saved signature, and returned papers
 
 Pre-merge `main` is `af9b5c8`. Prefill loads the owner's billing address and AQHA ID, Horse Name Change maps ADDRESS/CITY STATE/EMAIL/DATE, and Stayblz can save one signature, email a signed PDF to the catalog AQHA address, and store returned papers on Registration & papers. Migration `migrations/202612310008_registry_account_signature.sql` is additive and is not applied by deploy. Pair: `migrations/202612310008_registry_account_signature.down.sql`. Until that file is applied, signature routes answer `503` `schema_pending` and filings still save. `FEATURE_REGISTRY_DOCUMENT_CENTER=off` hides the document routes. pm2 stays fork mode, 1 instance.

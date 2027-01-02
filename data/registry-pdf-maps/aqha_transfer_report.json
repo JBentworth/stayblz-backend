@@ -23,6 +23,10 @@
     { "acroform": "100 RUSH FEE for expedited service", "source": "choice.rush", "when": "rush" },
     { "acroform": "OVERNIGHT mail for US", "source": "choice.overnight", "when": "us" },
     { "acroform": "OVERNIGHT mail for International   75", "source": "choice.overnight", "when": "international" },
-    { "acroform": "2DAY mailing within the US", "source": "choice.overnight", "when": "two_day" }
+    { "acroform": "2DAY mailing within the US", "source": "choice.overnight", "when": "two_day" },
+    { "acroform": "TRANSFER FEE", "source": "choice.fees", "when": "transfer" }
+  ],
+  "signatures": [
+    { "id": "seller", "who": "Seller", "owner": true, "page": 1, "x": 60, "y": 400, "width": 250, "height": 22, "field": "Seller signature" }
   ]
 }
