@@ -212,7 +212,7 @@ test("board cards format catalog sales, finished no-comps, first-dam labels, and
   assert.doesNotMatch(String(raging.salesHistoryText || ""), /\{'sale'/);
   assert.match(String(raging.salesHistoryText || ""), /Keeneland k424|OBSAPR'25/);
   assert.equal(raging.salesHistory?.catalogSale?.hip, "211");
-  assert.match(String(raging.firstDamText || ""), /First dam \(Acqua Fresh\)/);
+  assert.match(String(raging.firstDamLine || ""), /First dam \(Acqua Fresh\)/);
   assert.equal(String(raging.blackTypeNotes || "").includes("At 3: 1st GP Seleccion"), false);
   assert.doesNotMatch(String(raging.riskNotes || ""), /Market St/);
   assert.equal(bourbon.compCount, 0);

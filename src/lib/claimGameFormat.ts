@@ -142,7 +142,104 @@ export function withoutRepeatedSaleText(value: unknown, salesText: unknown): str
   return kept.length ? kept.join(" ") : null;
 }
 
+export type AuctionSaleRow = {
+  name: string | null;
+  date: string | null;
+  hip: string | null;
+  price: string | null;
+  status: string | null;
+  text: string;
+};
+
+function saleKey(row: AuctionSaleRow) {
+  const hip = (row.hip ?? "").toLowerCase();
+  const price = (row.price ?? "").toLowerCase().replace(/[^a-z0-9$]+/g, "");
+  const name = (row.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (hip) return `hip:${hip}|${price}`;
+  if (price) return `price:${price}|${name}`;
+  return `text:${row.text.toLowerCase().replace(/[^a-z0-9$]+/g, " ").trim()}`;
+}
+
+function rowText(row: Omit<AuctionSaleRow, "text">) {
+  return [row.name, row.hip ? `Hip ${row.hip}` : null, row.date, row.price ?? row.status].filter(Boolean).join(" · ");
+}
+
+function rowFromCatalog(value: unknown): AuctionSaleRow | null {
+  const sale = parseCatalogSale(value);
+  if (!sale) {
+    const line = formatCatalogSale(value);
+    if (!line) return null;
+    return { name: line, date: null, hip: null, price: null, status: null, text: line };
+  }
+  const price = sale.price && !/^not shown$/i.test(sale.price) ? sale.price : null;
+  const status = sale.price && /^not shown$/i.test(sale.price) ? "price not shown" : null;
+  const row = { name: sale.sale, date: sale.date, hip: sale.hip, price, status };
+  const textLine = rowText(row);
+  return textLine ? { ...row, text: textLine } : null;
+}
+
+function rowFromSalesPq(value: unknown): AuctionSaleRow | null {
+  const line = text(value);
+  if (!line) return null;
+  const price = line.match(/\$\s?[\d,.]+(?:\s?[kKmM])?/)?.[0]?.replace(/\s+/g, "") ?? null;
+  const name = line.replace(/\$\s?[\d,.]+(?:\s?[kKmM])?/g, "").replace(/\s+/g, " ").trim() || line;
+  const row = { name, date: null, hip: null, price, status: price ? null : line };
+  return { ...row, text: line };
+}
+
+/** One row per auction sale, merged across sales-pq, catalog, and comps. */
+export function auctionSaleRows(history: unknown, comps?: unknown): AuctionSaleRow[] {
+  const sales = formatSalesHistory(history);
+  const rows: AuctionSaleRow[] = [];
+  const push = (row: AuctionSaleRow | null) => {
+    if (!row?.text) return;
+    const key = saleKey(row);
+    const existing = rows.findIndex((item) => saleKey(item) === key || (row.price && item.price && row.price === item.price && (!row.hip || !item.hip || row.hip === item.hip)));
+    if (existing >= 0) {
+      const prior = rows[existing]!;
+      const merged = {
+        name: prior.name || row.name,
+        date: prior.date || row.date,
+        hip: prior.hip || row.hip,
+        price: prior.price || row.price,
+        status: prior.price || row.price ? null : (prior.status || row.status),
+        text: "",
+      };
+      merged.text = rowText(merged) || prior.text;
+      rows[existing] = merged;
+      return;
+    }
+    rows.push(row);
+  };
+  if (sales?.catalogSale || sales?.catalogSales) push(rowFromCatalog(sales.catalogSale ?? sales.catalogSales));
+  if (sales?.salesPq) {
+    for (const part of sales.salesPq.split(/\s*;\s*/)) push(rowFromSalesPq(part));
+  } else if (typeof history === "string") {
+    push(rowFromCatalog(history) ?? rowFromSalesPq(history));
+  }
+  if (Array.isArray(comps)) {
+    for (const comp of comps) {
+      if (!comp || typeof comp !== "object") continue;
+      const item = comp as { text?: unknown; priceUsd?: unknown; hip?: unknown; sale?: unknown; date?: unknown };
+      const price = typeof item.priceUsd === "number" ? `$${Math.round(item.priceUsd).toLocaleString("en-US")}` : text(item.priceUsd);
+      const row = {
+        name: text(item.sale) ?? text(item.text),
+        date: text(item.date),
+        hip: text(item.hip),
+        price,
+        status: null,
+        text: "",
+      };
+      row.text = rowText(row) || text(item.text) || "";
+      push(row.text ? row : null);
+    }
+  }
+  return rows;
+}
+
 export function salesHistoryTextFor(history: unknown): string | null {
+  const rows = auctionSaleRows(history);
+  if (rows.length) return rows.map((row) => row.text).join("; ");
   const sales = formatSalesHistory(history);
   if (!sales) return dedupeSaleLines(typeof history === "string" ? history : null);
   return dedupeSaleLines([sales.salesPq, sales.catalogSales].filter(Boolean).join(" · "));
@@ -288,7 +385,7 @@ export function slimTargetItem(item: Record<string, unknown>) {
   }
   const damRecord = item.firstDamText ?? item.damBlackTypeText;
   next.firstDamLine = item.firstDamLine ?? firstDamLine(damRecord, item.dam);
-  next.firstDamText = firstDamLine(damRecord, item.dam) ?? item.firstDamText ?? null;
+  next.firstDamText = stripDamLabel(damRecord) ?? item.firstDamText ?? null;
   next.damBlackTypeText = stripDamLabel(item.damBlackTypeText) ?? stripDamLabel(damRecord);
   if (next.salesHistoryText) next.salesHistoryText = dedupeSaleLines(next.salesHistoryText);
   if (typeof next.whySummary === "string") next.whySummary = withoutRepeatedSaleText(next.whySummary, next.salesHistoryText) ?? next.whySummary;

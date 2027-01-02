@@ -41,6 +41,7 @@ import { runAsBackground, withDatabaseDeadline } from "./dbGate";
 import { boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
 import { collectClaimSaleComps, collectSireSaleComps, saleInputFromHistory, type ClaimSaleComp } from "./claimSaleComps";
 import {
+  auctionSaleRows,
   blackTypeNotesWithoutDam,
   cleanWatchOuts,
   compsStatusFor,
@@ -216,6 +217,7 @@ export interface BoardEntry {
   compCount?: number;
   sireSaleComps?: ClaimSaleComp[];
   auctionSales?: unknown;
+  auctionRows?: unknown;
   verifiedPhoto?: import("./horseVerifiedPhoto").ClaimPickPhoto | null;
   firstDamText?: string | null;
   firstDamLine?: string | null;
@@ -2501,9 +2503,9 @@ function presentDamFields(entry: { firstDamText?: string | null; damBlackTypeTex
   const record = entry.firstDamText ?? entry.damBlackTypeText ?? null;
   const line = firstDamLine(record, entry.dam);
   return {
-    firstDamText: line ?? record,
+    firstDamText: stripDamLabel(record),
     firstDamLine: line,
-    // Unlabeled record stays on damBlackTypeText. The labeled line is firstDamText.
+    // Unlabeled record stays available for filters. The labeled line is firstDamLine only.
     damBlackTypeText: stripDamLabel(entry.damBlackTypeText) ?? stripDamLabel(record),
     blackTypeNotes: blackTypeNotesWithoutDam(entry.blackTypeNotes, record, entry.dam),
   };
@@ -2584,6 +2586,7 @@ function boardSaleFields(entry: BoardEntry) {
   return {
     salesHistory: sales,
     salesHistoryText: salesHistoryTextFor(sales ?? raw),
+    auctionRows: auctionSaleRows(sales ?? raw),
     earningsUsd: typeof earningsUsd === "number" ? earningsUsd : null,
     salePriceUsd: own.length ? own[0]!.priceUsd : null,
     comps,
@@ -2625,6 +2628,7 @@ function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
   next.commercialValueEstimate = fields.commercialValueEstimate;
   next.salesHistory = fields.salesHistory;
   next.salesHistoryText = fields.salesHistoryText;
+  next.auctionRows = fields.auctionRows;
   next.earningsUsd = fields.earningsUsd;
   next.salePriceUsd = fields.salePriceUsd;
   next.comps = fields.comps;
@@ -2865,6 +2869,17 @@ function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: numb
   const age = Date.now() - hit.at;
   if (age > PRESENTED_STALE_MS && !allowStale) return null;
   return { body: stampPresentedBoard(hit.body), fresh: age <= PRESENTED_TTL_MS && boardMatches && overlayMatches };
+}
+
+function readWarmPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
+  if (!presentedCacheOn()) return null;
+  const hit = presentedCache.get(presentedKey(userId, filters));
+  if (!hit || hit.boardAt !== boardAt) return null;
+  const age = Date.now() - hit.at;
+  if (age > PRESENTED_STALE_MS) return null;
+  const overlayMatches = hit.overlay === claimOverlayGeneration(userId);
+  const fresh = age <= PRESENTED_TTL_MS && overlayMatches;
+  return { body: stampPresentedBoard(hit.body), fresh, overlayMatches };
 }
 
 function lastPresentedBoard(userId: string, filters: BoardFilters) {
@@ -3147,7 +3162,6 @@ export async function restoreClaimBoardSnapshot() {
     // The in-memory board now owns these rows. Drop the parsed snapshot copy.
     if (entries) {
       clearClaimBoardSnapshotMemory();
-      // Career attach stays bounded. A slow attach still leaves the seeded rows readable.
       await settleWithin(finishRestoredSnapshot(entries, snapshot, cacheKey), CAREER_ATTACH_MS + 500, undefined);
     }
     return !!entries;
@@ -3155,6 +3169,23 @@ export async function restoreClaimBoardSnapshot() {
     snapshotRestore = null;
   });
   return snapshotRestore;
+}
+
+async function seedClaimBoardForRead() {
+  if (!claimCacheOn()) return false;
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  const cacheKey = boardCacheKey(today, cacheThroughFor(today, through), null);
+  const cached = boardCache.get(cacheKey);
+  if (cached && cached.entries.length > 0) return true;
+  const snapshot = readClaimBoardSnapshot() ?? await loadClaimBoardSnapshot();
+  if (!snapshot) return false;
+  const entries = await seedRestoredSnapshot(snapshot, today, through, cacheKey);
+  if (entries) {
+    clearClaimBoardSnapshotMemory();
+    void finishRestoredSnapshot(entries, snapshot, cacheKey).catch(() => undefined);
+  }
+  return !!entries;
 }
 
 async function restoreClaimBoardForRead() {
@@ -3165,7 +3196,7 @@ async function restoreClaimBoardForRead() {
   const cached = boardCache.get(cacheKey);
   if (cached && cached.entries.length > 0) return true;
   // Disk seed is the cold-start path. Wait for the snapshot rows, not the background rescore.
-  return settleWithin(restoreClaimBoardSnapshot(), BOARD_READ_MS, false);
+  return settleWithin(seedClaimBoardForRead(), BOARD_READ_MS, false);
 }
 
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
@@ -3355,23 +3386,46 @@ async function presentLoadedBoard(userId: string, filters: BoardFilters) {
   return body;
 }
 
-async function filterSnapshotBoard(userId: string, filters: BoardFilters, peeked: { at: number; entries: BoardEntry[]; reportOnly: boolean }) {
+const WARM_BOARD_MS = process.env.NODE_ENV === "test" ? 800 : 800;
+let filterBudgetMs = process.env.NODE_ENV === "test" ? 800 : 800;
+
+/** Tests: shrink the in-memory filter budget so a partial board can be asserted. */
+export function setClaimFilterBudgetForTest(ms: number | null) {
+  filterBudgetMs = ms == null ? (process.env.NODE_ENV === "test" ? 800 : 800) : ms;
+}
+
+async function filterSnapshotBoard(
+  userId: string,
+  filters: BoardFilters,
+  peeked: { at: number; entries: BoardEntry[]; reportOnly: boolean },
+  options?: { partial?: boolean },
+) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const windowed = peeked.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  const started = Date.now();
+  const windowed: BoardEntry[] = [];
+  let partial = false;
+  for (const entry of peeked.entries) {
+    if (Date.now() - started >= filterBudgetMs) {
+      partial = true;
+      break;
+    }
+    if (entry.raceDate <= through && startStillUpcoming(entry)) windowed.push(entry);
+  }
+  const overlay = await settleWithin(loadBoardOverlay(userId, today, through), 200, null);
   const body = await presentBoard(
     userId,
     filters,
     windowed,
     peeked.reportOnly,
-    { rows: [], missing: false },
-    { rows: [], missing: false },
-    new Map(),
+    overlay?.briefsResult ?? { rows: [], missing: false },
+    overlay?.watchResult ?? { rows: [], missing: false },
+    overlay?.actions ?? new Map(),
     today,
     through,
     { skipScore: true },
   );
-  const staleBody = { ...body, stale: true };
+  const staleBody = { ...body, stale: true, ...(partial || options?.partial ? { partial: true } : {}) };
   keepPresentedBoard(userId, filters, peeked.at, staleBody);
   return staleBody;
 }
@@ -3401,47 +3455,42 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   const through = addDays(today, filters.days);
   const peeked = await peekSharedBoard(today, through, filters.reportId);
   if (peeked) {
-    const cached = readPresentedBoard(userId, filters, peeked.at);
-    if (cached?.fresh) {
+    const warm = readWarmPresentedBoard(userId, filters, peeked.at);
+    if (warm?.fresh && !boardPresentHold) {
       void warmPostedResults(today, through);
-      return cached.body;
+      return warm.body;
     }
-    if (cached) {
+    if (warm?.overlayMatches && !boardPresentHold) {
       void warmPostedResults(today, through);
       refreshPresentedBoard(userId, filters);
-      return cached.body;
+      return { ...warm.body, stale: true };
     }
     if (boardPresentHold) {
-      const held = lastPresentedBoard(userId, filters);
+      const held = lastPresentedBoard(userId, filters) ?? (warm ? { body: warm.body } : null);
       if (held) {
         void warmPostedResults(today, through);
         refreshPresentedBoard(userId, filters);
         return held.body;
       }
     }
-    // Prefer a presented board so watch and review overlays stay current.
-    // If that misses the budget, filter the restored rows in memory.
+    // Snapshot rows are already in memory. Filter them now and rebuild in the background.
     void warmPostedResults(today, through);
-    const pendingPresented = refreshPresentedBoard(userId, filters);
-    const presented = await settleWithin(pendingPresented.then((body) => body, () => null), BOARD_READ_MS, null);
-    if (presented) return presented;
-    const filtered = await settleWithin(filterSnapshotBoard(userId, filters, peeked), BOARD_READ_MS, null);
+    refreshPresentedBoard(userId, filters);
+    const filtered = await settleWithin(filterSnapshotBoard(userId, filters, peeked), WARM_BOARD_MS, null);
     if (filtered) return filtered;
-    const held = lastPresentedBoard(userId, filters);
-    if (held) return held.body;
+    const partial = await filterSnapshotBoard(userId, filters, peeked, { partial: true });
+    return { ...partial, partial: true, stale: true };
   }
-  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
   void warmPostedResults(today, through);
   const pending = refreshPresentedBoard(userId, filters);
   const fresh = await settleWithin(pending.then((body) => body, () => null), BOARD_READ_MS, null);
   if (fresh) return fresh;
   const stale = lastPresentedBoard(userId, filters);
-  if (stale) return stale.body;
+  if (stale) return { ...stale.body, stale: true };
   const latePeek = await peekSharedBoard(today, through, filters.reportId);
   if (latePeek) return filterSnapshotBoard(userId, filters, latePeek);
-  const late = await settleWithin(pending.then((body) => body, () => null), BOARD_READ_MS, null);
-  if (late) return late;
-  throw new ClaimGameUnavailable("Race entries took too long. Try again.");
+  // No snapshot yet. A report board still has to finish its first build.
+  return pending;
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */

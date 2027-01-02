@@ -393,7 +393,7 @@ export function clearTrackTrainerCache() {
   trainerInflight.clear();
 }
 
-const TRAINER_READ_MS = process.env.NODE_ENV === "test" ? 2_000 : 2_000;
+const TRAINER_READ_MS = process.env.NODE_ENV === "test" ? 2_500 : 3_000;
 
 function emptyTrainers(track: string, unavailable = true): TrackTrainersPayload {
   return {
@@ -482,7 +482,7 @@ async function loadTrackTrainersUncached(track: string): Promise<TrackTrainersPa
     return payload;
   }
   if (stored && stored !== "missing") {
-    return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
+    return { ...payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt), stale: true };
   }
   return payloadFrom(requested, hubName, website, live.trainers, updatedAt);
 }

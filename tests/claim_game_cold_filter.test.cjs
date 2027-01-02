@@ -227,7 +227,8 @@ test("dam and sale details are not repeated on the card payload", async () => {
   assert.equal(board.status, 200, JSON.stringify(board.data));
   const raging = boardEntries(board.data).find((row) => row.horseName === "Raging Current");
   assert.ok(raging, JSON.stringify(board.data.entries));
-  assert.match(String(raging.firstDamText || ""), /First dam \(Acqua Fresh\)/);
+  assert.match(String(raging.firstDamLine || ""), /First dam \(Acqua Fresh\)/);
+  assert.equal(String(raging.firstDamText || "").includes("First dam"), false);
   assert.equal(String(raging.damBlackTypeText || "").includes("First dam"), false);
   assert.equal(String(raging.blackTypeNotes || "").includes("At 3: 1st GP Seleccion"), false);
   assert.equal(String(raging.scoutBrief?.blackTypeNotes || "").includes("At 3: 1st GP Seleccion"), false);
