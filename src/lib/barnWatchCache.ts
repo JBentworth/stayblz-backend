@@ -1,7 +1,6 @@
 /**
- * Shared HLS and snapshot cache. Concurrent misses share one upstream fetch.
- * Live media playlists and segments are not stored: go2rtc sessions are short,
- * and a segment URL can return later bytes. fMP4 init stays cached per session.
+ * Shared HLS and snapshot cache. The barn uploads each stream once; viewers read
+ * the in-memory copy. Concurrent misses share one upstream fetch.
  */
 import {
   BARN_WATCH_PLAYLIST_MAX_BYTES,
@@ -149,40 +148,14 @@ function cacheKey(barnId: string, cameraId: string, quality: BarnWatchQuality, h
   return `${qualityKey(barnId, cameraId, quality)}:${href}`;
 }
 
-function sessionIdOf(target: URL) {
-  return target.searchParams.get("id") ?? "";
-}
-
-/** Live media playlists list segments. Master playlists only point at variants. */
-export function isLiveMediaPlaylist(text: string) {
-  return /#EXTINF:/i.test(text) || /#EXT-X-MEDIA-SEQUENCE:/i.test(text);
-}
-
 function playlistTtlMs(barnId: string, cameraId: string, quality: BarnWatchQuality) {
   const duration = targetDuration.get(qualityKey(barnId, cameraId, quality)) ?? 2;
   return Math.max(1_000, duration * 1000);
 }
 
-function masterPlaylistTtlMs(barnId: string, cameraId: string, quality: BarnWatchQuality) {
-  return Math.min(250, playlistTtlMs(barnId, cameraId, quality));
-}
-
-function initCacheKey(barnId: string, cameraId: string, quality: BarnWatchQuality, target: URL) {
-  const session = sessionIdOf(target) || "nosession";
-  return `${qualityKey(barnId, cameraId, quality)}:init:${session}:${target.pathname}`;
-}
-
-function inflightKey(input: {
-  barnId: string;
-  cameraId: string;
-  quality: BarnWatchQuality;
-  target: URL;
-  playlist: boolean;
-}) {
-  if (input.playlist) return cacheKey(input.barnId, input.cameraId, input.quality, input.target.toString());
-  if (isInitTarget(input.target)) return initCacheKey(input.barnId, input.cameraId, input.quality, input.target);
-  const session = sessionIdOf(input.target) || "nosession";
-  return `${qualityKey(input.barnId, input.cameraId, input.quality)}:seg:${session}:${input.target.toString()}`;
+function segmentTtlMs(barnId: string, cameraId: string, quality: BarnWatchQuality) {
+  const duration = targetDuration.get(qualityKey(barnId, cameraId, quality)) ?? 2;
+  return Math.max(2_000, duration * 2 * 1000);
 }
 
 function isInitTarget(target: URL) {
@@ -284,24 +257,13 @@ export async function cachedCameraFetch(input: {
   quality: BarnWatchQuality;
   target: URL;
   playlist: boolean;
-  bypassCache?: boolean;
 }) {
-  const key = inflightKey({
-    barnId: input.barnId,
-    cameraId: input.camera.id,
-    quality: input.quality,
-    target: input.target,
-    playlist: input.playlist,
-  });
-  const storeKey = input.playlist
-    ? cacheKey(input.barnId, input.camera.id, input.quality, input.target.toString())
-    : isInitTarget(input.target)
-      ? initCacheKey(input.barnId, input.camera.id, input.quality, input.target)
-      : "";
-  if (storeKey && !input.bypassCache) {
-    const hit = readCacheHit(storeKey);
-    if (hit) return hit;
-  }
+  const key = cacheKey(input.barnId, input.camera.id, input.quality, input.target.toString());
+  const ttlMs = input.playlist
+    ? playlistTtlMs(input.barnId, input.camera.id, input.quality)
+    : segmentTtlMs(input.barnId, input.camera.id, input.quality);
+  const hit = readCacheHit(key);
+  if (hit) return hit;
   const pending = inflight.get(key);
   if (pending) return pending;
   const load = isFmp4Part(input.target)
@@ -314,23 +276,12 @@ export async function cachedCameraFetch(input: {
       input.playlist ? BARN_WATCH_PLAYLIST_TIMEOUT_MS : BARN_WATCH_SEGMENT_TIMEOUT_MS,
     );
   const work = load.then((entry) => {
+    entry.ttlMs = isInitTarget(input.target) ? INIT_SESSION_TTL_MS : ttlMs;
     if (entry.playlist && entry.status >= 200 && entry.status < 300) {
-      const text = entry.body.toString("utf8");
-      rememberTargetDuration(input.barnId, input.camera.id, input.quality, text);
-      if (isLiveMediaPlaylist(text)) {
-        entry.ttlMs = 0;
-        return entry;
-      }
-      entry.ttlMs = masterPlaylistTtlMs(input.barnId, input.camera.id, input.quality);
-      if (storeKey) rememberCacheEntry(storeKey, entry);
-      return entry;
+      rememberTargetDuration(input.barnId, input.camera.id, input.quality, entry.body.toString("utf8"));
+      entry.ttlMs = playlistTtlMs(input.barnId, input.camera.id, input.quality);
     }
-    if (isInitTarget(input.target) && entry.status >= 200 && entry.status < 300 && storeKey) {
-      entry.ttlMs = INIT_SESSION_TTL_MS;
-      rememberCacheEntry(storeKey, entry);
-      return entry;
-    }
-    entry.ttlMs = 0;
+    if (entry.status >= 200 && entry.status < 300) rememberCacheEntry(key, entry);
     return entry;
   }).finally(() => {
     inflight.delete(key);
