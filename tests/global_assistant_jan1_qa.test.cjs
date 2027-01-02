@@ -289,7 +289,7 @@ test("P2 invoice how-to lists numbered Barn office steps and never names FEATURE
 });
 
 test("P2 speech falls back to the Stayblz xAI key after chat moved to Gemini", async () => {
-  process.env.GEMINI_API_KEY = "AIzaSyTestGeminiKeyValue000000000000000";
+  process.env.GEMINI_API_KEY = "test-gemini-key";
   process.env.STAYBLZ_AI_PROVIDER = "gemini";
   process.env.STAYBLZ_AI_BASE_URL = "https://generativelanguage.googleapis.com";
   process.env.STAYBLZ_AI_API_KEY = "xai-stayblz-key";
