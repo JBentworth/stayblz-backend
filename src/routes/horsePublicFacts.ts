@@ -20,10 +20,7 @@ const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null
 const previewLimit = authLimit("horse-public-facts", 5, 60_000, perUser);
 const lookupLimit = authLimit("horse-lookup-public", 5, 60_000, perUser);
 
-router.use((req, res, next) => {
-  if (req.path === "/ai-fill" || req.path === "/ai-fill/health") return next();
-  return requireAuth(req, res, next);
-});
+router.use(requireAuth);
 
 function text(value: unknown, max: number) {
   if (typeof value !== "string") return null;

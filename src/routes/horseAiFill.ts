@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
@@ -10,6 +11,7 @@ import { fillHorseWithGemini, horseAiFillHealthSnapshot, parseHorseAiFillBody, p
 const router = Router();
 const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
 const fillLimit = authLimit("horse-ai-fill", 20, 60_000, perUser);
+const healthLimit = authLimit("horse-ai-fill-health", 20, 60_000);
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
@@ -19,12 +21,15 @@ function healthTokenOk(req: Request) {
   const header = String(req.headers.authorization ?? "");
   const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
   const alt = String(req.headers["x-stayblz-ai-fill-health"] ?? "").trim();
-  return bearer === expected || alt === expected;
+  const provided = bearer || alt;
+  if (provided.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
 }
 
 /** GET /api/horses/ai-fill/health — admin or service-token provider status. Secrets are never returned. */
 router.get(
   "/ai-fill/health",
+  healthLimit,
   (req, res, next) => (healthTokenOk(req) ? next() : requireAuth(req, res, next)),
   (req, res, next) => (healthTokenOk(req) ? next() : requireRole("admin")(req, res, next)),
   (req, res, next) => (horseAiFillOn() ? next() : hidden(res)),

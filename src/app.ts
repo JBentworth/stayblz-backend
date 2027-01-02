@@ -535,8 +535,8 @@ app.post("/api/horses/:horseId/catalog-hips/:hipId/confirm", ...horseCatalogConf
 app.post("/api/horses/:horseId/catalog-hips/:hipId/dismiss", ...horseCatalogDismiss);
 app.post("/api/horses/:horseId/catalog-hips/:hipId/unlink", ...horseCatalogUnlink);
 app.delete("/api/horses/:horseId/catalog-hips/:hipId", ...horseCatalogUnlink);
-app.use("/api/horses", horsePublicFactsRoutes);
 app.use("/api/horses", horseAiFillRoutes);
+app.use("/api/horses", horsePublicFactsRoutes);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
