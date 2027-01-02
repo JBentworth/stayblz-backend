@@ -1,5 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { supabase } from "./supabase";
 import { auctionBreed, auctionNameKey } from "./auction/facts";
+import { withAcquireTimeout, withDatabaseDeadline } from "./dbGate";
+import { isDatabaseBusy } from "./dbBusy";
+import { BillingError } from "./billing/errors";
 import {
   searchPublicHorseProfile,
   type HorseWebActor,
@@ -74,7 +78,29 @@ export type PublicFactsResult = {
   liveLookupUnavailable: boolean;
   providerFailures: Array<{ provider: string; reason: string; code: string }>;
   webLookupBilling: HorseWebBillingMeta | null;
+  partial: boolean;
+  timedOutSources: string[];
 };
+
+const PUBLIC_LOOKUP_BUDGET_MS = 8_000;
+const PUBLIC_LOOKUP_DB_MS = 2_000;
+const PUBLIC_LOOKUP_ACQUIRE_MS = 400;
+const strictFacts = new AsyncLocalStorage<boolean>();
+
+function lookupBudgetMs() {
+  const raw = Number(process.env.HORSE_AI_FILL_BUDGET_MS);
+  return Number.isFinite(raw) && raw >= 200 && raw <= 25_000 ? raw : PUBLIC_LOOKUP_BUDGET_MS;
+}
+
+function lookupDbMs() {
+  const raw = Number(process.env.HORSE_AI_FILL_DB_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 50 && raw <= 10_000 ? raw : PUBLIC_LOOKUP_DB_MS;
+}
+
+/** Stored public-fact reads used by AI Fill. Busy pools and 2s deadlines surface instead of looking empty. */
+export function withPublicFactsDeadline<T>(work: () => Promise<T>, ms = lookupDbMs()): Promise<T> {
+  return withAcquireTimeout(PUBLIC_LOOKUP_ACQUIRE_MS, () => withDatabaseDeadline(ms, () => strictFacts.run(true, work)));
+}
 
 const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location", "registrationNumber"] as const;
 
@@ -127,12 +153,20 @@ function horseKey(name: string, code: string) {
   return `${code}|${name.trim().replace(/\s+/g, " ").toLowerCase()}`;
 }
 
+function busyFactError(error: unknown) {
+  return strictFacts.getStore() && isDatabaseBusy(error);
+}
+
 async function rows(build: () => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
   try {
     const result = await build();
-    if (result.error) return [] as Row[];
+    if (result.error) {
+      if (busyFactError(result.error)) throw Object.assign(new Error("database_busy"), { code: "database_busy" });
+      return [] as Row[];
+    }
     return (result.data ?? []) as Row[];
-  } catch {
+  } catch (error) {
+    if (busyFactError(error) || (strictFacts.getStore() && error instanceof Error && error.message === "database_busy")) throw error;
     return [] as Row[];
   }
 }
@@ -140,9 +174,14 @@ async function rows(build: () => PromiseLike<{ data: Row[] | null; error: { code
 async function maybe(build: () => PromiseLike<{ data: Row | null; error: { code?: string; message?: string } | null }>) {
   try {
     const result = await build();
-    if (result.error || !result.data) return null;
+    if (result.error) {
+      if (busyFactError(result.error)) throw Object.assign(new Error("database_busy"), { code: "database_busy" });
+      return null;
+    }
+    if (!result.data) return null;
     return result.data as Row;
-  } catch {
+  } catch (error) {
+    if (busyFactError(error) || (strictFacts.getStore() && error instanceof Error && error.message === "database_busy")) throw error;
     return null;
   }
 }
@@ -671,6 +710,8 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     liveLookupUnavailable: false,
     providerFailures: [],
     webLookupBilling: null,
+    partial: false,
+    timedOutSources: [],
   };
   if (!name) return empty;
   const ask: PublicFactsQuery = {
@@ -734,6 +775,40 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     liveLookupUnavailable: false,
     providerFailures: [],
     webLookupBilling: null,
+    partial: false,
+    timedOutSources: [],
+  };
+}
+
+export function emptyPublicFactsResult(): PublicFactsResult {
+  return {
+    facts: [],
+    sources: [],
+    highlights: [],
+    suggestions: {},
+    raceSummary: { starts: 0, wins: 0, record: null, source: null },
+    records: [],
+    breeder: null,
+    foaledIn: null,
+    foalingDate: null,
+    owner: null,
+    jockey: null,
+    careerRecord: null,
+    careerEarnings: null,
+    peakSpeedFigure: null,
+    raceHistory: [],
+    suggestedBio: null,
+    referenceLinks: [],
+    profileFields: {},
+    searchSource: null,
+    liveWebSkipped: null,
+    liveWebNote: null,
+    liveWebFailed: false,
+    liveLookupUnavailable: false,
+    providerFailures: [],
+    webLookupBilling: null,
+    partial: false,
+    timedOutSources: [],
   };
 }
 
@@ -823,37 +898,7 @@ function fillSuggestion(found: PublicFactsResult, field: string, value: unknown,
   found.suggestions[field] = { value: typeof value === "number" ? value : String(value), source };
 }
 
-/** DB facts first. Live search fills blanks and adds richer public details. */
-export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
-  sex?: string | null;
-  color?: string | null;
-  registrationNumber?: string | null;
-  userId?: string | null;
-  actor?: HorseWebActor | null;
-  stableId?: string | null;
-  billing?: "require" | "skip";
-  returnTo?: string | null;
-}): Promise<PublicFactsResult> {
-  const found = await loadPublicHorseFacts({ ...query, userId: query.userId ?? query.actor?.id ?? null });
-  const web = await searchPublicHorseProfile(
-    {
-      name: query.name,
-      breed: query.breed,
-      sire: query.sire,
-      dam: query.dam,
-      foalingYear: query.year,
-      sex: query.sex,
-      color: query.color,
-      registrationNumber: query.registrationNumber,
-    },
-    {
-      userId: query.userId,
-      actor: query.actor,
-      stableId: query.stableId,
-      billing: query.billing,
-      returnTo: query.returnTo,
-    },
-  );
+function mergeWebProfile(found: PublicFactsResult, web: HorseWebProfile) {
   found.webLookupBilling = web.webLookupBilling ?? null;
   if (web.skippedReason) {
     found.liveWebSkipped = web.skippedReason;
@@ -921,14 +966,103 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
   return found;
 }
 
+/** Stored records and live public search run together. A busy pool skips the DB source. */
+export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
+  sex?: string | null;
+  color?: string | null;
+  registrationNumber?: string | null;
+  userId?: string | null;
+  actor?: HorseWebActor | null;
+  stableId?: string | null;
+  billing?: "require" | "skip";
+  returnTo?: string | null;
+}): Promise<PublicFactsResult> {
+  const started = Date.now();
+  const budget = lookupBudgetMs();
+  const timedOutSources: string[] = [];
+  let found = emptyPublicFactsResult();
+  let dbDone = false;
+  let webDone = false;
+  let webProfile: HorseWebProfile | null = null;
+  let billingError: unknown = null;
+
+  const dbWork = withPublicFactsDeadline(() => loadPublicHorseFacts({ ...query, userId: query.userId ?? query.actor?.id ?? null }))
+    .then((result) => {
+      found = result;
+      dbDone = true;
+    })
+    .catch((error) => {
+      dbDone = true;
+      timedOutSources.push("stored");
+      console.warn("[horse-lookup] stored public records skipped", error instanceof Error ? error.message : "unknown");
+    });
+
+  const webWork = searchPublicHorseProfile(
+    {
+      name: query.name,
+      breed: query.breed,
+      sire: query.sire,
+      dam: query.dam,
+      foalingYear: query.year,
+      sex: query.sex,
+      color: query.color,
+      registrationNumber: query.registrationNumber,
+    },
+    {
+      userId: query.userId,
+      actor: query.actor,
+      stableId: query.stableId,
+      billing: query.billing,
+      returnTo: query.returnTo,
+      timeoutMs: Math.max(50, Math.min(6_500, budget - 200)),
+    },
+  )
+    .then((web) => {
+      webProfile = web;
+      webDone = true;
+    })
+    .catch((error) => {
+      webDone = true;
+      if (error instanceof BillingError) {
+        billingError = error;
+        return;
+      }
+      timedOutSources.push("public");
+      console.warn("[horse-lookup] public search skipped", error instanceof Error ? error.message : "unknown");
+    });
+
+  const pending = Promise.allSettled([dbWork, webWork]);
+  while (Date.now() - started < budget) {
+    if (dbDone && webDone) break;
+    const slice = Math.min(50, budget - (Date.now() - started));
+    if (slice <= 0) break;
+    await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, slice))]);
+  }
+  if (billingError) throw billingError;
+  if (!dbDone && !timedOutSources.includes("stored")) timedOutSources.push("stored");
+  if (!webDone && !timedOutSources.includes("public")) timedOutSources.push("public");
+  if (webProfile) mergeWebProfile(found, webProfile);
+  else if (!webDone) {
+    found.liveWebFailed = true;
+    found.liveLookupUnavailable = true;
+  }
+  found.timedOutSources = [...new Set(timedOutSources)];
+  found.partial = found.timedOutSources.length > 0;
+  found.profileFields = profileFieldsFrom(found.suggestions, webProfile);
+  return found;
+}
+
 export function lookupPublicPayload(name: string, found: PublicFactsResult) {
   const matched = found.facts.length > 0 || Object.values(found.suggestions).some(Boolean);
   const liveDown = found.liveLookupUnavailable === true || found.liveWebFailed;
   const transient = !matched && liveDown;
   const source = found.searchSource ? "public_records" : matched ? "stayblz_records" : "none";
+  const timedOutSources = found.timedOutSources ?? [];
   return {
     horseName: name,
     matched,
+    partial: found.partial === true || timedOutSources.length > 0,
+    timedOutSources,
     lookupStatus: matched ? "found" : transient ? "unavailable" : "not_found",
     transient,
     liveLookupUnavailable: liveDown,
