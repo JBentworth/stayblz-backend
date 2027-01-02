@@ -11,6 +11,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { runAsBackground } from "./dbGate";
 import { horseLookupBackfillDailyCap } from "./aiSpendGuard";
 import { lookupHealthCounts, lookupProvidersPaymentRequired, lookupRateLimitedUntil } from "./horsePublicLookup";
+import { aiSpendMeteringOn, withAiSpendContext } from "./aiSpendMeter";
 
 let timer: NodeJS.Timeout | null = null;
 let retryTimer: NodeJS.Timeout | null = null;
@@ -127,6 +128,13 @@ async function loadJobs() {
 }
 
 export async function backfillOwnerHorses(limit = 25) {
+  if (aiSpendMeteringOn()) {
+    return withAiSpendContext({ feature: "horse_lookup_backfill" }, () => backfillOwnerHorsesInner(limit));
+  }
+  return backfillOwnerHorsesInner(limit);
+}
+
+async function backfillOwnerHorsesInner(limit = 25) {
   if (!horsePublicLookupV2On()) return { skipped: "flag_off", queued: 0, racingQueued: 0 };
   if (backfillLookupsPaused()) return { skipped: "payment_required", queued: 0, racingQueued: 0 };
   if (lookupProvidersPaymentRequired()) return { skipped: "payment_required", queued: 0, racingQueued: 0 };
@@ -181,6 +189,13 @@ async function backfillRacingHorses(limit: number, existing: Map<string, JobRow>
 }
 
 export async function retryErroredLookupJobs(limit = 10) {
+  if (aiSpendMeteringOn()) {
+    return withAiSpendContext({ feature: "horse_lookup_backfill" }, () => retryErroredLookupJobsInner(limit));
+  }
+  return retryErroredLookupJobsInner(limit);
+}
+
+async function retryErroredLookupJobsInner(limit = 10) {
   if (!horsePublicLookupV2On()) return { skipped: "flag_off", retried: 0, errorJobs: 0 };
   if (backfillLookupsPaused()) return { skipped: "payment_required", retried: 0, errorJobs: 0 };
   if (lookupProvidersPaymentRequired()) return { skipped: "payment_required", retried: 0, errorJobs: 0 };

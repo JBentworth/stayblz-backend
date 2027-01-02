@@ -159,6 +159,10 @@ async function startLightSchedulers() {
     const { startHorsePublicBackfill } = await import('./lib/horsePublicBackfill.js');
     if (startHorsePublicBackfill()) console.log('Horse public lookup backfill on.');
   }
+  {
+    const { startAiSpendAlertScheduler } = await import('./lib/aiSpendAlerts.js');
+    if (startAiSpendAlertScheduler()) console.log('AI spend alerts on.');
+  }
 
   later(4_000, async () => {
     const { startJamesonBackfill } = await import('./lib/jamesonBackfill.js');
