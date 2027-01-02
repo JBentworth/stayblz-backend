@@ -8,6 +8,7 @@ import { supabase } from "./supabase";
 import { horsePublicLookupV2On } from "./features";
 import { enqueueHorseLookup, jobNeedsLookup, retryableLookupReason } from "./horseCareerStore";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { runAsBackground } from "./dbGate";
 
 let timer: NodeJS.Timeout | null = null;
 let retryTimer: NodeJS.Timeout | null = null;
@@ -187,14 +188,14 @@ export function startHorsePublicBackfill() {
   const kick = () => {
     if (running) return;
     running = true;
-    void backfillOwnerHorses().finally(() => {
+    void runAsBackground(() => backfillOwnerHorses()).finally(() => {
       running = false;
     });
   };
   const retry = () => {
     if (retrying) return;
     retrying = true;
-    void retryErroredLookupJobs().finally(() => {
+    void runAsBackground(() => retryErroredLookupJobs()).finally(() => {
       retrying = false;
     });
   };

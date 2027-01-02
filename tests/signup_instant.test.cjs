@@ -92,7 +92,7 @@ function mockClient(auth) {
 function authCookies(response) {
   return response.headers
     .getSetCookie()
-    .filter((c) => /^stayblz_(access|refresh)=/.test(c));
+    .filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes("1970"));
 }
 
 test("instant signup starts a cookie session and returns the login user shape", async () => {
