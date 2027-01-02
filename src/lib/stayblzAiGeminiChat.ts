@@ -34,6 +34,28 @@ function httpsUrl(value: unknown) {
   }
 }
 
+function isVertexRedirect(url: string) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "vertexaisearch.cloud.google.com" || host.endsWith(".vertexaisearch.cloud.google.com");
+  } catch {
+    return /vertexaisearch/i.test(url);
+  }
+}
+
+function domainFromTitle(title: unknown) {
+  if (typeof title !== "string") return null;
+  const folded = title.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0] ?? "";
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(folded)) return null;
+  return folded.toLowerCase();
+}
+
+function publicSourceUrl(url: string, title: unknown) {
+  if (!isVertexRedirect(url)) return url;
+  const domain = domainFromTitle(title);
+  return domain ? `https://${domain}` : null;
+}
+
 function sourceHost(url: string) {
   try {
     return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
@@ -140,7 +162,9 @@ export function geminiGroundingSources(body: unknown): GeminiGroundingSource[] {
       if (!chunk || typeof chunk !== "object") continue;
       const row = chunk as Row;
       const web = row.web && typeof row.web === "object" ? (row.web as Row) : row;
-      const url = httpsUrl(web.uri ?? web.url ?? row.uri ?? row.url);
+      const rawUrl = httpsUrl(web.uri ?? web.url ?? row.uri ?? row.url);
+      if (!rawUrl) continue;
+      const url = publicSourceUrl(rawUrl, web.title ?? row.title);
       if (!url) continue;
       sources.push({ title: sourceTitle(web.title ?? row.title, url), url });
     }
@@ -254,7 +278,7 @@ export function geminiChatBody(input: {
     maxOutputTokens: input.spoken ? 320 : 4096,
   };
   if (!search) generationConfig.responseMimeType = "application/json";
-  generationConfig.thinkingConfig = geminiChatThinkingConfig(input.model);
+  if (!search) generationConfig.thinkingConfig = geminiChatThinkingConfig(input.model);
   const body: Row = {
     contents,
     generationConfig,
@@ -455,7 +479,8 @@ export async function callGeminiAssistant(input: {
     hasImages: (input.attachments ?? []).length > 0,
     liveVision: input.liveVision,
   });
-  return callGeminiFlash({ ...input, route, search: route.search, json: route.search !== true, feature: "global_assistant" });
+  const search = input.search === true || route.search;
+  return callGeminiFlash({ ...input, route: { ...route, search }, search, json: search !== true, feature: "global_assistant" });
 }
 
 async function recordGeminiUsage(input: {
@@ -469,7 +494,7 @@ async function recordGeminiUsage(input: {
 }) {
   console.info(`[stayblz-ai] gemini tier=${input.tier} model=${input.model} input=${input.inputTokens} output=${input.outputTokens} search=${input.search ? 1 : 0}`);
   if (!input.userId) return;
-  const allowed = new Set(["barn_copilot", "sale_hip_analyze", "stallion_match", "race_briefing", "invoice_draft", "listing_writer", "claiming_value"]);
+  const allowed = new Set(["barn_copilot", "sale_hip_analyze", "stallion_match", "race_briefing", "invoice_draft", "listing_writer", "claiming_value", "global_assistant"]);
   if (!input.feature || !allowed.has(input.feature)) return;
   const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
     user_id: input.userId,

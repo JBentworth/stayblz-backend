@@ -88,6 +88,7 @@ export function wantsStayblzStallionDirectory(message: string) {
   if (/\bstayblz\b/.test(text) && /\bstallion listings?\b/.test(text)) return true;
   if (/\bstayblz\b/.test(text) && /\b(recommend(?:ation|ed|s)?)\b/.test(text) && /\bstallions?\b/.test(text)) return true;
   if (/\bstayblz\b/.test(text) && /\bstallions?\b/.test(text) && /\b(listed|listing|published|directory)\b/.test(text)) return true;
+  if (/\brecommend/.test(text) && /\bstallions?\b/.test(text)) return true;
   return false;
 }
 
@@ -300,23 +301,68 @@ export function filterWeekendStakesForMessage(rows: Record<string, unknown>[], m
   return rows.filter((row) => weekendStakesMatchNamedTrack(row.track, named));
 }
 
+export function tidyStakesRaceName(name: unknown) {
+  return String(name ?? "")
+    .replace(/\s+/g, " ")
+    .replace(/\bS\.\s*Stakes(?:\s+S\.\s*Stakes)+\b/gi, "S. Stakes")
+    .replace(/\bStakes(?:\s+Stakes)+\b/gi, "Stakes")
+    .trim();
+}
+
+function addIsoDays(today: string, days: number) {
+  const start = new Date(`${today}T12:00:00Z`);
+  start.setUTCDate(start.getUTCDate() + days);
+  return start.toISOString().slice(0, 10);
+}
+
+export function stakesWindowForMessage(message: string, today = utahToday()) {
+  const next = message.match(/\bnext\s+(\d{1,2})\s+days?\b/i);
+  if (next) {
+    const days = Math.min(14, Math.max(1, Number(next[1])));
+    return { from: today, to: addIsoDays(today, days - 1), label: `the next ${days} days`, weekendOnly: false };
+  }
+  if (/\bthis weekend\b/i.test(message)) {
+    const weekend = weekendDates(today);
+    return { from: weekend.saturday < today ? today : weekend.saturday, to: weekend.sunday, label: "this weekend", weekendOnly: true };
+  }
+  if (/\b(stakes|graded|purse|schedule)\b/i.test(message)) {
+    return { from: today, to: addIsoDays(today, 6), label: "the next 7 days", weekendOnly: false };
+  }
+  const weekend = weekendDates(today);
+  return { from: weekend.saturday < today ? today : weekend.saturday, to: weekend.sunday, label: "this weekend", weekendOnly: true };
+}
+
+function breedForStakesRace(race: { code?: string | null; track?: string | null; raceName?: string | null }) {
+  const hay = `${race.track ?? ""} ${race.raceName ?? ""} ${race.code ?? ""}`.toLowerCase();
+  if (/\b(quarter horse|aqha|qh|los alamitos|losalamitos|remington|lone star)\b/.test(hay)) return "QH";
+  return "TB";
+}
+
 function loadWeekendStakes(message: string) {
-  if (!/\b(stakes|weekend|graded)\b/i.test(message) || !hasIndexedDays()) return [] as Record<string, unknown>[];
+  if (!/\b(stakes|weekend|graded|purse|schedule)\b/i.test(message) || !hasIndexedDays()) return [] as Record<string, unknown>[];
   try {
     const today = utahToday();
-    const weekend = weekendDates(today);
-    const board = overview({ codes: ["gallops"], countries: ["us"] });
-    const rows = (board.stakes?.upcoming ?? [])
-      .filter((race) => race.date === weekend.saturday || race.date === weekend.sunday || race.date === today)
-      .map((race) => ({
+    const window = stakesWindowForMessage(message, today);
+    const board = overview({ codes: ["gallops", "harness"], countries: ["us"] });
+    const seen = new Set<string>();
+    const rows: Record<string, unknown>[] = [];
+    for (const race of board.stakes?.upcoming ?? []) {
+      if (!race.date || race.date < window.from || race.date > window.to) continue;
+      const raceName = tidyStakesRaceName(race.raceName);
+      const key = `${race.date}|${fold(String(race.track ?? ""))}|${fold(raceName)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push({
         date: race.date,
         track: race.track,
-        raceName: race.raceName,
+        raceName,
         raceNumber: race.raceNumber,
         purse: race.purseFormatted,
+        breed: breedForStakesRace(race),
         source: "Stayblz Data",
-      }));
-    return filterWeekendStakesForMessage(rows, message).slice(0, 8);
+      });
+    }
+    return filterWeekendStakesForMessage(rows, message).slice(0, 24);
   } catch {
     return [];
   }
@@ -406,7 +452,7 @@ function wantsRaceLookup(message: string) {
 }
 
 function wantsWeekendStakes(message: string) {
-  return /\b(stakes|weekend|graded)\b/i.test(message);
+  return /\b(stakes|weekend|graded|purse|schedule)\b/i.test(message);
 }
 
 function emptyFacts(): LiveStayblzFacts {
@@ -552,11 +598,14 @@ export function groundedDirectoryReply(facts: LiveStayblzFacts) {
   return sections.length ? sections.join("\n\n") : null;
 }
 
-export function groundedWeekendStakesReply(facts: LiveStayblzFacts, todayLabel: string) {
+export function groundedWeekendStakesReply(facts: LiveStayblzFacts, todayLabel: string, message = "") {
   if (!facts.weekendStakes.length) return null;
+  const window = stakesWindowForMessage(message || "stakes");
   const lines = facts.weekendStakes.map((row) => {
-    const race = row.raceName || (row.raceNumber != null ? `Race ${row.raceNumber}` : "Stakes");
-    return `- ${row.date}: ${race} at ${row.track || "a listed track"}${row.purse ? `, ${row.purse}` : ""}`;
+    const race = tidyStakesRaceName(row.raceName) || (row.raceNumber != null ? `Race ${row.raceNumber}` : "Stakes");
+    const breed = row.breed ? ` (${row.breed})` : "";
+    return `- ${row.date}: ${race} at ${row.track || "a listed track"}${breed}${row.purse ? `, ${row.purse}` : ""}`;
   });
-  return `These stakes are on the Stayblz card for this weekend, as of ${todayLabel}:\n\n${lines.join("\n")}`;
+  const when = window.weekendOnly ? "this weekend" : window.label;
+  return `These stakes are on the Stayblz card for ${when}, as of ${todayLabel}:\n\n${lines.join("\n")}`;
 }

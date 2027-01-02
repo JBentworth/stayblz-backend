@@ -10,7 +10,7 @@ import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { requirePaidFeatureConsent } from "./paidFeatures";
-import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
+import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
 import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
 import { stripAssistantMarkdownFences } from "./globalAssistantStream";
@@ -35,6 +35,7 @@ import { ownerAnnaTurn, clientsForOwner } from "./ownerAnna";
 import { findAnnaArticle, annaHelpCatalog } from "./annaKnowledge";
 import {
   askedToNavigate,
+  assistantNavHowTo,
   destinationFromMessage,
   isBarnOfficeRoute,
   normalizeRoute,
@@ -42,6 +43,7 @@ import {
   walkthroughFor,
   type AssistantChip,
 } from "./globalAssistantNav";
+import { applyAssistantFormat, assistantAsksStrictFormat, formatDirectoryTable, parseAssistantFormatAsk } from "./globalAssistantFormat";
 import {
   extractHorseNameFromRaceAsk,
   formatReminderWhen,
@@ -128,6 +130,7 @@ export type GlobalChatTurn = {
   migrationPending: boolean;
   beta: true;
   unanswered: boolean;
+  usage: { used: number; included: number; remaining: number | null; creditsUsed: number; creditsRemaining: number | null } | null;
 };
 
 type PendingReminder = {
@@ -749,7 +752,10 @@ async function callGlobalModelOnce(input: {
       const modeled = modeledReply(gemini.raw, input.spoken, input.context, mode);
       if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: gemini.sources ?? [] };
       return {
-        reply: { ...modeled, reply: appendGeminiSources(modeled.reply, gemini.sources ?? []) },
+        reply: {
+          ...modeled,
+          reply: assistantAsksStrictFormat(input.spoken) ? modeled.reply : appendGeminiSources(modeled.reply, gemini.sources ?? []),
+        },
         failure: null,
         emitted,
         sources: gemini.sources ?? [],
@@ -889,6 +895,10 @@ function relevantAssistantChips(message: string, chips: AssistantChip[]) {
 }
 
 function reinforceGroundedReply(reply: string, message: string, facts: LiveStayblzFacts, todayLabel: string) {
+  if (assistantAsksStrictFormat(message)) return reply;
+  if (assistantQuestionNeedsWebSearch(message) && /\b(stakes|schedule|purse|cite sources?|graded)\b/i.test(message)) {
+    return reply;
+  }
   let next = reply;
   if (parseStallionAsk(message).directory) {
     const named = facts.stallions.some((row) => next.toLowerCase().includes(String(row.name ?? "").toLowerCase()));
@@ -902,10 +912,50 @@ function reinforceGroundedReply(reply: string, message: string, facts: LiveStayb
   const weekendStakes = filterWeekendStakesForMessage(facts.weekendStakes, message);
   if (/\bstakes|weekend\b/i.test(message) && weekendStakes.length) {
     const named = weekendStakes.some((row) => next.toLowerCase().includes(String(row.raceName ?? "").toLowerCase()) && String(row.raceName ?? ""));
-    const extra = groundedWeekendStakesReply({ ...facts, weekendStakes }, todayLabel);
+    const extra = groundedWeekendStakesReply({ ...facts, weekendStakes }, todayLabel, message);
     if (!named && extra) next = `${next}\n\n${extra}`.trim();
   }
   return next;
+}
+
+async function recordAssistantChatUsage(user: User, model: string) {
+  try {
+    const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
+      user_id: user.id,
+      feature: "global_assistant",
+      credits_used: 1,
+      overage_cents: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      model: model.slice(0, 80) || "global-assistant",
+      status: "succeeded",
+    });
+    if (error && !schemaMissing(error)) console.warn("[stayblz-ai] assistant chat usage log skipped");
+  } catch {
+    console.warn("[stayblz-ai] assistant chat usage log skipped");
+  }
+}
+
+async function assistantUsageSnapshot(user: User) {
+  try {
+    const status = await loadStatus(user);
+    return {
+      used: status.creditsUsed,
+      included: status.includedCredits,
+      remaining: status.creditsRemaining,
+      creditsUsed: status.creditsUsed,
+      creditsRemaining: status.creditsRemaining,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function stableIdForAssistantAction(user: User, actionId: string, requested: string | null) {
+  if (requested) return requested;
+  const found = await supabase.from("barn_assistant_actions").select("stable_id,user_id").eq("id", actionId).eq("user_id", user.id).maybeSingle();
+  const stableId = found.data && typeof found.data.stable_id === "string" ? found.data.stable_id : null;
+  return stableId;
 }
 
 async function ownedBarnChoices(userId: string, message: string): Promise<AssistantChoice[]> {
@@ -1225,6 +1275,16 @@ export async function runGlobalChat(input: {
     }
   }
 
+  if (!reply && !followUp && !attachments.length && !liveVision) {
+    const howTo = assistantNavHowTo(spoken) ?? assistantNavHowTo(message);
+    if (howTo) {
+      reply = howTo.reply;
+      navigateTo = howTo.navigateTo;
+      highlight = howTo.highlight;
+      chips = howTo.chips;
+    }
+  }
+
   if (!reply && !followUp && (billingIntent(spoken, route) || billingIntent(message, route))) {
     stream?.onStatus?.({ phase: "searching", kind: "billing" });
     throwIfAborted(stream?.signal);
@@ -1246,6 +1306,16 @@ export async function runGlobalChat(input: {
       pendingAction = anna.pendingAction;
       facts = anna.facts;
       unanswered = anna.unanswered;
+    }
+  }
+
+  if (!reply && !followUp && !attachments.length && !liveVision) {
+    const howTo = assistantNavHowTo(spoken) ?? assistantNavHowTo(message);
+    if (howTo) {
+      reply = howTo.reply;
+      navigateTo = howTo.navigateTo;
+      highlight = howTo.highlight;
+      chips = howTo.chips;
     }
   }
 
@@ -1301,14 +1371,17 @@ export async function runGlobalChat(input: {
       throwIfAborted(stream?.signal);
       const now = assistantNowFacts();
       const directoryAsk = parseStallionAsk(spoken).directory;
-      const needsSearch = !directoryAsk && assistantQuestionNeedsWebSearch(spoken);
+      const needsSearch = assistantQuestionNeedsWebSearch(spoken);
+      const shortNoTool = spoken.length <= 180 && !needsSearch && !directoryAsk && !attachments.length;
       const settled = await raceAbort(
         stream?.signal,
         Promise.allSettled([
-          ready
+          ready && !shortNoTool
             ? boundLookup(() => withDatabaseDeadline(lookupMs, () => loadApprovedKnowledge(route, spoken)), [] as { title: string; body: string }[], lookupMs)
             : Promise.resolve([] as { title: string; body: string }[]),
-          boundLookup(
+          shortNoTool
+            ? Promise.resolve(emptyLiveStayblzFacts())
+            : boundLookup(
             () =>
               loadLiveStayblzFacts({
                 userId: input.user.id,
@@ -1358,20 +1431,30 @@ export async function runGlobalChat(input: {
         unanswered = modeled.unanswered;
         reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
       } else {
+        const formatAsk = parseAssistantFormatAsk(spoken);
+        const directoryRows = parseStallionAsk(spoken).directory ? (liveStayblzFacts.publicStallions.length ? liveStayblzFacts.publicStallions : liveStayblzFacts.stallions) : [];
         const directory = parseStallionAsk(spoken).directory ? groundedDirectoryReply(liveStayblzFacts) : null;
-        const stakesFacts = { ...liveStayblzFacts, weekendStakes: filterWeekendStakesForMessage(liveStayblzFacts.weekendStakes, spoken) };
-        const stakes = /\bstakes|weekend\b/i.test(spoken) ? groundedWeekendStakesReply(stakesFacts, now.label) : null;
         const known = knowledge[0];
-        if (directory) {
+        const howTo = assistantNavHowTo(spoken);
+        if (howTo) {
+          reply = howTo.reply;
+          navigateTo = howTo.navigateTo;
+          highlight = howTo.highlight;
+          chips = howTo.chips;
+        } else if (formatAsk.table && directoryRows.length) {
+          const countMatch = spoken.match(/\brecommend\s+(\d{1,2})\b/i);
+          const count = countMatch ? Math.min(directoryRows.length, Math.max(1, Number(countMatch[1]))) : Math.min(3, directoryRows.length);
+          reply = formatDirectoryTable(directoryRows.slice(0, count), formatAsk, (row) => {
+            const bits = [row.farm, row.location, parseStallionAsk(spoken).speed ? "speed / sprint fit" : null].filter(Boolean);
+            return bits.join(", ") || "Listed Quarter Horse stallion";
+          });
+          navigateTo = "/stallions";
+          highlight = "stallions";
+        } else if (directory && !assistantQuestionNeedsWebSearch(spoken)) {
           reply = directory;
           navigateTo = "/stallions";
           highlight = "stallions";
           chips = [{ label: "Open Stallions", navigateTo: "/stallions", highlight: "stallions" }];
-        } else if (stakes) {
-          reply = stakes;
-          navigateTo = "/stayblz-data";
-          highlight = "stayblz-data";
-          chips = [{ label: "Open Stayblz Data", navigateTo: "/stayblz-data", highlight: "stayblz-data" }];
         } else if (known) {
           reply = sanitizeAssistantReply(known.body, spoken, context, replyMode);
         } else {
@@ -1389,6 +1472,7 @@ export async function runGlobalChat(input: {
   throwIfAborted(stream?.signal);
   if (reply) reply = stripAssistantMarkdownFences(reply) || reply;
   if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
+  if (reply) reply = applyAssistantFormat(reply, spoken) || reply;
   if (!askedToNavigate(spoken) && !askedToNavigate(message)) {
     navigateTo = null;
     highlight = null;
@@ -1403,6 +1487,8 @@ export async function runGlobalChat(input: {
     emitDelta(reply.slice(streamedReply.length));
   } else if (reply && !emittedDelta) emitDelta(reply);
 
+  if (reply) await recordAssistantChatUsage(input.user, "global-assistant");
+  const usage = await assistantUsageSnapshot(input.user);
   const threadId = await threadReady;
   const saved = await saveTurn({
     ready,
@@ -1447,6 +1533,7 @@ export async function runGlobalChat(input: {
     migrationPending,
     beta: true,
     unanswered,
+    usage,
   };
 }
 
@@ -1579,8 +1666,9 @@ export async function confirmGlobalAssistantAction(
   if (reminder) return reminder;
   const customer = await confirmCustomerAction(user, actionId);
   if (customer) return customer;
-  if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
-  return confirmGlobalAnnaAction(user, stableId, actionId, meta);
+  const resolved = await stableIdForAssistantAction(user, actionId, stableId);
+  if (!resolved) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
+  return confirmGlobalAnnaAction(user, resolved, actionId, meta);
 }
 
 export async function cancelGlobalAssistantAction(user: User, actionId: string, stableId: string | null) {
@@ -1588,8 +1676,9 @@ export async function cancelGlobalAssistantAction(user: User, actionId: string, 
   if (reminder) return reminder;
   const customer = await cancelCustomerAction(user, actionId);
   if (customer) return customer;
-  if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
-  return cancelGlobalAnnaAction(user, stableId, actionId);
+  const resolved = await stableIdForAssistantAction(user, actionId, stableId);
+  if (!resolved) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
+  return cancelGlobalAnnaAction(user, resolved, actionId);
 }
 
 export async function confirmGlobalAnnaAction(user: User, stableId: string, actionId: string, meta: { ip: string | null; userAgent: string | null }) {
