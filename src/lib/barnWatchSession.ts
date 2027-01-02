@@ -4,7 +4,6 @@
  */
 import {
   BARN_WATCH_PLAYLIST_MAX_BYTES,
-  BARN_WATCH_PLAYLIST_TIMEOUT_MS,
   cameraForBarn,
   cameraQualityUrl,
   fetchUpstream,
@@ -12,9 +11,11 @@ import {
   type BarnWatchQuality,
 } from "./barnWatch";
 
-const VIEWER_IDLE_MS = 15_000;
-const KEEPALIVE_MS = 2_000;
-const START_RETRY_MS = 3_000;
+export const BARN_WATCH_SESSION_IDLE_MS = 15_000;
+export const BARN_WATCH_KEEPALIVE_MS = 2_000;
+export const BARN_WATCH_REQUEST_BUDGET_MS = 4_000;
+export const BARN_WATCH_FETCH_TIMEOUT_MS = 1_500;
+const SESSION_MAX = 64;
 
 type CameraSession = {
   barnId: string;
@@ -26,6 +27,8 @@ type CameraSession = {
   masterText: string;
   lastViewerAt: number;
   lastSequence: number;
+  sequenceOffset: number;
+  offsetPending: boolean;
   discontinuity: boolean;
 };
 
@@ -42,19 +45,58 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function touchSession(key: string, session: CameraSession) {
+  sessions.delete(key);
+  sessions.set(key, session);
+}
+
+function capSessions() {
+  while (sessions.size > SESSION_MAX) {
+    const oldest = sessions.keys().next().value;
+    if (!oldest) break;
+    sessions.delete(oldest);
+  }
+}
+
+function stopKeepaliveIfIdle() {
+  if (sessions.size === 0 && keepaliveTimer) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
+}
+
 export function resetBarnWatchSessions() {
   sessions.clear();
   opening.clear();
   masterOpens = 0;
+  if (keepaliveTimer) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
 }
 
 export function barnWatchMasterOpens() {
   return masterOpens;
 }
 
+export function barnWatchSessionCount() {
+  return sessions.size;
+}
+
+export function barnWatchKeepaliveActive() {
+  return keepaliveTimer !== null;
+}
+
+export function barnWatchSessionUpstreamId(barnId: string, cameraId: string, quality: BarnWatchQuality) {
+  return sessions.get(sessionKey(barnId, cameraId, quality))?.upstreamId ?? null;
+}
+
 export function noteBarnWatchViewer(barnId: string, cameraId: string, quality: BarnWatchQuality) {
-  const current = sessions.get(sessionKey(barnId, cameraId, quality));
-  if (current) current.lastViewerAt = Date.now();
+  const key = sessionKey(barnId, cameraId, quality);
+  const current = sessions.get(key);
+  if (!current) return;
+  current.lastViewerAt = Date.now();
+  touchSession(key, current);
 }
 
 function firstMediaUri(playlist: string) {
@@ -66,8 +108,13 @@ function firstMediaUri(playlist: string) {
   return "";
 }
 
-async function readPlaylist(camera: BarnWatchCameraConfig, url: URL) {
-  const response = await fetchUpstream(camera, url, BARN_WATCH_PLAYLIST_TIMEOUT_MS);
+function fetchTimeout(deadlineMs?: number) {
+  if (!deadlineMs) return BARN_WATCH_FETCH_TIMEOUT_MS;
+  return Math.max(1, Math.min(BARN_WATCH_FETCH_TIMEOUT_MS, deadlineMs - Date.now()));
+}
+
+async function readPlaylist(camera: BarnWatchCameraConfig, url: URL, deadlineMs?: number) {
+  const response = await fetchUpstream(camera, url, fetchTimeout(deadlineMs));
   if (!response.ok) return { status: response.status, text: "" };
   const body = Buffer.from(await response.arrayBuffer());
   if (body.length > BARN_WATCH_PLAYLIST_MAX_BYTES) return { status: 502, text: "" };
@@ -79,11 +126,12 @@ async function openSession(
   camera: BarnWatchCameraConfig,
   quality: BarnWatchQuality,
   keepClientId?: string,
+  deadlineMs?: number,
 ): Promise<CameraSession | null> {
   const source = cameraQualityUrl(camera, quality);
   if (!source) return null;
   masterOpens += 1;
-  const master = await readPlaylist(camera, new URL(source));
+  const master = await readPlaylist(camera, new URL(source), deadlineMs);
   if (master.status < 200 || master.status >= 300 || !master.text.includes("#EXTM3U")) return null;
   const media = firstMediaUri(master.text);
   if (!media) return null;
@@ -101,16 +149,19 @@ async function openSession(
     masterText: master.text,
     lastViewerAt: Date.now(),
     lastSequence: previous?.lastSequence ?? 0,
+    sequenceOffset: previous?.sequenceOffset ?? 0,
+    offsetPending: Boolean(previous),
     discontinuity: Boolean(previous),
   };
-  sessions.set(key, next);
+  touchSession(key, next);
+  capSessions();
   startKeepalive();
   return next;
 }
 
-async function sessionAlive(camera: BarnWatchCameraConfig, session: CameraSession) {
+async function sessionAlive(camera: BarnWatchCameraConfig, session: CameraSession, deadlineMs?: number) {
   try {
-    const playlist = await readPlaylist(camera, new URL(session.mediaUrl));
+    const playlist = await readPlaylist(camera, new URL(session.mediaUrl), deadlineMs);
     return playlist.status >= 200 && playlist.status < 300 && playlist.text.includes("#EXTM3U");
   } catch {
     return false;
@@ -122,17 +173,19 @@ export async function ensureBarnWatchSession(
   camera: BarnWatchCameraConfig,
   quality: BarnWatchQuality,
   clientId?: string | null,
+  deadlineMs?: number,
 ) {
   const key = sessionKey(barnId, camera.id, quality);
   const pending = opening.get(key);
   if (pending) return pending;
   const work = (async () => {
     const live = sessions.get(key);
-    if (live && (await sessionAlive(camera, live))) {
+    if (live && (await sessionAlive(camera, live, deadlineMs))) {
       live.lastViewerAt = Date.now();
+      touchSession(key, live);
       return live;
     }
-    return openSession(barnId, camera, quality, live?.clientId || clientId || undefined);
+    return openSession(barnId, camera, quality, live?.clientId || clientId || undefined, deadlineMs);
   })().finally(() => {
     opening.delete(key);
   });
@@ -161,7 +214,10 @@ function segmentCount(text: string) {
   return text.split(/\r?\n/).filter((line) => line.trim() && !line.trim().startsWith("#")).length;
 }
 
-/** Keep the client media sequence moving forward and mark a discontinuity after a reopen. */
+/**
+ * Remap media sequence only after a reopen. The offset is fixed for that epoch,
+ * so an unchanged playlist or a sliding window keeps sequence = offset + upstream.
+ */
 export function continueMediaPlaylist(
   barnId: string,
   cameraId: string,
@@ -172,10 +228,12 @@ export function continueMediaPlaylist(
   if (!session || !/#EXTINF:/i.test(text)) return text;
   const upstreamSequence = mediaSequence(text);
   const count = segmentCount(text);
-  let sequence = upstreamSequence;
-  if (session.lastSequence > 0 && upstreamSequence <= session.lastSequence) {
-    sequence = session.lastSequence + 1;
+  if (session.offsetPending) {
+    const nextSequence = session.lastSequence > 0 ? session.lastSequence + 1 : upstreamSequence;
+    session.sequenceOffset = nextSequence - upstreamSequence;
+    session.offsetPending = false;
   }
+  const sequence = session.sequenceOffset + upstreamSequence;
   const lines = text.split(/\r?\n/);
   const out: string[] = [];
   let wroteSequence = false;
@@ -197,7 +255,8 @@ export function continueMediaPlaylist(
     const header = out.findIndex((line) => line.trim() === "#EXTM3U");
     out.splice(header + 1, 0, `#EXT-X-MEDIA-SEQUENCE:${sequence}`);
   }
-  session.lastSequence = Math.max(session.lastSequence, sequence + Math.max(0, count - 1));
+  const highest = count > 0 ? sequence + count - 1 : sequence;
+  session.lastSequence = Math.max(session.lastSequence, highest);
   return out.join("\n");
 }
 
@@ -206,32 +265,44 @@ export function stabilizePlaylistIds(text: string, clientId: string | null, upst
   return text.split(upstreamId).join(clientId);
 }
 
-export async function retryWhileStarting<T extends { status: number }>(load: () => Promise<T>) {
-  const deadline = Date.now() + START_RETRY_MS;
+export async function retryWhileStarting<T extends { status: number }>(
+  load: () => Promise<T>,
+  deadlineMs = Date.now() + BARN_WATCH_REQUEST_BUDGET_MS,
+) {
   let delay = 150;
   let last = await load();
-  while ((last.status === 404 || last.status === 503) && Date.now() < deadline) {
-    await sleep(delay);
+  while ((last.status === 404 || last.status === 503) && Date.now() + 50 < deadlineMs) {
+    const wait = Math.min(delay, Math.max(0, deadlineMs - Date.now()));
+    if (wait <= 0) break;
+    await sleep(wait);
     delay = Math.min(600, delay * 2);
+    if (Date.now() >= deadlineMs) break;
     last = await load();
   }
   return last;
 }
 
+function evictIdleSessions(now: number) {
+  for (const [key, session] of sessions) {
+    if (now - session.lastViewerAt > BARN_WATCH_SESSION_IDLE_MS) sessions.delete(key);
+  }
+}
+
 function startKeepalive() {
-  if (keepaliveTimer || process.env.NODE_ENV === "test") return;
+  if (keepaliveTimer) return;
   keepaliveTimer = setInterval(() => {
     const now = Date.now();
+    evictIdleSessions(now);
     for (const session of sessions.values()) {
-      if (now - session.lastViewerAt > VIEWER_IDLE_MS) continue;
       const camera = cameraForBarn(session.barnId, session.cameraId);
       if (camera) void warmBarnWatchSession(camera, session);
     }
-  }, KEEPALIVE_MS);
+    stopKeepaliveIfIdle();
+  }, BARN_WATCH_KEEPALIVE_MS);
   if (typeof keepaliveTimer.unref === "function") keepaliveTimer.unref();
 }
 
-export async function warmBarnWatchSession(camera: BarnWatchCameraConfig, session: CameraSession) {
+export async function warmBarnWatchSession(camera: BarnWatchCameraConfig, session: { mediaUrl: string }) {
   try {
     await readPlaylist(camera, new URL(session.mediaUrl));
   } catch {

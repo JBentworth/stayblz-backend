@@ -81,6 +81,8 @@ import {
 } from "../lib/barnWatch";
 import { admitSubStream, cachedCameraFetch, cachedSnapshot, isFmp4Part, noteMainWatch } from "../lib/barnWatchCache";
 import {
+  BARN_WATCH_FETCH_TIMEOUT_MS,
+  BARN_WATCH_REQUEST_BUDGET_MS,
   clientSessionId,
   continueMediaPlaylist,
   ensureBarnWatchSession,
@@ -1741,7 +1743,8 @@ router.get(
     }
     const token = typeof req.query.t === "string" ? req.query.t : null;
     const clientId = target.searchParams.get("id");
-    let session = await ensureBarnWatchSession(barnId, camera, quality, clientId);
+    const deadlineMs = Date.now() + BARN_WATCH_REQUEST_BUDGET_MS;
+    let session = await ensureBarnWatchSession(barnId, camera, quality, clientId, deadlineMs);
     let upstreamTarget = mapClientTarget(target, session);
     if (!isAllowedTarget(barnId, camera, upstreamTarget, quality)) {
       await refreshAllowlist(barnId, camera, token, quality);
@@ -1773,14 +1776,22 @@ router.get(
       res.send(stabilizePlaylistIds(rewritten, session.clientId, session.upstreamId));
       return;
     }
-    const load = () => cachedCameraFetch({ barnId, camera, quality, target: upstreamTarget, playlist: playlistGuess });
+    const load = () => cachedCameraFetch({
+      barnId,
+      camera,
+      quality,
+      target: upstreamTarget,
+      playlist: playlistGuess,
+      timeoutMs: BARN_WATCH_FETCH_TIMEOUT_MS,
+      deadlineMs,
+    });
     let cached;
     try {
-      cached = await retryWhileStarting(load);
-      if ((cached.status === 404 || cached.status === 410) && sessionBound) {
-        session = await ensureBarnWatchSession(barnId, camera, quality, session?.clientId || clientId);
+      cached = await retryWhileStarting(load, deadlineMs);
+      if ((cached.status === 404 || cached.status === 410) && sessionBound && Date.now() < deadlineMs) {
+        session = await ensureBarnWatchSession(barnId, camera, quality, session?.clientId || clientId, deadlineMs);
         upstreamTarget = mapClientTarget(target, session);
-        cached = await retryWhileStarting(load);
+        cached = await retryWhileStarting(load, deadlineMs);
       }
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
