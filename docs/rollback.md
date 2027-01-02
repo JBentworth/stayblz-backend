@@ -1,3 +1,9 @@
+# AI Fill live lookup unavailable
+
+Pre-merge `main` is `0b58b790`. Gemini and xAI 401/402/403, 429, 5xx, and timeouts are classified on AI Fill and lookup-public. Stored Stayblz records still fill when live lookup is down. A miss with no stored data returns `code: "live_lookup_unavailable"`. Health probe 402 is `payment_required`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `0b58b790`. Rollback SHA: `0b58b790`.
+
 # AI Fill stored records and provider health
 
 Pre-merge `main` is `2e8685df`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
