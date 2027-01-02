@@ -981,7 +981,7 @@ async function recordAssistantChatUsage(user: User, model: string, creditsUsed =
 async function assistantUsageSnapshot(user: User) {
   try {
     const status = await loadStatus(user);
-    const remaining = status.creditsRemaining;
+    const remaining = status.complimentary ? null : status.creditsRemaining ?? Math.max(0, status.includedCredits - status.creditsUsed);
     return {
       used: status.creditsUsed,
       included: status.includedCredits,
