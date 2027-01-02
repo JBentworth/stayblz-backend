@@ -111,6 +111,8 @@ import barnWatchRoutes, { barnWatchDevice, barnWatchPublic } from "./routes/barn
 import barnWatchAlertControlRoutes from "./routes/barnWatchAlertControl";
 import barnWatchMeRoutes from "./routes/barnWatchMe";
 import barnWatchTvRoutes, { barnWatchTvOwner } from "./routes/barnWatchTv";
+import adminAiSpendRoutes from "./routes/adminAiSpend";
+import { aiSpendMeteringOn, aiSpendRequestContext } from "./lib/aiSpendMeter";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -180,6 +182,7 @@ app.use("/api", (req, res, next) =>
 app.use(measureRequests);
 // Live requests keep the full PostgREST cap; background jobs share a smaller slice.
 app.use(markHttpRequest);
+app.use(aiSpendRequestContext);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
@@ -391,7 +394,18 @@ async function horseLookupHealth() {
   const jobs = await supabase.from("horse_public_lookup_jobs").select("status").eq("status", "error").limit(5000);
   const errorJobs = jobs.error ? 0 : (jobs.data ?? []).length;
   const { lookupProviderStatus } = await import("./lib/horsePublicLookup.js");
-  const providers = lookupProviderStatus();
+  const lookup = lookupProviderStatus();
+  const shared = aiSpendMeteringOn() ? stayblzAiProviderStatus() : null;
+  const newer = (sharedAt: string | null, lookupAt: string | null) => !!sharedAt && (!lookupAt || sharedAt >= lookupAt);
+  const providers = {
+    gemini: shared && newer(shared.geminiAt, lookup.geminiAt) ? shared.gemini : lookup.gemini,
+    geminiAt: shared && newer(shared.geminiAt, lookup.geminiAt) ? shared.geminiAt : lookup.geminiAt,
+    geminiHttpStatus: shared && newer(shared.geminiAt, lookup.geminiAt) ? shared.geminiHttpStatus : lookup.geminiHttpStatus,
+    xai: shared && newer(shared.xaiAt, lookup.xaiAt) ? shared.xai : lookup.xai,
+    xaiAt: shared && newer(shared.xaiAt, lookup.xaiAt) ? shared.xaiAt : lookup.xaiAt,
+    xaiHttpStatus: shared && newer(shared.xaiAt, lookup.xaiAt) ? shared.xaiHttpStatus : lookup.xaiHttpStatus,
+    last: lookup.last,
+  };
   return {
     enabled: true,
     ready: true,
@@ -597,6 +611,7 @@ app.use("/api/admin/race-videos", raceVideoAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin/jameson", jamesonAdminRoutes);
+app.use("/api/admin/ai-spend", adminAiSpendRoutes);
 app.use("/api/admin", adminRoutes);
 
 // Pretty horse link on this API. The share URL that crawlers fetch is /api/public/horses/:id/card.

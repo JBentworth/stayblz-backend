@@ -603,6 +603,8 @@ const MIGRATIONS = [
   "202701090024_barn_watch_alert_notes.sql",
   // Not applied to production. Paid Stayblz AI run ledger waits for Jason's approval.
   "202701100001_ai_credit_ledger.sql",
+  // Not applied to production. AI provider spend meter, prepaid balances, and markups.
+  "202701100025_ai_provider_spend.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
