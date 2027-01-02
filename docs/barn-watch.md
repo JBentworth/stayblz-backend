@@ -40,7 +40,7 @@ https://<tunnel-host>/api/stream.m3u8?src=<camera-name>
 https://<tunnel-host>/api/frame.jpeg?src=<camera-name>
 ```
 
-The barn uploads each quality once. Stayblz caches that playlist and its segments in memory and fans the same bytes out to every viewer. Viewers never pull from the barn per person. Main quality is fetched only while someone is watching it.
+The barn uploads each quality once. Stayblz may briefly share a master playlist and an fMP4 init across viewers of the same camera. Live media playlists are not cached, and live segments are fetched per go2rtc session so a reused segment URL cannot replay an earlier body. Viewers never pull from the barn per person. Main quality is fetched only while someone is watching it. If go2rtc ends a session, the proxy returns a fresh master playlist for the same camera and playback token.
 
 A go2rtc master playlist may point at a relative variant such as `hls/playlist.m3u8?id=...`. The proxy resolves that relative URI against the camera's upstream directory, keeps the session `id` query, and rewrites the variant and its segments to Stayblz paths. Use the plain `.m3u8` URL.
 
@@ -87,7 +87,7 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/cameras/:cameraId/token` → `{token, expiresAt, playbackPath}`
 
-`GET /api/barns/:barnId/cameras/:cameraId/hls/*` session or `?t=`
+`GET /api/barns/:barnId/cameras/:cameraId/hls/*` session or `?t=`. A cookie-authenticated playlist rewrite adds a short-lived `t=` so native HLS players keep the viewer on later playlist and segment requests. Valid sessions are not 429ed by the HLS limiter. Invalid traffic is limited by the real client IP.
 
 `POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`. A missing or malformed `confidence` (`false`, `[]`, whitespace, `null`, `NaN`, or a non-numeric string) is stored as `null` and does not 400 or suppress. `foaling`, `foaling_suspected`, and `mare_down_prolonged` bypass threshold, zone, schedule, and profile gating on this path. `down_long` on a foaling-mode camera bypasses schedule and profile gating.
 

@@ -2,11 +2,14 @@
  * Barn Watch live cameras. Hidden unless FEATURE_BARN_WATCH is exactly "on".
  * Mounted at /api/barns. Upstream camera URLs never leave the server.
  */
+import { isIP } from "node:net";
 import { Router, type NextFunction, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { type ClientRateLimitInfo, type Options, type Store } from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { checkSession, getSessionUser, optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
+import { viaOurProxy, visitorAddress } from "../lib/clientAddress";
+import { accessToken } from "../lib/identity";
 import { isUuid } from "../middleware/stable";
 import { peekAccount, effectiveRole, toApiRole } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
@@ -210,7 +213,162 @@ router.use((req, res, next) => {
 
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
-const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
+
+const HLS_RATE_WINDOW_MS = 60_000;
+const DEFAULT_HLS_STORE_MAX = 10_000;
+
+function hlsStoreMax() {
+  const raw = Number(process.env.BARN_WATCH_HLS_STORE_MAX);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_HLS_STORE_MAX;
+}
+
+/** In-memory HLS limiter store with a hard entry cap and window TTL. */
+class BoundedHlsRateStore implements Store {
+  windowMs = HLS_RATE_WINDOW_MS;
+  localKeys = true;
+  private hits = new Map<string, { totalHits: number; resetTime: Date }>();
+
+  init(options: Options) {
+    this.windowMs = options.windowMs;
+  }
+
+  private sweep(now = Date.now()) {
+    for (const [key, entry] of this.hits) {
+      if (entry.resetTime.getTime() <= now) this.hits.delete(key);
+    }
+  }
+
+  private evictOldest() {
+    const oldest = this.hits.keys().next().value;
+    if (oldest) this.hits.delete(oldest);
+  }
+
+  get(key: string): ClientRateLimitInfo | undefined {
+    this.sweep();
+    const entry = this.hits.get(key);
+    if (!entry) return undefined;
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  increment(key: string) {
+    const now = Date.now();
+    this.sweep(now);
+    let entry = this.hits.get(key);
+    if (!entry || entry.resetTime.getTime() <= now) {
+      if (!entry && this.hits.size >= hlsStoreMax()) this.evictOldest();
+      entry = { totalHits: 0, resetTime: new Date(now + this.windowMs) };
+    } else {
+      this.hits.delete(key);
+    }
+    entry.totalHits += 1;
+    this.hits.set(key, entry);
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  decrement(key: string) {
+    const entry = this.hits.get(key);
+    if (entry && entry.totalHits > 0) entry.totalHits -= 1;
+  }
+
+  resetKey(key: string) {
+    this.hits.delete(key);
+  }
+
+  resetAll() {
+    this.hits.clear();
+  }
+
+  size() {
+    this.sweep();
+    return this.hits.size;
+  }
+}
+
+const hlsCodeqlStore = new BoundedHlsRateStore();
+
+export function barnWatchHlsRateStoreSize() {
+  return hlsCodeqlStore.size();
+}
+
+export function barnWatchHlsRateStoreMax() {
+  return hlsStoreMax();
+}
+
+export function resetBarnWatchHlsRateStore() {
+  hlsCodeqlStore.resetAll();
+}
+
+export function noteBarnWatchHlsRateHit(key: string) {
+  return hlsCodeqlStore.increment(key);
+}
+
+function validatedHlsUserKey(userId: string, barnId: string, cameraId: string) {
+  return `user:${userId}:${barnId}:${cameraId}`;
+}
+
+const hlsViewerKeyCache = new WeakMap<Request, string>();
+
+async function hlsViewerKey(req: Request) {
+  const cached = hlsViewerKeyCache.get(req);
+  if (cached) return cached;
+  const barnId = String(req.params.barnId ?? "");
+  const cameraId = String(req.params.cameraId ?? "");
+  const token = typeof req.query.t === "string" ? req.query.t : "";
+  let key = "";
+  if (token) {
+    const parsed = readBarnWatchToken(token);
+    if (parsed && parsed.barnId === barnId && parsed.cameraId === cameraId) {
+      key = validatedHlsUserKey(parsed.userId, barnId, cameraId);
+    }
+  }
+  if (!key) {
+    const signedIn = (req as Partial<AuthenticatedRequest>).user?.id;
+    if (signedIn) key = validatedHlsUserKey(signedIn, barnId, cameraId);
+  }
+  if (!key) {
+    const access = accessToken(req);
+    const demo = getSessionUser(access);
+    if (demo) key = validatedHlsUserKey(demo.id, barnId, cameraId);
+    else if (access) {
+      try {
+        const checked = await checkSession(req, false);
+        if (checked.ok) key = validatedHlsUserKey(checked.user.id, barnId, cameraId);
+      } catch {
+        // Unvalidated credentials share the visitor-address bucket.
+      }
+    }
+  }
+  if (!key) key = `ip:${hlsClientAddress(req)}`;
+  hlsViewerKeyCache.set(req, key);
+  return key;
+}
+
+function trustProxyHops() {
+  const raw = Number(process.env.TRUST_PROXY ?? (process.env.RENDER === "true" ? 1 : 0));
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
+/** Real client for invalid HLS traffic: Vercel visitor when the proxy secret matches, else the right-most trusted XFF hop. */
+function hlsClientAddress(req: Request) {
+  if (viaOurProxy(req)) return visitorAddress(req);
+  const hops = trustProxyHops();
+  const parts = (req.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => isIP(part));
+  if (hops > 0 && parts.length) return parts[parts.length - 1] ?? req.ip ?? "unknown";
+  return req.ip ?? visitorAddress(req);
+}
+
+function hlsInvalidMax() {
+  const configured = Number(process.env.BARN_WATCH_HLS_RATE_MAX);
+  if (Number.isFinite(configured) && configured > 0) return Math.floor(configured);
+  if (process.env.NODE_ENV === "test") return 10_000;
+  // 8 viewers × 4 cameras × ~250 req/min, plus headroom.
+  return 12_000;
+}
+
+const hlsLimit = authLimit("barn-watch-hls", 3_600, 60_000, (req) => {
   const user = (req as Partial<AuthenticatedRequest>).user?.id;
   const tokenUser = typeof req.query.t === "string" ? readBarnWatchToken(req.query.t)?.userId : null;
   return `${user ?? tokenUser ?? "anon"}:${req.params.barnId}:${req.params.cameraId}`;
@@ -218,11 +376,17 @@ const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const peopleSearchLimit = authLimit("barn-watch-people-search", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+// CodeQL only recognizes express-rate-limit. Valid sessions fail open. Invalid
+// traffic is keyed by the real client IP and kept under the barn HLS budget.
 const hlsCodeqlLimit = rateLimit({
-  windowMs: 60_000,
-  max: process.env.NODE_ENV === "test" ? 10_000 : 600,
+  windowMs: HLS_RATE_WINDOW_MS,
+  max: hlsInvalidMax,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: hlsViewerKey,
+  skip: async (req) => (await hlsViewerKey(req)).startsWith("user:"),
+  store: hlsCodeqlStore,
+  validate: { trustProxy: false, xForwardedForHeader: false },
 });
 
 function singleQuery(value: unknown) {
@@ -1582,6 +1746,66 @@ router.post(
   }),
 );
 
+function sendLivePlaylist(res: Response, body: string) {
+  res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+  res.setHeader("Cache-Control", "no-store");
+  res.send(body);
+}
+
+async function freshMasterPlaylist(
+  barnId: string,
+  camera: NonNullable<ReturnType<typeof cameraForBarn>>,
+  token: string | null,
+  quality: "sub" | "main",
+) {
+  const splat = quality === "main" ? "main/index.m3u8" : "index.m3u8";
+  const masterTarget = resolveProxyTarget(camera, splat, new URLSearchParams(), "");
+  if (!masterTarget) return null;
+  const cached = await cachedCameraFetch({
+    barnId,
+    camera,
+    quality,
+    target: masterTarget,
+    playlist: true,
+    bypassCache: true,
+  });
+  if (cached.status < 200 || cached.status >= 300) return null;
+  const text = cached.body.toString("utf8");
+  if (!text.includes("#EXTM3U")) return null;
+  return rewritePlaylist({
+    text,
+    playlistUrl: masterTarget,
+    barnId,
+    cameraId: camera.id,
+    camera,
+    token,
+    quality,
+  });
+}
+
+async function recoverExpiredSession(
+  res: Response,
+  input: {
+    barnId: string;
+    camera: NonNullable<ReturnType<typeof cameraForBarn>>;
+    token: string | null;
+    quality: "sub" | "main";
+    playlistGuess: boolean;
+  },
+) {
+  const rewritten = await freshMasterPlaylist(input.barnId, input.camera, input.token, input.quality);
+  if (!rewritten) return false;
+  if (input.playlistGuess) {
+    sendLivePlaylist(res, rewritten);
+    return true;
+  }
+  const path = playbackPath(input.barnId, input.camera.id, input.quality);
+  const location = input.token ? `${path}?t=${encodeURIComponent(input.token)}` : path;
+  res.setHeader("Cache-Control", "no-store");
+  res.redirect(302, location);
+  return true;
+}
+
 async function refreshAllowlist(
   barnId: string,
   camera: NonNullable<ReturnType<typeof cameraForBarn>>,
@@ -1682,7 +1906,11 @@ router.get(
       hidden(res);
       return;
     }
-    const token = typeof req.query.t === "string" ? req.query.t : null;
+    let token = typeof req.query.t === "string" ? req.query.t : null;
+    if (!token) {
+      const minted = mintBarnWatchToken({ userId, barnId, cameraId });
+      token = minted?.token ?? null;
+    }
     if (!isAllowedTarget(barnId, camera, target, quality)) {
       await refreshAllowlist(barnId, camera, token, quality);
     }
@@ -1707,16 +1935,37 @@ router.get(
       return;
     }
 
+    if ((cached.status === 404 || cached.status === 410) && sessionBound) {
+      if (cached.status === 404 && isFmp4Part(target)) {
+        const sessionPlaylist = new URL("playlist.m3u8", target);
+        sessionPlaylist.search = target.search;
+        try {
+          const sessionState = await cachedCameraFetch({
+            barnId,
+            camera,
+            quality,
+            target: sessionPlaylist,
+            playlist: true,
+          });
+          if (sessionState.status >= 200 && sessionState.status < 300) {
+            res.setHeader("Retry-After", "1");
+            fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
+            return;
+          }
+        } catch {
+          // Fall through to session recovery when the session playlist cannot be read.
+        }
+      }
+      if (await recoverExpiredSession(res, { barnId, camera, token, quality, playlistGuess })) return;
+      fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
+      return;
+    }
     if (cached.status === 404 && isFmp4Part(target)) {
       res.setHeader("Retry-After", "1");
       fail(res, 503, "The barn camera is still starting.", "barn_watch_upstream_retry");
       return;
     }
     if (cached.status === 404) {
-      if (sessionBound) {
-        fail(res, 410, "The camera session ended. Open the stream again.", "barn_watch_session_gone");
-        return;
-      }
       hidden(res);
       return;
     }
@@ -1744,9 +1993,7 @@ router.get(
           token,
           quality,
         });
-        res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-        res.setHeader("Cache-Control", "no-store");
-        res.send(rewritten);
+        sendLivePlaylist(res, rewritten);
         return;
       }
       res.setHeader("Content-Type", contentTypeFor(target, cached.contentType));
