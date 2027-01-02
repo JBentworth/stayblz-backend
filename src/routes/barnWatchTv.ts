@@ -7,7 +7,6 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { visitorAddress } from "../lib/clientAddress";
 import {
   barnWatchOn,
   cameraForBarn,
@@ -116,9 +115,6 @@ const pairClaimIdLimit = authLimit("barn-watch-tv-claim-id", 30, 60_000, (req) =
 const approveOwnerLimit = authLimit("barn-watch-tv-approve-owner", 10, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const approveIpLimit = authLimit("barn-watch-tv-approve-ip", 30, 10 * 60_000);
 const ownerManageLimit = authLimit("barn-watch-tv-owner", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
-const snapshotLimit = authLimit("barn-watch-tv-snapshot", 30, 60_000, (req) => (req as Partial<TvAuthenticatedRequest>).tvSession?.id ?? visitorAddress(req));
-const tokenLimit = authLimit("barn-watch-tv-token", 30, 60_000, (req) => (req as Partial<TvAuthenticatedRequest>).tvSession?.id ?? visitorAddress(req));
-const snapshotImageLimit = authLimit("barn-watch-tv-snap", 60, 60_000, (req) => (req as Partial<TvAuthenticatedRequest>).tvSession?.id ?? visitorAddress(req));
 
 export const barnWatchTvOwner = Router();
 barnWatchTvOwner.use(ownerTvGate);
@@ -361,13 +357,9 @@ tv.post(
 
 tv.get(
   "/snapshot",
-  asyncRoute(async (req, res, next) => {
+  asyncRoute(async (req, res) => {
     const session = await requireTvSession(req, res);
     if (!session) return;
-    snapshotLimit(req, res, next);
-  }),
-  asyncRoute(async (req, res) => {
-    const session = (req as TvAuthenticatedRequest).tvSession;
     try {
       res.json(await barnWatchTvSnapshot(session));
     } catch (error) {
@@ -382,13 +374,9 @@ tv.get(
 
 tv.post(
   "/cameras/:cameraId/token",
-  asyncRoute(async (req, res, next) => {
+  asyncRoute(async (req, res) => {
     const session = await requireTvSession(req, res);
     if (!session) return;
-    tokenLimit(req, res, next);
-  }),
-  asyncRoute(async (req, res) => {
-    const session = (req as TvAuthenticatedRequest).tvSession;
     const cameraId = String(req.params.cameraId ?? "");
     if (!isBarnWatchCameraId(cameraId) || !cameraForBarn(session.barnId, cameraId)) {
       hidden(res);
@@ -414,13 +402,9 @@ tv.post(
 
 tv.get(
   "/cameras/:cameraId/snapshot.jpg",
-  asyncRoute(async (req, res, next) => {
+  asyncRoute(async (req, res) => {
     const session = await requireTvSession(req, res);
     if (!session) return;
-    snapshotImageLimit(req, res, next);
-  }),
-  asyncRoute(async (req, res) => {
-    const session = (req as TvAuthenticatedRequest).tvSession;
     const cameraId = String(req.params.cameraId ?? "");
     if (!isBarnWatchCameraId(cameraId)) {
       hidden(res);

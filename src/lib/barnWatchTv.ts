@@ -46,6 +46,8 @@ const FOALING_BEHAVIOR = new Set([
   "restless",
   "down_long",
   "up_down",
+  "horse_not_visible",
+  "no_horse",
 ]);
 
 export type BarnWatchTvSession = {

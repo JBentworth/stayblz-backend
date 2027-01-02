@@ -171,9 +171,18 @@ app.get("/api/health", (_req: Request, res: Response) => {
     time: new Date().toISOString(),
   });
 });
-app.use("/api", (req, res, next) =>
-  req.path === "/health" ? next() : apiLimit(req, res, next),
-);
+app.use("/api", (req, res, next) => {
+  if (req.path === "/health") {
+    next();
+    return;
+  }
+  // Live barn camera playlists and segments must not share the whole-API visitor ceiling.
+  if (/^\/barns\/[0-9a-f-]{36}\/cameras\/[^/]+\/hls\//i.test(req.path)) {
+    next();
+    return;
+  }
+  apiLimit(req, res, next);
+});
 // Timings only, for the Status page's speed check (lib/serverLoad.ts).
 app.use(measureRequests);
 // Live requests keep the full PostgREST cap; background jobs share a smaller slice.

@@ -356,6 +356,77 @@ test("Just-watch cameras are never reported as foaling", async () => {
   assert.equal(snapshot.data.alerts.some((alert) => alert.cameraId === "foalingstall2" && alert.type === "foaling"), false);
 });
 
+test("accepted invitees cannot approve or revoke TVs", async () => {
+  const invited = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { invitedUserId: stranger, name: "Barn Viewer" },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  const accepted = await call(`/api/barns/watch-invites/id/${invited.data.id}/accept`, {
+    method: "POST",
+    token: strangerToken,
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal((await call(`/api/barns/${barnId}/cameras`, { token: strangerToken })).status, 200);
+
+  const started = await call("/api/tv/barn-watch/pairing", { method: "POST" });
+  assert.equal(started.status, 201, JSON.stringify(started.data));
+  const inviteeApprove = await call(`/api/barns/${barnId}/watch-tv/pairings/approve`, {
+    method: "POST",
+    token: strangerToken,
+    body: { code: started.data.code, name: "Nope" },
+  });
+  assert.equal(inviteeApprove.status, 403);
+  assert.equal(inviteeApprove.data.code, "barn_watch_tv_owner_only");
+
+  const ownerApprove = await call(`/api/barns/${barnId}/watch-tv/pairings/approve`, {
+    method: "POST",
+    token: ownerToken,
+    body: { code: started.data.code, name: "House TV" },
+  });
+  assert.equal(ownerApprove.status, 200, JSON.stringify(ownerApprove.data));
+
+  const inviteePairings = await call(`/api/barns/${barnId}/watch-tv/pairings`, { token: strangerToken });
+  assert.equal(inviteePairings.status, 403);
+  const listedPairings = await call(`/api/barns/${barnId}/watch-tv/pairings`, { token: ownerToken });
+  assert.equal(listedPairings.status, 200, JSON.stringify(listedPairings.data));
+  assert.equal(listedPairings.data.pairings.length, 1);
+  const inviteeRevokePairing = await call(`/api/barns/${barnId}/watch-tv/pairings/${listedPairings.data.pairings[0].id}`, {
+    method: "DELETE",
+    token: strangerToken,
+  });
+  assert.equal(inviteeRevokePairing.status, 403);
+
+  const claimed = await call("/api/tv/barn-watch/pairing/claim", {
+    method: "POST",
+    body: { pairingId: started.data.pairingId, claimSecret: started.data.claimSecret },
+  });
+  assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+
+  const inviteeSessions = await call(`/api/barns/${barnId}/watch-tv/sessions`, { token: strangerToken });
+  assert.equal(inviteeSessions.status, 403);
+  const inviteeCreate = await call(`/api/barns/${barnId}/watch-tv/sessions`, {
+    method: "POST",
+    token: strangerToken,
+    body: { name: "Invitee TV" },
+  });
+  assert.equal(inviteeCreate.status, 403);
+  const listedSessions = await call(`/api/barns/${barnId}/watch-tv/sessions`, { token: ownerToken });
+  assert.equal(listedSessions.status, 200, JSON.stringify(listedSessions.data));
+  assert.equal(listedSessions.data.sessions.length, 1);
+  const inviteeRevokeSession = await call(`/api/barns/${barnId}/watch-tv/sessions/${listedSessions.data.sessions[0].id}`, {
+    method: "DELETE",
+    token: strangerToken,
+  });
+  assert.equal(inviteeRevokeSession.status, 403);
+  const ownerRevoke = await call(`/api/barns/${barnId}/watch-tv/sessions/${listedSessions.data.sessions[0].id}`, {
+    method: "DELETE",
+    token: ownerToken,
+  });
+  assert.equal(ownerRevoke.status, 200, JSON.stringify(ownerRevoke.data));
+});
+
 test("TV playback tokens use the existing HLS path and stop after revoke", async () => {
   const { cookie } = await pairAndClaim();
   const minted = await call("/api/tv/barn-watch/cameras/foalingstall1/token", { method: "POST", cookie });
@@ -409,6 +480,54 @@ test("mare links tolerate the #610 stable_id and member_horse_id columns", async
   assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
   assert.equal(snapshot.data.partial.includes("mare"), false);
   assert.equal(snapshot.data.cameras.find((camera) => camera.id === "foalingstall1").mare.name, "Linked Mare");
+});
+
+test("a TV token gets playlists and segments without 429s at normal polling", async () => {
+  const { cookie } = await pairAndClaim();
+  const minted = await call("/api/tv/barn-watch/cameras/foalingstall1/token", { method: "POST", cookie });
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+
+  const hlsPath = (value) => {
+    const raw = String(value);
+    if (raw.startsWith("http")) return raw.replace(origin, "");
+    return raw.startsWith("/") ? raw : `/${raw}`;
+  };
+  const pollOnce = async () => {
+    let nextPath = minted.data.playbackPath;
+    let sawPlaylist = false;
+    let sawSegment = false;
+    for (let depth = 0; depth < 4; depth += 1) {
+      const hit = await call(hlsPath(nextPath));
+      assert.equal(hit.status, 200, hit.text);
+      assert.notEqual(hit.status, 429);
+      if (String(hit.text).includes("#EXTM3U")) {
+        sawPlaylist = true;
+        nextPath = String(hit.text)
+          .split("\n")
+          .map((line) => line.trim())
+          .find((line) => line && !line.startsWith("#"));
+        assert.ok(nextPath, hit.text);
+        continue;
+      }
+      sawSegment = true;
+      break;
+    }
+    assert.equal(sawPlaylist, true);
+    assert.equal(sawSegment, true);
+  };
+
+  for (let i = 0; i < 20; i += 1) await pollOnce();
+
+  const viewerMinted = await call(`/api/barns/${barnId}/cameras/foalingstall1/token`, {
+    method: "POST",
+    token: ownerToken,
+  });
+  assert.equal(viewerMinted.status, 200, JSON.stringify(viewerMinted.data));
+  for (let i = 0; i < 20; i += 1) {
+    const playlist = await call(viewerMinted.data.playbackPath);
+    assert.equal(playlist.status, 200, playlist.text);
+    assert.notEqual(playlist.status, 429);
+  }
 });
 
 test("TV playback tokens accept camera ids with dots and HLS reuses a cached session", async () => {

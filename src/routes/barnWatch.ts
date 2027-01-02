@@ -215,12 +215,13 @@ router.use((req, res, next) => {
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
-  const tvSession = (req as Partial<BarnWatchRequest>).tvSession?.id;
-  if (tvSession) return `tv:${tvSession}:${req.params.barnId}:${req.params.cameraId}`;
+  if ((req as Partial<BarnWatchRequest>).tvSession?.id) return null;
   const user = (req as Partial<AuthenticatedRequest>).user?.id;
+  if (user) return null;
   const token = typeof req.query.t === "string" ? req.query.t : "";
   const tokenUser = token ? readBarnWatchToken(token)?.userId : null;
-  return `${user ?? tokenUser ?? "anon"}:${req.params.barnId}:${req.params.cameraId}`;
+  if (tokenUser) return null;
+  return `anon:${req.params.barnId}:${req.params.cameraId}`;
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
@@ -230,6 +231,16 @@ const hlsCodeqlLimit = rateLimit({
   max: process.env.NODE_ENV === "test" ? 10_000 : 600,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => {
+    if ((req as Partial<BarnWatchRequest>).tvSession?.id) return true;
+    if ((req as Partial<AuthenticatedRequest>).user?.id) return true;
+    const token = typeof req.query.t === "string" ? req.query.t : "";
+    if (!token) return false;
+    const tv = barnWatchTvOn() ? readBarnWatchTvPlaybackToken(token) : null;
+    if (tv && tv.barnId === req.params.barnId && tv.cameraId === req.params.cameraId) return true;
+    const parsed = readBarnWatchToken(token);
+    return Boolean(parsed && parsed.barnId === req.params.barnId && parsed.cameraId === req.params.cameraId);
+  },
 });
 
 function singleQuery(value: unknown) {
@@ -1680,8 +1691,8 @@ router.get(
 
 router.get(
   "/:barnId/cameras/:cameraId/hls/*",
-  hlsCodeqlLimit,
   hlsAuth,
+  hlsCodeqlLimit,
   hlsLimit,
   asyncRoute(async (req, res) => {
     const barnId = String(req.params.barnId ?? "");
