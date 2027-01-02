@@ -656,6 +656,71 @@ export async function ownRunner(id: number, window?: number) {
   };
 }
 
+export interface StoredFormFigures {
+  form: string;
+  last20Starts: string;
+  savedAt: string | null;
+}
+
+function formFigure(position: number) {
+  return position >= 10 ? "0" : String(position);
+}
+
+/**
+ * Recent-start figures from stored finals only. Oldest first, matching FormFav.
+ * A finish of 10th or worse is `0`. A break is not stored, so `X` is never written.
+ * Starts on or after `beforeDate` are left out, so today's race is not its own form.
+ */
+export async function storedRunnerForm(
+  names: string[],
+  code: string | undefined,
+  beforeDate: string,
+): Promise<Map<string, StoredFormFigures>> {
+  const out = new Map<string, StoredFormFigures>();
+  if (!savedReadsEnabled() || !/^\d{4}-\d{2}-\d{2}$/.test(beforeDate)) return out;
+  const unique = new Map<string, string>();
+  for (const name of names) {
+    const key = fold(name);
+    if (key && !unique.has(key)) unique.set(key, name.trim());
+  }
+  const originals = [...unique.values()];
+  const wanted = originals.map((name) => fold(name));
+  if (!wanted.length) return out;
+  const wantedSet = new Set(wanted);
+  const [entries, archive, history, racing] = await Promise.all([
+    entryStarts({ code }),
+    archiveStarts({ code }),
+    Promise.all(originals.map((name) => historyStarts("horse", name, code))).then((groups) => groups.flat()),
+    Promise.all(originals.map((name) => racingStarts("horse", name))).then((groups) => groups.flat()),
+  ]);
+  const starts = merge([
+    entries.filter((start) => wantedSet.has(fold(start.horse))),
+    history,
+    racing.filter((start) => !code || start.code === code),
+    archive.filter((start) => wantedSet.has(fold(start.horse))),
+  ]).filter((start) => start.date < beforeDate && wantedSet.has(fold(start.horse)));
+  const byHorse = new Map<string, Start[]>();
+  for (const start of starts) {
+    const key = fold(start.horse);
+    const list = byHorse.get(key) ?? [];
+    list.push(start);
+    byHorse.set(key, list);
+  }
+  for (const [key, list] of byHorse) {
+    const ordered = list.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.raceNumber ?? 0) - (b.raceNumber ?? 0));
+    const last20 = ordered.slice(-20);
+    const recent = last20.slice(-5);
+    if (!recent.length) continue;
+    const savedAt = last20.map((start) => start.savedAt).filter((value): value is string => !!value).sort()[0] ?? null;
+    out.set(key, {
+      form: recent.map((start) => formFigure(start.position)).join(""),
+      last20Starts: last20.map((start) => formFigure(start.position)).join(""),
+      savedAt,
+    });
+  }
+  return out;
+}
+
 export interface OwnHit {
   id: number | null;
   name: string;

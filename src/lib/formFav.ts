@@ -15,7 +15,7 @@ import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS } from "./hrnRaceMoney";
-import { trackVenue } from "./formFavOwnStats";
+import { storedRunnerForm, trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { archiveRaceResults, catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, storedResultsAreOfficial, type SavedBody } from "./formFavSaved";
 import { clearFormFavUsage, noteFormFavCall, noteFormFavStore } from "./formFavUsage";
@@ -1657,24 +1657,66 @@ export async function race(input: RaceWhere) {
   return startRaceLoad(w, key);
 }
 
+function emptyForm(value: unknown) {
+  return value == null || value === "";
+}
+
+/**
+ * Fill empty runner form from stored finals. A FormFav form string already on
+ * the card is kept. Speed map, class profile, badges, and stats stay as they are.
+ */
+async function fillStoredRunnerForm(form: Record<string, unknown>, w: RaceWhere) {
+  const runners = Array.isArray(form.runners) ? (form.runners as Record<string, unknown>[]) : [];
+  const missing = runners.filter((runner) => typeof runner.name === "string" && runner.name && (emptyForm(runner.form) || emptyForm(runner.last20Starts)));
+  if (!missing.length) return { form, filled: false, savedAt: null as string | null };
+  const figures = await storedRunnerForm(
+    missing.map((runner) => String(runner.name)),
+    w.raceCode,
+    w.date,
+  ).catch(() => new Map());
+  if (!figures.size) return { form, filled: false, savedAt: null as string | null };
+  let filled = false;
+  let savedAt: string | null = null;
+  const next = runners.map((runner) => {
+    const name = typeof runner.name === "string" ? runner.name.trim().replace(/\s+/g, " ").toLowerCase() : "";
+    const stored = name ? figures.get(name) : undefined;
+    if (!stored) return runner;
+    const formValue = emptyForm(runner.form) ? stored.form : runner.form;
+    const last20 = emptyForm(runner.last20Starts) ? stored.last20Starts : runner.last20Starts;
+    if (formValue === runner.form && last20 === runner.last20Starts) return runner;
+    filled = true;
+    if (stored.savedAt && (!savedAt || stored.savedAt < savedAt)) savedAt = stored.savedAt;
+    return { ...runner, form: formValue, last20Starts: last20 };
+  });
+  if (!filled) return { form, filled: false, savedAt: null as string | null };
+  noteFormFavStore("/form");
+  return { form: { ...form, runners: next }, filled: true, savedAt };
+}
+
 async function enrichRaceCard<T extends { form: Record<string, unknown>; predictions?: unknown; results?: unknown }>(
   body: T,
   w: RaceWhere,
   stamp: Record<string, unknown>,
 ) {
+  const storedForm = await fillStoredRunnerForm(body.form, w);
+  const filledBody = storedForm.filled ? { ...body, form: storedForm.form } : body;
+  const filledStamp =
+    storedForm.filled && stamp.saved === true
+      ? { ...stamp, stale: false, source: stamp.source === "saved" || !stamp.source ? "stayblz" : stamp.source }
+      : stamp;
   const work = (async () => {
     const withHrn = await applyHrnRace(
       {
-        form: body.form,
-        predictions: body.predictions,
-        results: (body.results ?? null) as Record<string, unknown> | null,
+        form: filledBody.form,
+        predictions: filledBody.predictions,
+        results: (filledBody.results ?? null) as Record<string, unknown> | null,
       },
       w,
       RACE_HRN_BUDGET_MS,
     );
     const marked = await attachStoredCardFields(withHrn as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
     const enriched = await attachAheadDetails(marked, w);
-    return { ...enriched, ...stamp };
+    return { ...enriched, ...filledStamp };
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timed = await Promise.race([
@@ -1689,7 +1731,7 @@ async function enrichRaceCard<T extends { form: Record<string, unknown>; predict
   void work.then((value) => {
     if (raceCacheOn()) rememberRace(raceAnswerKey(w), value);
   }).catch(() => undefined);
-  return { ...body, ...stamp };
+  return { ...filledBody, ...filledStamp };
 }
 
 async function raceUncached(w: RaceWhere) {
