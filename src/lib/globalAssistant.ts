@@ -12,7 +12,9 @@ import { BillingError } from "./billing/errors";
 import { requirePaidFeatureConsent } from "./paidFeatures";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, billingPeriod, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
-import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, stallionComparisonAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, stallionComparisonAsk, stakesWindowForMessage, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantAnswerCacheKey, assistantAnswerIsPublicCacheable, readAssistantAnswerCache, STAKES_ANSWER_TTL_MS, STALLION_COMPARISON_TTL_MS, writeAssistantAnswerCache } from "./aiAnswerCache";
+import { AI_BUDGET_MESSAGE, takeAiDailyBudget } from "./aiSpendGuard";
 import { stripAssistantMarkdownFences } from "./globalAssistantStream";
 import { assistantDirectoryLookupMs, assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
 import { withDatabaseDeadline } from "./dbGate";
@@ -1468,8 +1470,37 @@ export async function runGlobalChat(input: {
       const now = assistantNowFacts();
       const directoryAsk = parseStallionAsk(spoken).directory;
       const comparisonAsk = stallionComparisonAsk(spoken) || stallionComparisonAsk(message);
+      const stakesAsk = stakesQuestion(spoken) || stakesQuestion(message);
+      const cacheKind = stakesAsk ? "stakes" as const : comparisonAsk ? "stallion" as const : null;
+      const cacheWindow = stakesAsk ? stakesWindowForMessage(spoken) : null;
+      const cacheStableId = member?.stableId ?? requestedStableId ?? context.selectedStableId ?? "";
+      const cacheAllowed = !!cacheKind && assistantAnswerIsPublicCacheable({
+        historyLength: history.length,
+        followUp,
+        attachmentCount: attachments.length,
+        liveVision,
+        accountHorseCount: context.horses.length,
+        accountStallionCount: context.stallions.length,
+        ownedStallionCount: 0,
+        barnPresent: !!context.selectedStableId || context.stables.length > 0,
+        stableId: cacheStableId,
+      });
+      const cacheKey = cacheAllowed
+        ? assistantAnswerCacheKey(cacheKind, spoken, cacheWindow ? `${cacheWindow.from}|${cacheWindow.to}` : "", input.user.id, cacheStableId)
+        : "";
+      const cachedAnswer = cacheKey ? readAssistantAnswerCache(cacheKey) : null;
+      if (cachedAnswer) {
+        reply = cachedAnswer;
+      }
       const needsSearch = assistantQuestionNeedsWebSearch(spoken);
       const shortNoTool = spoken.length <= 180 && !needsSearch && !directoryAsk && !comparisonAsk && !attachments.length;
+      if (!reply) {
+      const budget = takeAiDailyBudget(input.user.id);
+      if (!budget.ok) {
+        reply = AI_BUDGET_MESSAGE;
+        notice = AI_BUDGET_MESSAGE;
+        degraded = true;
+      } else {
       const settled = await raceAbort(
         stream?.signal,
         Promise.allSettled([
@@ -1529,6 +1560,19 @@ export async function runGlobalChat(input: {
         unanswered = modeled.unanswered;
         reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
         reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts);
+        if (cacheKey && reply && assistantAnswerIsPublicCacheable({
+          historyLength: history.length,
+          followUp,
+          attachmentCount: attachments.length,
+          liveVision,
+          accountHorseCount: context.horses.length,
+          accountStallionCount: context.stallions.length,
+          ownedStallionCount: liveStayblzFacts.ownedStallions.length,
+          barnPresent: !!liveStayblzFacts.barn || !!context.selectedStableId || context.stables.length > 0,
+          stableId: cacheStableId,
+        })) {
+          writeAssistantAnswerCache(cacheKey, reply, cacheKind === "stallion" ? STALLION_COMPARISON_TTL_MS : STAKES_ANSWER_TTL_MS);
+        }
       } else {
         const formatAsk = parseAssistantFormatAsk(spoken);
         const directoryRows = parseStallionAsk(spoken).directory ? (liveStayblzFacts.publicStallions.length ? liveStayblzFacts.publicStallions : liveStayblzFacts.stallions) : [];
@@ -1573,6 +1617,8 @@ export async function runGlobalChat(input: {
           chips = fallback.chips;
           unanswered = fallback.unanswered;
         }
+      }
+      }
       }
     }
   }

@@ -71,7 +71,7 @@ export type BriefingTimings = {
 };
 
 let lastBriefingTimings: BriefingTimings | null = null;
-const BRIEFING_CACHE_MS = 5 * 60_000;
+export const BRIEFING_CACHE_MS = 5 * 60_000;
 export const BRIEFING_TOTAL_TIMEOUT_MS = 10_000;
 export const BRIEFING_FALLBACK_TIMEOUT_MS = 2_000;
 export const BRIEFING_STORED_TIMEOUT_MS = 1_200;

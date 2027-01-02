@@ -36,6 +36,7 @@ import {
   type LiveLookupFailureCode,
   type LiveLookupSource,
 } from "./liveLookupFailure";
+import { AI_BUDGET_MESSAGE, takeAiDailyBudget } from "./aiSpendGuard";
 
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
@@ -1648,6 +1649,18 @@ export async function fillHorseWithGemini(input: {
       profile: empty,
       sources: [],
       note: "AI Fill is paused until tomorrow.",
+      billing: billingMeta({ cached: false, complimentary, priceCents }),
+      code: "unavailable",
+    });
+  }
+  const budget = takeAiDailyBudget(input.actor.id);
+  if (!budget.ok) {
+    return resultOf({
+      request: input.request,
+      matched: false,
+      profile: empty,
+      sources: [],
+      note: AI_BUDGET_MESSAGE,
       billing: billingMeta({ cached: false, complimentary, priceCents }),
       code: "unavailable",
     });
