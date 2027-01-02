@@ -15,6 +15,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const barnWatch = require("../dist/lib/barnWatch");
 const barnWatchCache = require("../dist/lib/barnWatchCache");
+const barnWatchRoutes = require("../dist/routes/barnWatch");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const manager = "b2222222-2222-4222-8222-222222222222";
@@ -133,6 +134,8 @@ after(async () => {
   delete process.env.FEATURE_BARN_WATCH;
   delete process.env.BARN_CAMERAS_JSON;
   delete process.env.BARN_WATCH_HLS_RATE_MAX;
+  delete process.env.BARN_WATCH_HLS_STORE_MAX;
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
   if (server) await new Promise((resolve) => server.close(resolve));
   if (go2rtc) await new Promise((resolve) => go2rtc.close(resolve));
   if (database) await database.close();
@@ -140,6 +143,7 @@ after(async () => {
 
 test("two signed-in viewers behind the same proxy IP do not share an HLS rate-limit bucket", async () => {
   process.env.BARN_WATCH_HLS_RATE_MAX = "3";
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
   session = "sess-rate";
   expireSession = false;
   await camerasJson({
@@ -161,6 +165,59 @@ test("two signed-in viewers behind the same proxy IP do not share an HLS rate-li
     assert.equal(managerHit.status, 200, managerHit.text);
   }
   delete process.env.BARN_WATCH_HLS_RATE_MAX;
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
+});
+
+test("random bearer and cookie floods from one IP hit the visitor-address limit", async () => {
+  process.env.BARN_WATCH_HLS_RATE_MAX = "3";
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
+  session = "sess-flood";
+  expireSession = false;
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + "/api/stream.m3u8?src=foalingstall1" }],
+  });
+  const path = `/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`;
+  for (let i = 0; i < 3; i += 1) {
+    const hit = await call(path, { headers: { Authorization: "Bearer junk-bearer-" + i } });
+    assert.equal(hit.status, 401, hit.text);
+  }
+  const bearerBlocked = await call(path, { headers: { Authorization: "Bearer junk-bearer-final" } });
+  assert.equal(bearerBlocked.status, 429, bearerBlocked.text);
+
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
+  for (let i = 0; i < 3; i += 1) {
+    const hit = await call(path, { headers: { Cookie: "stayblz_access=junk-cookie-" + i } });
+    assert.equal(hit.status, 401, hit.text);
+  }
+  const cookieBlocked = await call(path, { headers: { Cookie: "stayblz_access=junk-cookie-final" } });
+  assert.equal(cookieBlocked.status, 429, cookieBlocked.text);
+  delete process.env.BARN_WATCH_HLS_RATE_MAX;
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
+});
+
+test("the HLS rate-limit store stays under its cap during a junk-key flood", async () => {
+  process.env.BARN_WATCH_HLS_RATE_MAX = "1000";
+  process.env.BARN_WATCH_HLS_STORE_MAX = "8";
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
+  session = "sess-cap";
+  expireSession = false;
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1", subUrl: goOrigin + "/api/stream.m3u8?src=foalingstall1" }],
+  });
+  const path = `/api/barns/${barnId}/cameras/foalingstall1/hls/index.m3u8`;
+  for (let i = 0; i < 40; i += 1) {
+    await call(path, { headers: { Authorization: "Bearer junk-cap-" + i, Cookie: "stayblz_access=junk-cap-" + i } });
+    barnWatchRoutes.noteBarnWatchHlsRateHit("junk-key-" + i);
+    assert.ok(
+      barnWatchRoutes.barnWatchHlsRateStoreSize() <= barnWatchRoutes.barnWatchHlsRateStoreMax(),
+      `store grew to ${barnWatchRoutes.barnWatchHlsRateStoreSize()}`,
+    );
+  }
+  assert.equal(barnWatchRoutes.barnWatchHlsRateStoreMax(), 8);
+  assert.ok(barnWatchRoutes.barnWatchHlsRateStoreSize() <= 8);
+  delete process.env.BARN_WATCH_HLS_RATE_MAX;
+  delete process.env.BARN_WATCH_HLS_STORE_MAX;
+  barnWatchRoutes.resetBarnWatchHlsRateStore();
 });
 
 test("live media playlists are not cached and keep no-store mpegurl headers", async () => {

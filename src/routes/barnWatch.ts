@@ -2,11 +2,10 @@
  * Barn Watch live cameras. Hidden unless FEATURE_BARN_WATCH is exactly "on".
  * Mounted at /api/barns. Upstream camera URLs never leave the server.
  */
-import { createHash } from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { type ClientRateLimitInfo, type Options, type Store } from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { getSessionUser, optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { checkSession, getSessionUser, optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
 import { visitorAddress } from "../lib/clientAddress";
 import { accessToken } from "../lib/identity";
@@ -209,32 +208,141 @@ router.use((req, res, next) => {
 
 const listLimit = authLimit("barn-watch-list", 60, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const tokenLimit = authLimit("barn-watch-token", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
-function hlsViewerKey(req: Request) {
+
+const HLS_RATE_WINDOW_MS = 60_000;
+const DEFAULT_HLS_STORE_MAX = 10_000;
+
+function hlsStoreMax() {
+  const raw = Number(process.env.BARN_WATCH_HLS_STORE_MAX);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_HLS_STORE_MAX;
+}
+
+/** In-memory HLS limiter store with a hard entry cap and window TTL. */
+class BoundedHlsRateStore implements Store {
+  windowMs = HLS_RATE_WINDOW_MS;
+  localKeys = true;
+  private hits = new Map<string, { totalHits: number; resetTime: Date }>();
+
+  init(options: Options) {
+    this.windowMs = options.windowMs;
+  }
+
+  private sweep(now = Date.now()) {
+    for (const [key, entry] of this.hits) {
+      if (entry.resetTime.getTime() <= now) this.hits.delete(key);
+    }
+  }
+
+  private evictOldest() {
+    const oldest = this.hits.keys().next().value;
+    if (oldest) this.hits.delete(oldest);
+  }
+
+  get(key: string): ClientRateLimitInfo | undefined {
+    this.sweep();
+    const entry = this.hits.get(key);
+    if (!entry) return undefined;
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  increment(key: string) {
+    const now = Date.now();
+    this.sweep(now);
+    let entry = this.hits.get(key);
+    if (!entry || entry.resetTime.getTime() <= now) {
+      if (!entry && this.hits.size >= hlsStoreMax()) this.evictOldest();
+      entry = { totalHits: 0, resetTime: new Date(now + this.windowMs) };
+    } else {
+      this.hits.delete(key);
+    }
+    entry.totalHits += 1;
+    this.hits.set(key, entry);
+    return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+  }
+
+  decrement(key: string) {
+    const entry = this.hits.get(key);
+    if (entry && entry.totalHits > 0) entry.totalHits -= 1;
+  }
+
+  resetKey(key: string) {
+    this.hits.delete(key);
+  }
+
+  resetAll() {
+    this.hits.clear();
+  }
+
+  size() {
+    this.sweep();
+    return this.hits.size;
+  }
+}
+
+const hlsCodeqlStore = new BoundedHlsRateStore();
+
+export function barnWatchHlsRateStoreSize() {
+  return hlsCodeqlStore.size();
+}
+
+export function barnWatchHlsRateStoreMax() {
+  return hlsStoreMax();
+}
+
+export function resetBarnWatchHlsRateStore() {
+  hlsCodeqlStore.resetAll();
+}
+
+export function noteBarnWatchHlsRateHit(key: string) {
+  return hlsCodeqlStore.increment(key);
+}
+
+function validatedHlsUserKey(userId: string, barnId: string, cameraId: string) {
+  return `user:${userId}:${barnId}:${cameraId}`;
+}
+
+const hlsViewerKeyCache = new WeakMap<Request, string>();
+
+async function hlsViewerKey(req: Request) {
+  const cached = hlsViewerKeyCache.get(req);
+  if (cached) return cached;
   const barnId = String(req.params.barnId ?? "");
   const cameraId = String(req.params.cameraId ?? "");
   const token = typeof req.query.t === "string" ? req.query.t : "";
+  let key = "";
   if (token) {
     const parsed = readBarnWatchToken(token);
     if (parsed && parsed.barnId === barnId && parsed.cameraId === cameraId) {
-      return `user:${parsed.userId}:${barnId}:${cameraId}`;
+      key = validatedHlsUserKey(parsed.userId, barnId, cameraId);
     }
   }
-  const signedIn = (req as Partial<AuthenticatedRequest>).user?.id;
-  if (signedIn) return `user:${signedIn}:${barnId}:${cameraId}`;
-  const access = accessToken(req);
-  const demo = getSessionUser(access);
-  if (demo) return `user:${demo.id}:${barnId}:${cameraId}`;
-  if (access) {
-    return `session:${createHash("sha256").update(access).digest("base64url")}:${barnId}:${cameraId}`;
+  if (!key) {
+    const signedIn = (req as Partial<AuthenticatedRequest>).user?.id;
+    if (signedIn) key = validatedHlsUserKey(signedIn, barnId, cameraId);
   }
-  return `ip:${visitorAddress(req)}`;
+  if (!key) {
+    const access = accessToken(req);
+    const demo = getSessionUser(access);
+    if (demo) key = validatedHlsUserKey(demo.id, barnId, cameraId);
+    else if (access) {
+      try {
+        const checked = await checkSession(req, false);
+        if (checked.ok) key = validatedHlsUserKey(checked.user.id, barnId, cameraId);
+      } catch {
+        // Unvalidated credentials share the visitor-address bucket.
+      }
+    }
+  }
+  if (!key) key = `ip:${visitorAddress(req)}`;
+  hlsViewerKeyCache.set(req, key);
+  return key;
 }
 
-function hlsCodeqlMax(req: Request) {
+function hlsCodeqlMax() {
   const configured = Number(process.env.BARN_WATCH_HLS_RATE_MAX);
   if (Number.isFinite(configured) && configured > 0) return Math.floor(configured);
   if (process.env.NODE_ENV === "test") return 10_000;
-  return hlsViewerKey(req).startsWith("ip:") ? 3_000 : 600;
+  return 600;
 }
 
 const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
@@ -244,14 +352,15 @@ const hlsLimit = authLimit("barn-watch-hls", 600, 60_000, (req) => {
 });
 const eventLimit = authLimit("barn-watch-events", 60, 60_000, (req) => String(req.params.barnId ?? "barn"));
 const inviteLimit = authLimit("barn-watch-invite", 20, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
-// CodeQL only recognizes express-rate-limit. Key by the validated viewer so two
-// people behind the same Vercel/nginx address do not share one 600/min bucket.
+// CodeQL only recognizes express-rate-limit. Key by a validated viewer; anything
+// else uses the visitor address and the original 600/min IP ceiling.
 const hlsCodeqlLimit = rateLimit({
-  windowMs: 60_000,
+  windowMs: HLS_RATE_WINDOW_MS,
   max: hlsCodeqlMax,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: hlsViewerKey,
+  store: hlsCodeqlStore,
   validate: { trustProxy: false, xForwardedForHeader: false },
 });
 
