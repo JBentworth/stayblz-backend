@@ -1,3 +1,7 @@
+# Claim Game Jan 1 live QA
+
+Pre-merge `main` is `d597fda9c8212c308a5e2ce2b90a4d93bc924962`. Board, picks, and watchlist reads serve the last snapshot within a short budget. Catalog sales, comps status, watch-outs, and first-dam labels are formatted at the API. Claim Game stays free. No migration. To roll back, redeploy `d597fda9c8212c308a5e2ce2b90a4d93bc924962`.
+
 # Barn Office paid30 net
 
 Pre-merge `main` is `7a68cd2`. Overview `paid30` is the last-30-day barn net after fees. No migration. To roll back the API, redeploy `7a68cd2`.

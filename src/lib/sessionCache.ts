@@ -24,7 +24,10 @@ export interface CheckedSession {
 interface Entry extends CheckedSession {
   accountId: string;
   expires: number;
+  staleUntil: number;
 }
+
+const STALE_GRACE_MS = 10 * 60_000;
 
 const MAX_ENTRIES = 5000;
 const entries = new Map<string, Entry>();
@@ -54,7 +57,7 @@ function tokenExpiry(token: string): number {
 }
 
 function sweep(now: number) {
-  for (const [key, entry] of entries) if (entry.expires <= now) entries.delete(key);
+  for (const [key, entry] of entries) if (entry.staleUntil <= now) entries.delete(key);
   // Still full of live entries: let the oldest go.
   while (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
 }
@@ -70,7 +73,6 @@ export async function checkedSession(token: string, check: () => Promise<Checked
   const now = Date.now();
   const hit = entries.get(key);
   if (hit && hit.expires > now) return { user: hit.user, account: hit.account };
-  if (hit) entries.delete(key);
   const waiting = pending.get(key);
   if (waiting) return waiting;
   const startedAt = globalGeneration;
@@ -78,11 +80,12 @@ export async function checkedSession(token: string, check: () => Promise<Checked
     const fresh = await check();
     const id = fresh.user.id;
     const expires = Math.min(Date.now() + seconds * 1000, tokenExpiry(token));
+    const staleUntil = Math.min(Date.now() + STALE_GRACE_MS, tokenExpiry(token));
     // Only an active account is worth remembering, and only if nothing changed while we were asking.
     const changed = Math.max(generations.get(id) ?? 0, generations.get(`token:${key}`) ?? 0) > startedAt;
-    if (fresh.account.status === "active" && expires > Date.now() && !changed) {
+    if (fresh.account.status === "active" && staleUntil > Date.now() && !changed) {
       if (entries.size >= MAX_ENTRIES) sweep(Date.now());
-      entries.set(key, { ...fresh, accountId: id, expires });
+      entries.set(key, { ...fresh, accountId: id, expires, staleUntil });
     }
     return fresh;
   })();
@@ -111,6 +114,13 @@ export function forgetToken(token: string | undefined) {
   // A check for this token that is still under way must not put it back.
   generations.set(`token:${key}`, ++globalGeneration);
   if (generations.size > MAX_ENTRIES * 2) generations.delete(generations.keys().next().value!);
+}
+
+/** Last verified session for this token, even after the short fresh window. */
+export function peekStaleSession(token: string): CheckedSession | null {
+  const hit = entries.get(keyOf(token));
+  if (!hit || hit.staleUntil <= Date.now() || hit.account.status !== "active") return null;
+  return { user: hit.user, account: hit.account };
 }
 
 /** Tests. */
