@@ -552,39 +552,259 @@ function displayName(row: { first_name?: string | null; last_name?: string | nul
   return name || "Stayblz member";
 }
 
-export async function searchBarnWatchMembers(viewerId: string, query: string) {
-  const q = query.replace(/\s+/g, " ").trim().slice(0, 80);
-  if (q.replace(/\\/g, "").length < 2) return [];
-  const like = `%${q.replace(/[%_]/g, "")}%`;
+export type BarnWatchInvitePersonStatus = "none" | "invited" | "viewer" | "member";
+
+export type BarnWatchSearchPerson = {
+  id: string;
+  displayName: string;
+  username: null;
+  handle: null;
+  avatarUrl: string | null;
+  avatar: string | null;
+  status: BarnWatchInvitePersonStatus;
+  canInvite: boolean;
+};
+
+export type BarnWatchInviteTargetBarn = {
+  barnId: string;
+  barnName: string;
+  role: "owner" | "manager";
+  status: BarnWatchInvitePersonStatus;
+  canInvite: boolean;
+  inviteId: string | null;
+};
+
+const SEARCH_LIMIT = 10;
+
+function looksLikeExactEmail(value: string) {
+  if (value.length < 3 || value.length > 254 || /\s/.test(value)) return false;
+  const at = value.indexOf("@");
+  if (at < 1 || at !== value.lastIndexOf("@")) return false;
+  const domain = value.slice(at + 1);
+  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+}
+
+function likeTerm(value: string) {
+  return `%${value.replace(/[%_]/g, "")}%`;
+}
+
+function nameMatches(row: { first_name?: string | null; last_name?: string | null }, query: string) {
+  const hay = `${row.first_name ?? ""} ${row.last_name ?? ""}`.replace(/\s+/g, " ").trim().toLowerCase();
+  const needle = query.toLowerCase();
+  if (!hay) return false;
+  if (hay.includes(needle)) return true;
+  return needle.split(" ").every((part) => part && hay.includes(part));
+}
+
+export async function barnWatchBlockedBetween(viewerId: string, otherId: string) {
+  if (!UUID.test(viewerId) || !UUID.test(otherId) || viewerId === otherId) return false;
+  const [mine, theirs] = await Promise.all([
+    supabase.from("chat_blocks").select("blocked_id").eq("user_id", viewerId).eq("blocked_id", otherId).maybeSingle(),
+    supabase.from("chat_blocks").select("blocked_id").eq("user_id", otherId).eq("blocked_id", viewerId).maybeSingle(),
+  ]);
+  if (mine.error) throw mine.error;
+  if (theirs.error) throw theirs.error;
+  return Boolean(mine.data || theirs.data);
+}
+
+async function blockedIdsFor(viewerId: string) {
+  const [mine, theirs] = await Promise.all([
+    supabase.from("chat_blocks").select("blocked_id").eq("user_id", viewerId),
+    supabase.from("chat_blocks").select("user_id").eq("blocked_id", viewerId),
+  ]);
+  if (mine.error) throw mine.error;
+  if (theirs.error) throw theirs.error;
+  return new Set<string>([
+    ...(mine.data ?? []).map((row) => String(row.blocked_id)),
+    ...(theirs.data ?? []).map((row) => String(row.user_id)),
+  ]);
+}
+
+async function hiddenFromSearch(ids: string[]) {
+  const hidden = new Set<string>();
+  if (!ids.length) return hidden;
+  const [chat, community] = await Promise.all([
+    supabase.from("chat_profiles").select("user_id,discoverable").in("user_id", ids),
+    supabase.from("community_profiles").select("user_id,listed").in("user_id", ids),
+  ]);
+  if (chat.error) throw chat.error;
+  if (community.error) throw community.error;
+  for (const row of chat.data ?? []) {
+    if (row.discoverable === false) hidden.add(String(row.user_id));
+  }
+  for (const row of community.data ?? []) {
+    if (row.listed === false) hidden.add(String(row.user_id));
+  }
+  return hidden;
+}
+
+async function barnInviteStatusMap(barnId: string) {
+  const [{ data: memberships, error: memberError }, viewers, invites] = await Promise.all([
+    supabase.from("stable_memberships").select("user_id,role").eq("stable_id", barnId),
+    loadViewers(barnId),
+    loadInvites(barnId),
+  ]);
+  if (memberError) throw memberError;
+  const members = new Set((memberships ?? []).map((row) => String(row.user_id)));
+  const viewerIds = new Set(viewers.map((row) => row.userId));
+  const pending = new Map<string, string>();
+  for (const invite of invites) {
+    if (invite.invitedUserId && watchInviteStatus(invite) === "pending") pending.set(invite.invitedUserId, invite.id);
+  }
+  return { members, viewerIds, pending };
+}
+
+function statusForUser(
+  userId: string,
+  maps: { members: Set<string>; viewerIds: Set<string>; pending: Map<string, string> },
+): { status: BarnWatchInvitePersonStatus; inviteId: string | null; canInvite: boolean } {
+  if (maps.members.has(userId)) return { status: "member", inviteId: null, canInvite: false };
+  if (maps.viewerIds.has(userId)) return { status: "viewer", inviteId: null, canInvite: false };
+  const inviteId = maps.pending.get(userId) ?? null;
+  if (inviteId) return { status: "invited", inviteId, canInvite: false };
+  return { status: "none", inviteId: null, canInvite: true };
+}
+
+async function publicPeople(ids: string[]) {
+  const avatars = ids.length ? await lookupAvatars(ids) : {};
+  return ids.map((id) => {
+    const version = avatars[id];
+    const avatarUrl = version ? `/api/avatars/${id}/${version}` : null;
+    return { id, avatarUrl };
+  });
+}
+
+async function loadSearchCandidates(query: string) {
+  if (looksLikeExactEmail(query)) {
+    const { data, error } = await supabase
+      .from("accounts")
+      .select("id,first_name,last_name,email,status")
+      .eq("status", "active")
+      .eq("email", query.toLowerCase())
+      .limit(1);
+    if (error) throw error;
+    return data ?? [];
+  }
+  const like = likeTerm(query);
   const { data, error } = await supabase
     .from("accounts")
     .select("id,first_name,last_name,status")
     .eq("status", "active")
     .or(`first_name.ilike.${like},last_name.ilike.${like}`)
-    .limit(20);
+    .limit(40);
   if (error) throw error;
-  const rows = (data ?? []).filter((row) => String(row.id) !== viewerId);
-  const ids = rows.map((row) => String(row.id));
-  const avatars = ids.length ? await lookupAvatars(ids) : {};
-  const stables = ids.length
-    ? await supabase.from("member_stables").select("owner_id,name").in("owner_id", ids)
-    : { data: [], error: null };
-  const stableByOwner = new Map<string, string>();
-  for (const row of stables.data ?? []) {
-    if (!stableByOwner.has(String(row.owner_id)) && typeof row.name === "string") {
-      stableByOwner.set(String(row.owner_id), row.name);
+  const rows = [...(data ?? [])];
+  const tokens = query.split(" ").filter(Boolean);
+  if (tokens.length > 1) {
+    const first = likeTerm(tokens[0]);
+    const last = likeTerm(tokens[tokens.length - 1]);
+    const extra = await supabase
+      .from("accounts")
+      .select("id,first_name,last_name,status")
+      .eq("status", "active")
+      .or(`first_name.ilike.${first},last_name.ilike.${last}`)
+      .limit(40);
+    if (extra.error) throw extra.error;
+    const seen = new Set(rows.map((row) => String(row.id)));
+    for (const row of extra.data ?? []) {
+      if (!seen.has(String(row.id))) rows.push(row);
     }
   }
-  return rows.slice(0, 12).map((row) => {
+  return rows.filter((row) => nameMatches(row, query));
+}
+
+export async function searchBarnWatchMembers(viewerId: string, query: string, barnId?: string) {
+  const q = query.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (q.replace(/\\/g, "").length < 2) return [];
+  const [candidates, blocked] = await Promise.all([loadSearchCandidates(q), blockedIdsFor(viewerId)]);
+  const visible = candidates.filter((row) => {
     const id = String(row.id);
-    const version = avatars[id];
+    return id !== viewerId && !blocked.has(id);
+  });
+  const hidden = await hiddenFromSearch(visible.map((row) => String(row.id)));
+  const rows = visible.filter((row) => !hidden.has(String(row.id))).slice(0, SEARCH_LIMIT);
+  const ids = rows.map((row) => String(row.id));
+  const avatars = await publicPeople(ids);
+  const avatarById = new Map(avatars.map((row) => [row.id, row.avatarUrl]));
+  const maps = barnId ? await barnInviteStatusMap(barnId) : null;
+  return rows.map((row) => {
+    const id = String(row.id);
+    const flags = maps ? statusForUser(id, maps) : { status: "none" as const, canInvite: true };
+    const avatarUrl = avatarById.get(id) ?? null;
     return {
       id,
       displayName: displayName(row),
-      avatar: version ? `/api/avatars/${id}/${version}` : null,
-      stableName: stableByOwner.get(id) ?? null,
-    };
+      username: null,
+      handle: null,
+      avatarUrl,
+      avatar: avatarUrl,
+      status: flags.status,
+      canInvite: flags.canInvite,
+    } satisfies BarnWatchSearchPerson;
   });
+}
+
+export async function barnWatchInviteAccount(userId: string) {
+  if (!UUID.test(userId)) return null;
+  const { data, error } = await supabase
+    .from("accounts")
+    .select("id,first_name,last_name,status,push_enabled")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data || data.status !== "active") return null;
+  return {
+    id: String(data.id),
+    displayName: displayName(data),
+    pushEnabled: data.push_enabled === true,
+  };
+}
+
+export async function barnWatchInviteTargets(viewer: { id: string }, targetUserId: string) {
+  if (!UUID.test(targetUserId) || targetUserId === viewer.id) {
+    return { user: null, barns: [] as BarnWatchInviteTargetBarn[] };
+  }
+  if (await barnWatchBlockedBetween(viewer.id, targetUserId)) {
+    return { user: null, barns: [] as BarnWatchInviteTargetBarn[] };
+  }
+  const account = await barnWatchInviteAccount(targetUserId);
+  if (!account) return { user: null, barns: [] as BarnWatchInviteTargetBarn[] };
+
+  const { data: memberships, error } = await supabase
+    .from("stable_memberships")
+    .select("stable_id,role")
+    .eq("user_id", viewer.id)
+    .eq("role", "owner");
+  if (error) throw error;
+  const barns: BarnWatchInviteTargetBarn[] = [];
+  for (const row of memberships ?? []) {
+    const barnId = String(row.stable_id);
+    const role = "owner" as const;
+    const { data: stable } = await supabase.from("member_stables").select("name").eq("id", barnId).maybeSingle();
+    const maps = await barnInviteStatusMap(barnId);
+    const flags = statusForUser(targetUserId, maps);
+    barns.push({
+      barnId,
+      barnName: typeof stable?.name === "string" && stable.name.trim() ? stable.name.trim() : "the barn",
+      role,
+      status: flags.status,
+      canInvite: flags.canInvite,
+      inviteId: flags.inviteId,
+    });
+  }
+  if (!barns.length) return { user: null, barns };
+  const avatars = await lookupAvatars([targetUserId]);
+  const version = avatars[targetUserId];
+  return {
+    user: {
+      id: account.id,
+      displayName: account.displayName,
+      username: null,
+      handle: null,
+      avatarUrl: version ? `/api/avatars/${account.id}/${version}` : null,
+    },
+    barns,
+  };
 }
 
 export async function accountPublic(userId: string) {

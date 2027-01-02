@@ -8,13 +8,16 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import {
   barnWatchMemberAccess,
+  barnWatchCanHandleAlerts,
   barnWatchCanConfigure,
   barnWatchOn,
   barnWatchEventById,
   cameraForBarn,
   hydrateBarnWatchEventLog,
   isBarnWatchCameraId,
+  barnWatchInviteTargets,
 } from "../lib/barnWatch";
+import { authLimit } from "../middleware/authLimits";
 import { hydrateBarnWatchEscalations } from "../lib/barnWatchEscalation";
 import { hydrateBarnWatchFeedback } from "../lib/barnWatchFeedback";
 import { hydrateBarnWatchMonitor } from "../lib/barnWatchMonitor";
@@ -48,6 +51,27 @@ router.use((req, res, next) => {
   next();
 });
 
+const inviteTargetsLimit = authLimit("barn-watch-invite-targets", 30, 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+
+router.get(
+  "/invite-targets",
+  requireAuth,
+  inviteTargetsLimit,
+  asyncRoute(async (req, res) => {
+    const userId = typeof req.query.userId === "string" ? req.query.userId : "";
+    if (!isUuid(userId)) {
+      fail(res, 400, "Send the Stayblz member id.", "barn_watch_invite_user");
+      return;
+    }
+    const user = (req as AuthenticatedRequest).user;
+    if (!(await viewerOwnsAnyBarn(user))) {
+      fail(res, 403, "Only a barn owner can invite Stayblz members.", "barn_watch_owner_only");
+      return;
+    }
+    res.json(await barnWatchInviteTargets(user, userId));
+  }),
+);
+
 async function requireBarnMember(req: Request, res: Response, barnId: string) {
   const user = (req as AuthenticatedRequest).user;
   const access = await barnWatchMemberAccess(user, barnId);
@@ -60,6 +84,29 @@ async function requireBarnMember(req: Request, res: Response, barnId: string) {
     return false;
   }
   return true;
+}
+
+async function requireBarnAlertHandler(req: Request, res: Response, barnId: string) {
+  const user = (req as AuthenticatedRequest).user;
+  const access = await barnWatchCanHandleAlerts(user, barnId);
+  if (access === "unavailable") {
+    fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+    return false;
+  }
+  if (access !== "ok") {
+    fail(res, 403, "Only this barn's owner, managers, and members can do that.", "barn_watch_staff_only");
+    return false;
+  }
+  return true;
+}
+
+async function viewerOwnsAnyBarn(user: AuthenticatedRequest["user"]) {
+  if (user.passwordSetupRequired) return false;
+  if (user.role === "admin" || user.role === "superadmin") return true;
+  const { supabase } = await import("../lib/supabase.js");
+  const { data, error } = await supabase.from("stable_memberships").select("stable_id").eq("user_id", user.id).eq("role", "owner").limit(1);
+  if (error) throw error;
+  return (data ?? []).length > 0;
 }
 
 async function hydrateAlertState(barnId: string) {
@@ -79,7 +126,7 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     const cameraId = typeof req.body?.cameraId === "string" && req.body.cameraId.trim() ? req.body.cameraId.trim() : null;
     if (cameraId && (!isBarnWatchCameraId(cameraId) || !cameraForBarn(barnId, cameraId))) {
       hidden(res);
@@ -128,7 +175,7 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     const action = parseAlertAction(req.body?.action);
     if (!action) {
       fail(res, 400, "Choose cleaning, normal, real, or false_alarm.", "barn_watch_alert_action_invalid");
@@ -190,7 +237,7 @@ router.post(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     if (!cameraForBarn(barnId, cameraId)) {
       hidden(res);
       return;
@@ -222,7 +269,7 @@ router.delete(
       hidden(res);
       return;
     }
-    if (!(await requireBarnMember(req, res, barnId))) return;
+    if (!(await requireBarnAlertHandler(req, res, barnId))) return;
     if (!cameraForBarn(barnId, cameraId)) {
       hidden(res);
       return;
