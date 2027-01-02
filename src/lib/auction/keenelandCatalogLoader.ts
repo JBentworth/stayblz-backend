@@ -299,7 +299,7 @@ export function startKeenelandCatalogLoader() {
   if (timer) return true;
   const kick = () => {
     if (running) return;
-    running = loadKeenelandCatalogs().then(() => undefined).catch((error) => {
+    running = import("../dbGate.js").then(({ runAsBackground }) => runAsBackground(() => loadKeenelandCatalogs())).then(() => undefined).catch((error) => {
       console.error("[keeneland-catalog] load failed", error instanceof Error ? error.message : "unknown");
     }).finally(() => {
       running = null;

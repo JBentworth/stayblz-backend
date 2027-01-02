@@ -51,6 +51,7 @@ import {
   getOnCallList,
   setOnCallList,
   mintBarnWatchToken,
+  BARN_WATCH_CAST_TOKEN_TTL_MS,
   parseAlertPrefs,
   parseBarnWatchEvent,
   playbackPath,
@@ -1560,6 +1561,36 @@ router.post(
       userId: (req as AuthenticatedRequest).user.id,
       barnId,
       cameraId,
+    });
+    if (!minted) {
+      fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");
+      return;
+    }
+    res.json({ token: minted.token, expiresAt: minted.expiresAt, playbackPath: `${playbackPath(barnId, cameraId)}?t=${encodeURIComponent(minted.token)}` });
+  }),
+);
+
+router.post(
+  "/:barnId/cameras/:cameraId/cast-token",
+  requireAuth,
+  tokenLimit,
+  asyncRoute(async (req, res) => {
+    const barnId = String(req.params.barnId ?? "");
+    const cameraId = String(req.params.cameraId ?? "");
+    if (!isUuid(barnId) || !isBarnWatchCameraId(cameraId)) {
+      hidden(res);
+      return;
+    }
+    if (!(await requireBarnAccess(req, res, barnId))) return;
+    if (!cameraForBarn(barnId, cameraId)) {
+      hidden(res);
+      return;
+    }
+    const minted = mintBarnWatchToken({
+      userId: (req as AuthenticatedRequest).user.id,
+      barnId,
+      cameraId,
+      ttlMs: BARN_WATCH_CAST_TOKEN_TTL_MS,
     });
     if (!minted) {
       fail(res, 503, "Barn cameras are unavailable right now.", "barn_watch_unavailable");

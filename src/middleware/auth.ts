@@ -135,8 +135,8 @@ function allowStaleClaimGameRead(req: Request) {
   return path.startsWith('/api/claim-game');
 }
 
-export async function checkSession(req: Request, allowMfaPending: boolean): Promise<SessionCheck> {
-  const token = accessToken(req);
+export async function checkSession(req: Request, allowMfaPending: boolean, tokenOverride?: string): Promise<SessionCheck> {
+  const token = tokenOverride ?? accessToken(req);
   const demo = getSessionUser(token);
   if (demo) return { ok: true, user: demo };
   if (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
@@ -184,7 +184,21 @@ export async function checkSession(req: Request, allowMfaPending: boolean): Prom
 
 function authenticate(allowMfaPending: boolean) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const checked = await checkSession(req, allowMfaPending);
+    let checked = await checkSession(req, allowMfaPending);
+    // The app can paint a cached signed-in shell and call /api/workspaces before
+    // /api/auth/session finishes renewing. If the refresh cookie is on this
+    // request, renew here instead of answering 401.
+    if (!checked.ok && checked.status === 401) {
+      const { cookie } = await import("../lib/identity.js");
+      if (cookie(req, "stayblz_refresh")) {
+        const { renewSession } = await import("../lib/sessionRefresh.js");
+        const renewed = await renewSession(req, res);
+        if (res.headersSent) return;
+        if (renewed && renewed !== "signed_out") {
+          checked = await checkSession(req, allowMfaPending, renewed.accessToken);
+        }
+      }
+    }
     if (!checked.ok) {
       res.status(checked.status).json(checked.body);
       return;

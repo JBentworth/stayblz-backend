@@ -9,6 +9,9 @@ import type { User } from "../types";
 import { effectiveRole, toApiRole, type AccountRow } from "./accounts";
 
 export const identity = {
+  // A new client per call. auth-js keeps the last session on the client and,
+  // without a lock, hands one in-flight refresh to every concurrent caller.
+  // Sharing one process-wide client would mix two users' refresh tokens.
   client: () =>
     createClient(
       process.env.SUPABASE_URL!,
@@ -189,21 +192,27 @@ export function sessionCookies(res: Response, session: Session, persistent = tru
       ? { maxAge: Math.min(session.expires_in || 3600, 3600) * 1000 }
       : {}),
   });
+  // Path /api so a signed-in route can renew an expired access cookie. Older
+  // cookies were scoped to /api/auth; clear that path on every issue and logout.
+  res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api/auth" });
   res.cookie("stayblz_refresh", session.refresh_token, {
     ...baseCookie(),
-    path: "/api/auth",
+    path: "/api",
     ...(persistent ? { maxAge: 30 * 24 * 60 * 60 * 1000 } : {}),
   });
+  res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
   if (persistent)
-    res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
+    res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api" });
   else
-    res.cookie("stayblz_session_only", "1", { ...baseCookie(), path: "/api/auth" });
+    res.cookie("stayblz_session_only", "1", { ...baseCookie(), path: "/api" });
 }
 export const persistentSession = (req: Request) =>
   cookie(req, "stayblz_session_only") !== "1";
 export function clearSession(res: Response) {
   res.clearCookie("stayblz_access", { ...baseCookie(), path: "/api" });
+  res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api" });
   res.clearCookie("stayblz_refresh", { ...baseCookie(), path: "/api/auth" });
+  res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api" });
   res.clearCookie("stayblz_session_only", { ...baseCookie(), path: "/api/auth" });
 }
 

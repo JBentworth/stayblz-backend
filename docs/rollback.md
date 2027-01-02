@@ -1,3 +1,9 @@
+# Barn Watch cast tokens
+
+Before merge, main was `41d9f74f624ca824ac6d985ad657a6d2059d191f`. After a squash-merge, git revert removes `POST .../cast-token`. The 10-minute playback token and HLS `?t=` auth stay. No schema or production data change.
+
+Rollback SHA: `41d9f74f624ca824ac6d985ad657a6d2059d191f`.
+
 # Claim Game cold snapshot and filtered board budget
 
 Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.

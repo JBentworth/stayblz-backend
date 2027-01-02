@@ -24,7 +24,6 @@ import {
   clearSession,
   cookie,
   accessToken,
-  persistentSession,
   providerUnavailable,
   tokenAal,
 } from "../lib/identity";
@@ -35,15 +34,16 @@ import { invalidPersonNameBody, rejectInvalidPersonName } from "../lib/realPerso
 import { signupReferral } from "../lib/referral";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
 import { startSession } from "../lib/session";
+import { clearRefreshGraceCache, REFRESH_WAIT_MS, renewSession } from "../lib/sessionRefresh";
 import { memberJoined } from "../lib/memberAlerts";
 import { noteMemberJoined } from "../lib/alertTriggers";
 import { deviceLabel } from "../lib/securityAlerts";
+export { clearRefreshGraceCache, REFRESH_WAIT_MS };
 import accountSecurity from "./accountSecurity";
 import googleSignIn from "./googleSignIn";
 import appleSignIn from "./appleSignIn";
 import passkeys from "./passkeys";
 import { supabase } from "../lib/supabase";
-import type { Session, User as ProviderUser } from "@supabase/supabase-js";
 import type { User } from "../types";
 import { sendAuthEmailError, isUnknownRecipient } from "../lib/authEmailErrors";
 import { siteOrigin } from "../lib/site";
@@ -482,143 +482,17 @@ router.post(
   }),
 );
 
-const REFRESH_GRACE_MS = 25_000;
-const REFRESH_GRACE_MAX = 500;
-type RotatedRefresh = { at: number; user: ProviderUser; session: Session };
-type RefreshAttempt =
-  | { kind: "ok"; user: ProviderUser; session: Session }
-  | { kind: "unavailable" }
-  | { kind: "signed_out" };
-const refreshGrace = new Map<string, RotatedRefresh>();
-const refreshInflight = new Map<string, Promise<RefreshAttempt>>();
-
-function refreshTokenKey(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
-
-function pruneRefreshGrace(now = Date.now()) {
-  for (const [key, value] of refreshGrace) {
-    if (now - value.at > REFRESH_GRACE_MS) refreshGrace.delete(key);
-  }
-  while (refreshGrace.size > REFRESH_GRACE_MAX) {
-    const oldest = refreshGrace.keys().next().value;
-    if (oldest === undefined) break;
-    refreshGrace.delete(oldest);
-  }
-}
-
-function rememberedRefresh(token: string) {
-  pruneRefreshGrace();
-  const hit = refreshGrace.get(refreshTokenKey(token));
-  if (!hit) return null;
-  if (Date.now() - hit.at > REFRESH_GRACE_MS) {
-    refreshGrace.delete(refreshTokenKey(token));
-    return null;
-  }
-  return hit;
-}
-
-function rememberRefresh(oldToken: string, user: ProviderUser, session: Session) {
-  pruneRefreshGrace();
-  refreshGrace.set(refreshTokenKey(oldToken), { at: Date.now(), user, session });
-  pruneRefreshGrace();
-}
-
-/** Tests: drop the in-memory rotation grace cache. Never logs tokens. */
-export function clearRefreshGraceCache() {
-  refreshGrace.clear();
-  refreshInflight.clear();
-}
-
-/**
- * How long a sign-in renewal waits for the provider. When the provider answers 5xx or the connection
- * drops, supabase-js retries the refresh with backoff for about 25 seconds before giving up, so an
- * expired session sat on the splash or the old page for ~25 s (SB-078). After this budget the answer is
- * "unavailable" (503, cookies kept); the renewal carries on in the background and, if it succeeds,
- * is remembered below so the app's retry gets the new session without rotating again.
- */
-export const REFRESH_WAIT_MS = 5_000;
-
-async function rotateRefreshToken(refreshToken: string): Promise<RefreshAttempt> {
-  const existing = refreshInflight.get(refreshTokenKey(refreshToken));
-  const rotation = existing ?? (async (): Promise<RefreshAttempt> => {
-    const { data, error } = await identity
-      .client()
-      .auth.refreshSession({ refresh_token: refreshToken });
-    if (providerUnavailable(error)) return { kind: "unavailable" };
-    if (error || !data.session || !data.user?.email_confirmed_at) return { kind: "signed_out" };
-    rememberRefresh(refreshToken, data.user, data.session);
-    return { kind: "ok", user: data.user, session: data.session };
-  })().catch((): RefreshAttempt => ({ kind: "unavailable" }));
-  if (!existing) {
-    const key = refreshTokenKey(refreshToken);
-    void rotation.finally(() => {
-      if (refreshInflight.get(key) === rotation) refreshInflight.delete(key);
-    });
-    refreshInflight.set(key, rotation);
-  }
-  let timer: NodeJS.Timeout | undefined;
-  const budget = new Promise<RefreshAttempt>((resolve) => {
-    timer = setTimeout(() => resolve({ kind: "unavailable" }), REFRESH_WAIT_MS);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([rotation, budget]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Renews the sign-in pass from the refresh cookie. Sends the error answer itself (503, 403 suspended) and returns
- * null then; returns "signed_out" when there is nothing to renew, so each caller words that its own way.
- * A refresh token that was just rotated is reused for about 25 seconds so a retry after a 502 or timeout
- * does not clear the new session.
- */
-async function renewSession(req: Request, res: Response): Promise<User | "signed_out" | null> {
-  const refreshToken = cookie(req, "stayblz_refresh");
-  if (!refreshToken) return "signed_out";
-  try {
-    const remembered = rememberedRefresh(refreshToken);
-    if (remembered) {
-      return await startSession(res, remembered.user, remembered.session, persistentSession(req));
-    }
-    // rotateRefreshToken shares one provider call per refresh token and answers within REFRESH_WAIT_MS.
-    const attempt = await rotateRefreshToken(refreshToken);
-    if (attempt.kind === "unavailable") {
-      res.status(503).json({
-        error: "Session renewal is unavailable. Try again shortly.",
-      });
-      return null;
-    }
-    if (attempt.kind === "signed_out") {
-      const raced = rememberedRefresh(refreshToken);
-      if (raced) {
-        return await startSession(res, raced.user, raced.session, persistentSession(req));
-      }
-      clearSession(res);
-      return "signed_out";
-    }
-    return await startSession(res, attempt.user, attempt.session, persistentSession(req));
-  } catch {
-    res
-      .status(503)
-      .json({ error: "Session renewal is unavailable. Try again shortly." });
-    return null;
-  }
-}
-
 router.post(
   "/refresh",
   authLimit("refresh", 60, 60_000),
   asyncRoute(async (req, res) => {
     const hadPass = !!cookie(req, "stayblz_refresh");
-    const user = await renewSession(req, res);
-    if (user === "signed_out")
+    const renewed = await renewSession(req, res);
+    if (renewed === "signed_out")
       res.status(401).json({
         error: hadPass ? "Your session expired. Please log in again." : "Sign in to continue.",
       });
-    else if (user) res.json({ user });
+    else if (renewed) res.json({ user: renewed.user });
   }),
 );
 
@@ -670,13 +544,13 @@ router.post(
         return void res.status(checked.status).json(checked.body);
       }
     }
-    const user = await renewSession(req, res);
+    const renewed = await renewSession(req, res);
     if (res.headersSent) return;
     timed();
-    if (user === "signed_out") {
+    if (renewed === "signed_out") {
       if (accessToken(req)) clearSession(res);
       res.json({ user: null });
-    } else if (user) res.json({ user, passSeconds: PASS_SECONDS });
+    } else if (renewed) res.json({ user: renewed.user, passSeconds: PASS_SECONDS });
   }),
 );
 

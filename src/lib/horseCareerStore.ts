@@ -9,6 +9,8 @@ import { auctionNameKey, hostAllowed } from "./auction/facts";
 import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
 import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
 import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { allLimited } from "./limitConcurrency";
+import { runAsBackground } from "./dbGate";
 
 type Row = Record<string, any>;
 
@@ -188,12 +190,12 @@ export type HorsePageExtras = {
 export async function horsePageExtras(horseId: string, horse: Row | null | undefined): Promise<HorsePageExtras> {
   if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
   const safeHorse = horse && typeof horse === "object" ? horse : {};
-  const [summaries, profiles, seasons, marks, job] = await Promise.all([
-    loadCareerSummaries([horseId]),
-    loadPublicProfiles([horseId]),
-    loadSeasons(horseId),
-    loadHighlights(horseId),
-    horsePublicLookupV2On()
+  const [summaries, profiles, seasons, marks, job] = await allLimited(2, [
+    () => loadCareerSummaries([horseId]),
+    () => loadPublicProfiles([horseId]),
+    () => loadSeasons(horseId),
+    () => loadHighlights(horseId),
+    () => horsePublicLookupV2On()
       ? supabase.from("horse_public_lookup_jobs").select("status,reason").eq("owner_horse_id", horseId).order("updated_at", { ascending: false }).limit(1).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
   ]);
@@ -469,6 +471,14 @@ async function writeJob(kind: LookupHorseKind, horseId: string, patch: Row) {
 }
 
 export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_view" | "backfill" | "retry", options: { wait?: boolean; kind?: LookupHorseKind } = {}) {
+  // Fire-and-forget lookups started from a page request inherit that request's
+  // HTTP gate lane and can fill all 16 PostgREST slots after the response ends.
+  if (!options.wait) {
+    void runAsBackground(() => enqueueHorseLookup(horse, trigger, { ...options, wait: true })).catch((error) => {
+      console.warn("[horse-public-lookup] job failed", error instanceof Error ? error.message : "unknown");
+    });
+    return;
+  }
   if (!horsePublicLookupV2On()) return;
   if (trigger === "backfill" || trigger === "retry") {
     const { backfillLookupsPaused } = await import("./horsePublicBackfill.js");
