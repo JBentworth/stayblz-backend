@@ -516,6 +516,8 @@ const MIGRATIONS = [
   "202612310007_challenge_drawn_signature_size.sql",
   // Not applied to production. Saved registry signature and filing email/papers columns.
   "202612310008_registry_account_signature.sql",
+  // Not applied to production. Lets an owner confirm photo-drawn markings.
+  "202701020001_registry_markings_confirmed.sql",
   // Not applied to production. Corrects or nulls unverified unclaimed stallion stud fees.
   "202612310009_stallion_stud_fee_accuracy.sql",
   // Not applied to production. Catalog recent hip-index and catalog-search hip indexes.
