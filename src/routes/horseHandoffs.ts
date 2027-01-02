@@ -41,7 +41,7 @@ function fail(res: Response, error: unknown, what: string) {
     res.status(503).json(schemaPendingBody);
     return;
   }
-  console.error(`[horse-handoff] ${what} failed`, error instanceof Error ? error.message : "");
+  console.error(`[horse-handoff] ${what} failed`, error instanceof Error ? error.message : error);
   res.status(503).json({ error: "Horse handoffs are busy. Try again in a moment.", code: "handoffs_unavailable" });
 }
 
@@ -65,7 +65,11 @@ router.get("/", asyncRoute(async (req, res) => {
   try {
     res.json({ handoffs: await listSent(me(req).id) });
   } catch (error) {
-    fail(res, error, "list");
+    try {
+      res.json({ handoffs: await listSent(me(req).id) });
+    } catch (retryError) {
+      fail(res, retryError, "list");
+    }
   }
 }));
 

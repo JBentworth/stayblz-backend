@@ -524,16 +524,49 @@ async function sentInvoiceEditable(invoiceId: string) {
   return true;
 }
 
-async function mostRecentUnpaidInvoice(stableId: string, clientId: string | null) {
-  let query = supabase
+function foldClientName(value: string) {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+async function clientsInStable(stableId: string) {
+  const { data, error } = await supabase.from("billing_clients").select("id,name").eq("stable_id", stableId).limit(500);
+  if (error || !Array.isArray(data)) throw invoiceReadFailed("The barn clients couldn't be read. Nothing was changed.");
+  return (data as { id: string; name: string }[]).map((row) => ({ id: String(row.id), name: String(row.name ?? "").trim() })).filter((row) => row.name);
+}
+
+function clientClarifyReply(asked: string | null, clients: { name: string }[], reason: "missing" | "ambiguous" | "unnamed") {
+  const names = clients.map((row) => row.name).filter(Boolean).slice(0, 12);
+  const listed = names.length ? names.join(", ") : "none on file";
+  if (reason === "ambiguous") {
+    return `More than one client matches ${asked}. Which client did you mean: ${listed}?`;
+  }
+  if (reason === "unnamed") {
+    return `Name the client on the invoice. Clients in this barn: ${listed}.`;
+  }
+  return `I couldn't find a client named ${asked} in this barn. Clients in this barn: ${listed}.`;
+}
+
+async function resolveInvoiceClient(stableId: string, asked: string | null) {
+  const clients = await clientsInStable(stableId);
+  if (!asked) return { client: null as { id: string; name: string } | null, reply: clientClarifyReply(null, clients, "unnamed") };
+  const needle = foldClientName(asked);
+  const matches = clients.filter((row) => foldClientName(row.name) === needle);
+  if (matches.length === 1) return { client: matches[0], reply: null as string | null };
+  if (matches.length > 1) return { client: null, reply: clientClarifyReply(asked, matches, "ambiguous") };
+  const partial = clients.filter((row) => foldClientName(row.name).includes(needle) || needle.includes(foldClientName(row.name)));
+  return { client: null, reply: clientClarifyReply(asked, partial.length ? partial : clients, "missing") };
+}
+
+async function mostRecentUnpaidInvoice(stableId: string, clientId: string) {
+  const query = supabase
     .from("billing_invoices")
     .select("id,number,status,client_id,total_cents,amount_paid_cents,due_on,memo,updated_at,created_at,bill_to,tax_rate_bps,allow_card,allow_bank")
     .eq("stable_id", stableId)
     .eq("issuer", "stable")
+    .eq("client_id", clientId)
     .in("status", ["open", "draft"])
     .order("created_at", { ascending: false })
     .limit(20);
-  if (clientId) query = query.eq("client_id", clientId);
   const { data, error } = await query;
   if (error || !Array.isArray(data)) throw invoiceReadFailed("The unpaid invoices couldn't be read. Nothing was changed.");
   const unpaid = (data as Row[]).filter((row) => Math.max(0, Number(row.total_cents) - Number(row.amount_paid_cents)) > 0);
@@ -546,8 +579,11 @@ async function mostRecentUnpaidInvoice(stableId: string, clientId: string | null
   return { invoice: null, sentBlocked: latest.status === "open" };
 }
 
-async function appendLateFeeLine(stableId: string, invoiceId: string, amountCents: number, description: string) {
+async function appendLateFeeLine(stableId: string, invoiceId: string, amountCents: number, description: string, clientId: string) {
   const invoice = await loadInvoiceForLateFee(stableId, invoiceId);
+  if (!clientId || String(invoice.client_id) !== clientId) {
+    throw new BillingError(409, "invoice_client_mismatch", "That invoice does not belong to the client on this card. Nothing was changed.");
+  }
   if (Number(invoice.amount_paid_cents) > 0 || (invoice.status !== "open" && invoice.status !== "draft")) {
     throw new BillingError(409, "invoice_not_editable", "That invoice can't take a late fee line.");
   }
@@ -937,53 +973,43 @@ export async function runAssistantTurn(input: {
     }
   } else if (intent.kind === "late_fee") {
     if (intent.target === "invoice") {
-      if (!intent.amountCents) {
-        reply = "Tell me the late fee amount to add, such as $25.";
+      const resolved = await resolveInvoiceClient(input.stableId, intent.clientName);
+      if (!resolved.client) {
+        reply = resolved.reply || "Name the client on the invoice.";
+      } else if (!intent.amountCents) {
+        reply = `Tell me the late fee amount to add to ${resolved.client.name}'s invoice, such as $25.`;
       } else {
-        let clientId: string | null = null;
-        let clientName = intent.clientName;
-        if (intent.clientName) {
-          const { data: clients } = await supabase.from("billing_clients").select("id,name").eq("stable_id", input.stableId).ilike("name", intent.clientName).limit(2);
-          const client = (clients ?? [])[0] as { id: string; name: string } | undefined;
-          if (!client) {
-            reply = `I couldn't find a client named ${intent.clientName} in this barn.`;
-          } else {
-            clientId = client.id;
-            clientName = client.name;
-          }
-        }
-        if (!reply) {
-          const found = await mostRecentUnpaidInvoice(input.stableId, clientId);
+          const found = await mostRecentUnpaidInvoice(input.stableId, resolved.client.id);
           if (!found.invoice) {
             reply = found.sentBlocked
               ? "Adding a late fee to a sent invoice isn't available yet. Save a draft invoice first, or add the fee on the invoice page after sent-invoice editing is available."
-              : clientName
-                ? `${clientName} doesn't have an unpaid invoice to add that late fee to.`
-                : "This barn doesn't have an unpaid invoice to add that late fee to.";
+              : `${resolved.client.name} doesn't have an unpaid invoice to add that late fee to.`;
           } else {
             const invoice = found.invoice;
-            const bill = invoice.bill_to && typeof invoice.bill_to === "object" ? (invoice.bill_to as Record<string, unknown>) : {};
-            const invoiceClient = clientName || text(bill.name) || "this client";
-            const invoiceLabel = text(invoice.number) || "the unpaid invoice";
-            pending = await pendingAction({
-              stableId: input.stableId,
-              userId: input.userId,
-              threadId,
-              kind: "apply_late_fees",
-              title: `Add a ${money(intent.amountCents)} late fee`,
-              summary: `Add a ${money(intent.amountCents)} late fee line to ${invoiceClient}'s invoice ${invoiceLabel}. Nothing changes until you confirm.`,
-              payload: {
-                invoiceId: String(invoice.id),
-                clientId: String(invoice.client_id),
-                amountCents: intent.amountCents,
-                description: `Late fee`,
-              },
-              confirmLabel: "Add late fee",
-            });
-            reply = `I can add a ${money(intent.amountCents)} late fee to ${invoiceClient}'s ${invoiceLabel}. Confirm the card to add that line. This is not a barn-wide late-fee rule.`;
-            facts = { invoiceId: String(invoice.id), amountCents: intent.amountCents, clientName: invoiceClient };
+            if (String(invoice.client_id) !== resolved.client.id) {
+              reply = `${resolved.client.name} doesn't have an unpaid invoice to add that late fee to.`;
+            } else {
+              const invoiceClient = resolved.client.name;
+              const invoiceLabel = text(invoice.number) || "the unpaid invoice";
+              pending = await pendingAction({
+                stableId: input.stableId,
+                userId: input.userId,
+                threadId,
+                kind: "apply_late_fees",
+                title: `Add a ${money(intent.amountCents)} late fee`,
+                summary: `Add a ${money(intent.amountCents)} late fee line to ${invoiceClient}'s invoice ${invoiceLabel}. Nothing changes until you confirm.`,
+                payload: {
+                  invoiceId: String(invoice.id),
+                  clientId: resolved.client.id,
+                  amountCents: intent.amountCents,
+                  description: `Late fee`,
+                },
+                confirmLabel: "Add late fee",
+              });
+              reply = `I can add a ${money(intent.amountCents)} late fee to ${invoiceClient}'s ${invoiceLabel}. Confirm the card to add that line. This is not a barn-wide late-fee rule.`;
+              facts = { invoiceId: String(invoice.id), clientId: resolved.client.id, amountCents: intent.amountCents, clientName: invoiceClient };
+            }
           }
-        }
       }
     } else if (intent.apply) {
       try {
@@ -1355,12 +1381,21 @@ export async function confirmAssistantAction(
       }) };
     } else if (kind === "apply_late_fees" && payload.invoiceId) {
       const invoiceId = text(payload.invoiceId);
+      const clientId = text(payload.clientId);
       const amountCents = Number(payload.amountCents);
-      if (!invoiceId || !Number.isInteger(amountCents) || amountCents < 1) {
-        throw new BillingError(400, "invalid_input", "That late fee card is missing the invoice or amount.");
+      if (!invoiceId || !clientId || !Number.isInteger(amountCents) || amountCents < 1) {
+        throw new BillingError(400, "invalid_input", "That late fee card is missing the invoice, client, or amount.");
       }
-      const invoice = await appendLateFeeLine(stableId, invoiceId, amountCents, text(payload.description) || "Late fee");
-      result = { invoice, amountCents };
+      const invoice = await loadInvoiceForLateFee(stableId, invoiceId);
+      if (String(invoice.client_id) !== clientId) {
+        throw new BillingError(409, "invoice_client_mismatch", "That invoice does not belong to the client on this card. Nothing was changed.");
+      }
+      const client = await supabase.from("billing_clients").select("id,stable_id").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
+      if (client.error || !client.data) {
+        throw new BillingError(409, "invoice_client_mismatch", "That client is not in this barn. Nothing was changed.");
+      }
+      const saved = await appendLateFeeLine(stableId, invoiceId, amountCents, text(payload.description) || "Late fee", clientId);
+      result = { invoice: saved, amountCents };
     } else if (kind === "apply_late_fees") {
       result = await applyLateFees(stableId, userId, true);
     } else {
