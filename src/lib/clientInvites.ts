@@ -17,6 +17,7 @@ import { isUuid } from "../middleware/stable";
 import { deliverText, SmsError } from "./smsDelivery";
 import { normalizeUsPhoneE164, smsAvailable } from "./sms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
+import { allLimited } from "./limitConcurrency";
 
 export type InviteChannel = "link" | "email" | "sms";
 
@@ -219,14 +220,14 @@ export async function decorateClients<T extends ClientRef>(stableId: string, cli
   // so they go out together instead of one after another.
   const emails = [...new Set(clients.map((client) => normEmail(client.email)).filter(Boolean))];
   const phones = [...new Set(clients.map((client) => usPhoneDigits(client.phone)).filter((phone): phone is string => !!phone))];
-  const [linkedQuery, inviteQuery, found] = await Promise.all([
-    supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId),
-    supabase
+  const [linkedQuery, inviteQuery, found] = await allLimited(2, [
+    () => supabase.from("billing_clients").select("id,linked_user_id").in("id", ids).eq("stable_id", stableId),
+    () => supabase
       .from("billing_client_invites")
       .select("id,client_id,token,channel,invited_at,accepted_at,accepted_user_id")
       .in("client_id", ids)
       .eq("stable_id", stableId),
-    contactsFor(emails, phones),
+    () => contactsFor(emails, phones),
   ]);
 
   let links = new Map<string, string>();

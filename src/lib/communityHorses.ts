@@ -4,6 +4,7 @@ import { featureOn } from "./features";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { withBusyBackoff } from "./dbBusy";
+import { allLimited } from "./limitConcurrency";
 import { linkView } from "./formFavLink";
 import { racingAge } from "./appTime";
 import { publicNote } from "./publicNotes";
@@ -454,18 +455,18 @@ export async function loadCommunityHorse(viewer: string, id: string): Promise<an
   if (error) throw error;
   if (!horse) return loadOwnedVirtualHorse(viewer, id);
   const ownerId = horse.owner_id as string;
-  const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap, nominationRows] = await Promise.all([
-    supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
-    supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", ownerId).maybeSingle(),
-    viewer === ownerId
+  const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap, nominationRows] = await allLimited(3, [
+    () => supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
+    () => supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", ownerId).maybeSingle(),
+    () => viewer === ownerId
       ? Promise.resolve({ data: null, error: null })
       : supabase.from("community_follows").select("follower_id").eq("follower_id", viewer).eq("followee_id", ownerId).maybeSingle(),
-    supabase
+    () => supabase
       .from("owner_horse_members")
       .select("account_id,status,share_bps,invited_at")
       .eq("horse_id", horse.id)
       .order("invited_at"),
-    viewer === ownerId
+    () => viewer === ownerId
       ? Promise.resolve({ data: null, error: null })
       : supabase
           .from("care_providers")
@@ -474,12 +475,12 @@ export async function loadCommunityHorse(viewer: string, id: string): Promise<an
           .eq("account_id", viewer)
           .eq("status", "active")
           .maybeSingle(),
-    supabase.from("owner_horse_records").select("race_name,finish,earnings_cents,race_date,track").eq("horse_id", horse.id).limit(5000),
-    supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
-    supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
-    supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
-    featureOn("breedConfirmation") ? latestBreedEvidence([horse.id]) : Promise.resolve(new Map()),
-    supabase.from("horse_nominations").select("id,race_id,status").eq("horse_id", horse.id).limit(200),
+    () => supabase.from("owner_horse_records").select("race_name,finish,earnings_cents,race_date,track").eq("horse_id", horse.id).limit(5000),
+    () => supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
+    () => supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
+    () => supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
+    () => featureOn("breedConfirmation") ? latestBreedEvidence([horse.id]) : Promise.resolve(new Map()),
+    () => supabase.from("horse_nominations").select("id,race_id,status").eq("horse_id", horse.id).limit(200),
   ]);
   const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? raceRows.error ?? images.error ?? records.error ?? pending.error ?? nominationRows.error;
   if (failed) throw failed;

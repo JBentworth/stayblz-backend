@@ -87,6 +87,8 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `POST /api/barns/:barnId/cameras/:cameraId/token` → `{token, expiresAt, playbackPath}`
 
+`POST /api/barns/:barnId/cameras/:cameraId/cast-token` → `{token, expiresAt, playbackPath}`. Same barn-watch access check as the 10-minute playback token. The token lasts 2 hours, stays bound to that barn, camera, and user, and is accepted on the existing HLS `?t=` path. Revoking watch access stops new mints and rejects later HLS requests that use an already minted token.
+
 `GET /api/barns/:barnId/cameras/:cameraId/hls/*` session or `?t=`
 
 `POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`. A missing or malformed `confidence` (`false`, `[]`, whitespace, `null`, `NaN`, or a non-numeric string) is stored as `null` and does not 400 or suppress. `foaling`, `foaling_suspected`, and `mare_down_prolonged` bypass threshold, zone, schedule, and profile gating on this path. `down_long` on a foaling-mode camera bypasses schedule and profile gating.

@@ -382,7 +382,7 @@ export function startRaceVideoIndex() {
   if (timer || process.env.NODE_ENV === "test" || process.env.RACE_VIDEO_INDEX?.trim().toLowerCase() === "off") return false;
   const run = () => {
     if (running) return;
-    void startRaceVideoIndexJob();
+    void import("./dbGate.js").then(({ runAsBackground }) => runAsBackground(() => startRaceVideoIndexJob())).catch(() => undefined);
   };
   setTimeout(run, FIRST_RUN_MS).unref?.();
   timer = setInterval(run, DAILY_MS);

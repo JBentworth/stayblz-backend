@@ -108,7 +108,7 @@ test('verified login uses HttpOnly cookies and never returns provider tokens', a
     );
     assert.ok(
       cookies.some(
-        (c) => c.startsWith('stayblz_refresh=') && c.includes('Path=/api/auth'),
+        (c) => c.startsWith('stayblz_refresh=') && c.includes('Path=/api') && !c.includes('Path=/api/auth'),
       ),
     );
   } finally {
@@ -255,7 +255,7 @@ test('signup with a live confirmed session starts cookies and skips the inbox wa
     assert.equal(answer.session, undefined);
     assert.equal(
       r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length,
-      2,
+      3,
     );
   } finally {
     restore();
@@ -301,7 +301,7 @@ test('confirmation consumes provider verification and returns only the verified 
     );
     assert.equal(r.status, 200);
     assert.equal((await r.json()).user.emailVerified, true);
-    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 2);
+    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 3);
   } finally {
     restore();
   }
@@ -324,7 +324,7 @@ test('refresh rotates cookies, and expired tokens clear cookies without a mock f
     };
     let r = await fetch(origin + '/api/auth/refresh', options);
     assert.equal(r.status, 200);
-    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 2);
+    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length === 3);
     fail = true;
     r = await fetch(origin + '/api/auth/refresh', {
       ...post({}),
@@ -399,7 +399,7 @@ test('admin password setup preserves its server role and unrelated provider meta
  global.fetch=(url,options)=>String(url).endsWith('/auth/v1/user')&&options?.method==='PUT'?Promise.resolve(new Response('{}',{status:200})):originalFetch(url,options);
  try{
    const before=await fetch(origin+'/api/admin/stables',{headers:{Cookie:'stayblz_access=fixture.payload.signature'}});assert.equal(before.status,403);
-   const response=await fetch(origin+'/api/auth/password',{...post({password:'NewTestOnlyPassword123',confirmPassword:'NewTestOnlyPassword123'}),headers:{'Content-Type':'application/json',Cookie:'stayblz_access=fixture.payload.signature'}});assert.equal(response.status,200);assert.equal(saved.id,member.id);assert.deepEqual(saved.details.app_metadata,{stayblz_role:'superadmin',stayblz_require_password_setup:false,provider:'email'});assert.equal(response.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length,2);
+   const response=await fetch(origin+'/api/auth/password',{...post({password:'NewTestOnlyPassword123',confirmPassword:'NewTestOnlyPassword123'}),headers:{'Content-Type':'application/json',Cookie:'stayblz_access=fixture.payload.signature'}});assert.equal(response.status,200);assert.equal(saved.id,member.id);assert.deepEqual(saved.details.app_metadata,{stayblz_role:'superadmin',stayblz_require_password_setup:false,provider:'email'});assert.equal(response.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length,3);
  }finally{identity.user=originalUser;supabase.auth.admin.updateUserById=originalUpdate;global.fetch=originalFetch;accountStore.load=originalLoad;}
 });
 
@@ -456,15 +456,15 @@ test('Keep me signed in off issues browser-session cookies that stay session-onl
     let r = await fetch(origin + '/api/auth/login', post({ username: member.email, password: 'unused', remember: false }));
     assert.equal(r.status, 200);
     let cookies = r.headers.getSetCookie();
-    const auth = cookies.filter((c) => /^stayblz_(access|refresh)=/.test(c));
+    const auth = cookies.filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970'));
     assert.equal(auth.length, 2);
     assert.ok(auth.every((c) => !/Max-Age|Expires/i.test(c)), 'session cookies have no lifetime');
     assert.ok(cookies.some((c) => c.startsWith('stayblz_session_only=1')));
     r = await fetch(origin + '/api/auth/refresh', { ...post({}), headers: { 'Content-Type': 'application/json', Cookie: 'stayblz_refresh=x; stayblz_session_only=1' } });
-    cookies = r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c));
+    cookies = r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970'));
     assert.ok(cookies.every((c) => !/Max-Age|Expires/i.test(c)));
     r = await fetch(origin + '/api/auth/login', post({ username: member.email, password: 'unused' }));
-    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).every((c) => /Max-Age/i.test(c)));
+    assert.ok(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970')).every((c) => /Max-Age/i.test(c)));
   } finally {
     restore();
   }

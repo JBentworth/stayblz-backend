@@ -70,7 +70,7 @@ export function runAsBarnWatch<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function liveHttpRequest() {
-  return !!httpRequests.getStore();
+  return !!httpRequests.getStore() && !backgroundJobs.getStore();
 }
 
 export function barnWatchTagged() {
@@ -90,6 +90,12 @@ function barnWatchLaneCap(max: number) {
 function backgroundLimit(max: number) {
   if (max <= 0) return 0;
   if (process.env.NODE_ENV === "test") return max;
+  // A page request can start fire-and-forget work that inherits the HTTP store.
+  // Background tagging wins, so that work stays on the smaller slice.
+  if (backgroundJobs.getStore() && !barnWatchJobs.getStore()) {
+    const shared = Math.max(2, Math.floor(max / 4));
+    return Math.min(shared, Math.max(0, max - reservedSlots(max)));
+  }
   if (httpRequests.getStore() && !barnWatchJobs.getStore()) return max;
   if (barnWatchJobs.getStore()) return max;
   // Background and unscoped jobs share a quarter of the pool so live reads,
@@ -160,7 +166,8 @@ function acquire(): Promise<void> {
   const globalMax = limit();
   if (globalMax <= 0) return Promise.resolve();
   const barnWatch = !!barnWatchJobs.getStore();
-  const http = !!httpRequests.getStore();
+  const background = !!backgroundJobs.getStore() && !barnWatch;
+  const http = !!httpRequests.getStore() && !background;
   const barnWatchQueued = waiters.some((waiter) => waiter.barnWatch);
   const httpQueued = waiters.some((waiter) => waiter.http && !waiter.barnWatch);
   const otherQueued = waiters.some((waiter) => !waiter.barnWatch);
