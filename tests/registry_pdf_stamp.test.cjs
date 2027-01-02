@@ -252,11 +252,19 @@ test("embryo lifetime checks only the lifetime boxes and paints the year one dig
   assert.match(annualText, /X\s*EMBRYO ENROLLMENT FOR ONE BREEDING SEASON|EMBRYO ENROLLMENT FOR ONE BREEDING SEASON/);
   assert.equal(/X\s*LIFETIME EMBRYO ENROLLMENT/.test(annualText), false);
   assert.match(annualText.replace(/\s+/g, ""), /2027/);
-  const yearXml = execFileSync("pdftotext", ["-bbox-layout", "-", "-"], { input: annual, encoding: "utf8" });
-  const digits = [...yearXml.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)"[^>]*>([2027])<\/word>/g)]
-    .map((match) => ({ x: Number(match[1]), y: Number(match[2]), t: match[3] }))
-    .filter((word) => word.y > 300 && word.y < 360)
-    .sort((a, b) => a.x - b.x);
+  const digits = [];
+  await pdfParse(Buffer.from(annual), {
+    pagerender: async (pageData) => {
+      const content = await pageData.getTextContent({ disableCombineTextItems: true });
+      for (const item of content.items) {
+        if (/^[2027]$/.test(item.str) && item.transform[5] > 440 && item.transform[5] < 480) {
+          digits.push({ x: item.transform[4], t: item.str });
+        }
+      }
+      return "";
+    },
+  });
+  digits.sort((a, b) => a.x - b.x);
   assert.deepEqual(digits.map((word) => word.t), ["2", "0", "2", "7"]);
 });
 
