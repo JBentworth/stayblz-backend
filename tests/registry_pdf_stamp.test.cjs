@@ -279,8 +279,8 @@ test("lease prints owner and lessee IDs in their own spots and skips an unsigned
   assert.equal((text.match(/7000002/g) ?? []).length, 2, "lessee ID in both lessee spots");
   const today = new Date();
   const stamp = `${String(today.getMonth() + 1).padStart(2, "0")}/${String(today.getDate()).padStart(2, "0")}/${today.getFullYear()}`;
-  const signingDates = text.match(new RegExp(stamp.replace(/\//g, "\\/"), "g")) ?? [];
-  assert.equal(signingDates.length, 1, `only the owner signing date prints, got ${signingDates.join(",")}`);
+  const signingDates = text.split(stamp).length - 1;
+  assert.equal(signingDates, 1, `only the owner signing date prints, got ${signingDates}`);
   assert.equal((text.match(/Jason Berry/g) ?? []).length, 2, "printed owner name plus one owner signature");
 });
 
