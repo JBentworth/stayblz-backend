@@ -272,7 +272,7 @@ test("the down file reverses the migration and the apply workflow stays manual",
   assert.equal(kinds.length, 0);
   await scratch.close();
 
-  const workflow = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-pre-race-alerts-migration.yml"), "utf8");
+  const workflow = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-pre-race-alerts-migration.yml"), "utf8");
   assert.match(workflow, /workflow_dispatch/);
   assert.equal(workflow.includes("push:"), false);
   assert.match(workflow, /202612300008_pre_race_alerts\.sql/);

@@ -29,7 +29,7 @@ test("schema checks require the edit functions after apply, and keep save and pa
 });
 
 test("the invoice edit apply workflow is manual and does not run on push", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-invoice-edit-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-invoice-edit-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202701060001_billing_invoice_edit\.sql/);

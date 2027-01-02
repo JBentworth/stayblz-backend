@@ -20,7 +20,7 @@ test("schema checks require the split rules tables", () => {
 });
 
 test("the split rules migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-barn-split-rules-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-barn-split-rules-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701090002_barn_split_rules\.sql/);

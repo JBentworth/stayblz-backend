@@ -25,7 +25,7 @@ test("already-allowed open status skips a second apply", () => {
 });
 
 test("the checked open migration workflow runs on the migration paths and stays manual too", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-pregnancy-checked-open-migration.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/archived-workflows/apply-pregnancy-checked-open-migration.yml"), "utf8");
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /push:/);
   assert.match(text, /migrations\/202701080004_pregnancy_checked_open\.sql/);

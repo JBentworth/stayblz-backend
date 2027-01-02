@@ -28,7 +28,7 @@ The assistant reuses `STAYBLZ_AI_API_KEY`, then `XAI_API_KEY`, then `OPENAI_API_
 
 ## Migration
 
-`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. `migrations/202612290022_barn_assistant_schedules.sql` adds monthly schedules and the `run_schedule` confirm kind. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Deploy does not apply them. Apply them by hand with Actions → "Apply Anna migrations" (`.github/workflows/apply-barn-assistant-migrations.yml`). Do not apply them until Jason approves.
+`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. `migrations/202612290022_barn_assistant_schedules.sql` adds monthly schedules and the `run_schedule` confirm kind. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Deploy does not apply them. Apply them by hand with Actions → "Apply migration" (`.github/workflows/apply-migration.yml`). Do not apply them until Jason approves.
 
 ## Teaching
 

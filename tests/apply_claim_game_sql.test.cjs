@@ -139,7 +139,7 @@ test("sslmode=require follows psql and does not verify the certificate", (t) => 
 });
 
 test("the workflow is manual and does not reset the server checkout", () => {
-  const text = fs.readFileSync(path.join(root, ".github/workflows/claim-game-db.yml"), "utf8");
+  const text = fs.readFileSync(path.join(root, ".github/archived-workflows/claim-game-db.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /\n\s+push:/);
   assert.doesNotMatch(text, /\bpsql\b/);
