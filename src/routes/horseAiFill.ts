@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
@@ -12,6 +13,17 @@ const router = Router();
 const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
 const fillLimit = authLimit("horse-ai-fill", 20, 60_000, perUser);
 const healthLimit = authLimit("horse-ai-fill-health", 20, 60_000);
+// CodeQL only recognizes express-rate-limit as a rate limiter.
+const healthCodeqlLimit = rateLimit({
+  windowMs: 60_000,
+  limit: process.env.NODE_ENV === "test" ? 10_000 : 20,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
@@ -30,6 +42,7 @@ function healthTokenOk(req: Request) {
 router.get(
   "/ai-fill/health",
   healthLimit,
+  healthCodeqlLimit,
   (req, res, next) => (healthTokenOk(req) ? next() : requireAuth(req, res, next)),
   (req, res, next) => (healthTokenOk(req) ? next() : requireRole("admin")(req, res, next)),
   (req, res, next) => (horseAiFillOn() ? next() : hidden(res)),
