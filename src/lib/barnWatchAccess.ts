@@ -363,6 +363,20 @@ export async function barnWatchGrantedViewerIds(barnId: string) {
   return new Set((await loadViewers(barnId)).map((row) => row.userId));
 }
 
+export async function barnWatchViewerBarnIds(userId: string) {
+  const ids = new Set<string>();
+  if (!(await barnWatchAccessTablesReady())) {
+    for (const [barnId, rows] of memoryViewers) {
+      if (rows.has(userId)) ids.add(barnId);
+    }
+    return ids;
+  }
+  const { data, error } = await supabase.from("barn_watch_viewers").select("barn_id").eq("user_id", userId);
+  if (error) throw error;
+  for (const row of data ?? []) ids.add(String(row.barn_id));
+  return ids;
+}
+
 export async function grantBarnWatchViewer(
   barnId: string,
   userId: string,

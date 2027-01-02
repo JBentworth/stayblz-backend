@@ -342,6 +342,12 @@ async function barnIdsToScan() {
   const ids = configuredBarnIds();
   for (const beat of seenCameraHeartbeats()) ids.add(beat.barnId);
   for (const barnId of schedules.keys()) ids.add(barnId);
+  const { barnWatchSelfServeOn } = require("./barnWatchSelfServe") as typeof import("./barnWatchSelfServe");
+  if (barnWatchSelfServeOn()) {
+    const { addedCameraBarnIds, hydrateBarnWatchDevices } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+    await hydrateBarnWatchDevices();
+    for (const barnId of addedCameraBarnIds()) ids.add(barnId);
+  }
   return [...ids];
 }
 

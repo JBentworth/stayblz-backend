@@ -6,6 +6,7 @@ import { Router, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { barnWatchOn, pendingInvitesForUser, watchInviteStatus } from "../lib/barnWatch";
+import { listWatchableBarns } from "../lib/barnWatchBarns";
 import { peekAccount } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
 import {
@@ -22,7 +23,7 @@ function hidden(res: Response) {
 }
 
 router.use((req, res, next) => {
-  if (req.path !== "/push-subscriptions" && req.path !== "/barn-watch/invites") {
+  if (req.path !== "/push-subscriptions" && req.path !== "/barn-watch/invites" && req.path !== "/barn-watch/barns") {
     next();
     return;
   }
@@ -88,6 +89,15 @@ router.get(
       });
     }
     res.json({ invites: rows });
+  }),
+);
+
+router.get(
+  "/barn-watch/barns",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const barns = await listWatchableBarns((req as AuthenticatedRequest).user);
+    res.json({ barns });
   }),
 );
 

@@ -473,10 +473,8 @@ function configuredBarnIds() {
   } catch {
     // Ignore a bad camera list. Saved rows still load.
   }
-  const { addedCamerasForBarn } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
-  for (const barnId of ids) {
-    for (const camera of addedCamerasForBarn(barnId)) ids.add(camera.barnId);
-  }
+  const { addedCameraBarnIds } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+  for (const barnId of addedCameraBarnIds()) ids.add(barnId);
   return [...ids];
 }
 

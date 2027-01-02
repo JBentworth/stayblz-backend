@@ -599,6 +599,8 @@ const MIGRATIONS = [
   "202701090021_barn_watch_tv.sql",
   // Optional notes on every Barn Watch alert action.
   "202701090024_barn_watch_alert_notes.sql",
+  // Not applied to production. Barn Watch self-serve pairing, bridge cameras, and capacity notices.
+  "202701090026_barn_watch_self_serve.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -52,6 +52,7 @@ export {
   searchBarnWatchMembers,
   watchInviteByIdOnly,
   barnWatchGrantedViewerRows,
+  barnWatchViewerBarnIds,
   accountPublic,
   barnWatchBlockedBetween,
   barnWatchInviteAccount,
@@ -92,9 +93,11 @@ export type BarnWatchCameraConfig = {
   hasMain: boolean;
   hasSnapshot: boolean;
   mode?: "watch" | "foaling" | "security" | "vet_alert";
+  pendingCapacity?: boolean;
+  source?: "env" | "db";
 };
 
-export type BarnWatchCameraStatus = "live" | "offline" | "test";
+export type BarnWatchCameraStatus = "live" | "offline" | "test" | "pending_capacity";
 
 export type BarnWatchEvent = {
   id: string;
@@ -186,6 +189,8 @@ export function setOnCallList(barnId: string, userIds: string[]) {
 export function barnWatchOn() {
   return (process.env.FEATURE_BARN_WATCH ?? "").trim() === "on";
 }
+
+export { barnWatchSelfServeOn } from "./barnWatchSelfServe";
 
 export function barnWatchViewerListed(user: User) {
   const parsed = parseJsonEnv("BARN_WATCH_VIEWERS_JSON");
@@ -361,23 +366,36 @@ function camerasFromEnv(): Map<string, BarnWatchCameraConfig[]> {
   return map;
 }
 
+export function camerasFromEnvCount() {
+  let count = 0;
+  for (const cameras of camerasFromEnv().values()) count += cameras.length;
+  return count;
+}
+
 export function camerasForBarn(barnId: string) {
-  const listed = [...(camerasFromEnv().get(barnId) ?? [])];
-  const { addedCamerasForBarn } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+  const listed: BarnWatchCameraConfig[] = [...(camerasFromEnv().get(barnId) ?? [])].map((camera) => ({ ...camera, source: "env" as const }));
+  const { addedCamerasForBarn, addedCameraStreamConfig } = require("./barnWatchDevices") as typeof import("./barnWatchDevices");
+  const { barnWatchSelfServeOn } = require("./barnWatchSelfServe") as typeof import("./barnWatchSelfServe");
   for (const extra of addedCamerasForBarn(barnId)) {
     if (listed.some((camera) => camera.id === extra.id)) continue;
+    const streams = barnWatchSelfServeOn() ? addedCameraStreamConfig(extra) : { subUrl: "", mainUrl: null, snapshotUrl: null };
+    const parsedSub = streams.subUrl ? allowedUpstreamUrl(streams.subUrl) : null;
+    const parsedMain = streams.mainUrl ? allowedUpstreamUrl(streams.mainUrl) : null;
+    const parsedSnap = streams.snapshotUrl ? allowedUpstreamUrl(streams.snapshotUrl) : null;
     listed.push({
       id: extra.id,
       name: extra.name,
       barnId,
-      subUrl: "",
-      mainUrl: null,
-      snapshotUrl: null,
-      upstreamHlsUrl: "",
+      subUrl: parsedSub?.toString() ?? "",
+      mainUrl: parsedMain?.toString() ?? null,
+      snapshotUrl: parsedSnap?.toString() ?? null,
+      upstreamHlsUrl: parsedSub?.toString() ?? "",
       upstreamHeaders: {},
       isTest: false,
-      hasMain: false,
-      hasSnapshot: false,
+      hasMain: Boolean(parsedMain),
+      hasSnapshot: Boolean(parsedSnap),
+      pendingCapacity: extra.status === "pending_capacity",
+      source: "db",
     });
   }
   return listed;
@@ -1016,6 +1034,7 @@ export async function probeCamera(barnId: string, camera: BarnWatchCameraConfig)
 }
 
 export function cameraStatus(camera: BarnWatchCameraConfig, probeOk: boolean): BarnWatchCameraStatus {
+  if (camera.pendingCapacity) return "pending_capacity";
   if (!probeOk) return "offline";
   return camera.isTest ? "test" : "live";
 }

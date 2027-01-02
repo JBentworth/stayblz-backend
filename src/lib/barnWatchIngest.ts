@@ -13,7 +13,7 @@ import {
   type BarnWatchEvent,
 } from "./barnWatch";
 import { runAsBarnWatch } from "./dbGate";
-import { heartbeat as pairedHeartbeat } from "./barnWatchDevices";
+import { heartbeat as pairedHeartbeat, hydrateBarnWatchDevices } from "./barnWatchDevices";
 import { applySeverityOverride, detailsSayHorseNotVisible, HORSE_NOT_VISIBLE_TITLE, isFoalingAlertType, readEventConfidence } from "./barnWatchMonitor";
 import {
   cameraWatchFor,
@@ -384,9 +384,10 @@ export async function recordDeviceHeartbeat(sent: string, body: unknown) {
 }
 
 async function recordDeviceHeartbeatInner(sent: string, body: unknown) {
+  await hydrateBarnWatchDevices();
   const barnId = barnIdForDeviceKey(sent);
   if (!barnId) return { ok: false as const, status: 401, error: "This barn camera device is not authorized.", code: "barn_watch_device_unauthorized" };
-  const paired = pairedHeartbeat(sent, barnId);
+  const paired = await pairedHeartbeat(sent, barnId);
   const now = Date.now();
   const deviceId = paired?.id ?? "env";
   deviceBeats.set(barnId, { barnId, lastSeenMs: now });
