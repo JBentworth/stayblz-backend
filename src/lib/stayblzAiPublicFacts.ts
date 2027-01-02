@@ -341,6 +341,26 @@ function horseVisibleTo(viewer: string | null | undefined, horse: { owner_id?: u
   return visibility === "members" || visibility === "public";
 }
 
+export async function listStayblzHorseCandidates(query: { name: string; userId?: string | null }) {
+  const name = text(query.name, 80);
+  if (!name) return [];
+  const found = await rows(() =>
+    supabase
+      .from("owner_horses")
+      .select("id,owner_id,name,sire,dam,registration_number,visibility")
+      .ilike("name", name)
+      .limit(12),
+  );
+  return found
+    .filter((row) => nameAgrees(name, row.name) && horseVisibleTo(query.userId, row))
+    .map((row) => ({
+      name: text(row.name, 80) ?? name,
+      sire: text(row.sire, 80),
+      dam: text(row.dam, 80),
+      registrationNumber: text(row.registration_number, 40),
+    }));
+}
+
 async function loadStayblzHorses(
   ask: PublicFactsQuery,
   facts: PublicFact[],
@@ -356,7 +376,7 @@ async function loadStayblzHorses(
   const named = found.filter((row) => nameAgrees(ask.name, row.name) && horseVisibleTo(ask.userId, row));
   const agreed = named.filter((row) => parentsAgree(ask, row));
   const own = agreed.filter((row) => ask.userId && row.owner_id === ask.userId);
-  const horse = own.length === 1 ? own[0] : agreed.length === 1 ? agreed[0] : own[0] ?? null;
+  const horse = own.length === 1 ? own[0] : agreed.length === 1 ? agreed[0] : null;
   if (!horse) return;
   const source = horse.owner_id === ask.userId ? "Your Stayblz horse" : "Stayblz community horse";
   const fill = (field: string, label: string, value: unknown) => {
@@ -375,20 +395,35 @@ async function loadStayblzHorses(
   fill("trainer", "Trainer", horse.trainer);
   fill("location", "Location", horse.location);
   fill("registrationNumber", "Registration", horse.registration_number);
-  if (!horse.registration_number && horse.id) {
-    const evidence = await rows(() =>
-      supabase
-        .from("registry_evidence")
-        .select("registration_number,registry")
-        .eq("owner_horse_id", horse.id)
-        .limit(4),
-    );
-    const number = evidence.map((row) => text(row.registration_number, 40)).find(Boolean);
-    if (number && !bag.registrationNumber) {
+  if (!bag.registrationNumber && horse.id) {
+    const number = await registrationFromHorseRecords(horse.id);
+    if (number) {
       addFact(facts, "Registration", number, "Stayblz registry record");
       suggest(bag, "registrationNumber", number, "Stayblz registry record");
     }
   }
+}
+
+async function registrationFromHorseRecords(horseId: string) {
+  const evidence = await rows(() =>
+    supabase.from("registry_evidence").select("registration_number").eq("owner_horse_id", horseId).limit(4),
+  );
+  const fromEvidence = evidence.map((row) => text(row.registration_number, 40)).find(Boolean);
+  if (fromEvidence) return fromEvidence;
+  const claims = await rows(() =>
+    supabase.from("care_claims").select("registration_number").eq("horse_id", horseId).limit(4),
+  );
+  const fromClaim = claims.map((row) => text(row.registration_number, 40)).find(Boolean);
+  if (fromClaim) return fromClaim;
+  const filings = await rows(() =>
+    supabase.from("registry_filings").select("prefill").eq("owner_horse_id", horseId).limit(4),
+  );
+  for (const row of filings) {
+    const prefill = row.prefill && typeof row.prefill === "object" ? row.prefill as Record<string, unknown> : {};
+    const number = text(prefill.registrationNumber ?? prefill.registration_number, 40);
+    if (number) return number;
+  }
+  return null;
 }
 
 async function loadRacing(ask: PublicFactsQuery, facts: PublicFact[], bag: Record<string, { value: string | number; source: string; conflict: boolean }>, records: PublicRaceRecord[]) {
@@ -468,7 +503,7 @@ async function loadSales(ask: PublicFactsQuery, facts: PublicFact[], bag: Record
   const hips = await rows(() =>
     supabase
       .from("auction_hips")
-      .select("id,sale_id,breed,hip,horse_name,sex,color,foaling_year,sire,dam,damsire,consignor,name_key")
+      .select("id,sale_id,breed,hip,horse_name,sex,color,foaling_year,sire,dam,damsire,consignor,name_key,registration_number")
       .ilike("horse_name", ask.name)
       .limit(12),
   );
@@ -490,6 +525,8 @@ async function loadSales(ask: PublicFactsQuery, facts: PublicFact[], bag: Record
     suggest(bag, "sire", hip.sire, source);
     suggest(bag, "dam", hip.dam, source);
     suggest(bag, "damSire", hip.damsire, source);
+    suggest(bag, "registrationNumber", hip.registration_number, source);
+    addFact(facts, "Registration", hip.registration_number, source);
     const sale = await maybe(() => supabase.from("auction_sales").select("id,name,year,start_date,breed").eq("id", hip.sale_id).maybeSingle());
     if (sale) addFact(facts, "Sale", [text(sale.name, 160), sale.year].filter(Boolean).join(" · "), "Sale catalog");
     const sold = await rows(() => supabase.from("sales_history").select("status,price,buyer,sale_date,hip").eq("hip_id", hip.id).limit(4));

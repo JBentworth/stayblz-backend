@@ -141,8 +141,10 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   if (/\blate fees?\b/.test(text)) {
     const ruleAsk = /\bafter\s+\d{1,3}\s*\+?\s*days?\b/.test(text) || /\blate[- ]fee rule\b/.test(text) || /\bstanding late fee\b/.test(text);
     const invoiceAsk = !ruleAsk && (/\binvoice\b/.test(text) || /\bmost recent unpaid\b/.test(text));
-    const clientMatch = String(raw).match(/\bto\s+([A-Za-z][A-Za-z0-9 .'-]{0,60}?)(?:'s|’s)\s+invoice\b/i);
-    const clientName = clientMatch && !/^(my|our|the|this|that|most)$/i.test(clientMatch[1].trim()) ? clientMatch[1].trim() : null;
+    const clientMatch =
+      String(raw).match(/\b(?:to|for|on)\s+([A-Za-z][A-Za-z0-9 .'-]{0,60}?)(?:[''`´’]s)\s+invoice\b/i) ??
+      String(raw).match(/\b([A-Za-z][A-Za-z0-9 .'-]{1,60}?)(?:[''`´’]s)\s+invoice\b/i);
+    const clientName = clientMatch && !/^(my|our|the|this|that|most|a|an)$/i.test(clientMatch[1].trim()) ? clientMatch[1].trim() : null;
     return {
       kind: "late_fee",
       apply: /\b(apply|charge|bill|add)\b/.test(text) || /\binvoice\b/.test(text),

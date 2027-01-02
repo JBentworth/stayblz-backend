@@ -370,7 +370,7 @@ test("assistant stream returns a non-empty error payload when the model fails", 
     const text = await streamed.text();
     assert.equal(streamed.status, 200);
     assert.match(text, /event: (error|done)/);
-    assert.match(text, /Retry|isn't ready|couldn't finish/i);
+    assert.match(text, /Retry|isn't ready|couldn't finish|Live search unavailable|stored stallion/i);
     assert.doesNotMatch(text, /"reply":""/);
   } finally {
     global.fetch = originalFetch;

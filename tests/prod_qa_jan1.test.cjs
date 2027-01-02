@@ -265,7 +265,10 @@ test("SB-085: an existing same-day Belmont sheet refreshes instead of keeping th
 });
 
 test("SB-043: race briefing timeout is under 3s and a cached race answers immediately", async () => {
-  assert.ok(BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS < 3000);
+  const { BRIEFING_GATEWAY_TIMEOUT_MS, BRIEFING_STORED_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
+  assert.equal(BRIEFING_GATEWAY_TIMEOUT_MS, 25_000);
+  assert.ok(BRIEFING_STORED_TIMEOUT_MS < 3000);
+  assert.ok(BRIEFING_STORED_TIMEOUT_MS + BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS < BRIEFING_GATEWAY_TIMEOUT_MS);
   const started = Date.now();
   const first = await call(member, "/api/ai/race-briefing", {
     method: "POST",

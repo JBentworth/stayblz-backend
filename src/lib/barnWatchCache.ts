@@ -12,6 +12,7 @@ import {
   type BarnWatchCameraConfig,
   type BarnWatchQuality,
 } from "./barnWatch";
+import { resetBarnWatchSessions } from "./barnWatchSession";
 
 export const BARN_WATCH_SNAPSHOT_TTL_MS = 4_000;
 export const BARN_WATCH_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
@@ -134,6 +135,7 @@ export function resetBarnWatchCache() {
   liveSubs.clear();
   mainWatch.clear();
   upstreamFetches = 0;
+  resetBarnWatchSessions();
 }
 
 export function barnWatchUpstreamFetches() {
@@ -179,37 +181,40 @@ function firstMediaUri(playlist: string) {
   return "";
 }
 
-async function primeInit(camera: BarnWatchCameraConfig, target: URL) {
+async function primeInit(camera: BarnWatchCameraConfig, target: URL, deadlineMs?: number) {
   const playlistUrl = new URL("playlist.m3u8", target);
   playlistUrl.search = target.search;
-  const playlist = await fetchUpstream(camera, playlistUrl, BARN_WATCH_PLAYLIST_TIMEOUT_MS);
+  const playlist = await fetchUpstream(camera, playlistUrl, boundedTimeout(BARN_WATCH_PLAYLIST_TIMEOUT_MS, deadlineMs));
   if (!playlist.ok) return;
   const text = Buffer.from(await playlist.arrayBuffer()).toString("utf8");
   const media = firstMediaUri(text);
   if (!media) return;
   const segmentUrl = new URL(media, playlistUrl);
   if (segmentUrl.origin !== target.origin) return;
-  await fetchUpstream(camera, segmentUrl, BARN_WATCH_SEGMENT_TIMEOUT_MS).catch(() => undefined);
+  await fetchUpstream(camera, segmentUrl, boundedTimeout(BARN_WATCH_SEGMENT_TIMEOUT_MS, deadlineMs)).catch(() => undefined);
+}
+
+function boundedTimeout(timeoutMs: number, deadlineMs?: number) {
+  if (!deadlineMs) return timeoutMs;
+  return Math.max(1, Math.min(timeoutMs, deadlineMs - Date.now()));
 }
 
 async function loadFmp4Part(
   camera: BarnWatchCameraConfig,
   target: URL,
   playlist: boolean,
+  timeoutMs = BARN_WATCH_SEGMENT_TIMEOUT_MS,
+  deadlineMs?: number,
 ): Promise<CacheEntry> {
-  const deadline = Date.now() + FMP4_RETRY_MS;
-  let entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
+  const deadline = Math.min(Date.now() + FMP4_RETRY_MS, deadlineMs ?? Number.POSITIVE_INFINITY);
+  let entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, boundedTimeout(timeoutMs, deadline));
+  if (entry.status === 404 && isInitTarget(target) && Date.now() < deadline) {
+    await primeInit(camera, target, deadline);
+  }
   while (entry.status === 404 && Date.now() < deadline) {
     await sleep(FMP4_RETRY_EVERY_MS);
-    entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
-  }
-  if (entry.status === 404 && isInitTarget(target)) {
-    await primeInit(camera, target);
-    const retryUntil = Date.now() + FMP4_RETRY_MS;
-    while (entry.status === 404 && Date.now() < retryUntil) {
-      entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, BARN_WATCH_SEGMENT_TIMEOUT_MS);
-      if (entry.status === 404) await sleep(FMP4_RETRY_EVERY_MS);
-    }
+    if (Date.now() >= deadline) break;
+    entry = await loadUpstream(camera, target, playlist, BARN_WATCH_SEGMENT_MAX_BYTES, boundedTimeout(timeoutMs, deadline));
   }
   return entry;
 }
@@ -257,6 +262,8 @@ export async function cachedCameraFetch(input: {
   quality: BarnWatchQuality;
   target: URL;
   playlist: boolean;
+  timeoutMs?: number;
+  deadlineMs?: number;
 }) {
   const key = cacheKey(input.barnId, input.camera.id, input.quality, input.target.toString());
   const ttlMs = input.playlist
@@ -266,14 +273,18 @@ export async function cachedCameraFetch(input: {
   if (hit) return hit;
   const pending = inflight.get(key);
   if (pending) return pending;
+  const timeoutMs = boundedTimeout(
+    input.timeoutMs ?? (input.playlist ? BARN_WATCH_PLAYLIST_TIMEOUT_MS : BARN_WATCH_SEGMENT_TIMEOUT_MS),
+    input.deadlineMs,
+  );
   const load = isFmp4Part(input.target)
-    ? loadFmp4Part(input.camera, input.target, input.playlist)
+    ? loadFmp4Part(input.camera, input.target, input.playlist, timeoutMs, input.deadlineMs)
     : loadUpstream(
       input.camera,
       input.target,
       input.playlist,
       input.playlist ? BARN_WATCH_PLAYLIST_MAX_BYTES : BARN_WATCH_SEGMENT_MAX_BYTES,
-      input.playlist ? BARN_WATCH_PLAYLIST_TIMEOUT_MS : BARN_WATCH_SEGMENT_TIMEOUT_MS,
+      timeoutMs,
     );
   const work = load.then((entry) => {
     entry.ttlMs = isInitTarget(input.target) ? INIT_SESSION_TTL_MS : ttlMs;

@@ -14,6 +14,7 @@ import { fillEmptyHorseFields, horsePageExtras, ownerEditSummary, saveLookupFact
 import { horseWebComplimentary } from "../lib/horseWebBilling";
 import { lookupHorsePublic } from "../lib/horsePublicLookup";
 import { horseWebLiveDecision } from "../lib/horseWebBilling";
+import { isDatabaseBusy } from "../lib/dbBusy";
 
 const router = Router();
 const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
@@ -191,17 +192,23 @@ router.get(
     const horseId = String(req.params.id ?? "");
     if (!isUuid(horseId)) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
     const viewer = (req as AuthenticatedRequest).user;
-    const found = await resolveCareerHorse(viewer.id, horseId);
-    if (!found) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
-    if (found.owner_id !== viewer.id) {
-      const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
-      if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
-    }
     try {
-      res.json(await horsePageExtras(found.id, found));
+      const found = await resolveCareerHorse(viewer.id, horseId);
+      if (!found) return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+      if (found.owner_id && found.owner_id !== viewer.id) {
+        const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
+        if (access === "unavailable") {
+          return res.status(503).json({ error: "Career summary is busy. Try again in a moment.", code: "database_busy" });
+        }
+        if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
+      }
+      res.json(await horsePageExtras(found.id, found ?? {}));
     } catch (error) {
       console.error("[career-summary]", error instanceof Error ? error.message : error);
-      return res.status(503).json({ error: "Career summary isn't available right now.", code: "career_unavailable" });
+      if (isDatabaseBusy(error)) {
+        return res.status(503).json({ error: "Career summary is busy. Try again in a moment.", code: "database_busy" });
+      }
+      throw error;
     }
   }),
 );
