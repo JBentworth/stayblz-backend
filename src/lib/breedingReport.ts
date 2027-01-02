@@ -80,7 +80,7 @@ export function reportDocument(registry: "AQHA" | "JC", horseName: string) {
     deadlineSource: facts.deadlineSource,
     onlineUrl: registry === "JC" ? REPORT_SOURCES.JC.onlineUrl : doc?.online_option_url ?? null,
     fillable: registry === "AQHA",
-    breedingMethods: [...facts.methods],
+    breedingMethods: [...new Set(facts.methods)],
     fees: fees.fees,
     feeNote: fees.feeNote,
     submission: doc

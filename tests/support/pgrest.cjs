@@ -599,6 +599,8 @@ const MIGRATIONS = [
   "202701090021_barn_watch_tv.sql",
   // Optional notes on every Barn Watch alert action.
   "202701090024_barn_watch_alert_notes.sql",
+  // Not applied to production. Jan 2 QA read indexes. Reads work without them.
+  "202701090025_qa_jan2_read_indexes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

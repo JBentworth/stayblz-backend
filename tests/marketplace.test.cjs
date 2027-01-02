@@ -130,6 +130,8 @@ test("filters cover every field except the name", async () => {
   assert.deepEqual(await q("ageMin=2&ageMax=5"), ["Northern Ledger"]);
   assert.deepEqual(await q("heightMin=60&heightMax=64"), ["Quiet Mare"]);
   assert.deepEqual(await q("location=ocala"), ["Quiet Mare"]);
+  assert.deepEqual(await q("q=Quiet"), ["Quiet Mare"]);
+  assert.deepEqual(await q("q=Yearling"), ["Yearling Hope"]);
   assert.deepEqual(await q("location=%25"), ["Yearling Hope", "Quiet Mare", "Northern Ledger"]);
   assert.deepEqual(await q("mine=1"), ["Yearling Hope", "Quiet Mare"]);
   assert.deepEqual(await q("sort=price-asc"), ["Quiet Mare", "Northern Ledger", "Yearling Hope"]);

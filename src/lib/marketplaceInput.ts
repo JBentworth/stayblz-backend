@@ -95,6 +95,8 @@ export interface ListingFilters {
   heightMax?: number;
   /** Words to find in the location, with SQL wildcards removed. */
   location?: string;
+  /** Keyword search across name, location, and description. */
+  q?: string;
   mine: boolean;
   sort: ListingSort;
 }
@@ -137,6 +139,12 @@ export function listingFilters(query: Record<string, unknown>): ListingFilters {
     if (location.length > 80) throw invalid();
     const words = location.replace(/[%_*\\,()."':]/g, " ").replace(/\s+/g, " ").trim();
     if (words) filters.location = words;
+  }
+  const keyword = one("q");
+  if (keyword !== undefined) {
+    if (keyword.length > 80) throw invalid();
+    const words = keyword.replace(/[%_*\\,()."':]/g, " ").replace(/\s+/g, " ").trim();
+    if (words) filters.q = words;
   }
   return filters;
 }

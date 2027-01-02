@@ -20,6 +20,7 @@ const DISPLAY: Record<string, string> = {
   "santa-anita": "Santa Anita Park",
   "sam-houston": "Sam Houston Race Park",
   "golden-gate": "Golden Gate Fields",
+  "gulfstream-park": "Gulfstream Park",
 };
 
 const SUFFIXES = [

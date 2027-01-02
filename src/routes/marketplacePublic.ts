@@ -8,6 +8,7 @@ import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
 import { publicMarketplaceListing, publicMarketplacePhotoVisible } from "../lib/marketplaceShare";
 import { catalogFromRow, markCatalogColumnsReady, missingCatalogColumn } from "../lib/marketplaceCatalog";
+import { listingAge, listingHeightIn, listingKeyword, shownListingLocation } from "../lib/marketplaceDisplay";
 import { withoutMetadata } from "../lib/photoMetadata";
 import {
   LISTING_CACHE_CONTROL,
@@ -68,17 +69,21 @@ router.get(
   asyncRoute(async (req, res) => {
     const asked = req.query.page ?? "0";
     if (typeof asked !== "string" || !/^\d{1,3}$/.test(asked)) return res.status(400).json({ error: "That page isn't valid." });
+    const keyword = listingKeyword(req.query.q);
     const from = Number(asked) * PAGE;
     try {
-      const body = await remember(`marketplace:${asked}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
+      const body = await remember(`marketplace:${asked}:${keyword ?? ""}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
         // One extra row says whether there's another page.
-        const readCards = (columns: string) =>
-          supabase
+        const readCards = (columns: string) => {
+          let query = supabase
             .from("marketplace_listings")
             .select(columns)
             .order("created_at", { ascending: false })
             .order("id", { ascending: false })
             .range(from, from + PAGE);
+          if (keyword) query = query.or(`name.ilike.%${keyword}%,location.ilike.%${keyword}%,description.ilike.%${keyword}%`);
+          return query;
+        };
         let { data, error } = await readCards(CARD_PEDIGREE_COLUMNS);
         if (error && missingCatalogColumn(error)) {
           markCatalogColumnsReady(false);
@@ -97,9 +102,9 @@ router.get(
         type: r.horse_type,
         gender: r.gender,
         color: r.color,
-        age: r.age,
-        heightIn: r.height_in,
-        location: r.location,
+        age: listingAge(r),
+        heightIn: listingHeightIn(r),
+        location: shownListingLocation(r.location),
         featured: !!r.featured_until && new Date(r.featured_until).getTime() > Date.now(),
         createdAt: r.created_at,
         sire: catalogFromRow(r).sire,

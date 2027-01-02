@@ -373,6 +373,7 @@ export interface StoredDecision {
 const MEETINGS_REFRESH_MS = 15 * 60_000;
 const FORM_REFRESH_MS = 15 * 60_000;
 const RESULTS_REFRESH_MS = 3 * 60_000;
+const SEARCH_REFRESH_MS = 60 * 60_000;
 const RACE_TZ = "America/New_York";
 
 function requestDay(url: string): string {
@@ -449,6 +450,8 @@ export function refreshWindowMs(url: string, body: unknown = {}, now = Date.now(
   if (url.includes("/form/meetings")) return MEETINGS_REFRESH_MS;
   if (isFormCardUrl(url)) return FORM_REFRESH_MS;
   if (resultsStillOpen(url, body, now)) return RESULTS_REFRESH_MS;
+  // Horse search and runner stats have no race date. A days-old saved copy must not stay forever.
+  if (url.includes("/stats/")) return SEARCH_REFRESH_MS;
   return 0;
 }
 
@@ -498,6 +501,10 @@ export function storedDecision(url: string, saved: { savedAt: string; body: unkn
     return { use: false, stale: formFavOutage() };
   }
   if (refreshMs && day && day > tomorrow && now - savedMs > refreshMs) {
+    return { use: false, stale: formFavOutage() };
+  }
+  // Search and stats URLs have no date. Refresh them after the search window.
+  if (refreshMs && !day && now - savedMs > refreshMs) {
     return { use: false, stale: formFavOutage() };
   }
   return { use: true, stale: formFavOutage() };
@@ -1790,7 +1797,7 @@ function runnerStats(id: number, window?: number) {
     career: block(b?.career, 1),
     distances: block(list(b?.distanceStats, 40), 2),
     conditions: block(list(b?.conditionStats, 20), 2),
-    venues: block(sortByStarts(list(b?.venueStats)).slice(0, 30), 2),
+    venues: mergeTrackStats(list(b?.venueStats)).slice(0, 30),
     spells: block(list(b?.spellStats, 10), 2),
     jockeys: block(sortByStarts(list(b?.jockeyStats)).slice(0, 20), 2),
     classProfile: block(b?.classProfile, 1),

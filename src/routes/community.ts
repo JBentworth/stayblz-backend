@@ -422,61 +422,102 @@ const SORTS = ["active", "horses", "earnings", "followers", "new"];
 /** Placeholder accounts kept out of the Members list: any name containing the word admin, test or user (any case). */
 const HIDDEN_MEMBER_WORDS = /\b(admin|test|user)\b/i;
 const listedMember = (r: any) => !HIDDEN_MEMBER_WORDS.test(String(r?.name ?? ""));
+const PEOPLE_TIMEOUT_MS = 2_500;
+const PEOPLE_SCAN_CAP = 240;
+
+function withPeopleTimeout<T>(work: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error("people_timeout"), { code: "people_timeout" })), PEOPLE_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function countedPeople(viewer: string, rows: any[]) {
+  try {
+    return await withPeopleTimeout(withProfileHorseCounts(viewer, rows));
+  } catch {
+    return rows;
+  }
+}
 
 router.get(
   "/people",
   asyncRoute(async (req, res) => {
     const sort = typeof req.query.sort === "string" && SORTS.includes(req.query.sort) ? req.query.sort : "active";
     const query = searchText(req.query.q) || null;
+    const viewer = me(req).id;
+    const suggest = req.query.suggest === "1" || req.query.limit === "5";
 
-    // Numbered pages of 15, counted after hiding placeholders so every page is full.
-    if (req.query.page !== undefined) {
-      const page = Number(req.query.page);
-      if (!Number.isSafeInteger(page) || page < 1 || page > DIRECTORY_MAX_PAGE) return res.status(400).json({ error: "Invalid page." });
-      const need = page * DIRECTORY_PAGE + 1; // one extra tells us whether a next page exists
-      const kept: any[] = [];
-      for (let raw = 0; kept.length < need && raw <= 10_000; raw += DIRECTORY_CHUNK) {
-        const { data, error } = await supabase.rpc("community_people", {
-          p_viewer: me(req).id,
-          p_query: query,
-          p_sort: sort,
-          p_limit: DIRECTORY_CHUNK,
-          p_offset: raw,
-          p_only: null,
-        });
-        if (error) return unavailable(res, error);
-        const rows = Array.isArray(data) ? data : [];
-        kept.push(...rows.filter(listedMember));
-        if (rows.length < DIRECTORY_CHUNK) break;
+    try {
+      // Numbered pages of 15, counted after hiding placeholders so every page is full.
+      if (req.query.page !== undefined) {
+        const page = Number(req.query.page);
+        if (!Number.isSafeInteger(page) || page < 1 || page > DIRECTORY_MAX_PAGE) return res.status(400).json({ error: "Invalid page." });
+        const cacheKey = `community-people:${sort}:${query ?? ""}:${page}:${suggest ? "suggest" : "page"}`;
+        const body = await rememberUser(viewer, cacheKey, async () => {
+          const need = suggest ? 8 : page * DIRECTORY_PAGE + 1; // one extra tells us whether a next page exists
+          const kept: any[] = [];
+          const scanCap = suggest ? PEOPLE_SCAN_CAP : 10_000;
+          for (let raw = 0; kept.length < need && raw <= scanCap; raw += DIRECTORY_CHUNK) {
+            const { data, error } = await withPeopleTimeout(Promise.resolve(supabase.rpc("community_people", {
+              p_viewer: viewer,
+              p_query: query,
+              p_sort: sort,
+              p_limit: DIRECTORY_CHUNK,
+              p_offset: raw,
+              p_only: null,
+            })));
+            if (error) throw error;
+            const rows = Array.isArray(data) ? data : [];
+            kept.push(...rows.filter(listedMember));
+            if (rows.length < DIRECTORY_CHUNK) break;
+          }
+          const start = suggest ? 0 : (page - 1) * DIRECTORY_PAGE;
+          const slice = kept.slice(start, start + (suggest ? 5 : DIRECTORY_PAGE));
+          const pageRows = await countedPeople(viewer, slice);
+          return {
+            people: pageRows.map(personView),
+            page,
+            hasNext: kept.length > start + (suggest ? 5 : DIRECTORY_PAGE),
+          };
+        }, 8_000);
+        return res.json(body);
       }
-      const start = (page - 1) * DIRECTORY_PAGE;
-      const pageRows = await withProfileHorseCounts(me(req).id, kept.slice(start, start + DIRECTORY_PAGE));
-      return res.json({
-        people: pageRows.map(personView),
-        page,
-        hasNext: kept.length > start + DIRECTORY_PAGE,
-      });
-    }
 
-    // Older clients page by raw offset.
-    const offset = Number(req.query.offset ?? 0);
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10_000) return res.status(400).json({ error: "Invalid page." });
-    const { data, error } = await supabase.rpc("community_people", {
-      p_viewer: me(req).id,
-      p_query: query,
-      p_sort: sort,
-      p_limit: PEOPLE_PAGE + 1,
-      p_offset: offset,
-      p_only: null,
-    });
-    if (error) return unavailable(res, error);
-    const rows = Array.isArray(data) ? data : [];
-    const listed = await withProfileHorseCounts(me(req).id, rows.slice(0, PEOPLE_PAGE).filter(listedMember));
-    res.json({
-      // Paging still counts the raw rows, so hiding placeholders never skips anyone.
-      people: listed.map(personView),
-      nextOffset: rows.length > PEOPLE_PAGE ? offset + PEOPLE_PAGE : null,
-    });
+      // Older clients page by raw offset.
+      const offset = Number(req.query.offset ?? 0);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10_000) return res.status(400).json({ error: "Invalid page." });
+      const { data, error } = await withPeopleTimeout(Promise.resolve(supabase.rpc("community_people", {
+        p_viewer: viewer,
+        p_query: query,
+        p_sort: sort,
+        p_limit: PEOPLE_PAGE + 1,
+        p_offset: offset,
+        p_only: null,
+      })));
+      if (error) return unavailable(res, error);
+      const rows = Array.isArray(data) ? data : [];
+      const listed = await countedPeople(viewer, rows.slice(0, PEOPLE_PAGE).filter(listedMember));
+      res.json({
+        // Paging still counts the raw rows, so hiding placeholders never skips anyone.
+        people: listed.map(personView),
+        nextOffset: rows.length > PEOPLE_PAGE ? offset + PEOPLE_PAGE : null,
+      });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.message === "people_timeout" || (error as { code?: string }).code === "people_timeout");
+      if (timedOut) return res.status(503).json({ error: "The community is temporarily unavailable. Please try again.", code: "people_timeout" });
+      return unavailable(res, error as DbError);
+    }
   }),
 );
 

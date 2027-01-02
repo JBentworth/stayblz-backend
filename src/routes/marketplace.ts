@@ -10,6 +10,7 @@ import { supabase } from "../lib/supabase";
 import { peek } from "../lib/streamPeek";
 import { roleRank } from "../lib/accounts";
 import { listingFilters, listingInput, mediaInput, MediaInputError } from "../lib/marketplaceInput";
+import { listingAge, listingHeightIn, shownListingLocation } from "../lib/marketplaceDisplay";
 import {
   catalogFromRow,
   catalogInput,
@@ -217,9 +218,9 @@ function view(row: any, viewer: string, media: Media = noMedia, full = false) {
     type: row.horse_type,
     gender: row.gender,
     color: row.color,
-    age: row.age,
-    heightIn: row.height_in,
-    location: row.location,
+    age: listingAge(row),
+    heightIn: listingHeightIn(row),
+    location: shownListingLocation(row.location),
     sellerName: row.seller_name,
     mine: row.seller_id === viewer,
     // Featured through Stayblz Billing (Featured listing): shown first with a Featured tag until this time.
@@ -414,6 +415,7 @@ async function browseListings(req: Request, res: Response) {
     if (f.heightMin !== undefined) query = query.gte("height_in", f.heightMin);
     if (f.heightMax !== undefined) query = query.lte("height_in", f.heightMax);
     if (f.location) query = query.ilike("location", `%${f.location}%`);
+    if (f.q) query = query.or(`name.ilike.%${f.q}%,location.ilike.%${f.q}%,description.ilike.%${f.q}%`);
     return query;
   };
   // One extra row tells the page there are more than it shows.
@@ -432,6 +434,7 @@ async function browseListings(req: Request, res: Response) {
     if (f.heightMin !== undefined) next = next.gte("height_in", f.heightMin);
     if (f.heightMax !== undefined) next = next.lte("height_in", f.heightMax);
     if (f.location) next = next.ilike("location", `%${f.location}%`);
+    if (f.q) next = next.or(`name.ilike.%${f.q}%,location.ilike.%${f.q}%,description.ilike.%${f.q}%`);
     if (f.sort === "price-asc" || f.sort === "price-desc") next = next.order("price", { ascending: f.sort === "price-asc" });
     else if (f.sort === "age-asc") next = next.order("age", { ascending: true });
     return next.order("created_at", { ascending: false }).order("id", { ascending: false }).limit(PAGE + 1);

@@ -166,7 +166,15 @@ router.get("/tracks/:id", asyncRoute(async (req, res) => {
 
 router.get("/filters", asyncRoute(async (req, res) => {
   try {
-    res.json(await nominations.listFilters(req.query as Record<string, unknown>, me(req).id));
+    const viewer = me(req).id;
+    const started = Date.now();
+    const key = `nominations-filters:${viewer}:${JSON.stringify(req.query)}`;
+    const body = await remember(key, { ttlMs: 30_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
+      nominations.listFilters(req.query as Record<string, unknown>, viewer),
+    );
+    sharedList(res);
+    res.set("Server-Timing", `nominations-filters;dur=${Date.now() - started}`);
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }
@@ -175,10 +183,13 @@ router.get("/filters", asyncRoute(async (req, res) => {
 router.get("/races", asyncRoute(async (req, res) => {
   try {
     const viewer = me(req).id;
-    const key = `nominations-races:${viewer}:${JSON.stringify(req.query)}`;
+    const query = { ...(req.query as Record<string, unknown>) };
+    // The shop asks once with the upcoming filter and once without it. Both reads share this answer.
+    if (query.status == null || query.status === "") query.status = "upcoming";
+    const key = `nominations-races:${viewer}:${JSON.stringify(query)}`;
     const started = Date.now();
     const body = await remember(key, { ttlMs: 15_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
-      nominations.listRaces(req.query as Record<string, unknown>, viewer),
+      nominations.listRaces(query, viewer),
     );
     sharedList(res);
     res.set("Server-Timing", `nominations-races;dur=${Date.now() - started}`);

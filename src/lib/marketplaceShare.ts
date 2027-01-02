@@ -18,6 +18,7 @@ import { PRODUCTION_SITE, siteOrigin } from "./site";
 import { supabase } from "./supabase";
 import { remember } from "./freshCache";
 import { PUBLIC_LISTING_CACHE } from "./marketplacePublicCache";
+import { listingAge, listingHeightIn, shownListingLocation } from "./marketplaceDisplay";
 import {
   BASE_LISTING_COLUMNS,
   catalogFromRow,
@@ -46,11 +47,11 @@ export type PublicMarketplaceListing = {
   type: string;
   gender: string;
   color: string;
-  age: number;
+  age: number | null;
   foaledYear: number | null;
   sire: string | null;
   dam: string | null;
-  heightIn: number;
+  heightIn: number | null;
   location: string;
   price: number;
   description: string;
@@ -272,12 +273,12 @@ function publicListing(row: ListingRow, files: FileRow[]): PublicMarketplaceList
     type: text(row.horse_type, 40),
     gender: text(row.gender, 40),
     color: text(row.color, 40),
-    age: row.age,
+    age: listingAge(row),
     foaledYear: optionalYear(row.foaled_year) ?? catalog.foaledYear,
     sire: optionalText(row.sire) ?? catalog.sire,
     dam: optionalText(row.dam) ?? catalog.dam,
-    heightIn: row.height_in,
-    location: text(row.location),
+    heightIn: listingHeightIn(row),
+    location: shownListingLocation(row.location),
     price: row.price,
     description: typeof row.description === "string" ? row.description : "",
     photos,
