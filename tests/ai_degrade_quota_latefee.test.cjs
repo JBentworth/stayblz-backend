@@ -18,6 +18,7 @@ const format = require("../dist/lib/globalAssistantFormat");
 const memory = require("../dist/lib/globalAssistantMemory");
 const assistant = require("../dist/lib/globalAssistant");
 const index = require("../dist/lib/formFavIndex");
+const invoiceEdit = require("../dist/lib/billing/invoiceEdit");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 let database, db, server, origin, token, stableA, clientA, invoiceA;
@@ -319,6 +320,150 @@ test("P3 adding a late fee to a client's invoice proposes a line item, not a bar
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   const lines = await db.query("select description, unit_cents, category from billing_invoice_lines where invoice_id=$1 order by position", [invoiceA]);
   assert.equal(lines.rows.some((row) => row.description === "Late fee" && Number(row.unit_cents) === 2500), true);
+});
+
+async function draftInvoice({ taxBps = 0, allowCard = true, allowBank = true, shareBps = null, serviceOn = null, unitCents = 10000 } = {}) {
+  const amount = shareBps == null ? unitCents : Math.round(unitCents * shareBps / 10000);
+  const invoiceId = (await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, client_id, total_cents, amount_paid_cents, due_on, bill_to, tax_rate_bps, allow_card, allow_bank, memo)
+     values ('stable', $1, 'stable', 'draft', $2, $3, 0, '2026-12-15', '{"name":"Ada"}', $4, $5, $6, 'Keep this note') returning id`,
+    [stableA, clientA, amount, taxBps, allowCard, allowBank],
+  )).rows[0].id;
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents, share_bps, service_on, taxable)
+     values ($1, 0, 'board', 'Shared board', 1, $2, $3, $4, $5, true)`,
+    [invoiceId, unitCents, amount, shareBps, serviceOn],
+  );
+  return invoiceId;
+}
+
+test("late-fee confirm keeps a 50% co-owner line amount, share, and service date", async () => {
+  const invoiceId = await draftInvoice({ shareBps: 5000, serviceOn: "2026-12-01", unitCents: 10000 });
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.facts?.invoiceId, invoiceId);
+  const confirmed = await call(`/api/ai/assistant/actions/${asked.data.pendingAction.id}/confirm`, { method: "POST", body: { confirm: true } });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const line = (await db.query(
+    "select description, unit_cents, amount_cents, share_bps, service_on from billing_invoice_lines where invoice_id=$1 and description='Shared board'",
+    [invoiceId],
+  )).rows[0];
+  assert.equal(Number(line.unit_cents), 10000);
+  assert.equal(Number(line.amount_cents), 5000);
+  assert.equal(Number(line.share_bps), 5000);
+  assert.equal(new Date(line.service_on).toISOString().slice(0, 10), "2026-12-01");
+  const fee = (await db.query(
+    "select amount_cents from billing_invoice_lines where invoice_id=$1 and description='Late fee'",
+    [invoiceId],
+  )).rows[0];
+  assert.equal(Number(fee.amount_cents), 2500);
+});
+
+test("late-fee confirm keeps draft tax and payment flags", async () => {
+  const invoiceId = await draftInvoice({ taxBps: 825, allowCard: false, allowBank: true, unitCents: 10000 });
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
+  });
+  assert.equal(asked.data.facts?.invoiceId, invoiceId);
+  const confirmed = await call(`/api/ai/assistant/actions/${asked.data.pendingAction.id}/confirm`, { method: "POST", body: { confirm: true } });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const invoice = (await db.query(
+    "select tax_rate_bps, allow_card, allow_bank, memo from billing_invoices where id=$1",
+    [invoiceId],
+  )).rows[0];
+  assert.equal(Number(invoice.tax_rate_bps), 825);
+  assert.equal(invoice.allow_card, false);
+  assert.equal(invoice.allow_bank, true);
+  assert.equal(invoice.memo, "Keep this note");
+});
+
+test("late-fee confirm aborts and writes nothing when the line read fails", async () => {
+  const invoiceId = await draftInvoice({ unitCents: 8000 });
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
+  });
+  assert.equal(asked.data.facts?.invoiceId, invoiceId);
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    if (table !== "billing_invoice_lines") return query;
+    const originalSelect = query.select.bind(query);
+    query.select = (...args) => {
+      const next = originalSelect(...args);
+      next.then = (resolve, reject) => Promise.resolve({ data: null, error: { message: "database_busy", code: "57014" } }).then(resolve, reject);
+      return next;
+    };
+    return query;
+  };
+  try {
+    const confirmed = await call(`/api/ai/assistant/actions/${asked.data.pendingAction.id}/confirm`, { method: "POST", body: { confirm: true } });
+    assert.equal(confirmed.status, 503, JSON.stringify(confirmed.data));
+    assert.match(String(confirmed.data.error ?? ""), /couldn't be read|Nothing was changed/);
+  } finally {
+    supabase.from = originalFrom;
+  }
+  const lines = await db.query("select description from billing_invoice_lines where invoice_id=$1 order by position", [invoiceId]);
+  assert.deepEqual(lines.rows.map((row) => row.description), ["Shared board"]);
+});
+
+test("sent invoices are editable when invoice edit is ready, and blocked when it is not", async () => {
+  const sentId = (await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to, tax_rate_bps, allow_card, allow_bank)
+     values ('stable', $1, 'stable', 'open', 'SQ-SENT', $2, 10000, 0, '2026-11-01', '{"name":"Bea"}', 500, false, true) returning id`,
+    [stableA, (await db.query("insert into billing_clients(stable_id, name, email, created_by) values ($1, 'Bea', 'bea@example.test', $2) returning id", [stableA, ann])).rows[0].id],
+  )).rows[0].id;
+  await db.query(
+    `insert into billing_invoice_lines (invoice_id, position, category, description, quantity, unit_cents, amount_cents, share_bps, service_on)
+     values ($1, 0, 'training', 'Ride', 1, 10000, 5000, 5000, '2026-11-02')`,
+    [sentId],
+  );
+  const ready = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Add a $25 late fee to Bea's invoice.", route: "/workspace/billing", stableId: stableA },
+  });
+  assert.equal(ready.status, 200, JSON.stringify(ready.data));
+  assert.equal(ready.data.pendingAction?.kind, "apply_late_fees");
+  const confirmed = await call(`/api/ai/assistant/actions/${ready.data.pendingAction.id}/confirm`, { method: "POST", body: { confirm: true } });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const kept = (await db.query(
+    "select amount_cents, share_bps, service_on from billing_invoice_lines where invoice_id=$1 and description='Ride'",
+    [sentId],
+  )).rows[0];
+  assert.equal(Number(kept.amount_cents), 5000);
+  assert.equal(Number(kept.share_bps), 5000);
+  const flags = (await db.query("select tax_rate_bps, allow_card, allow_bank from billing_invoices where id=$1", [sentId])).rows[0];
+  assert.equal(Number(flags.tax_rate_bps), 500);
+  assert.equal(flags.allow_card, false);
+  assert.equal(flags.allow_bank, true);
+
+  invoiceEdit.resetInvoiceEditReadyForTests();
+  const originalRpc = supabase.rpc.bind(supabase);
+  supabase.rpc = async (name, args) => {
+    if (name === "billing_invoice_edit") return { data: null, error: { message: "Could not find the function public.billing_invoice_edit", code: "PGRST202" } };
+    return originalRpc(name, args);
+  };
+  try {
+    const blocked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      stable: stableA,
+      body: { message: "Add a $25 late fee to Bea's invoice.", route: "/workspace/billing", stableId: stableA },
+    });
+    assert.equal(blocked.status, 200, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.pendingAction, null);
+    assert.match(blocked.data.reply, /sent invoice isn't available yet/);
+  } finally {
+    supabase.rpc = originalRpc;
+    invoiceEdit.resetInvoiceEditReadyForTests();
+  }
 });
 
 test("P3 a rule-style late fee request still proposes the late-fee rule", async () => {

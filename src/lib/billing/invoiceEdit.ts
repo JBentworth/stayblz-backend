@@ -27,6 +27,12 @@ const REASONS = {
 
 let editReady: boolean | null = null;
 
+/** For tests: forget a cached ready result so a missing-function check can run again. */
+export function resetInvoiceEditReadyForTests() {
+  if (process.env.NODE_ENV !== "test") return;
+  editReady = null;
+}
+
 function functionMissing(error: unknown) {
   const message = String((error as { message?: string } | null)?.message ?? "");
   const code = String((error as { code?: string } | null)?.code ?? "");
