@@ -13,7 +13,8 @@ const rawBody = express.raw({ type: () => true, limit: MAX_IMPORT_BYTES });
 const previewJson = express.json({ limit: "5mb" });
 
 function previewBody(req: Request, res: Response, next: () => void) {
-  const type = String(req.headers["content-type"] ?? "").toLowerCase();
+  const typeHeader = req.headers["content-type"];
+  const type = (typeof typeHeader === "string" ? typeHeader : "").toLowerCase();
   if (type.includes("application/json")) return previewJson(req, res, next);
   return rawBody(req, res, next);
 }
@@ -51,7 +52,8 @@ function readMapping(value: unknown): ColumnMapping | undefined {
 }
 
 async function readPreviewUpload(req: Request) {
-  const type = String(req.headers["content-type"] ?? "");
+  const typeHeader = req.headers["content-type"];
+  const type = typeof typeHeader === "string" ? typeHeader : "";
   if (type.toLowerCase().includes("multipart/form-data")) {
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const parsed = parseMultipart(body, type);

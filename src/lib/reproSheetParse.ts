@@ -274,11 +274,12 @@ export function tabsFromXlsx(body: Buffer): SheetTab[] {
 }
 
 export function readUploadTabs(filename: string, body: Buffer): SheetTab[] {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".xlsx") || (body.length >= 2 && body[0] === 0x50 && body[1] === 0x4b)) {
-    return tabsFromXlsx(body);
+  const lower = (typeof filename === "string" ? filename : "").toLowerCase();
+  const bytes = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
+  if (lower.endsWith(".xlsx") || (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+    return tabsFromXlsx(bytes);
   }
-  return tabsFromCsv(body.toString("utf8"));
+  return tabsFromCsv(bytes.toString("utf8"));
 }
 
 export function detectHeaderRow(rows: string[][]): number {
@@ -540,9 +541,20 @@ export function parseWorkbook(tabs: SheetTab[], sheetName?: string, mapping?: Co
   return parsed;
 }
 
-export function parseMultipart(body: Buffer, contentType: string): { fields: Record<string, string>; file?: { filename: string; mime: string; body: Buffer } } {
-  const type = typeof contentType === "string" ? contentType : "";
-  const payload = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
+function headerString(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function bodyBuffer(value: unknown) {
+  if (!Buffer.isBuffer(value)) return Buffer.alloc(0);
+  const copy = Buffer.alloc(value.length);
+  value.copy(copy);
+  return copy;
+}
+
+export function parseMultipart(body: unknown, contentType: unknown): { fields: Record<string, string>; file?: { filename: string; mime: string; body: Buffer } } {
+  const type = headerString(contentType);
+  const payload = bodyBuffer(body);
   const boundaryMatch = type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
   const boundary = (boundaryMatch?.[1] || boundaryMatch?.[2] || "").trim();
   if (!boundary) throw new Error("multipart");
