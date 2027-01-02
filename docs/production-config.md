@@ -77,6 +77,7 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `JAMESON_BACKFILL` | unset (on) | unset | Unset means the API backfills the listed earlier feedback messages on start, posts one Jameson reply for each saying the request is being built, and sets status to in progress. A re-run does not insert or post again. Set to off, false, 0, or no to skip the backfill. |
 | `JAMESON_AUTO_ACK` | unset (on) | unset | Unset means Jameson posts one short acknowledgment in the original chat when a new feedback row is captured. Set to off, false, 0, or no to leave acknowledgments to the admin page. At most one ack per message. Jameson's own posts are never acknowledged. |
 | `JAMESON_WEBHOOK_URL`, `JAMESON_WEBHOOK_SECRET` | unset until both are set | unset | When a `jameson_feedback` row is created, the API POSTs `jameson.feedback.created` to this URL with `Authorization: Bearer` and the secret. If either name is unset, nothing is sent. The chat send does not wait on the webhook. Put both values in the GitHub repository secrets `JAMESON_WEBHOOK_URL` and `JAMESON_WEBHOOK_SECRET`, then run Actions → "Update server env" (`.github/workflows/update-server-env.yml`). A blank secret leaves that name untouched. The workflow writes the server `.env`, runs `pm2 reload ecosystem.config.cjs --update-env && pm2 save`, and prints only whether each Jameson secret is set. Never print or commit the secret. |
+| `YOUTUBE_API_KEY` | unset until the key is added | unset | YouTube Data API v3 key for Stayblz TV live status, workout playlist sync, and the official race-replay backfill. Unset skips those YouTube Data API calls. Never print or commit the key. Set it with an encrypted env request (see "Encrypted env requests") or by putting the value in the GitHub repository secret `YOUTUBE_API_KEY` and running Actions → "Update server env". A blank secret leaves the existing server value untouched. |
 | `FEATURE_HORSE_PUBLIC_LOOKUP_V2` | unset (on) | unset | Hardened public lookup and whole-page fill. On unless exactly `off`. `/api/features` reports `horsePublicLookupV2`. Caps: `HORSE_PUBLIC_LOOKUP_USER_DAILY_CAP` 25, `HORSE_PUBLIC_LOOKUP_GLOBAL_DAILY_CAP` 500, `HORSE_PUBLIC_LOOKUP_BACKFILL_DAILY_CAP` 200, `HORSE_PUBLIC_LOOKUP_DAILY_USD_CAP` 25. Provider calls stay at `HORSE_PUBLIC_LOOKUP_CONCURRENCY` 2 with `HORSE_PUBLIC_LOOKUP_GAP_MS` 400. A Gemini 429 backs off with jitter, then falls back to xAI web search. A Gemini 402 or quota 403 opens a 1-hour cool-off and later lookups go straight to xAI. Each provider call times out at `HORSE_PUBLIC_LOOKUP_TIMEOUT_MS` (default 90000) after it starts, and a Gemini timeout or empty grounded reply falls through to xAI. Grounded Gemini search does not send thinkingConfig. Migrations `202701070003` through `202701070007` are not applied by deploy. |
 | `FEATURE_HORSE_CAREER_SUMMARY` | unset (on) | unset | Horse-page career summary, seasons, and stakes. On unless exactly `off`. Unknown stays null. `/api/features` reports `horseCareerSummary`. |
 | `FEATURE_HORSE_AI_FILL` | unset (off) | unset | Add Horse AI Fill (`POST /api/horses/ai-fill`) stays hidden unless this is exactly `on`. `/api/features` then reports `horseAiFill: true`. The lookup reuses the `$0.10` `horse_web_lookup` card and consent. A charge is recorded only when at least one extra verified field is returned. A close sire spelling is kept and the published sire is returned. A sire mismatch or empty first pass retries once by horse name. The Gemini call, including that retry, stops at `HORSE_AI_FILL_GEMINI_TIMEOUT_MS` (default 40 seconds). Daily caps default to `HORSE_AI_FILL_USER_DAILY_CAP` 10 and `HORSE_AI_FILL_GEMINI_DAILY_CAP` 200. No migration. |
@@ -103,8 +104,8 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   `[env] … has a different value for NAME`. If it does, start it once with a clean environment (a few seconds offline):
   `env -u NAME pm2 delete stayblz-api; env -u NAME pm2 start ecosystem.config.cjs && pm2 save`.
   Actions → "Update server env" (`.github/workflows/update-server-env.yml`) does that write and reload by hand.
-  It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, and `RESEND_API_KEY`
-  from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
+  It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, `RESEND_API_KEY`,
+  and `YOUTUBE_API_KEY` from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
   Optional flags are set with one `feature_flags` input of comma- or space-separated `NAME=on` or `NAME=off` pairs:
   `FEATURE_BARN_ASSISTANT`, `FEATURE_QUICKBOOKS_IMPORT`, `FEATURE_AI_COLLECTIONS`,
   `FEATURE_BANK_LINK`, `FEATURE_GUEST_ACH`, `FEATURE_CATALOG_PAYWALL`, `FEATURE_HIP_AI_PAYWALL`, `FEATURE_PAYWALL_WINBACK`,
@@ -119,6 +120,28 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   It keeps fork mode and 1 instance. Before writing it copies each file it will change to `.env.bak-<UTC>` with mode 600
   and prints that path. Logs show only key names and `set` or `unchanged`.
   To undo, run the same workflow again and put the printed backup path in `rollback_backup`. That restores the file and reloads.
+
+## Encrypted env requests
+
+A push to `main` that changes `deploy/env-requests/**` runs Actions → "Server env requests"
+(`.github/workflows/server-env-requests.yml`). The workflow prints the env public key between
+`-----STAYBLZ-ENV-PUBKEY-----` markers. It never prints secret values. `scripts/apply-env-requests.cjs`
+accepts only allowlisted names, including `YOUTUBE_API_KEY`. pm2 stays fork mode with 1 instance.
+
+To submit an encrypted `YOUTUBE_API_KEY` request:
+
+1. Open the latest successful "Server env requests" run and copy the public key between the
+   `-----STAYBLZ-ENV-PUBKEY-----` markers into a local file such as `pubkey.pem`.
+2. Write a local JSON file that is not committed, for example `youtube-api-key.json`:
+   `{"YOUTUBE_API_KEY":"<paste the key here>"}`.
+3. Encrypt it:
+   `scripts/env-request-encrypt.sh pubkey.pem youtube-api-key.json > deploy/env-requests/006-youtube-api-key.enc.json`
+4. Commit only the `.enc.json` file under `deploy/env-requests/`. Merging that file to `main` applies it.
+5. Delete the local JSON and the public-key copy. Never commit the plaintext key.
+
+The other sanctioned path is the GitHub repository secret `YOUTUBE_API_KEY`, then Actions →
+"Update server env" (`.github/workflows/update-server-env.yml`). A missing or blank secret leaves
+any existing server value untouched.
 
 ## Website (Vercel → Project)
 

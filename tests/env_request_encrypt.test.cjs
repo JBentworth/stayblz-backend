@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { decryptRequest, upsertEnv } = require("../scripts/apply-env-requests.cjs");
+const { ALLOWED, decryptRequest, readObject, upsertEnv } = require("../scripts/apply-env-requests.cjs");
 
 const root = path.join(__dirname, "..");
 
@@ -49,6 +49,14 @@ test("JSON env values with quotes and backslashes round-trip through upsertEnv a
   assert.deepEqual(JSON.parse(parsed.BARN_WATCH_DEVICE_KEYS_JSON), JSON.parse(devices));
   assert.match(next, /^BARN_CAMERAS_JSON='/m);
   assert.match(next, /^BARN_WATCH_DEVICE_KEYS_JSON='/m);
+});
+
+test("YOUTUBE_API_KEY is allowlisted and unknown keys are still refused", () => {
+  assert.equal(ALLOWED.has("YOUTUBE_API_KEY"), true);
+  assert.deepEqual(readObject(JSON.stringify({ YOUTUBE_API_KEY: "test-youtube-api-key" })), {
+    YOUTUBE_API_KEY: "test-youtube-api-key",
+  });
+  assert.throws(() => readObject(JSON.stringify({ NOT_A_REAL_ENV_KEY: "x" })), /not allowlisted/);
 });
 
 test("the server env request workflow prints the public key markers and never echoes values", () => {

@@ -162,6 +162,16 @@ test("update-server-env keeps operational inputs and one feature_flags string", 
   assert.match(text, /JAMESON_WEBHOOK_SECRET: set/);
   assert.doesNotMatch(text, /echo "\$JAMESON_WEBHOOK_SECRET"/);
   assert.doesNotMatch(text, /echo "\$NEW_JAMESON_WEBHOOK_SECRET"/);
+  assert.match(text, /NEW_YOUTUBE_API_KEY: \$\{\{ secrets\.YOUTUBE_API_KEY \}\}/);
+  assert.match(text, /\["YOUTUBE_API_KEY", process\.env\.NEW_YOUTUBE_API_KEY\]/);
+  assert.match(text, /YOUTUBE_API_KEY: set/);
+  assert.match(text, /NEW_YOUTUBE_API_KEY/);
+  assert.match(text, /if \(!value\)/);
+  assert.match(text, /exec_mode !== "fork_mode"/);
+  assert.match(text, /Number\(env\.instances \|\| 1\) !== 1/);
+  assert.doesNotMatch(text, /echo "\$YOUTUBE_API_KEY"/);
+  assert.doesNotMatch(text, /echo "\$NEW_YOUTUBE_API_KEY"/);
+  assert.doesNotMatch(text, /exec_mode:\s*"cluster"/);
 });
 
 test("feature_flags accepts comma or space separated allowlisted on/off pairs", () => {

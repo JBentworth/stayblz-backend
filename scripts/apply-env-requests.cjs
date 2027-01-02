@@ -19,6 +19,7 @@ const ALLOWED = new Set([
   "VAPID_PUBLIC_KEY",
   "VAPID_PRIVATE_KEY",
   "VAPID_SUBJECT",
+  "YOUTUBE_API_KEY",
 ]);
 
 function parseEnv(text) {
