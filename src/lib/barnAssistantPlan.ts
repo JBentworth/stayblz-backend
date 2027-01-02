@@ -15,7 +15,7 @@ export type AssistantIntent =
   | { kind: "billing_status" }
   | { kind: "day_rate"; amountCents: number | null; layupCents: number | null; explain: boolean; accrue: boolean; status: string | null; horseName: string | null }
   | { kind: "pass_through"; text: string }
-  | { kind: "late_fee"; apply: boolean; amountCents: number | null; graceDays: number }
+  | { kind: "late_fee"; apply: boolean; amountCents: number | null; graceDays: number; target: "invoice" | "rule"; clientName: string | null }
   | { kind: "help" };
 
 const DAY = /\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/;
@@ -139,11 +139,17 @@ export function planAssistantTurn(raw: string): AssistantIntent {
     return { kind: "bill_owners" };
   }
   if (/\blate fees?\b/.test(text)) {
+    const ruleAsk = /\bafter\s+\d{1,3}\s*\+?\s*days?\b/.test(text) || /\blate[- ]fee rule\b/.test(text) || /\bstanding late fee\b/.test(text);
+    const invoiceAsk = !ruleAsk && (/\binvoice\b/.test(text) || /\bmost recent unpaid\b/.test(text));
+    const clientMatch = String(raw).match(/\bto\s+([A-Za-z][A-Za-z0-9 .'-]{0,60}?)(?:'s|’s)\s+invoice\b/i);
+    const clientName = clientMatch && !/^(my|our|the|this|that|most)$/i.test(clientMatch[1].trim()) ? clientMatch[1].trim() : null;
     return {
       kind: "late_fee",
       apply: /\b(apply|charge|bill|add)\b/.test(text) || /\binvoice\b/.test(text),
       amountCents: moneyCents(text),
       graceDays: lateDays(text),
+      target: invoiceAsk ? "invoice" : "rule",
+      clientName,
     };
   }
   if (/\b(remind|reminder|chase|overdue)\b/.test(text) && /\b(send|everyone|owners?|clients?|late|overdue|\d)/.test(text)) {

@@ -17,24 +17,48 @@ function fold(value: string) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
+function parseNamedColumns(text: string) {
+  const columnsMatch =
+    text.match(/\bcolumns?\s*[:\-]?\s+(.+?)(?:\.\s*(?:no other text\b.*)?$|\.$|$)/i) ??
+    text.match(/\btable with\s+(?!columns?\b)(.+?)(?:\.\s*(?:no other text\b.*)?$|\.$|$)/i);
+  if (!columnsMatch) return [] as string[];
+  const raw = columnsMatch[1].replace(/\bno other text\b.*$/i, "").trim();
+  const parts = raw.includes("|") ? raw.split("|") : raw.split(",");
+  return parts
+    .map((part) => part.trim())
+    .filter((part) => part && !/^no other text$/i.test(part))
+    .slice(0, 8);
+}
+
 export function parseAssistantFormatAsk(message: string): AssistantFormatAsk {
   const text = fold(message);
   const bulletsMatch = text.match(/\bexactly\s+(\d{1,2})\s+bullet(?:s| points?)?\b/i) ?? text.match(/\bin\s+(\d{1,2})\s+bullet(?:s| points?)?\b/i);
   const bullets = bulletsMatch ? Math.min(12, Math.max(1, Number(bulletsMatch[1]))) : null;
-  const table = /\bmarkdown table\b/i.test(text) || /\btable with columns\b/i.test(text);
-  const columnsMatch = text.match(/\bcolumns?\s+([A-Za-z0-9 |/_-]+?)(?:\.|$)/i);
-  const columns = columnsMatch
-    ? columnsMatch[1]
-        .split("|")
-        .map((part) => part.trim())
-        .filter(Boolean)
-        .slice(0, 8)
-    : [];
+  const columns = parseNamedColumns(String(message ?? ""));
+  const table = /\bmarkdown table\b/i.test(text) || /\btable with columns\b/i.test(text) || (/\btable\b/i.test(text) && columns.length >= 2);
   const noOtherText = /\bno other text\b/i.test(text);
   const wordsMatch = text.match(/\b(?:under|fewer than|less than|max(?:imum)?)\s+(\d{1,3})\s+words?\b/i);
   const maxWords = wordsMatch ? Math.max(1, Number(wordsMatch[1])) : null;
   const strict = bullets != null || table || noOtherText || maxWords != null;
   return { bullets, table, columns, noOtherText, maxWords, strict };
+}
+
+export function markdownTableHeaders(reply: string) {
+  const line = String(reply ?? "")
+    .split("\n")
+    .find((row) => /^\s*\|/.test(row) && !/^\s*\|?\s*:?-{3,}/.test(row));
+  if (!line) return [] as string[];
+  return line
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+export function askedTableColumnsMatch(reply: string, columns: string[]) {
+  if (!columns.length) return true;
+  const headers = markdownTableHeaders(reply);
+  if (headers.length !== columns.length) return false;
+  return columns.every((column, index) => column.toLowerCase() === headers[index].toLowerCase());
 }
 
 export function assistantAsksStrictFormat(message: string) {
@@ -95,6 +119,11 @@ export function formatDirectoryTable(
       const key = column.toLowerCase();
       if (/\bstallion|name|horse\b/.test(key)) return String(row.name ?? "");
       if (/\bfee|stud\b/.test(key)) return fee;
+      if (/\bpros?\b/.test(key)) {
+        const highlights = Array.isArray(row.highlights) ? row.highlights.map((item) => String(item)).filter(Boolean) : [];
+        return highlights[0] || whyFor(row);
+      }
+      if (/\bcons?\b/.test(key)) return String(row.cons ?? row.caution ?? "Not listed");
       if (/\bwhy|reason|fit\b/.test(key)) return whyFor(row);
       if (/\bfarm\b/.test(key)) return String(row.farm ?? "");
       return "";
