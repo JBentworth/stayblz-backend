@@ -116,6 +116,7 @@ export type ClaimPick = {
   firstDamLine: string | null;
   salesHistoryText: string | null;
   salesHistory: { salesPq: string | null; catalogSales: string | null; catalogSale?: { sale: string | null; hip: string | null; date: string | null; price: string | null; source: string | null } | null; maxSalePriceUsd: number | null } | null;
+  salesHistoryRows?: import("./claimGameSalesHistory").ClaimAuctionSale[] | null;
   compsStatus: "ready" | "none" | "pending";
   earningsUsd: number | null;
   salePriceUsd: number | null;
@@ -655,6 +656,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     firstDamLine: scored.facts.firstDamLine,
     salesHistoryText: scored.facts.salesHistoryText,
     salesHistory: scored.facts.salesHistory,
+    ...(entry.auctionSaleHistory?.length ? { salesHistoryRows: entry.auctionSaleHistory } : {}),
     earningsUsd: scored.facts.earningsUsd,
     salePriceUsd: scored.facts.salePrice,
     comps: scored.facts.saleComps,
