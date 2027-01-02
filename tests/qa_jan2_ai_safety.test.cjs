@@ -486,20 +486,21 @@ test("GET /api/horse-handoffs lists sent handoffs instead of 503 busy", async ()
   assert.equal(Array.isArray(listed.data.handoffs), true);
 });
 
-test("GET /api/horse-handoffs retries a busy database read", async () => {
+test("GET /api/horse-handoffs answers 503 on a busy database read without retrying", async () => {
   const originalFrom = supabase.from.bind(supabase);
   let hits = 0;
   supabase.from = (table) => {
     if (table === "horse_handoffs") {
       hits += 1;
-      if (hits === 1) throw new DatabaseBusyError();
+      throw new DatabaseBusyError();
     }
     return originalFrom(table);
   };
   try {
     const listed = await call("/api/horse-handoffs");
-    assert.equal(listed.status, 200, JSON.stringify(listed.data));
-    assert.equal(Array.isArray(listed.data.handoffs), true);
+    assert.equal(listed.status, 503, JSON.stringify(listed.data));
+    assert.equal(listed.data.code, "handoffs_unavailable");
+    assert.equal(hits, 1);
   } finally {
     supabase.from = originalFrom;
   }

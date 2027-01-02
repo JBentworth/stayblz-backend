@@ -5,7 +5,7 @@ import type { User as ProviderUser } from '@supabase/supabase-js';
 import { accessToken, identity, profile, providerUnavailable, tokenAal, tokenSubject } from '../lib/identity';
 import { accountStore, peekAccount, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
 import { checkedSession, forgetAccount, peekStaleSession } from '../lib/sessionCache';
-import { withDatabaseDeadline } from '../lib/dbGate';
+import { DatabaseBusyError, withDatabaseDeadline } from '../lib/dbGate';
 import { noteLastActive } from '../lib/lastActive';
 
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -173,7 +173,10 @@ export async function checkSession(req: Request, allowMfaPending: boolean, token
   } catch (reason) {
     if (reason instanceof Refused && reason.kind === 'signed_out')
       return { ok: false, status: 401, body: { error: 'Sign in with a verified account to continue.' } };
-    rememberUnavailable(token);
+    // A full PostgREST gate is over in about two seconds. Remembering it for five
+    // seconds made every later signed-in read, including /api/workspaces, fail at once.
+    const gateBusy = reason instanceof DatabaseBusyError || (reason instanceof Error && /database_busy/i.test(reason.message));
+    if (!gateBusy) rememberUnavailable(token);
     if (staleOk) {
       const stale = staleClaimGameRead(req, token, allowMfaPending);
       if (stale) return stale;

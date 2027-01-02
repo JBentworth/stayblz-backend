@@ -65,11 +65,7 @@ router.get("/", asyncRoute(async (req, res) => {
   try {
     res.json({ handoffs: await listSent(me(req).id) });
   } catch (error) {
-    try {
-      res.json({ handoffs: await listSent(me(req).id) });
-    } catch (retryError) {
-      fail(res, retryError, "list");
-    }
+    fail(res, error, "list");
   }
 }));
 

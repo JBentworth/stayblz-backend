@@ -5,7 +5,9 @@ import type { StableRequest } from "../middleware/stable";
 import { isUuid } from "../middleware/stable";
 import { barnAssistantOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
-import { accrueDayRates, explainDayRates, HORSE_STATUSES, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, type HorseBillingStatus } from "../lib/barnDayRates";
+import { accrueDayRates, explainLoadedDayRates, HORSE_STATUSES, loadDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, type HorseBillingStatus } from "../lib/barnDayRates";
+import { isTransientDbFailure } from "../lib/dbBusy";
+import { withDatabaseDeadline } from "../lib/dbGate";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -22,13 +24,17 @@ router.use((req, res, next) => {
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   console.error("[day-rates]", error);
+  if (isTransientDbFailure(error)) {
+    res.status(503).json({ error: "Day-rate billing is busy. Try again in a moment.", code: "day_rates_unavailable" });
+    return;
+  }
   res.status(500).json({ error: "Day-rate billing is unavailable right now.", code: "day_rates_unavailable" });
 }
 
 router.get("/", asyncRoute(async (req, res) => {
   try {
-    const rates = await loadDayRates(st(req).id);
-    res.json({ rates, explanation: await explainDayRates(st(req).id) });
+    const rates = await withDatabaseDeadline(2_500, () => loadDayRates(st(req).id));
+    res.json({ rates, explanation: explainLoadedDayRates(rates) });
   } catch (error) {
     fail(res, error);
   }

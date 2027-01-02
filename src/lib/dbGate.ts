@@ -15,6 +15,8 @@
  * Barn Watch alert work uses a priority lane: two slots stay reserved from background jobs, the
  * lane itself is capped (6 of 16), and a tagged call waits up to 8 seconds before DatabaseBusyError.
  * When Barn Watch and other waiters are both queued, freed slots alternate. The global cap stays 16.
+ * Account and stable-membership checks use a priority lane so a page-load fan-out cannot starve
+ * sign-in verification. The global cap stays 16.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -26,6 +28,7 @@ const deadlines = new AsyncLocalStorage<number>();
 const httpRequests = new AsyncLocalStorage<boolean>();
 const backgroundJobs = new AsyncLocalStorage<boolean>();
 const barnWatchJobs = new AsyncLocalStorage<boolean>();
+const authJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
 const BARN_WATCH_QUEUE_MS = 8_000;
 const BARN_WATCH_RESERVED_SLOTS = 2;
@@ -66,6 +69,15 @@ export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
 /** Barn Watch ingest, escalation, watchdog, acknowledgement, and notification sends. */
 export function runAsBarnWatch<T>(work: () => Promise<T>): Promise<T> {
   return barnWatchJobs.run(true, work);
+}
+
+/** Account and membership checks that every signed-in request needs before route work. */
+export function runAsPriorityRead<T>(work: () => Promise<T>): Promise<T> {
+  return authJobs.run(true, work);
+}
+
+export function priorityReadTagged() {
+  return !!authJobs.getStore();
 }
 
 export function liveHttpRequest() {
@@ -128,7 +140,7 @@ function limit() {
 let active = 0;
 let barnWatchActive = 0;
 let lastGranted: "barnWatch" | "other" | null = null;
-const waiters: Array<{ go: () => void; http: boolean; barnWatch: boolean }> = [];
+const waiters: Array<{ go: () => void; http: boolean; barnWatch: boolean; auth: boolean }> = [];
 
 function barnWatchCanTake(globalMax: number) {
   return active < globalMax && barnWatchActive < barnWatchLaneCap(globalMax);
@@ -136,10 +148,12 @@ function barnWatchCanTake(globalMax: number) {
 
 function takeWaiter() {
   const globalMax = limit();
+  const authIndex = waiters.findIndex((waiter) => waiter.auth);
+  if (authIndex >= 0 && active < globalMax) return waiters.splice(authIndex, 1)[0];
   const barnIndex = barnWatchCanTake(globalMax) ? waiters.findIndex((waiter) => waiter.barnWatch) : -1;
-  const otherIndex = waiters.findIndex((waiter) => !waiter.barnWatch && (waiter.http || backgroundLimit(globalMax) > active));
-  const httpIndex = waiters.findIndex((waiter) => waiter.http && !waiter.barnWatch);
-  const fallbackOther = otherIndex >= 0 ? otherIndex : waiters.findIndex((waiter) => !waiter.barnWatch);
+  const otherIndex = waiters.findIndex((waiter) => !waiter.barnWatch && !waiter.auth && (waiter.http || backgroundLimit(globalMax) > active));
+  const httpIndex = waiters.findIndex((waiter) => waiter.http && !waiter.barnWatch && !waiter.auth);
+  const fallbackOther = otherIndex >= 0 ? otherIndex : waiters.findIndex((waiter) => !waiter.barnWatch && !waiter.auth);
   if (barnIndex >= 0 && fallbackOther >= 0) {
     const pickBarn = lastGranted !== "barnWatch";
     return waiters.splice(pickBarn ? barnIndex : fallbackOther, 1)[0];
@@ -160,19 +174,23 @@ function acquire(): Promise<void> {
   const globalMax = limit();
   if (globalMax <= 0) return Promise.resolve();
   const barnWatch = !!barnWatchJobs.getStore();
-  const background = !!backgroundJobs.getStore() && !barnWatch;
+  const auth = !!authJobs.getStore() && !barnWatch;
+  const background = !!backgroundJobs.getStore() && !barnWatch && !auth;
   const http = !!httpRequests.getStore() && !background;
+  const authQueued = waiters.some((waiter) => waiter.auth);
   const barnWatchQueued = waiters.some((waiter) => waiter.barnWatch);
-  const httpQueued = waiters.some((waiter) => waiter.http && !waiter.barnWatch);
+  const httpQueued = waiters.some((waiter) => waiter.http && !waiter.barnWatch && !waiter.auth);
   const otherQueued = waiters.some((waiter) => !waiter.barnWatch);
   let canTake = false;
-  if (barnWatch) {
-    canTake = barnWatchCanTake(globalMax) && !(otherQueued && lastGranted === "barnWatch");
+  if (auth) {
+    canTake = active < globalMax;
+  } else if (barnWatch) {
+    canTake = barnWatchCanTake(globalMax) && !authQueued && !(otherQueued && lastGranted === "barnWatch");
   } else if (http) {
-    canTake = active < globalMax && !(barnWatchQueued && lastGranted !== "barnWatch" && barnWatchCanTake(globalMax));
+    canTake = active < globalMax && !authQueued && !(barnWatchQueued && lastGranted !== "barnWatch" && barnWatchCanTake(globalMax));
   } else {
     const max = backgroundLimit(globalMax);
-    canTake = active < max && !barnWatchQueued && !httpQueued;
+    canTake = active < max && !authQueued && !barnWatchQueued && !httpQueued;
   }
   if (canTake) {
     grant(barnWatch);
@@ -182,6 +200,7 @@ function acquire(): Promise<void> {
     const waiter = {
       http,
       barnWatch,
+      auth,
       go: () => {
         clearTimeout(timer);
         grant(barnWatch);
