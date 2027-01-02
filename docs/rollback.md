@@ -1,3 +1,9 @@
+# Add Horse AI Fill regression fallback
+
+Pre-merge `main` is `f0192fe3`. `POST /api/horses/ai-fill` falls back to stored public records and xAI when Gemini fails, times out, or returns no verified profile. Transient failures stay `code: "unavailable"` and are not reported as a true no-match. `POST /api/horses/lookup-public` uses bounded per-provider timeouts, does not cache a transient miss, accepts close sire spellings, and can return a registration number. Saving a community horse persists `registrationNumber`. Live golden checks need `AI_FILL_SMOKE_TOKEN` or `AI_FILL_SMOKE_EMAIL` and `AI_FILL_SMOKE_PASSWORD`. No migration.
+
+To roll this back, revert the squash-merge, or deploy `f0192fe3`. Rollback SHA: `f0192fe3`.
+
 # Barn Office paid30 net
 
 Pre-merge `main` is `7a68cd2`. Overview `paid30` is the last-30-day barn net after fees. No migration. To roll back the API, redeploy `7a68cd2`.

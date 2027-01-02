@@ -30,7 +30,7 @@ function text(value: unknown, max: number) {
 
 function yearOf(value: unknown) {
   const year = typeof value === "number" ? value : typeof value === "string" && /^\d{4}$/.test(value.trim()) ? Number(value) : null;
-  return year && year >= 1980 && year <= 2100 ? year : null;
+  return year && year >= 1950 && year <= 2100 ? year : null;
 }
 
 function isStaff(user: { role?: string }) {
@@ -197,7 +197,12 @@ router.get(
       const access = await previewAccess(viewer, { id: found.id, owner_id: found.owner_id }, readOptionalStableId(req));
       if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
     }
-    res.json(await horsePageExtras(found.id, found));
+    try {
+      res.json(await horsePageExtras(found.id, found));
+    } catch (error) {
+      console.error("[career-summary]", error instanceof Error ? error.message : error);
+      return res.status(503).json({ error: "Career summary isn't available right now.", code: "career_unavailable" });
+    }
   }),
 );
 
