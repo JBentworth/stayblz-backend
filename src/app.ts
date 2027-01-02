@@ -399,6 +399,12 @@ async function horseLookupHealth() {
     errorJobs,
     alert: errorJobs > 0,
     gemini: providers.gemini,
+    geminiAt: providers.geminiAt,
+    geminiHttpStatus: providers.geminiHttpStatus,
+    xai: providers.xai,
+    xaiAt: providers.xaiAt,
+    xaiHttpStatus: providers.xaiHttpStatus,
+    providers: providers.last,
     emptyRate: total ? Number(((count("not_found") + count("error")) / total).toFixed(4)) : 0,
     successRate: total ? Number(((count("found") + count("partial")) / total).toFixed(4)) : 0,
   };

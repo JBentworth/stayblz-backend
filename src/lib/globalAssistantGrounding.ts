@@ -37,7 +37,7 @@ export type LiveStayblzFacts = {
   barn: Record<string, unknown> | null;
 };
 
-const NAME_CAP = 4;
+const NAME_CAP = 6;
 const STALLION_COLS = "id,name,breed,farm,location,region,fee_cents,status,registration,registry,highlights,owner_id";
 const PUBLIC_STALLION_CACHE_MS = 30_000;
 const PUBLIC_STALLION_LIMIT = 80;
@@ -219,7 +219,13 @@ async function loadPublishedStallionRows(signal: AbortSignal) {
   return publicStallionLoad;
 }
 
-async function loadPublishedStallions(names: string[], signal: AbortSignal) {
+export function stallionComparisonAsk(message: string) {
+  const text = String(message ?? "");
+  const named = (text.match(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b/g) ?? []).length;
+  return named >= 2 && (/\b(pros?\s*\/\s*cons?|compare|comparison|versus|vs\.?)\b/i.test(text) || (/\bpros?\b/i.test(text) && /\bcons?\b/i.test(text)));
+}
+
+export async function loadPublishedStallions(names: string[], signal: AbortSignal) {
   if (!names.length) return [] as Record<string, unknown>[];
   const published = await loadPublishedStallionRows(signal);
   const found: Record<string, unknown>[] = [];
@@ -295,10 +301,61 @@ export function weekendStakesMatchNamedTrack(track: unknown, namedTrack: string 
   return mapped?.key === namedTrack;
 }
 
+function askedStakesBreed(message: string) {
+  if (/\bthoroughbreds?\b|\btb\b/i.test(message)) return "TB";
+  if (/\bquarter horses?\b|\bqh\b|\baqha\b/i.test(message)) return "QH";
+  return null;
+}
+
+function askedStakesAge(message: string) {
+  const match = message.match(/\b([2-9]|two|three|four)[-\s]?year[-\s]?olds?\b/i) ?? message.match(/\b([2-9])\s*yos?\b/i);
+  if (!match) return null;
+  const raw = match[1].toLowerCase();
+  if (raw === "two") return 2;
+  if (raw === "three") return 3;
+  if (raw === "four") return 4;
+  return Number(raw);
+}
+
+function askedStakesSex(message: string) {
+  if (/\bfillies\b/i.test(message) && !/\bmares\b/i.test(message)) return "Fillies";
+  if (/\bmares\b/i.test(message) && !/\bfillies\b/i.test(message)) return "Mares";
+  if (/\bfillies\b/i.test(message) && /\bmares\b/i.test(message)) return "Fillies & Mares";
+  if (/\bcolts\b/i.test(message)) return "Colts";
+  return null;
+}
+
+function raceAgeYears(row: Record<string, unknown>) {
+  const hay = `${row.raceName ?? ""} ${row.raceClass ?? ""} ${row.conditions ?? ""}`.toLowerCase();
+  if (/\b(2[-\s]?yos?|two[-\s]?year|juvenile)\b/.test(hay)) return 2;
+  if (/\b(3[-\s]?yos?|three[-\s]?year)\b/.test(hay)) return 3;
+  if (/\b(4[-\s]?yos?|four[-\s]?year)\b/.test(hay)) return 4;
+  return null;
+}
+
 export function filterWeekendStakesForMessage(rows: Record<string, unknown>[], message: string) {
   const named = namedTrackInMessage(message);
-  if (!named) return rows;
-  return rows.filter((row) => weekendStakesMatchNamedTrack(row.track, named));
+  const breed = askedStakesBreed(message);
+  const age = askedStakesAge(message);
+  const sex = askedStakesSex(message);
+  return rows.filter((row) => {
+    if (named && !weekendStakesMatchNamedTrack(row.track, named)) return false;
+    if (breed && String(row.breed ?? "") !== breed) return false;
+    if (age != null) {
+      const raceAge = raceAgeYears(row);
+      if (raceAge != null && raceAge !== age) return false;
+      if (raceAge == null && age === 2 && !/\b(2|two|juvenile)\b/i.test(`${row.raceName ?? ""} ${row.raceClass ?? ""}`)) return false;
+    }
+    if (sex) {
+      const restriction = String(row.sexRestriction ?? "");
+      const hay = `${row.raceName ?? ""} ${row.raceClass ?? ""} ${restriction}`.toLowerCase();
+      if (sex === "Fillies" && restriction && restriction !== "Fillies" && restriction !== "Fillies & Mares" && !/\bfill/.test(hay)) return false;
+      if (sex === "Mares" && restriction && restriction !== "Mares" && restriction !== "Fillies & Mares" && !/\bmares?\b/.test(hay)) return false;
+      if (sex === "Fillies & Mares" && restriction && restriction !== "Fillies" && restriction !== "Mares" && restriction !== "Fillies & Mares" && !/\b(fill|mare)/.test(hay)) return false;
+      if (sex === "Colts" && restriction && restriction !== "Colts" && restriction !== "Colts & Geldings" && !/\bcolts?\b/.test(hay)) return false;
+    }
+    return true;
+  });
 }
 
 export function tidyStakesRaceName(name: unknown) {
@@ -357,8 +414,10 @@ function loadWeekendStakes(message: string) {
         track: race.track,
         raceName,
         raceNumber: race.raceNumber,
+        raceClass: race.raceClass,
         purse: race.purseFormatted,
-        breed: breedForStakesRace(race),
+        breed: breedForStakesRace({ ...race, raceName }),
+        sexRestriction: race.sexRestriction ?? null,
         source: "Stayblz Data",
       });
     }
@@ -498,13 +557,14 @@ export async function loadLiveStayblzFacts(input: {
         source: "My horses",
       }));
     const directoryAsk = ask.directory;
+    const comparisonAsk = stallionComparisonAsk(input.message);
     const namedAsk = names.length > 0;
     const directoryMs = assistantDirectoryLookupMs();
     const raceAsk = wantsRaceLookup(input.message) && namedAsk && !directoryAsk;
     const claimAsk = /\bclaim/i.test(input.message);
     const barnAsk = wantsBarn(input.message, input.route ?? input.context.page.route);
     const settled = await Promise.allSettled([
-      directoryAsk && namedAsk
+      (directoryAsk || comparisonAsk) && namedAsk
         ? boundLookup((signal) => loadPublishedStallions(names, input.signal ?? signal), [] as Record<string, unknown>[], directoryMs)
         : Promise.resolve([] as Record<string, unknown>[]),
       directoryAsk

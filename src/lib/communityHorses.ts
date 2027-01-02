@@ -827,7 +827,7 @@ async function virtualHorseProfile(viewer: string, row: Record<string, any>) {
 /** Career summary lookup: an owned community horse, or this member's Virtual Stable horse. */
 export async function resolveCareerHorse(viewer: string, id: string) {
   const owned = await supabase.from("owner_horses").select("id,owner_id,name,sire,formfav_name").eq("id", id).maybeSingle();
-  if (owned.error) throw owned.error;
+  if (owned.error) throw owned.error instanceof Error ? owned.error : Object.assign(new Error(String((owned.error as { message?: string }).message ?? "database_busy")), owned.error);
   if (owned.data) return owned.data;
   const virtual = await supabase
     .from("virtual_horses")

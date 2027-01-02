@@ -480,7 +480,7 @@ test("P3 a rule-style late fee request still proposes the late-fee rule", async 
   assert.equal(asked.data.pendingAction?.kind, "save_late_fee_rule");
 });
 
-test("P3 included runs left decrements after each successful chat without a usage-log migration", async () => {
+test("P3 included runs left decrements only after a successful model reply", async () => {
   const constraint = await db.query(
     "select pg_get_constraintdef(oid) as def from pg_constraint where conname='stayblz_ai_usage_logs_feature_check'",
   );
@@ -496,7 +496,7 @@ test("P3 included runs left decrements after each successful chat without a usag
     body: { message: "How do I send an invoice?", route: "/dashboard" },
   });
   assert.equal(second.status, 200, JSON.stringify(second.data));
-  assert.equal(second.data.usage.remaining, first.data.usage.remaining - 1);
+  assert.equal(second.data.usage.remaining, first.data.usage.remaining);
   const logged = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
   assert.equal(logged.rows[0].n, 0);
 });

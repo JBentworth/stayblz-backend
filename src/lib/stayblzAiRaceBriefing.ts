@@ -53,8 +53,8 @@ import { formatUsRaceDistance } from "./usRaceDistance";
 
 export const RACE_DISCLOSURE =
   "For entertainment and informational purposes only — not financial, legal, or wagering advice. Verify official track odds, scratches, and program changes before wagering.";
-/** The model call stays inside the website's 45 second abort, after stored facts are loaded. */
-export const BRIEFING_MODEL_TIMEOUT_MS = 25_000;
+/** The model call stays well inside the website abort and the 25s API gateway. */
+export const BRIEFING_MODEL_TIMEOUT_MS = 8_000;
 
 export type BriefingTimings = {
   storedRaceMs: number;
@@ -72,8 +72,9 @@ export type BriefingTimings = {
 
 let lastBriefingTimings: BriefingTimings | null = null;
 const BRIEFING_CACHE_MS = 5 * 60_000;
-export const BRIEFING_TOTAL_TIMEOUT_MS = 2_200;
-export const BRIEFING_FALLBACK_TIMEOUT_MS = 700;
+export const BRIEFING_TOTAL_TIMEOUT_MS = 10_000;
+export const BRIEFING_FALLBACK_TIMEOUT_MS = 2_000;
+export const BRIEFING_STORED_TIMEOUT_MS = 1_200;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
 export function getLastBriefingTimings() {
@@ -348,6 +349,7 @@ export async function buildRaceBriefing(user: User, input: {
   horseOnFile: unknown;
   recordsOnFile: unknown;
   factsOnly?: boolean;
+  storedRace?: Awaited<ReturnType<typeof loadStoredRace>>;
 }) {
   const started = Date.now();
   const key = `${cacheKey(user.id, input)}|${input.factsOnly ? "facts" : "full"}`;
@@ -373,7 +375,7 @@ export async function buildRaceBriefing(user: User, input: {
   }
   const storedStarted = Date.now();
   const [storedRace, claimSignals] = await Promise.all([
-    loadStoredRace(input.trackName, input.raceDate, input.raceNumber),
+    input.storedRace !== undefined ? Promise.resolve(input.storedRace) : loadStoredRace(input.trackName, input.raceDate, input.raceNumber),
     loadClaimSignals(input.trackName, input.raceDate, input.raceNumber),
   ]);
   const storedRaceMs = Date.now() - storedStarted;
@@ -717,4 +719,123 @@ export async function buildRaceBriefing(user: User, input: {
     briefingCache.set(key, { at: Date.now(), built: cached });
   }
   return built;
+}
+
+export async function buildStoredRaceBriefing(user: User, input: {
+  horseName: string | null;
+  trackName: string;
+  raceDate: string;
+  raceNumber: number;
+  mode: "pre_race" | "post_race";
+}) {
+  const started = Date.now();
+  const storedRace = await loadStoredRace(input.trackName, input.raceDate, input.raceNumber);
+  const usage = await usageSnapshot(user, "race_briefing");
+  const factHeadline = `${titleCaseTrack(storedRace?.trackName ?? input.trackName)} race ${input.raceNumber}`;
+  const briefing = storedRace
+    ? "This view uses the stored race facts. The full briefing can follow."
+    : "Live briefing unavailable, and this race card is not on file yet.";
+  const projectedOrder = fallbackOrder(storedRace);
+  const runners = (storedRace?.runners ?? []).map((runner) => ({
+    programNumber: runner.program,
+    postPosition: runner.postPosition,
+    horseName: runner.horseName,
+    age: runner.age,
+    sex: runner.sex,
+    sire: runner.sire,
+    dam: runner.dam,
+    damSire: runner.damSire,
+    weight: runner.weight,
+    runningStyle: runner.runningStyle,
+    jockey: runner.jockey,
+    trainer: runner.trainer,
+    morningLine: runner.morningLine,
+    form: runner.form,
+    last20: runner.last20,
+    tags: runner.tags,
+    badgeDetails: runner.badgeDetails,
+    considerations: [],
+    scratched: runner.scratched,
+    brief: runner.form || runner.morningLine || "Stored entry on file.",
+    formRead: runner.form || "",
+    record: null,
+    history: { record: null, earnings: null, blackType: null, sales: [], salesText: "", classDrop: null, fitness: null, facts: [], starts: [], workouts: [], sireStudFee: null, missing: [] },
+    connections: connectionsFor(new Map(), runner.horseName),
+    bloodstock: {
+      sireName: runner.sire,
+      sireStudFee: "Not on file",
+      damName: runner.dam,
+      broodmareSire: runner.damSire,
+      salesData: "Not on file",
+      blackTypeFamily: "Not on file",
+      highEarningFamily: "Not on file",
+      firstDamHistory: "Not on file",
+      secondDamHistory: "Not on file",
+    },
+  }));
+  const betStructures = fallbackBets(projectedOrder);
+  const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber);
+  const keyContenders = (storedRace?.runners ?? [])
+    .filter((runner) => !runner.scratched)
+    .slice(0, 8)
+    .map((runner) => ({
+      horseName: runner.horseName,
+      postPosition: runner.postPosition,
+      jockey: runner.jockey,
+      trainer: runner.trainer,
+      morningLine: runner.morningLine,
+      note: projectedOrder.find((row) => foldHorseName(row.horseName) === foldHorseName(runner.horseName))?.why || null,
+    }));
+  const paceScenario = paceSetup(storedRace);
+  const sections = [
+    { label: "Race overview", body: raceOverview },
+    { label: "Pace setup", body: paceScenario },
+    { label: "Projected order", body: projectedOrder.slice(0, 4).map((row) => `${row.rank}. ${row.horseName} (${row.role}): ${row.why}`).join("\n") },
+    { label: "Runners", body: runners.map((row) => `${row.horseName}: ${row.brief}`).join("\n") },
+    { label: "Disclosure", body: RACE_DISCLOSURE },
+  ];
+  lastBriefingTimings = {
+    storedRaceMs: Date.now() - started,
+    claimSignalsMs: 0,
+    storedFactsMs: 0,
+    webSearchMs: 0,
+    historiesMs: 0,
+    modelMs: 0,
+    assembleMs: 0,
+    outcomeMs: 0,
+    totalMs: Date.now() - started,
+    webSearchSkipped: true,
+    cacheHit: false,
+  };
+  return {
+    usage,
+    headline: `${factHeadline} — stored-fact briefing`,
+    briefing,
+    summary: briefing,
+    markdown: markdownFrom({ headline: `${factHeadline} — stored-fact briefing`, summary: briefing, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE }),
+    raceOverview,
+    projectedOrder,
+    runners,
+    betStructures,
+    disclosure: RACE_DISCLOSURE,
+    sections,
+    modelTrackRecord: null,
+    angles: [],
+    keyContenders,
+    paceScenario,
+    valueAngles: [],
+    storedRace: storedRace ? { ...storedRace, distance: briefingDistance(storedRace) } : storedRace,
+    postTimeLocal: sitePostTime(storedRace?.postTime ?? null),
+    pastPerformancesOnFile: !!(storedRace?.pastPerformancesOnFile),
+    morningLineOnFile: !!storedRace?.morningLineOnFile,
+    publicSearchUsed: false,
+    modelWatchouts: [],
+    modelNotChecked: [],
+    fallback: true,
+    source: "stored_facts",
+    fallbackNote: briefing,
+    factsOnly: true,
+    cached: false,
+    degraded: true,
+  };
 }

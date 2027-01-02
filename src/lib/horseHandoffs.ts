@@ -16,6 +16,7 @@ import { normalizeUsPhoneE164, normalizePhoneE164, sendSms, smsAvailable } from 
 import { sendAlertSms, alertSmsConfigured } from "./alertSms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml, transactionalEmailConfigured } from "./transactionalEmail";
 import { communityStorage } from "./communityStorage";
+import { withBusyBackoff } from "./dbBusy";
 
 export const HANDOFF_ROLES = ["trainer", "breeding_farm"] as const;
 export type HandoffRole = "trainer" | "breeding_farm" | "sale" | "auction_consignment";
@@ -111,13 +112,14 @@ async function ownedHorseIds(userId: string, ids: string[]) {
 }
 
 async function horseSummaries(ids: string[]) {
-  if (!ids.length) return new Map<string, Row>();
+  const cleanIds = [...new Set(ids.filter((id) => typeof id === "string" && UUID_RE.test(id)))];
+  if (!cleanIds.length) return new Map<string, Row>();
   const { data, error } = await supabase
     .from("owner_horses")
     .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,cover_image_id")
-    .in("id", ids);
+    .in("id", cleanIds);
   if (error) throw error;
-  const photos = await supabase.from("owner_horse_images").select("id,horse_id,position,kind").in("horse_id", ids).order("position");
+  const photos = await supabase.from("owner_horse_images").select("id,horse_id,position,kind").in("horse_id", cleanIds).order("position");
   const firstPhoto = new Map<string, string>();
   for (const img of (photos.error ? [] : photos.data ?? []) as Row[]) {
     if (img.kind && img.kind !== "photo") continue;
@@ -185,7 +187,7 @@ function ownerView(row: Row, links: Row[], horses: Map<string, Row>) {
     note: row.note,
     status: row.status,
     display: displayStatus(row, links),
-    shareUrl: handoffUrl(row.token),
+    shareUrl: row.token ? handoffUrl(String(row.token)) : null,
     sentAt: row.sent_at,
     openedAt: row.opened_at,
     acceptedAt: row.accepted_at,
@@ -463,9 +465,11 @@ export async function createHandoff(userId: string, body: Row, idempotencyKey?: 
 }
 
 export async function listSent(userId: string) {
-  const { data, error } = await supabase.from("horse_handoffs").select("*").eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
-  if (error) throw error;
-  return ownerViews((data ?? []) as Row[]);
+  return withBusyBackoff(async () => {
+    const { data, error } = await supabase.from("horse_handoffs").select("*").eq("sender_id", userId).order("sent_at", { ascending: false }).limit(100);
+    if (error) throw error;
+    return ownerViews((data ?? []) as Row[]);
+  });
 }
 
 async function ownedHandoff(userId: string, id: string) {

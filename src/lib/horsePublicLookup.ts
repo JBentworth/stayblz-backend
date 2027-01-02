@@ -65,6 +65,30 @@ let peakCalls = 0;
 let geminiOpenUntil = 0;
 let geminiCircuit: "payment_required" | "quota" | null = null;
 
+type ProviderOutcome = {
+  status: "ok" | "payment_required" | "quota" | "error" | "timeout" | "unknown";
+  at: string | null;
+  httpStatus: number | null;
+};
+
+const lastProviderOutcome: Record<"gemini" | "xai", ProviderOutcome> = {
+  gemini: { status: "unknown", at: null, httpStatus: null },
+  xai: { status: "unknown", at: null, httpStatus: null },
+};
+
+function noteProviderOutcome(provider: "gemini" | "xai", status: ProviderOutcome["status"], httpStatus: number | null) {
+  lastProviderOutcome[provider] = { status, at: new Date().toISOString(), httpStatus };
+}
+
+function outcomeFromHttp(status: number): ProviderOutcome["status"] {
+  if (status === 402) return "payment_required";
+  if (status === 403) return "quota";
+  if (status === 408) return "timeout";
+  if (status >= 200 && status < 300) return "ok";
+  if (status === 0) return "error";
+  return "error";
+}
+
 export function setHorsePublicLookupFetch(fn: HorsePublicLookupFetch | null) {
   fetcher = fn;
 }
@@ -85,6 +109,8 @@ export function resetHorsePublicLookupForTests() {
   geminiOpenUntil = 0;
   geminiCircuit = null;
   sawPaymentRequired = null;
+  lastProviderOutcome.gemini = { status: "unknown", at: null, httpStatus: null };
+  lastProviderOutcome.xai = { status: "unknown", at: null, httpStatus: null };
 }
 
 export function geminiCooloffMs() {
@@ -93,8 +119,18 @@ export function geminiCooloffMs() {
 }
 
 export function lookupProviderStatus() {
-  if (geminiCircuit && geminiOpenUntil > Date.now()) return { gemini: geminiCircuit };
-  return { gemini: "ok" as const };
+  return {
+    gemini: lastProviderOutcome.gemini.status === "unknown" ? "unknown" : lastProviderOutcome.gemini.status,
+    geminiAt: lastProviderOutcome.gemini.at,
+    geminiHttpStatus: lastProviderOutcome.gemini.httpStatus,
+    xai: lastProviderOutcome.xai.status === "unknown" ? "unknown" : lastProviderOutcome.xai.status,
+    xaiAt: lastProviderOutcome.xai.at,
+    xaiHttpStatus: lastProviderOutcome.xai.httpStatus,
+    last: {
+      gemini: { ...lastProviderOutcome.gemini },
+      xai: { ...lastProviderOutcome.xai },
+    },
+  };
 }
 
 function tripGemini(status: "payment_required" | "quota") {
@@ -350,7 +386,10 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
     return open ? (open === "quota" ? 403 : 402) : null;
   };
   const early = blockedStatus();
-  if (early) return { status: early, body: null };
+  if (early) {
+    noteProviderOutcome("gemini", early === 403 ? "quota" : "payment_required", early);
+    return { status: early, body: null };
+  }
   const endpoint = `${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const payload = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: prompt }] }],
@@ -361,7 +400,10 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
     try {
       const response = await withProviderSlot(async () => {
         const blocked = blockedStatus();
-        if (blocked) return new Response("", { status: blocked });
+        if (blocked) {
+          noteProviderOutcome("gemini", blocked === 403 ? "quota" : "payment_required", blocked);
+          return new Response("", { status: blocked });
+        }
         const live = await withTimeout(timeoutMs(), (signal) => send()(endpoint, {
           method: "POST",
           signal,
@@ -373,6 +415,7 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
           const quota = quotaError(live.status, detail);
           if (quota) tripGemini(quota);
         }
+        noteProviderOutcome("gemini", outcomeFromHttp(live.status), live.status);
         return live;
       });
       if (response.status === 429) {
@@ -385,15 +428,26 @@ async function callGemini(model: string, prompt: string, grounded: boolean, thin
         const blocked = quotaError(response.status, detail);
         if (blocked) {
           tripGemini(blocked);
+          noteProviderOutcome("gemini", blocked, response.status);
           if (detail) console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
           return { status: response.status, body: null };
         }
+        if (response.status === 403 && lastProviderOutcome.gemini.status === "quota") {
+          return { status: response.status, body: null };
+        }
+        if (response.status === 402 && lastProviderOutcome.gemini.status === "payment_required") {
+          return { status: response.status, body: null };
+        }
+        noteProviderOutcome("gemini", "error", response.status);
         console.warn(`[horse-public-lookup] Gemini returned HTTP ${response.status} for ${model}`);
         return { status: response.status, body: null };
       }
+      noteProviderOutcome("gemini", "ok", response.status);
       return { status: response.status, body: (await response.json()) as Record<string, unknown> };
     } catch (error) {
-      return { status: aborted(error) ? 408 : 0, body: null };
+      const status = aborted(error) ? 408 : 0;
+      noteProviderOutcome("gemini", outcomeFromHttp(status), status || null);
+      return { status, body: null };
     }
   }
   return { status: 429, body: null };
@@ -445,10 +499,12 @@ async function xaiExtract(prompt: string): Promise<{ text: string | null; status
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt }),
     })));
+    noteProviderOutcome("xai", outcomeFromHttp(response.status), response.status);
     if (!response.ok) return { text: null, status: response.status };
     const body = (await response.json()) as Record<string, unknown>;
     return { text: xaiOutputText(body) || null, status: response.status };
-  } catch {
+  } catch (error) {
+    noteProviderOutcome("xai", aborted(error) ? "timeout" : "error", null);
     return { text: null, status: 0 };
   }
 }
@@ -492,6 +548,7 @@ async function xaiResearch(prompt: string): Promise<LiveAnswer | { error: string
       headers: { Authorization: `Bearer ${connection.apiKey}`, "Content-Type": "application/json", "User-Agent": "StayblzAI/1.0" },
       body: JSON.stringify({ model: connection.model, input: prompt, tools: [{ type: "web_search" }] }),
     })));
+    noteProviderOutcome("xai", outcomeFromHttp(response.status), response.status);
     if (!response.ok) return { error: `xai_http_${response.status}` };
     const body = (await response.json()) as Record<string, unknown>;
     const text = xaiOutputText(body);
@@ -518,6 +575,7 @@ async function xaiResearch(prompt: string): Promise<LiveAnswer | { error: string
     if (!citations.length) return { error: "no_grounding" };
     return { text, citations, grounded: true, provider: "xai" };
   } catch (error) {
+    noteProviderOutcome("xai", aborted(error) ? "timeout" : "error", null);
     return { error: aborted(error) ? "timeout" : "xai_failed" };
   }
 }

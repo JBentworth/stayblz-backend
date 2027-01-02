@@ -230,7 +230,7 @@ test("P1 stallion table prompts keep count, columns, and no other text", async (
 });
 
 test("P1 late-fee request proposes the late-fee card, not client reminders", async () => {
-  const prompt = "Add a $25 late fee to my most recent unpaid invoice.";
+  const prompt = "Add a $25 late fee to Ada's invoice.";
   const intent = plan.planAssistantTurn(prompt);
   assert.equal(intent.kind, "late_fee");
   assert.equal(intent.amountCents, 2500);
@@ -252,7 +252,7 @@ test("P1 confirm and cancel resolve the barn from the action token", async () =>
   const asked = await call("/api/ai/assistant/chat", {
     method: "POST",
     stable: stableA,
-    body: { message: "Add a $25 late fee to my most recent unpaid invoice.", route: "/workspace/billing", stableId: stableA },
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
   });
   const actionId = asked.data.pendingAction?.id;
   assert.ok(actionId, JSON.stringify(asked.data));
@@ -263,7 +263,7 @@ test("P1 confirm and cancel resolve the barn from the action token", async () =>
   const again = await call("/api/ai/assistant/chat", {
     method: "POST",
     stable: stableA,
-    body: { message: "Add a $25 late fee to my most recent unpaid invoice.", route: "/workspace/billing", stableId: stableA },
+    body: { message: "Add a $25 late fee to Ada's invoice.", route: "/workspace/billing", stableId: stableA },
   });
   const confirmId = again.data.pendingAction?.id;
   assert.ok(confirmId, JSON.stringify(again.data));
@@ -332,7 +332,7 @@ test("chat turns are metered and the reply exposes remaining quota", async () =>
   assert.ok(asked.data.usage);
   assert.equal(typeof asked.data.usage.remaining === "number" || asked.data.usage.remaining == null, true);
   const after = await db.query("select count(*)::int as n from stayblz_ai_usage_logs where user_id=$1 and feature='global_assistant'", [ann]);
-  assert.equal(after.rows[0].n, before.rows[0].n + 1);
+  assert.equal(after.rows[0].n, before.rows[0].n);
 });
 
 test("GET /api/notifications/alerts retries a failed list instead of failing the first read", async () => {

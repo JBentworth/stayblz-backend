@@ -28,6 +28,7 @@ import {
   hipSession,
   loadBarnClients,
   loadOpenInvoices,
+  loadStoredRace,
   loadUpcomingEntries,
   matchNamed,
 } from "./stayblzAiGrounding";
@@ -51,7 +52,8 @@ import {
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
 import { recordHipAiAnalysis } from "./hipAiValue";
-import { BRIEFING_FALLBACK_TIMEOUT_MS, BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BRIEFING_FALLBACK_TIMEOUT_MS, BRIEFING_STORED_TIMEOUT_MS, BRIEFING_TOTAL_TIMEOUT_MS, buildRaceBriefing, buildStoredRaceBriefing } from "./stayblzAiRaceBriefing";
+
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 import {
@@ -1237,27 +1239,94 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
   return withUsage({ matches, reasoning: reasoning || summary, summary, notChecked: mergeNotes(json.notChecked, gaps) }, usage);
 }
 
+function briefingTimeout(ms: number) {
+  return new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new Error("briefing_timeout")), ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+}
+
+async function storedBriefingAnswer(user: User, input: {
+  horseName: string | null;
+  trackName: string;
+  raceDate: string;
+  raceNumber: number;
+  mode: "pre_race" | "post_race";
+}): Promise<Answer> {
+  try {
+    const built = await Promise.race([
+      buildStoredRaceBriefing(user, input),
+      briefingTimeout(BRIEFING_STORED_TIMEOUT_MS),
+    ]);
+    return withUsage(
+      {
+        headline: built.headline,
+        briefing: built.briefing,
+        summary: built.summary,
+        markdown: built.markdown,
+        raceOverview: built.raceOverview,
+        projectedOrder: built.projectedOrder,
+        runners: built.runners,
+        betStructures: built.betStructures,
+        disclosure: built.disclosure,
+        sections: built.sections,
+        modelTrackRecord: built.modelTrackRecord,
+        angles: built.angles,
+        keyContenders: built.keyContenders,
+        paceScenario: built.paceScenario,
+        valueAngles: built.valueAngles,
+        watchouts: ["Live search unavailable — showing Stayblz data"],
+        fallback: true,
+        source: "stored_facts",
+        fallbackNote: built.fallbackNote,
+        factsOnly: true,
+        cached: false,
+        degraded: true,
+        notice: "Live search unavailable — showing Stayblz data",
+        storedRace: built.storedRace,
+      },
+      built.usage,
+    );
+  } catch {
+    const usage = await usageSnapshot(user, "race_briefing").catch(() => null);
+    const body = {
+      headline: `${input.trackName} race ${input.raceNumber} — stored-fact briefing`,
+      briefing: "Live briefing unavailable, and the stored race card could not be read in time.",
+      summary: "Live briefing unavailable, and the stored race card could not be read in time.",
+      markdown: "Live briefing unavailable, and the stored race card could not be read in time.",
+      fallback: true,
+      source: "stored_facts",
+      degraded: true,
+      notice: "Live search unavailable — showing Stayblz data",
+      factsOnly: true,
+    };
+    return usage ? withUsage(body, usage) : { status: 200, body };
+  }
+}
+
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
-  // Cover horse lookup and the stored-fact fallback together so the sheet cannot sit on "Loading" past 3s.
-  const budgetMs = BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS;
+  // Stay well under the 25s API timeout. A hung stored read falls back inside 3s; a slow model still falls back before the gateway.
+  const budgetMs = BRIEFING_STORED_TIMEOUT_MS + BRIEFING_TOTAL_TIMEOUT_MS + BRIEFING_FALLBACK_TIMEOUT_MS;
   try {
     return await Promise.race([
       raceBriefingWork(user, body),
-      new Promise<never>((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("briefing_timeout")), budgetMs);
-        if (typeof timer.unref === "function") timer.unref();
-      }),
+      briefingTimeout(budgetMs),
     ]);
   } catch (error) {
     if (error instanceof Error && error.message === "briefing_timeout") {
-      return {
-        status: 504,
-        body: {
-          error: "The race briefing took too long. Try again.",
-          code: "briefing_timeout",
-          fallback: true,
-        },
-      };
+      const trackName = text(body.trackName ?? body.track, 80);
+      const raceDate = text(String(body.raceDate ?? body.date ?? "").slice(0, 10), 10);
+      const raceNumber = Number(body.raceNumber ?? body.race_number);
+      const mode = body.mode === "pre_race" || body.mode === "post_race" ? body.mode : "pre_race";
+      if (trackName && raceDate && Number.isInteger(raceNumber)) {
+        return storedBriefingAnswer(user, {
+          horseName: text(body.horseName ?? body.horse, 80),
+          trackName,
+          raceDate,
+          raceNumber,
+          mode,
+        });
+      }
     }
     throw error;
   }
@@ -1274,10 +1343,40 @@ async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
     return BAD("Name the track, date, race number, and whether this is pre_race or post_race. A horse name, when given, has to be 80 characters or fewer.", "race_required");
   }
   const form = sanitizeForm(body.form ?? body.race);
-  const bundle = horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
-  const horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
-  const records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
   const factsOnly = body.factsOnly === true || body.facts_only === true;
+  let preloadedRace: Awaited<ReturnType<typeof loadStoredRace>> | undefined;
+  try {
+    preloadedRace = await Promise.race([
+      loadStoredRace(trackName, raceDate, raceNumber),
+      briefingTimeout(BRIEFING_STORED_TIMEOUT_MS),
+    ]);
+  } catch {
+    const usage = await usageSnapshot(user, "race_briefing").catch(() => null);
+    const body = {
+      headline: `${trackName} race ${raceNumber} — stored-fact briefing`,
+      briefing: "Live briefing unavailable, and the stored race card could not be read in time.",
+      summary: "Live briefing unavailable, and the stored race card could not be read in time.",
+      markdown: "Live briefing unavailable, and the stored race card could not be read in time.",
+      fallback: true,
+      source: "stored_facts",
+      degraded: true,
+      notice: "Live search unavailable — showing Stayblz data",
+      factsOnly: true,
+    };
+    return usage ? withUsage(body, usage) : { status: 200, body };
+  }
+  let horse: { name: string; source?: string; id: string } | null = null;
+  let records: unknown[] = [];
+  try {
+    const bundle = horseName
+      ? await Promise.race([loadHorses(user.id), briefingTimeout(BRIEFING_STORED_TIMEOUT_MS)])
+      : { horses: [], stableHorses: [], stableIds: [] };
+    horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
+    records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
+  } catch {
+    horse = null;
+    records = [];
+  }
   const briefingInput = {
     horseName,
     trackName,
@@ -1288,56 +1387,16 @@ async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
     horseOnFile: horse,
     recordsOnFile: records,
     factsOnly,
+    storedRace: preloadedRace,
   };
   let built: Awaited<ReturnType<typeof buildRaceBriefing>>;
   try {
     built = await Promise.race([
       buildRaceBriefing(user, briefingInput),
-      new Promise<never>((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_TOTAL_TIMEOUT_MS);
-        if (typeof timer.unref === "function") timer.unref();
-      }),
+      briefingTimeout(BRIEFING_TOTAL_TIMEOUT_MS),
     ]);
-  } catch (error) {
-    if (!(error instanceof Error) || error.message !== "briefing_timeout" || factsOnly) {
-      try {
-        built = await Promise.race([
-          buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
-          new Promise<never>((_, reject) => {
-            const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_FALLBACK_TIMEOUT_MS);
-            if (typeof timer.unref === "function") timer.unref();
-          }),
-        ]);
-      } catch {
-        return {
-          status: 504,
-          body: {
-            error: "The race briefing took too long. Try again.",
-            code: "briefing_timeout",
-            fallback: true,
-          },
-        };
-      }
-    } else {
-      try {
-        built = await Promise.race([
-          buildRaceBriefing(user, { ...briefingInput, factsOnly: true }),
-          new Promise<never>((_, reject) => {
-            const timer = setTimeout(() => reject(new Error("briefing_timeout")), BRIEFING_FALLBACK_TIMEOUT_MS);
-            if (typeof timer.unref === "function") timer.unref();
-          }),
-        ]);
-      } catch {
-        return {
-          status: 504,
-          body: {
-            error: "The race briefing took too long. Try again.",
-            code: "briefing_timeout",
-            fallback: true,
-          },
-        };
-      }
-    }
+  } catch {
+    return storedBriefingAnswer(user, { horseName, trackName, raceDate, raceNumber, mode });
   }
   const storedRace = built.storedRace;
   const gaps = [
@@ -1380,6 +1439,8 @@ async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
       fallbackNote: built.fallbackNote,
       factsOnly: built.factsOnly,
       cached: built.cached,
+      degraded: !!built.fallback,
+      notice: built.fallback ? "Live search unavailable — showing Stayblz data" : null,
       storedRace: storedRace
         ? {
             trackName: storedRace.trackName,

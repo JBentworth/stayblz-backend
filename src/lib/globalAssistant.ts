@@ -12,7 +12,7 @@ import { BillingError } from "./billing/errors";
 import { requirePaidFeatureConsent } from "./paidFeatures";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, billingPeriod, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
-import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, stallionComparisonAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
 import { stripAssistantMarkdownFences } from "./globalAssistantStream";
 import { assistantDirectoryLookupMs, assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
 import { withDatabaseDeadline } from "./dbGate";
@@ -1001,6 +1001,37 @@ function stallionWhy(row: Record<string, unknown>, spoken: string) {
   return bits.join(", ") || "Listed Quarter Horse stallion";
 }
 
+function comparisonColumns(spoken: string) {
+  const asked = parseAssistantFormatAsk(spoken);
+  if (asked.columns.length) return asked.columns;
+  if (/\bpros?\s*\/\s*cons?\b/i.test(spoken) || (/\bpros?\b/i.test(spoken) && /\bcons?\b/i.test(spoken))) return ["Stallion", "Pros", "Cons"];
+  return ["Stallion", "Stud Fee", "Pros", "Cons"];
+}
+
+function namedComparisonRows(spoken: string, facts: LiveStayblzFacts) {
+  const rows = facts.stallions.length ? facts.stallions : facts.publicStallions;
+  const names = spoken
+    .split(/,|\/|\band\b/i)
+    .map((part) => part.replace(/\b(pros?|cons?|compare|comparison|versus|vs\.?)\b/gi, "").trim())
+    .filter((part) => part.length >= 3);
+  const ordered: Record<string, unknown>[] = [];
+  for (const name of names) {
+    const found = rows.find((row) => String(row.name ?? "").toLowerCase() === name.toLowerCase() || String(row.name ?? "").toLowerCase().includes(name.toLowerCase()));
+    if (found && !ordered.some((row) => String(row.name ?? "") === String(found.name ?? ""))) ordered.push(found);
+  }
+  return ordered.length ? ordered : rows;
+}
+
+function degradedStallionComparisonReply(spoken: string, facts: LiveStayblzFacts) {
+  const rows = namedComparisonRows(spoken, facts);
+  if (!rows.length) {
+    return `${LIVE_SEARCH_UNAVAILABLE_NOTICE}\n\nNo stored stallion data is on file for that comparison.`;
+  }
+  const columns = comparisonColumns(spoken);
+  const table = formatDirectoryTable(rows, { bullets: null, table: true, columns, noOtherText: false, maxWords: null, strict: true }, (row) => stallionWhy(row, spoken));
+  return `${LIVE_SEARCH_UNAVAILABLE_NOTICE}\n\n${table}`;
+}
+
 function enforceAskedStallionTable(reply: string, spoken: string, facts: LiveStayblzFacts) {
   const formatAsk = parseAssistantFormatAsk(spoken);
   if (!formatAsk.table || !formatAsk.columns.length) return reply;
@@ -1201,6 +1232,7 @@ export async function runGlobalChat(input: {
   let unanswered = false;
   let degraded = false;
   let notice: string | null = null;
+  let modelSucceeded = false;
   let liveStayblzFacts = emptyLiveStayblzFacts();
   let migrationPending = !ready;
   let emittedDelta = false;
@@ -1435,8 +1467,9 @@ export async function runGlobalChat(input: {
       throwIfAborted(stream?.signal);
       const now = assistantNowFacts();
       const directoryAsk = parseStallionAsk(spoken).directory;
+      const comparisonAsk = stallionComparisonAsk(spoken) || stallionComparisonAsk(message);
       const needsSearch = assistantQuestionNeedsWebSearch(spoken);
-      const shortNoTool = spoken.length <= 180 && !needsSearch && !directoryAsk && !attachments.length;
+      const shortNoTool = spoken.length <= 180 && !needsSearch && !directoryAsk && !comparisonAsk && !attachments.length;
       const settled = await raceAbort(
         stream?.signal,
         Promise.allSettled([
@@ -1488,6 +1521,7 @@ export async function runGlobalChat(input: {
           : undefined,
       }));
       if (modeled) {
+        modelSucceeded = true;
         reply = modeled.reply;
         navigateTo = modeled.navigateTo;
         highlight = modeled.highlight;
@@ -1511,6 +1545,13 @@ export async function runGlobalChat(input: {
           notice = LIVE_SEARCH_UNAVAILABLE_NOTICE;
           reply = degradedStakesReply(liveStayblzFacts, now.label, spoken);
           unanswered = false;
+        } else if (stallionComparisonAsk(spoken) || stallionComparisonAsk(message)) {
+          degraded = true;
+          notice = LIVE_SEARCH_UNAVAILABLE_NOTICE;
+          reply = degradedStallionComparisonReply(spoken, liveStayblzFacts);
+          unanswered = false;
+          navigateTo = "/stallions";
+          highlight = "stallions";
         } else if (formatAsk.table && directoryRows.length) {
           const countMatch = spoken.match(/\brecommend\s+(\d{1,2})\b/i);
           const count = countMatch ? Math.min(directoryRows.length, Math.max(1, Number(countMatch[1]))) : Math.min(3, directoryRows.length);
@@ -1555,7 +1596,10 @@ export async function runGlobalChat(input: {
     emitDelta(reply.slice(streamedReply.length));
   } else if (reply && !emittedDelta) emitDelta(reply);
 
-  if (reply) await recordAssistantChatUsage(input.user, "global-assistant");
+  // Only a successful model reply counts. Failed, retry, and degraded stored-data replies do not.
+  if (reply && modelSucceeded && !degraded && !/couldn't reach the AI service/i.test(reply)) {
+    await recordAssistantChatUsage(input.user, "global-assistant");
+  }
   const usage = await assistantUsageSnapshot(input.user);
   const threadId = await threadReady;
   const saved = await saveTurn({
