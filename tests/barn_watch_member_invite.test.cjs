@@ -387,6 +387,9 @@ test("viewers are read-only except an on-call viewer ack", async () => {
   assert.equal((await call(`/api/barns/${barnId}/watch-events/${eventId}/ack`, { method: "POST", token: groomToken })).status, 403);
   assert.equal((await call(`/api/barn-watch/${barnId}/alerts/clear-all`, { method: "POST", token: groomToken, body: {} })).status, 403);
   assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${eventId}/action`, { method: "POST", token: groomToken, body: { action: "normal" } })).status, 403);
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${eventId}/action`, { method: "POST", token: groomToken, body: { action: "real", note: "viewer note" } })).status, 403);
+  const viewerNoteRows = (await db.query("select id from barn_watch_alert_labels where event_id=$1", [eventId])).rows;
+  assert.equal(viewerNoteRows.length, 0);
   assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${eventId}/action`, { method: "POST", token: groomToken, body: { action: "cleaning", pauseMinutes: 15 } })).status, 403);
   assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${eventId}/action`, { method: "POST", token: groomToken, body: { action: "false_alarm", reason: "other" } })).status, 403);
   assert.equal((await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, { method: "POST", token: groomToken, body: { minutes: 15 } })).status, 403);
@@ -428,8 +431,10 @@ test("viewers are read-only except an on-call viewer ack", async () => {
   }
   assert.equal(notified, true, JSON.stringify({ event: foaling.data, seen, attempts }));
   assert.equal((await call(`/api/barns/${barnId}/watch-events/${foaling.data.eventId}/ack`, { method: "POST", token: strangerToken })).status, 403);
-  const ack = await call(`/api/barns/${barnId}/watch-events/${foaling.data.eventId}/ack`, { method: "POST", token: groomToken });
+  const ack = await call(`/api/barns/${barnId}/watch-events/${foaling.data.eventId}/ack`, { method: "POST", token: groomToken, body: { note: "should not store" } });
   assert.equal(ack.status, 200, JSON.stringify(ack.data));
+  const ackNoteRows = (await db.query("select id, note from barn_watch_alert_labels where event_id=$1", [foaling.data.eventId])).rows;
+  assert.equal(ackNoteRows.length, 0);
   const callsAfterAck = placed.filter((row) => row.url.endsWith("/v2/calls")).length;
   await sleep(1500);
   assert.equal(placed.filter((row) => row.url.endsWith("/v2/calls")).length, callsAfterAck);

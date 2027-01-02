@@ -595,6 +595,15 @@ test("alert actions and pause are barn-member only", async () => {
     token: strangerToken,
     body: { action: "real" },
   })).status, 403);
+  process.env.BARN_WATCH_VIEWERS_JSON = JSON.stringify({ [barnId]: [viewer] });
+  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: viewerToken,
+    body: { action: "real", note: "viewer note" },
+  })).status, 403);
+  const viewerLabels = await db.query("select id from barn_watch_alert_labels where event_id=$1", [event.data.eventId]);
+  assert.equal(viewerLabels.rows.length, 0);
+  delete process.env.BARN_WATCH_VIEWERS_JSON;
   assert.equal((await call(`/api/barn-watch/${barnId}/cameras/stall-1/pause`, {
     method: "POST",
     token: strangerToken,
