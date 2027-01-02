@@ -9,6 +9,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
 import { lookupAvatars } from "./avatarLookup";
 import { siteOrigin } from "./site";
+import { normalizePhoneE164 } from "./sms";
 
 export const BARN_WATCH_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CACHE_MS = 5_000;
@@ -563,6 +564,9 @@ export type BarnWatchSearchPerson = {
   avatar: string | null;
   status: BarnWatchInvitePersonStatus;
   canInvite: boolean;
+  inOwnBarn: boolean;
+  inOwnerBarn: boolean;
+  rank: number;
 };
 
 export type BarnWatchInviteTargetBarn = {
@@ -582,6 +586,11 @@ function looksLikeExactEmail(value: string) {
   if (at < 1 || at !== value.lastIndexOf("@")) return false;
   const domain = value.slice(at + 1);
   return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+}
+
+function looksLikeExactPhone(value: string) {
+  if (!normalizePhoneE164(value)) return false;
+  return /^[+]?[\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length >= 8;
 }
 
 function likeTerm(value: string) {
@@ -674,6 +683,96 @@ async function publicPeople(ids: string[]) {
   });
 }
 
+async function ownedBarnIds(ownerId: string) {
+  const { data, error } = await supabase.from("stable_memberships").select("stable_id").eq("user_id", ownerId).eq("role", "owner");
+  if (error) throw error;
+  return [...new Set((data ?? []).map((row) => String(row.stable_id)).filter((id) => UUID.test(id)))];
+}
+
+async function addIds(target: Set<string>, rows: Array<{ user_id?: unknown; linked_user_id?: unknown; id?: unknown }> | null, key: "user_id" | "linked_user_id" | "id") {
+  for (const row of rows ?? []) {
+    const id = String(row[key] ?? "");
+    if (UUID.test(id)) target.add(id);
+  }
+}
+
+async function connectedUserIdsForOwner(ownerId: string) {
+  const barnIds = await ownedBarnIds(ownerId);
+  const ids = new Set<string>();
+  if (!barnIds.length) return ids;
+  const memberships = await supabase.from("stable_memberships").select("user_id").in("stable_id", barnIds);
+  if (memberships.error) throw memberships.error;
+  await addIds(ids, memberships.data, "user_id");
+
+  if (await barnWatchAccessTablesReady()) {
+    const viewers = await supabase.from("barn_watch_viewers").select("user_id").in("barn_id", barnIds);
+    if (viewers.error) throw viewers.error;
+    await addIds(ids, viewers.data, "user_id");
+  } else {
+    for (const barnId of barnIds) {
+      for (const row of await loadViewers(barnId)) ids.add(row.userId);
+    }
+  }
+
+  const clients = await supabase.from("billing_clients").select("linked_user_id,email,archived").in("stable_id", barnIds);
+  if (clients.error) {
+    if (!schemaMissing(clients.error)) throw clients.error;
+    const fallback = await supabase.from("billing_clients").select("email,archived").in("stable_id", barnIds);
+    if (fallback.error) {
+      if (!schemaMissing(fallback.error)) throw fallback.error;
+    } else {
+      await addClientEmails(ids, fallback.data);
+    }
+  } else {
+    const emails: string[] = [];
+    for (const row of clients.data ?? []) {
+      if (row.archived === true) continue;
+      const linked = String(row.linked_user_id ?? "");
+      if (UUID.test(linked)) ids.add(linked);
+      const email = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
+      if (email) emails.push(email);
+    }
+    await addAccountIdsForEmails(ids, emails);
+  }
+  ids.delete(ownerId);
+  return ids;
+}
+
+async function addClientEmails(ids: Set<string>, rows: Array<{ email?: unknown; archived?: unknown }> | null) {
+  const emails: string[] = [];
+  for (const row of rows ?? []) {
+    if (row.archived === true) continue;
+    const email = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
+    if (email) emails.push(email);
+  }
+  await addAccountIdsForEmails(ids, emails);
+}
+
+async function addAccountIdsForEmails(ids: Set<string>, emails: string[]) {
+  const unique = [...new Set(emails)].slice(0, 200);
+  if (!unique.length) return;
+  const { data, error } = await supabase.from("accounts").select("id,email,status").eq("status", "active").in("email", unique);
+  if (error) throw error;
+  await addIds(ids, data, "id");
+}
+
+async function loadConnectedNameMatches(connected: Set<string>, query: string) {
+  const ids = [...connected];
+  if (!ids.length) return [];
+  const rows: Array<{ id: string; first_name: string | null; last_name: string | null; status: string | null }> = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const { data, error } = await supabase
+      .from("accounts")
+      .select("id,first_name,last_name,status")
+      .eq("status", "active")
+      .in("id", chunk);
+    if (error) throw error;
+    rows.push(...(data ?? []));
+  }
+  return rows.filter((row) => nameMatches(row, query));
+}
+
 async function loadSearchCandidates(query: string) {
   if (looksLikeExactEmail(query)) {
     const { data, error } = await supabase
@@ -683,6 +782,20 @@ async function loadSearchCandidates(query: string) {
       .eq("email", query.toLowerCase())
       .limit(1);
     if (error) throw error;
+    return data ?? [];
+  }
+  const phone = looksLikeExactPhone(query) ? normalizePhoneE164(query) : null;
+  if (phone) {
+    const { data, error } = await supabase
+      .from("accounts")
+      .select("id,first_name,last_name,status")
+      .eq("status", "active")
+      .eq("phone_e164", phone)
+      .limit(1);
+    if (error) {
+      if (schemaMissing(error)) return [];
+      throw error;
+    }
     return data ?? [];
   }
   const like = likeTerm(query);
@@ -716,13 +829,32 @@ async function loadSearchCandidates(query: string) {
 export async function searchBarnWatchMembers(viewerId: string, query: string, barnId?: string) {
   const q = query.replace(/\s+/g, " ").trim().slice(0, 80);
   if (q.replace(/\\/g, "").length < 2) return [];
-  const [candidates, blocked] = await Promise.all([loadSearchCandidates(q), blockedIdsFor(viewerId)]);
-  const visible = candidates.filter((row) => {
+  const exactContact = looksLikeExactEmail(q) || looksLikeExactPhone(q);
+  const lookup = exactContact && looksLikeExactEmail(q) ? q.toLowerCase() : q;
+  const [candidates, blocked, connected] = await Promise.all([
+    loadSearchCandidates(lookup),
+    blockedIdsFor(viewerId),
+    connectedUserIdsForOwner(viewerId),
+  ]);
+  const merged = [...candidates];
+  if (!exactContact) {
+    const seen = new Set(merged.map((row) => String(row.id)));
+    for (const row of await loadConnectedNameMatches(connected, q)) {
+      if (!seen.has(String(row.id))) {
+        seen.add(String(row.id));
+        merged.push(row);
+      }
+    }
+  }
+  const visible = merged.filter((row) => {
     const id = String(row.id);
     return id !== viewerId && !blocked.has(id);
   });
   const hidden = await hiddenFromSearch(visible.map((row) => String(row.id)));
-  const rows = visible.filter((row) => !hidden.has(String(row.id))).slice(0, SEARCH_LIMIT);
+  const ranked = visible
+    .filter((row) => !hidden.has(String(row.id)))
+    .sort((left, right) => Number(connected.has(String(right.id))) - Number(connected.has(String(left.id))));
+  const rows = ranked.slice(0, exactContact ? 1 : SEARCH_LIMIT);
   const ids = rows.map((row) => String(row.id));
   const avatars = await publicPeople(ids);
   const avatarById = new Map(avatars.map((row) => [row.id, row.avatarUrl]));
@@ -731,6 +863,7 @@ export async function searchBarnWatchMembers(viewerId: string, query: string, ba
     const id = String(row.id);
     const flags = maps ? statusForUser(id, maps) : { status: "none" as const, canInvite: true };
     const avatarUrl = avatarById.get(id) ?? null;
+    const inOwnBarn = connected.has(id);
     return {
       id,
       displayName: displayName(row),
@@ -740,6 +873,9 @@ export async function searchBarnWatchMembers(viewerId: string, query: string, ba
       avatar: avatarUrl,
       status: flags.status,
       canInvite: flags.canInvite,
+      inOwnBarn,
+      inOwnerBarn: inOwnBarn,
+      rank: inOwnBarn ? 0 : 1,
     } satisfies BarnWatchSearchPerson;
   });
 }
