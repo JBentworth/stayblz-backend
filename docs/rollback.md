@@ -476,9 +476,9 @@ To roll this back, revert the squash-merge, or deploy `e55be18`. Rollback SHA: `
 
 # AQHA registration document stamps, signatures, and mail-only send
 
-Pre-merge `main` is `7e4d05c4`. Card numbers stay on the payment row. Wizard labels stamp the matching PDF boxes. Owner signature lines are added where the official form had only a printed rule. Transfer Reply-To stays the owner email. Transfer, Duplicate, Lease, and Embryo stay mail-only. International Registration returns a signable values PDF. No migration. Saved signatures still need `migrations/202612310008_registry_account_signature.sql` if that table is missing; live `GET /api/registry-documents/signature` already returns 200. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `012edfa0`. Card numbers stay on the payment row. Wizard labels stamp the matching PDF boxes. Owner signature lines are added where the official form had only a printed rule. Transfer Reply-To stays the owner email. Transfer, Duplicate, Lease, and Embryo stay mail-only. International Registration returns a signable values PDF. No migration. Saved signatures still need `migrations/202612310008_registry_account_signature.sql` if that table is missing; live `GET /api/registry-documents/signature` already returns 200. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `7e4d05c4`. Rollback SHA: `7e4d05c4`.
+To roll this back, revert the squash-merge, or deploy `012edfa0`. Rollback SHA: `012edfa0`.
 
 # AQHA registry documents, saved signature, and returned papers
 
