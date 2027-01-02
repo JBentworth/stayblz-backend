@@ -5,6 +5,7 @@
  *   GET /api/public/racing-horses/race?track=&date=&race=&code=
  *   GET /api/public/racing-horses/races/:raceId
  *   GET /api/search/past-races?q=&horse=&track=&date=&race=&limit=&offset=
+ *   GET /api/search/race-videos?track=&date=&q=&limit=&offset=
  *   POST /api/admin/race-videos/index   staff backfill / daily run
  */
 import { Router, type Request, type Response } from "express";
@@ -12,6 +13,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { horsePastRaces, searchPastRaces } from "../lib/raceVideoQuery";
+import { searchRaceVideoLibrary } from "../lib/raceVideoLibrary";
 import { loadRaceView } from "../lib/raceView";
 import { raceVideoIndexBusy, runRaceVideoIndex } from "../lib/raceVideoIndex";
 import { raceVideoChannels } from "../lib/raceVideoChannels";
@@ -74,6 +76,23 @@ router.get(
       track: typeof req.query.track === "string" ? req.query.track : undefined,
       date: typeof req.query.date === "string" ? req.query.date : undefined,
       race: Number.isInteger(raceRaw) ? raceRaw : undefined,
+      limit: pageNum(req.query.limit, 20),
+      offset: pageNum(req.query.offset, 0),
+    });
+    if ("error" in body) return res.status(400).json({ error: body.error });
+    res.set("Cache-Control", "no-store");
+    res.json(body);
+  }),
+);
+
+router.get(
+  "/race-videos",
+  searchLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const body = await searchRaceVideoLibrary({
+      track: typeof req.query.track === "string" ? req.query.track : undefined,
+      date: typeof req.query.date === "string" ? req.query.date : undefined,
+      q: typeof req.query.q === "string" ? req.query.q : undefined,
       limit: pageNum(req.query.limit, 20),
       offset: pageNum(req.query.offset, 0),
     });

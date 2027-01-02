@@ -149,6 +149,10 @@ test("Sneak Preview's Gulfstream Race 6 gets the official per-race video after t
   assert.equal(byRaceId.status, 200, JSON.stringify(byRaceId.data));
   assert.equal(byRaceId.data.runners.length, view.data.runners.length);
   assert.equal(byRaceId.data.video.videoId, "k_YhG8gPzZA");
+
+  const library = await call("/api/search/race-videos?track=Gulfstream%20Park&date=2027-01-01");
+  assert.equal(library.status, 200, JSON.stringify(library.data));
+  assert.ok(library.data.results.some((row) => row.videoId === "k_YhG8gPzZA"));
 });
 
 test("past-race search paginates and rejects an empty query", async () => {

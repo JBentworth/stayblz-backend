@@ -84,7 +84,7 @@ test("NYRA covers Aqueduct, Belmont, and Saratoga and a shared label does not pi
   assert.deepEqual(shared, []);
 });
 
-test("a full-day broadcast stores a chapter timestamp and never a guessed post time", () => {
+test("a full-day broadcast stores a chapter timestamp when the description names the race", () => {
   const parsed = parseRaceUpload({
     videoId: "fulldayvid1",
     channelId: nyra,

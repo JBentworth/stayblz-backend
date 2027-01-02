@@ -595,6 +595,10 @@ const MIGRATIONS = [
   "202701090022_barn_watch_alert_labels.sql",
   // Not applied to production. Official race-replay references for horse past races.
   "202701090023_race_videos.sql",
+  // Day and night cards that share a race number.
+  "202701090024_race_video_session.sql",
+  // Official uploads kept for the track replay library.
+  "202701090025_race_video_library.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

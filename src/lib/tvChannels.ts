@@ -34,6 +34,10 @@ export const TV_CHANNELS: readonly TvChannel[] = [
   { id: "UCG0_hb2Wn162aTByGP2dDlw", handle: "@kydownsracing", name: "Kentucky Downs", track: "Kentucky Downs", breed: "Thoroughbred", streamsCards: true },
   { id: "UCbmRDQAke5nnEihWtAgZ8pg", handle: "@canterburypark", name: "Canterbury Park", track: "Canterbury Park", breed: "Thoroughbred", streamsCards: true },
   { id: "UC5OHLkjF6EHBqEwgwG7ip2Q", handle: "@keenelandofficial", name: "Keeneland", track: "Keeneland", breed: "Thoroughbred", streamsCards: true },
+  { id: "UCloGJKtSzBFf1nKsUw6Jhhw", handle: "@wyomingdowns307", name: "Wyoming Downs", track: "Wyoming Downs", breed: "Quarter Horse", streamsCards: true },
+  { id: "UCC3hF1F9MUXMaO7aoF_5acA", handle: "@WyomingHorseRacing", name: "Wyoming Horse Racing at Sweetwater Downs", track: "Sweetwater Downs", breed: "Quarter Horse", streamsCards: true },
+  { id: "UCNhciVK31Coupj7VpFrQSZA", handle: "@thistledownracino", name: "JACK Thistledown", track: "Thistledown", breed: "Thoroughbred", streamsCards: true },
+  { id: "UCib1mm9TwPX1G-tc3EsVFoA", handle: "@PrairieMeadowsLiveRacing", name: "Prairie Meadows Live Racing", track: "Prairie Meadows", breed: "Thoroughbred", streamsCards: true },
   { id: "UC0RagnaQvFUM5BJUCIxWKow", handle: null, name: "Woodbine", track: "Woodbine · Mohawk", breed: "Thoroughbred", streamsCards: true },
   { id: "UCnsKaOapfK9PHDaSxGnynhA", handle: "@MeadowlandsRacetrack", name: "Meadowlands", track: "Meadowlands", breed: "Harness", streamsCards: true },
   { id: "UCkhBqbxs8CbO-vYxKROF73g", handle: "@RedShoresRacetrack", name: "Red Shores", track: "Red Shores (Charlottetown)", breed: "Harness", streamsCards: true },
@@ -95,6 +99,10 @@ const TRACK_ALIASES: Record<string, string[]> = {
   monmouth: ["monmouth", "monmouth park", "mth"],
   delaware: ["delaware", "delaware park", "del"],
   "century mile": ["century mile", "cmd"],
+  "wyoming downs": ["wyoming downs"],
+  "sweetwater downs": ["sweetwater downs", "sweetwater"],
+  thistledown: ["thistledown", "jack thistledown"],
+  "prairie meadows": ["prairie meadows", "prm"],
 };
 
 function aliasKeys(folded: string): string[] {
