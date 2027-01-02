@@ -113,12 +113,30 @@ export function summaryView(row: Row | undefined, status: LookupStatus | "unknow
   };
 }
 
-export async function mergeCareerStarts(horse: { name?: string | null; formfav_name?: string | null }, summary: CareerSummaryView): Promise<CareerSummaryView> {
-  const name = String(horse.formfav_name || horse.name || "").trim();
-  if (!name) return summary;
-  const named = await supabase.from("horse_career_starts").select("finish_position,race_date,horse_name").ilike("horse_name", name).limit(500);
-  const data = named.data ?? [];
-  if (named.error || !data.length) return summary;
+function careerStartKeys(horse: { name?: string | null; formfav_name?: string | null; formfav_code?: string | null; formfav_key?: string | null }) {
+  const keys = new Set<string>();
+  const stored = String(horse.formfav_key ?? "").trim().toLowerCase();
+  if (stored.length >= 3) keys.add(stored);
+  const name = String(horse.formfav_name || horse.name || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (name) {
+    const code = horse.formfav_code === "harness" ? "harness" : "gallops";
+    keys.add(`${code}|${name}`);
+    if (horse.formfav_code !== "gallops" && horse.formfav_code !== "harness") keys.add(`harness|${name}`);
+  }
+  return [...keys];
+}
+
+async function loadCareerStartRows(horse: { name?: string | null; formfav_name?: string | null; formfav_code?: string | null; formfav_key?: string | null }) {
+  const keys = careerStartKeys(horse);
+  if (!keys.length) return [] as Row[];
+  // horse_key is indexed. An ilike on horse_name cannot use that index and scans the starts table.
+  const named = await supabase.from("horse_career_starts").select("finish_position,race_date,horse_name,horse_key").in("horse_key", keys).limit(500);
+  if (named.error) return [];
+  return (named.data ?? []) as Row[];
+}
+
+function applyCareerStartRows(summary: CareerSummaryView, data: Row[]): CareerSummaryView {
+  if (!data.length) return summary;
   if (summary.starts != null && summary.starts >= data.length) return summary;
   const starts = data.length;
   const wins = data.filter((row) => row.finish_position === 1).length;
@@ -133,6 +151,13 @@ export async function mergeCareerStarts(horse: { name?: string | null; formfav_n
     source: summary.source ?? "Stored career starts",
     status: "found",
   };
+}
+
+export async function mergeCareerStarts(
+  horse: { name?: string | null; formfav_name?: string | null; formfav_code?: string | null; formfav_key?: string | null },
+  summary: CareerSummaryView,
+): Promise<CareerSummaryView> {
+  return applyCareerStartRows(summary, await loadCareerStartRows(horse));
 }
 
 export function applySummaryToStats(
@@ -190,7 +215,7 @@ export type HorsePageExtras = {
 export async function horsePageExtras(horseId: string, horse: Row | null | undefined): Promise<HorsePageExtras> {
   if (!horseCareerSummaryOn() && !horsePublicLookupV2On()) return {};
   const safeHorse = horse && typeof horse === "object" ? horse : {};
-  const [summaries, profiles, seasons, marks, job] = await allLimited(2, [
+  const [summaries, profiles, seasons, marks, job, startRows] = await allLimited(2, [
     () => loadCareerSummaries([horseId]),
     () => loadPublicProfiles([horseId]),
     () => loadSeasons(horseId),
@@ -198,10 +223,11 @@ export async function horsePageExtras(horseId: string, horse: Row | null | undef
     () => horsePublicLookupV2On()
       ? supabase.from("horse_public_lookup_jobs").select("status,reason").eq("owner_horse_id", horseId).order("updated_at", { ascending: false }).limit(1).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    () => loadCareerStartRows(safeHorse),
   ]);
   let summary = summaryView(summaries.get(horseId), "unknown");
   try {
-    summary = await mergeCareerStarts(safeHorse, summary);
+    summary = applyCareerStartRows(summary, startRows);
   } catch (error) {
     const { isDatabaseBusy } = await import("./dbBusy.js");
     if (isDatabaseBusy(error)) throw error;
