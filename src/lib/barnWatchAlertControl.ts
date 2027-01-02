@@ -29,7 +29,8 @@ export const ROLLUP_TYPES = new Set(["restless", "up_down"]);
 export const NEVER_PAUSE_TYPES = new Set(["foal_watch_offline", "no_video"]);
 export const ALERT_ACTIONS = ["cleaning", "normal", "real", "false_alarm"] as const;
 export const FALSE_ALARM_LABEL_REASONS = ["horse_standing", "no_horse", "people_in_stall", "lighting_or_shadow", "other"] as const;
-export const FALSE_ALARM_NOTE_MAX = 200;
+export const ALERT_NOTE_MAX = 500;
+export const FALSE_ALARM_NOTE_MAX = ALERT_NOTE_MAX;
 
 export type PauseMinutes = (typeof PAUSE_MINUTES)[number];
 export type AlertActionName = (typeof ALERT_ACTIONS)[number];
@@ -87,11 +88,13 @@ export type AlertLabelRow = {
   barnId: string;
   cameraId: string;
   type: string;
-  reason: FalseAlarmLabelReason;
+  action: AlertActionName;
+  reason: FalseAlarmLabelReason | null;
   note: string | null;
   userId: string;
   at: string;
   hasSnapshot: boolean;
+  snapshotRef: string | null;
 };
 
 const pauses = new Map<string, CameraPause>();
@@ -339,13 +342,17 @@ export function parseFalseAlarmLabelReason(value: unknown): FalseAlarmLabelReaso
     : null;
 }
 
-export function parseFalseAlarmNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
+export function parseAlertNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
   if (value == null || value === "") return { ok: true, note: null };
   if (typeof value !== "string") return { ok: false };
   const note = value.trim();
   if (!note) return { ok: true, note: null };
-  if (note.length > FALSE_ALARM_NOTE_MAX) return { ok: false };
+  if (note.length > ALERT_NOTE_MAX) return { ok: false };
   return { ok: true, note };
+}
+
+export function parseFalseAlarmNote(value: unknown): { ok: true; note: string | null } | { ok: false } {
+  return parseAlertNote(value);
 }
 
 function quietMinutesForCount(count: number) {
@@ -762,7 +769,18 @@ function eventHasSnapshot(event: BarnWatchEvent) {
 
 function stampLabelOnEvent(row: AlertLabelRow) {
   const event = barnWatchEventById(row.eventId);
-  if (event) event.feedbackReason = row.reason;
+  if (!event) return;
+  if (row.reason) event.feedbackReason = row.reason;
+  event.feedbackNote = row.note;
+  event.feedbackAction = row.action;
+  event.feedbackBy = row.userId;
+  event.feedbackAt = row.at;
+}
+
+function snapshotRefFor(event: BarnWatchEvent, hasSnapshot: boolean) {
+  if (!hasSnapshot) return null;
+  const { snapshotPathForEvent } = require("./barnWatchFeedback") as typeof import("./barnWatchFeedback");
+  return snapshotPathForEvent(event.barnId, event.id);
 }
 
 async function persistAlertLabel(row: AlertLabelRow) {
@@ -780,12 +798,33 @@ async function persistAlertLabel(row: AlertLabelRow) {
       stable_id: row.barnId,
       camera_id: row.cameraId,
       event_type: row.type,
+      action: row.action,
       reason: row.reason,
       note: row.note,
       user_id: row.userId,
       labeled_at: row.at,
       has_snapshot: row.hasSnapshot,
+      snapshot_ref: row.snapshotRef,
     }));
+    if (written.error && missingColumn(written.error) && row.action === "false_alarm" && row.reason) {
+      const fallback = await writeWithBusyRetry(() => supabase.from("barn_watch_alert_labels").insert({
+        id: row.id,
+        event_id: row.eventId,
+        stable_id: row.barnId,
+        camera_id: row.cameraId,
+        event_type: row.type,
+        reason: row.reason,
+        note: row.note,
+        user_id: row.userId,
+        labeled_at: row.at,
+        has_snapshot: row.hasSnapshot,
+      }));
+      if (fallback.error) {
+        console.error("[barn-watch] alert label persist failed", fallback.error.code ?? "unknown", fallback.error.message);
+        return false;
+      }
+      return true;
+    }
     if (written.error) {
       console.error("[barn-watch] alert label persist failed", written.error.code ?? "unknown", written.error.message);
       return false;
@@ -803,9 +842,14 @@ export async function hydrateBarnWatchAlertLabels() {
     for (const row of labels) stampLabelOnEvent(row);
     return true;
   }
-  const loaded = await readWithBusyRetry<Record<string, unknown>[]>("barn_watch_alert_labels", () =>
-    supabase.from("barn_watch_alert_labels").select("id,event_id,stable_id,camera_id,event_type,reason,note,user_id,labeled_at,has_snapshot").order("labeled_at", { ascending: true }).limit(LOAD_LIMIT),
+  let loaded = await readWithBusyRetry<Record<string, unknown>[]>("barn_watch_alert_labels", () =>
+    supabase.from("barn_watch_alert_labels").select("id,event_id,stable_id,camera_id,event_type,action,reason,note,user_id,labeled_at,has_snapshot,snapshot_ref").order("labeled_at", { ascending: true }).limit(LOAD_LIMIT),
   );
+  if (loaded.error && missingColumn(loaded.error)) {
+    loaded = await readWithBusyRetry<Record<string, unknown>[]>("barn_watch_alert_labels", () =>
+      supabase.from("barn_watch_alert_labels").select("id,event_id,stable_id,camera_id,event_type,reason,note,user_id,labeled_at,has_snapshot").order("labeled_at", { ascending: true }).limit(LOAD_LIMIT),
+    ) as typeof loaded;
+  }
   if (loaded.error) {
     if (!missingTable(loaded.error)) {
       logReadFailure("barn_watch_alert_labels", loaded.error);
@@ -814,19 +858,23 @@ export async function hydrateBarnWatchAlertLabels() {
   }
   labels.length = 0;
   for (const row of loaded.data ?? []) {
-    const reason = parseFalseAlarmLabelReason(row.reason);
-    if (!reason) continue;
+    const action = parseAlertAction(row.action) ?? (row.reason ? "false_alarm" : null);
+    if (!action) continue;
+    const reason = row.reason ? parseFalseAlarmLabelReason(row.reason) : null;
+    if (action === "false_alarm" && !reason) continue;
     const label: AlertLabelRow = {
       id: String(row.id),
       eventId: String(row.event_id),
       barnId: String(row.stable_id),
       cameraId: String(row.camera_id),
       type: String(row.event_type),
+      action,
       reason,
       note: row.note ? String(row.note) : null,
       userId: String(row.user_id),
       at: String(row.labeled_at),
       hasSnapshot: Boolean(row.has_snapshot),
+      snapshotRef: row.snapshot_ref ? String(row.snapshot_ref) : null,
     };
     labels.push(label);
     stampLabelOnEvent(label);
@@ -849,13 +897,23 @@ export async function listBarnWatchAlertLabels(barnId: string) {
       barnId: row.barnId,
       cameraId: row.cameraId,
       type: row.type,
+      action: row.action,
       reason: row.reason,
       note: row.note,
       userId: row.userId,
       at: row.at,
       hasSnapshot: row.hasSnapshot,
-      snapshotUrl: row.hasSnapshot ? snapshotPathForEvent(row.barnId, row.eventId) : null,
+      snapshotUrl: row.hasSnapshot ? (row.snapshotRef || snapshotPathForEvent(row.barnId, row.eventId)) : null,
     }));
+}
+
+export function barnWatchAlertLabelsCsv(rows: Awaited<ReturnType<typeof listBarnWatchAlertLabels>>) {
+  const header = ["id", "eventId", "barnId", "cameraId", "type", "action", "reason", "note", "userId", "at", "hasSnapshot", "snapshotUrl"];
+  const escape = (value: unknown) => {
+    const text = value == null ? "" : String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [header.join(","), ...rows.map((row) => header.map((key) => escape(row[key as keyof typeof row])).join(","))].join("\n") + "\n";
 }
 
 async function feedTuning(event: BarnWatchEvent, userId: string, action: AlertActionName) {
@@ -927,18 +985,22 @@ export async function applyAlertAction(input: {
     await persistQuiet(next.row);
   }
 
-  if (input.action === "false_alarm" && input.reason) {
+  const note = input.note ?? null;
+  if ((input.action === "false_alarm" && input.reason) || note) {
+    const hasSnapshot = eventHasSnapshot(event);
     labelSaved = await persistAlertLabel({
       id: randomUUID(),
       eventId: event.id,
       barnId: event.barnId,
       cameraId: event.cameraId,
       type: event.type,
-      reason: input.reason,
-      note: input.note ?? null,
+      action: input.action,
+      reason: input.action === "false_alarm" ? input.reason ?? null : null,
+      note,
       userId: input.userId,
       at: event.alertActionAt || nowIso(),
-      hasSnapshot: eventHasSnapshot(event),
+      hasSnapshot,
+      snapshotRef: snapshotRefFor(event, hasSnapshot),
     });
   }
 
@@ -955,8 +1017,8 @@ export async function applyAlertAction(input: {
       quietUntil: quiet?.quietUntil ?? null,
       tapCount: quiet?.tapCount ?? null,
       reason: input.action === "false_alarm" ? input.reason ?? null : null,
-      note: input.action === "false_alarm" ? input.note ?? null : null,
-      labelSaved: input.action === "false_alarm" ? labelSaved : null,
+      note,
+      labelSaved: input.action === "false_alarm" || Boolean(note) ? labelSaved : null,
     },
   });
 
@@ -973,8 +1035,12 @@ export async function applyAlertAction(input: {
     quietUntil: quiet && Date.parse(quiet.quietUntil) > nowMs() ? quiet.quietUntil : null,
     quietTapCount: quiet?.tapCount ?? 0,
     reason: input.action === "false_alarm" ? input.reason ?? null : null,
-    note: input.action === "false_alarm" ? input.note ?? null : null,
+    note,
     feedbackReason: event.feedbackReason ?? null,
+    feedbackNote: event.feedbackNote ?? null,
+    feedbackAction: event.feedbackAction ?? null,
+    feedbackBy: event.feedbackBy ?? null,
+    feedbackAt: event.feedbackAt ?? null,
   };
 }
 

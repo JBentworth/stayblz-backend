@@ -120,6 +120,10 @@ export type BarnWatchEvent = {
   rollupSince?: string | null;
   rollupParentId?: string | null;
   feedbackReason?: string | null;
+  feedbackNote?: string | null;
+  feedbackAction?: string | null;
+  feedbackBy?: string | null;
+  feedbackAt?: string | null;
 };
 
 type ProbeCache = { at: number; ok: boolean };

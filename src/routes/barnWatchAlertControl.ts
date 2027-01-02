@@ -28,10 +28,11 @@ import {
   clearNonCriticalAlerts,
   hydrateBarnWatchAlertControl,
   hydrateBarnWatchAlertLabels,
+  barnWatchAlertLabelsCsv,
   listBarnWatchAlertLabels,
   parseAlertAction,
+  parseAlertNote,
   parseFalseAlarmLabelReason,
-  parseFalseAlarmNote,
   parsePauseMinutes,
   startCameraPause,
 } from "../lib/barnWatchAlertControl";
@@ -161,7 +162,13 @@ router.get(
     }
     await hydrateAlertState(barnId);
     await hydrateBarnWatchAlertLabels();
-    res.json({ labels: await listBarnWatchAlertLabels(barnId) });
+    const labels = await listBarnWatchAlertLabels(barnId);
+    if (String(req.query.format ?? "") === "csv") {
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.send(barnWatchAlertLabelsCsv(labels));
+      return;
+    }
+    res.json({ labels });
   }),
 );
 
@@ -190,20 +197,23 @@ router.post(
       }
     }
     let reason: ReturnType<typeof parseFalseAlarmLabelReason> = null;
-    let note: string | null = null;
     if (action === "false_alarm") {
       reason = parseFalseAlarmLabelReason(req.body?.reason);
       if (!reason) {
         fail(res, 400, "Choose horse_standing, no_horse, people_in_stall, lighting_or_shadow, or other.", "barn_watch_false_alarm_reason_invalid");
         return;
       }
-      const parsedNote = parseFalseAlarmNote(req.body?.note);
-      if (!parsedNote.ok) {
-        fail(res, 400, "Note must be 200 characters or fewer.", "barn_watch_false_alarm_note_invalid");
-        return;
-      }
-      note = parsedNote.note;
     }
+    const parsedNote = parseAlertNote(req.body?.note);
+    if (!parsedNote.ok) {
+      res.status(400).json({
+        error: "Note must be 500 characters or fewer.",
+        code: "barn_watch_alert_note_invalid",
+        ...(action === "false_alarm" ? { alias: "barn_watch_false_alarm_note_invalid" } : {}),
+      });
+      return;
+    }
+    const note = parsedNote.note;
     await hydrateAlertState(barnId);
     const event = barnWatchEventById(eventId);
     if (!event || event.barnId !== barnId) {

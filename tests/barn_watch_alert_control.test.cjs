@@ -161,6 +161,18 @@ test("migration 017 files exist and grant service_role", () => {
   assert.match(sql, /notify pgrst, 'reload schema'/);
 });
 
+test("migration 023 files exist and grant service_role", () => {
+  assert.equal(fs.existsSync("migrations/202701090023_barn_watch_alert_notes.sql"), true);
+  assert.equal(fs.existsSync("migrations/202701090023_barn_watch_alert_notes.down.sql"), true);
+  assert.equal(fs.existsSync("db/apply-requests/202701090023_barn_watch_alert_notes.apply"), true);
+  const sql = fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.sql", "utf8");
+  assert.match(sql, /add column if not exists action text/);
+  assert.match(sql, /alter column reason drop not null/);
+  assert.match(sql, /char_length\(note\) <= 500/);
+  assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_alert_labels to service_role/);
+  assert.match(sql, /notify pgrst, 'reload schema'/);
+});
+
 test("migration 022 files exist and grant service_role", () => {
   assert.equal(fs.existsSync("migrations/202701090022_barn_watch_alert_labels.sql"), true);
   assert.equal(fs.existsSync("migrations/202701090022_barn_watch_alert_labels.down.sql"), true);
@@ -674,11 +686,14 @@ test("false_alarm requires a reason and rejects a long note", async () => {
     token: memberToken,
     body: { action: "false_alarm", reason: "chores" },
   })).data.code, "barn_watch_false_alarm_reason_invalid");
-  assert.equal((await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+  const tooLong = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
     method: "POST",
     token: memberToken,
-    body: { action: "false_alarm", reason: "other", note: "x".repeat(201) },
-  })).data.code, "barn_watch_false_alarm_note_invalid");
+    body: { action: "false_alarm", reason: "other", note: "x".repeat(501) },
+  });
+  assert.equal(tooLong.status, 400);
+  assert.equal(tooLong.data.code, "barn_watch_alert_note_invalid");
+  assert.equal(tooLong.data.alias, "barn_watch_false_alarm_note_invalid");
 });
 
 for (const reason of FALSE_ALARM_REASONS) {
@@ -806,4 +821,118 @@ test("false_alarm action is barn-member only", async () => {
     token: strangerToken,
     body: { action: "false_alarm", reason: "other" },
   })).status, 403);
+});
+
+test("optional notes trim, ignore blanks, and store on every action", async () => {
+  await arm();
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  for (const action of ["real", "cleaning", "normal", "false_alarm"]) {
+    await arm();
+    const event = await postEvent({ type: "up_down", severity: "warning", snapshot: jpeg });
+    const body = {
+      action,
+      note: "  stall check  ",
+      ...(action === "false_alarm" ? { reason: "horse_standing" } : {}),
+      ...(action === "cleaning" ? { pauseMinutes: 15 } : {}),
+    };
+    const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+      method: "POST",
+      token: memberToken,
+      body,
+    });
+    assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+    assert.equal(tapped.data.note, "stall check");
+    assert.equal(tapped.data.feedbackNote, "stall check");
+    assert.equal(tapped.data.feedbackAction, action);
+    assert.equal(tapped.data.feedbackBy, member);
+    assert.equal(Boolean(tapped.data.feedbackAt), true);
+    const history = await call(`/api/barns/${barnId}/watch-events`, { token: ownerToken });
+    const row = history.data.find((item) => item.id === event.data.eventId);
+    assert.equal(row.feedbackNote, "stall check");
+    assert.equal(row.feedbackAction, action);
+    assert.equal(row.feedbackBy, member);
+    assert.equal(Boolean(row.feedbackAt), true);
+    const stored = await db.query(
+      "select action, reason, note, has_snapshot, snapshot_ref from barn_watch_alert_labels where event_id=$1",
+      [event.data.eventId],
+    );
+    assert.equal(stored.rows.length, 1);
+    assert.equal(stored.rows[0].action, action);
+    assert.equal(stored.rows[0].note, "stall check");
+    assert.equal(stored.rows[0].has_snapshot, true);
+    assert.equal(stored.rows[0].snapshot_ref, `/api/barns/${barnId}/watch-events/${event.data.eventId}/snapshot.jpg`);
+    if (action === "false_alarm") assert.equal(stored.rows[0].reason, "horse_standing");
+    else assert.equal(stored.rows[0].reason, null);
+  }
+
+  await arm();
+  const blank = await postEvent({ type: "restless", severity: "warning" });
+  const blankTap = await call(`/api/barn-watch/${barnId}/alerts/${blank.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "real", note: "   " },
+  });
+  assert.equal(blankTap.status, 200, JSON.stringify(blankTap.data));
+  assert.equal(blankTap.data.note, null);
+  assert.equal(blankTap.data.acknowledged, true);
+  const blankRows = await db.query("select id from barn_watch_alert_labels where event_id=$1", [blank.data.eventId]);
+  assert.equal(blankRows.rows.length, 0);
+
+  const exact = await postEvent({ type: "restless", severity: "warning" });
+  const okNote = await call(`/api/barn-watch/${barnId}/alerts/${exact.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal", note: "n".repeat(500) },
+  });
+  assert.equal(okNote.status, 200, JSON.stringify(okNote.data));
+  assert.equal(okNote.data.note.length, 500);
+  const over = await postEvent({ type: "up_down", severity: "warning" });
+  const overTap = await call(`/api/barn-watch/${barnId}/alerts/${over.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "cleaning", note: "n".repeat(501) },
+  });
+  assert.equal(overTap.status, 400);
+  assert.equal(overTap.data.code, "barn_watch_alert_note_invalid");
+});
+
+test("alert label export includes notes from every action and csv", async () => {
+  await arm();
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const event = await postEvent({ type: "restless", severity: "warning", snapshot: jpeg });
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${event.data.eventId}/action`, {
+    method: "POST",
+    token: memberToken,
+    body: { action: "real", note: "looked fine" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal((await call(`/api/barn-watch/${barnId}/alert-labels`, { token: memberToken })).status, 403);
+  const listed = await call(`/api/barn-watch/${barnId}/alert-labels`, { token: managerToken });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  const row = listed.data.labels.find((label) => label.eventId === event.data.eventId);
+  assert.equal(row.action, "real");
+  assert.equal(row.reason, null);
+  assert.equal(row.note, "looked fine");
+  assert.equal(row.snapshotUrl, `/api/barns/${barnId}/watch-events/${event.data.eventId}/snapshot.jpg`);
+  const csv = await call(`/api/barn-watch/${barnId}/alert-labels?format=csv`, { token: ownerToken });
+  assert.equal(csv.status, 200, csv.text);
+  assert.match(csv.text, /^id,eventId,barnId,cameraId,type,action,reason,note,userId,at,hasSnapshot,snapshotUrl/);
+  assert.match(csv.text, /looked fine/);
+  assert.match(csv.text, /,real,/);
+});
+
+test("a note on a critical down_long does not quiet later critical events", async () => {
+  await arm();
+  const down = await postEvent({ type: "down_long", severity: "critical" });
+  const tapped = await call(`/api/barn-watch/${barnId}/alerts/${down.data.eventId}/action`, {
+    method: "POST",
+    token: ownerToken,
+    body: { action: "normal", note: "horse stood up" },
+  });
+  assert.equal(tapped.status, 200, JSON.stringify(tapped.data));
+  assert.equal(tapped.data.quietUntil, null);
+  assert.equal(tapped.data.feedbackNote, "horse stood up");
+  const later = await postEvent({ type: "down_long", severity: "critical" });
+  assert.equal(later.data.suppressedReason, null);
+  assert.equal(Boolean(barnWatchEscalation.stagedEscalation(later.data.eventId)), true);
 });
