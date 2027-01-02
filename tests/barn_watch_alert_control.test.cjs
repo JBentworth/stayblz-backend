@@ -171,17 +171,17 @@ test("migration 017 files exist and grant service_role", () => {
   assert.match(sql, /notify pgrst, 'reload schema'/);
 });
 
-test("migration 023 files exist and grant service_role", () => {
-  assert.equal(fs.existsSync("migrations/202701090023_barn_watch_alert_notes.sql"), true);
-  assert.equal(fs.existsSync("migrations/202701090023_barn_watch_alert_notes.down.sql"), true);
-  assert.equal(fs.existsSync("db/apply-requests/202701090023_barn_watch_alert_notes.apply"), true);
-  const sql = fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.sql", "utf8");
+test("migration 024 files exist and grant service_role", () => {
+  assert.equal(fs.existsSync("migrations/202701090024_barn_watch_alert_notes.sql"), true);
+  assert.equal(fs.existsSync("migrations/202701090024_barn_watch_alert_notes.down.sql"), true);
+  assert.equal(fs.existsSync("db/apply-requests/202701090024_barn_watch_alert_notes.apply"), true);
+  const sql = fs.readFileSync("migrations/202701090024_barn_watch_alert_notes.sql", "utf8");
   assert.match(sql, /add column if not exists action text/);
   assert.match(sql, /alter column reason drop not null/);
   assert.match(sql, /char_length\(note\) <= 500/);
   assert.match(sql, /grant select, insert, update, delete on public\.barn_watch_alert_labels to service_role/);
   assert.match(sql, /notify pgrst, 'reload schema'/);
-  const down = fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.down.sql", "utf8");
+  const down = fs.readFileSync("migrations/202701090024_barn_watch_alert_notes.down.sql", "utf8");
   assert.equal(/\bdelete\b/i.test(down), false);
   assert.match(down, /drop column if exists snapshot_ref/);
   assert.match(down, /drop column if exists action/);
@@ -983,7 +983,7 @@ test("alert label csv prefixes formula cells", async () => {
   assert.match(escaped, /"'\rleading cr"/);
 });
 
-test("023 down drops added columns without deleting label rows", async () => {
+test("024 down drops added columns without deleting label rows", async () => {
   const eventId = randomUUID();
   await db.query(
     "insert into barn_watch_alert_labels(event_id, stable_id, camera_id, event_type, action, reason, note, user_id, has_snapshot) values ($1,$2,'stall-1','up_down','real',null,'keep this note',$3,false)",
@@ -991,7 +991,7 @@ test("023 down drops added columns without deleting label rows", async () => {
   );
   const before = await db.query("select count(*)::int as n from barn_watch_alert_labels");
   assert.ok(before.rows[0].n > 0);
-  await db.exec(fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.down.sql", "utf8"));
+  await db.exec(fs.readFileSync("migrations/202701090024_barn_watch_alert_notes.down.sql", "utf8"));
   const after = await db.query("select count(*)::int as n from barn_watch_alert_labels");
   assert.equal(after.rows[0].n, before.rows[0].n);
   const kept = await db.query("select note from barn_watch_alert_labels where event_id=$1", [eventId]);
@@ -1000,7 +1000,7 @@ test("023 down drops added columns without deleting label rows", async () => {
     "select column_name from information_schema.columns where table_name='barn_watch_alert_labels' and column_name in ('action','snapshot_ref')",
   );
   assert.equal(columns.rows.length, 0);
-  await db.exec(fs.readFileSync("migrations/202701090023_barn_watch_alert_notes.sql", "utf8"));
+  await db.exec(fs.readFileSync("migrations/202701090024_barn_watch_alert_notes.sql", "utf8"));
 });
 
 test("a note on a critical down_long does not quiet later critical events", async () => {

@@ -1,4 +1,4 @@
--- Reverses 202701090023. Drops the added columns and constraints.
+-- Reverses 202701090024. Drops the added columns and constraints.
 -- Rows stay. Reason stays nullable and the 500-character note limit stays,
 -- because restoring the original stricter constraints would fail while those rows exist.
 
