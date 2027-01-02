@@ -1,3 +1,9 @@
+# Reproduction spreadsheet import
+
+Pre-merge `main` is `41d9f74f`. Owners and managers can preview and commit a barn foaling CSV or `.xlsx` at `/api/reproduction/import/preview` and `/api/reproduction/import/commit`. Preview never writes. Commit matches existing horses by name, creates missing horses, and is idempotent. No migration.
+
+To roll this back, revert the squash-merge, or deploy `41d9f74f`. Rollback SHA: `41d9f74f624ca824ac6d985ad657a6d2059d191f`.
+
 # Claim Game cold snapshot and filtered board budget
 
 Pre-merge `main` is `a25f10ea`. Cold `/board` and `/picks` serve the persisted snapshot. Filtered board reads fall back to an in-memory filter of that snapshot within 2.5s. Track-trainer failures return an empty flagged list instead of 503. Claim Game stays free. No migration.

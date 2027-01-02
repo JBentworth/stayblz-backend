@@ -81,6 +81,7 @@ import {
   writeWithHybridFallback,
 } from "../lib/repro";
 import { sendDailySummary, validTimeZone, type RecipientRow } from "../lib/reproDailySummary";
+import { mountReproImport } from "./reproImport";
 import { channelResult } from "../lib/reproAlertDelivery";
 import { normalizePhoneE164 } from "../lib/sms";
 import {
@@ -134,6 +135,7 @@ function gate(req: Request, res: Response, next: () => void) {
 
 staff.use(gate);
 publicShare.use(gate);
+mountReproImport(staff);
 staff.use((req, _res, next) => {
   const url = req.url || "";
   if (url === "/transfers" || url.startsWith("/transfers?") || url.startsWith("/transfers/")) {
