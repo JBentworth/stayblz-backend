@@ -71,7 +71,8 @@ export type BriefingTimings = {
 };
 
 let lastBriefingTimings: BriefingTimings | null = null;
-const BRIEFING_CACHE_MS = 5 * 60_000;
+export const BRIEFING_CACHE_MS = 30 * 60_000;
+export const BRIEFING_POST_RACE_CACHE_MS = 6 * 60 * 60_000;
 export const BRIEFING_TOTAL_TIMEOUT_MS = 10_000;
 export const BRIEFING_FALLBACK_TIMEOUT_MS = 2_000;
 export const BRIEFING_STORED_TIMEOUT_MS = 1_200;
@@ -357,7 +358,8 @@ export async function buildRaceBriefing(user: User, input: {
   const key = `${cacheKey(user.id, input)}|${input.factsOnly ? "facts" : "full"}`;
   if (briefingCacheEnabled()) {
     const cached = briefingCache.get(key);
-    if (cached && Date.now() - cached.at < BRIEFING_CACHE_MS) {
+    const ttl = input.mode === "post_race" ? BRIEFING_POST_RACE_CACHE_MS : BRIEFING_CACHE_MS;
+    if (cached && Date.now() - cached.at < ttl) {
       const usage = await usageSnapshot(user, "race_briefing");
       lastBriefingTimings = {
         storedRaceMs: 0,

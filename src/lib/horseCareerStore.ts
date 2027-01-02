@@ -383,18 +383,47 @@ export async function fillEmptyHorseFields(horse: Row, facts: HorseLookupFacts):
 
 export type LookupHorseKind = "owner" | "racing";
 
+export function permanentLookupReason(reason: string | null | undefined) {
+  return reason === "horse_required"
+    || reason === "gemini_http_401"
+    || reason === "xai_http_401"
+    || reason === "gemini_http_400"
+    || reason === "gemini_key_missing";
+}
+
 export function retryableLookupReason(reason: string | null | undefined) {
-  return reason === "timeout" || reason === "empty_research" || reason === "gemini_http_402" || reason === "gemini_http_403" || reason === "no_grounding";
+  if (permanentLookupReason(reason)) return false;
+  return reason === "timeout"
+    || reason === "empty_research"
+    || reason === "gemini_http_402"
+    || reason === "gemini_http_403"
+    || reason === "gemini_http_429"
+    || reason === "xai_http_402"
+    || reason === "xai_http_429"
+    || reason === "no_grounding";
+}
+
+export function recentlyLookedUp(
+  job: { status?: string | null; updated_at?: string | null; finished_at?: string | null } | null,
+  now = Date.now(),
+  windowMs = 7 * 24 * 60 * 60 * 1000,
+) {
+  if (!job) return false;
+  if (job.status !== "found" && job.status !== "partial" && job.status !== "not_found") return false;
+  const stamp = Date.parse(String(job.finished_at ?? job.updated_at ?? ""));
+  return Number.isFinite(stamp) && now - stamp < windowMs;
 }
 
 export function jobNeedsLookup(
-  job: { status?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null } | null,
+  job: { status?: string | null; reason?: string | null; next_retry_at?: string | null; started_at?: string | null; updated_at?: string | null; finished_at?: string | null } | null,
   now = Date.now(),
 ) {
   if (!job) return true;
+  if (recentlyLookedUp(job, now)) return false;
   if (job.status === "found" || job.status === "partial" || job.status === "not_found") return false;
   if (job.status === "error") {
-    if (!job.next_retry_at) return true;
+    if (permanentLookupReason(job.reason)) return false;
+    if (!job.next_retry_at) return retryableLookupReason(job.reason) || !job.reason;
     const due = Date.parse(job.next_retry_at);
     return !Number.isFinite(due) || due <= now;
   }
@@ -403,8 +432,10 @@ export function jobNeedsLookup(
   return job.status !== "pending" && job.status !== "running";
 }
 
-export function nextLookupRetryAt(attempts: number, now = Date.now()) {
-  const minutes = Math.min(12 * 60, 15 * 2 ** Math.max(0, attempts - 1));
+export function nextLookupRetryAt(attempts: number, now = Date.now(), reason?: string | null) {
+  const paymentOrRate = reason === "gemini_http_402" || reason === "xai_http_402" || reason === "gemini_http_429" || reason === "xai_http_429" || reason === "gemini_http_403";
+  const baseMinutes = paymentOrRate ? 60 : 15;
+  const minutes = Math.min(12 * 60, baseMinutes * 2 ** Math.max(0, attempts - 1));
   return new Date(now + minutes * 60_000).toISOString();
 }
 
@@ -491,6 +522,7 @@ export async function enqueueHorseLookup(horse: Row, trigger: "create" | "page_v
   if (year && new Date().getUTCFullYear() - year < 2) return;
   const current = await readJob(kind, horse.id);
   if (current.missing) return;
+  if (permanentLookupReason(current.job?.reason) || recentlyLookedUp(current.job)) return;
   if (!jobNeedsLookup(current.job) && trigger !== "retry") return;
   const job = await writeJob(kind, horse.id, {
     status: "pending",
@@ -567,20 +599,21 @@ export async function runHorseLookupJob(
   const { isLookupPaymentRequired, pauseBackfillLookups } = await import("./horsePublicBackfill.js");
   const { lastLookupPaymentRequired } = await import("./horsePublicLookup.js");
   const paymentReason = isLookupPaymentRequired(result.reason) ? result.reason : lastLookupPaymentRequired();
-  if (trigger === "backfill" && paymentReason) {
-    pauseBackfillLookups(paymentReason);
+  const rateLimited = result.reason === "gemini_http_429" || result.reason === "xai_http_429";
+  if (trigger === "backfill" && (paymentReason || rateLimited)) {
+    pauseBackfillLookups(paymentReason || result.reason || "rate_limited");
     if (result.status === "error") {
       await restoreJobAfterPaymentPause(kind, horse.id, before);
       return result;
     }
   }
-  const retry = result.status === "error";
+  const retry = result.status === "error" && !permanentLookupReason(result.reason);
   const attempts = retry ? Math.min(1000, Number(before?.attempts ?? current.job?.attempts ?? 0) + 1) : 0;
   await writeJob(kind, horse.id, {
     status: result.status,
     reason: result.reason,
     attempts,
-    next_retry_at: retry ? nextLookupRetryAt(attempts) : null,
+    next_retry_at: retry ? nextLookupRetryAt(attempts, Date.now(), result.reason) : null,
     finished_at: new Date().toISOString(),
   });
   return result;
