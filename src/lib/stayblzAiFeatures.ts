@@ -1426,12 +1426,26 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
   const clients = await loadBarnClients(bundle.stableIds);
   const horse = matchNamed(horses, horseName, note);
   const client = matchNamed(clients, clientName, note);
-  const { json, usage } = await runStayblzAi(
-    user,
-    "invoice_draft",
-    "Turn the note into a draft invoice. Use a price only when the note states it. Integer cents only. Do not create or send an invoice. JSON: { items: [{ description: string, quantity: number, unitCents: integer, unitPriceCents: integer, category: string }], clientMessageDraft: string, notChecked: string[] }. category is one of training, board, vet, farrier, transport, race_fees, jockey, supplies, breeding, sale, other, credit.",
-    { note, clientName: client?.name ?? clientName, horseName: horse?.name ?? horseName, horsesOnFile: horses, clientsOnFile: clients },
-  );
+  let json: Record<string, unknown>;
+  let usage: RunUsage;
+  try {
+    const completed = await runStayblzAi(
+      user,
+      "invoice_draft",
+      "Turn the note into a draft invoice. Use a price only when the note states it. Integer cents only. Do not create or send an invoice. JSON: { items: [{ description: string, quantity: number, unitCents: integer, unitPriceCents: integer, category: string }], clientMessageDraft: string, notChecked: string[] }. category is one of training, board, vet, farrier, transport, race_fees, jockey, supplies, breeding, sale, other, credit.",
+      { note, clientName: client?.name ?? clientName, horseName: horse?.name ?? horseName, horsesOnFile: horses, clientsOnFile: clients },
+    );
+    json = completed.json;
+    usage = completed.usage;
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable) {
+      throw new StayblzAiUnavailable(
+        "invoice_draft_unavailable",
+        "Stayblz AI is temporarily unavailable, so the invoice draft couldn't be generated. You can create the invoice manually.",
+      );
+    }
+    throw error;
+  }
   const items = [];
   const raw = Array.isArray(json.items) ? json.items : [];
   for (const item of raw) {

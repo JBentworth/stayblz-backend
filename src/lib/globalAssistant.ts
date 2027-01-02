@@ -10,7 +10,7 @@ import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { requirePaidFeatureConsent } from "./paidFeatures";
-import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
+import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, billingPeriod, geminiAssistantConnection, loadStatus, visionModelFor } from "./stayblzAiEngine";
 import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
 import { assistantNowFacts, emptyLiveStayblzFacts, filterWeekendStakesForMessage, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
 import { stripAssistantMarkdownFences } from "./globalAssistantStream";
@@ -43,7 +43,7 @@ import {
   walkthroughFor,
   type AssistantChip,
 } from "./globalAssistantNav";
-import { applyAssistantFormat, assistantAsksStrictFormat, formatDirectoryTable, parseAssistantFormatAsk } from "./globalAssistantFormat";
+import { applyAssistantFormat, askedTableColumnsMatch, assistantAsksStrictFormat, formatDirectoryTable, parseAssistantFormatAsk } from "./globalAssistantFormat";
 import {
   extractHorseNameFromRaceAsk,
   formatReminderWhen,
@@ -131,7 +131,11 @@ export type GlobalChatTurn = {
   beta: true;
   unanswered: boolean;
   usage: { used: number; included: number; remaining: number | null; creditsUsed: number; creditsRemaining: number | null } | null;
+  degraded: boolean;
+  notice: string | null;
 };
+
+export const LIVE_SEARCH_UNAVAILABLE_NOTICE = "Live search unavailable — showing Stayblz data";
 
 type PendingReminder = {
   id: string;
@@ -918,6 +922,29 @@ function reinforceGroundedReply(reply: string, message: string, facts: LiveStayb
   return next;
 }
 
+const unloggedAssistantRuns = new Map<string, { period: string; count: number }>();
+
+export function resetAssistantChatUsageMemory() {
+  unloggedAssistantRuns.clear();
+}
+
+function assistantUsagePeriod() {
+  return billingPeriod().start;
+}
+
+function bumpUnloggedAssistantRun(userId: string) {
+  const period = assistantUsagePeriod();
+  const current = unloggedAssistantRuns.get(userId);
+  if (!current || current.period !== period) unloggedAssistantRuns.set(userId, { period, count: 1 });
+  else current.count += 1;
+}
+
+function unloggedAssistantRunCount(userId: string) {
+  const current = unloggedAssistantRuns.get(userId);
+  if (!current || current.period !== assistantUsagePeriod()) return 0;
+  return current.count;
+}
+
 async function recordAssistantChatUsage(user: User, model: string) {
   try {
     const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
@@ -930,8 +957,13 @@ async function recordAssistantChatUsage(user: User, model: string) {
       model: model.slice(0, 80) || "global-assistant",
       status: "succeeded",
     });
-    if (error && !schemaMissing(error)) console.warn("[stayblz-ai] assistant chat usage log skipped");
+    if (!error) return;
+    // Production still rejects feature=global_assistant until a later migration.
+    // Count the successful chat in this process so remaining quota still decrements.
+    bumpUnloggedAssistantRun(user.id);
+    if (!schemaMissing(error)) console.warn("[stayblz-ai] assistant chat usage log skipped");
   } catch {
+    bumpUnloggedAssistantRun(user.id);
     console.warn("[stayblz-ai] assistant chat usage log skipped");
   }
 }
@@ -939,16 +971,45 @@ async function recordAssistantChatUsage(user: User, model: string) {
 async function assistantUsageSnapshot(user: User) {
   try {
     const status = await loadStatus(user);
+    const used = status.creditsUsed + unloggedAssistantRunCount(user.id);
+    const remaining = status.complimentary ? null : Math.max(0, status.includedCredits - used);
     return {
-      used: status.creditsUsed,
+      used,
       included: status.includedCredits,
-      remaining: status.creditsRemaining,
-      creditsUsed: status.creditsUsed,
-      creditsRemaining: status.creditsRemaining,
+      remaining,
+      creditsUsed: used,
+      creditsRemaining: remaining,
     };
   } catch {
     return null;
   }
+}
+
+function stakesQuestion(message: string) {
+  return /\b(stakes|graded|purse|schedule)\b/i.test(message);
+}
+
+function degradedStakesReply(facts: LiveStayblzFacts, todayLabel: string, message: string) {
+  const weekendStakes = filterWeekendStakesForMessage(facts.weekendStakes, message);
+  const card = groundedWeekendStakesReply({ ...facts, weekendStakes }, todayLabel, message);
+  const body = card || "No stored stakes are on the Stayblz card for that window.";
+  return `${LIVE_SEARCH_UNAVAILABLE_NOTICE}\n\n${body}`;
+}
+
+function stallionWhy(row: Record<string, unknown>, spoken: string) {
+  const bits = [row.farm, row.location, parseStallionAsk(spoken).speed ? "speed / sprint fit" : null].filter(Boolean);
+  return bits.join(", ") || "Listed Quarter Horse stallion";
+}
+
+function enforceAskedStallionTable(reply: string, spoken: string, facts: LiveStayblzFacts) {
+  const formatAsk = parseAssistantFormatAsk(spoken);
+  if (!formatAsk.table || !formatAsk.columns.length) return reply;
+  if (askedTableColumnsMatch(reply, formatAsk.columns)) return reply;
+  const directoryRows = parseStallionAsk(spoken).directory ? (facts.publicStallions.length ? facts.publicStallions : facts.stallions) : [];
+  if (!directoryRows.length) return reply;
+  const countMatch = spoken.match(/\brecommend\s+(\d{1,2})\b/i);
+  const count = countMatch ? Math.min(directoryRows.length, Math.max(1, Number(countMatch[1]))) : Math.min(3, directoryRows.length);
+  return formatDirectoryTable(directoryRows.slice(0, count), formatAsk, (row) => stallionWhy(row, spoken));
 }
 
 async function stableIdForAssistantAction(user: User, actionId: string, requested: string | null) {
@@ -1138,6 +1199,9 @@ export async function runGlobalChat(input: {
   let facts: Record<string, unknown> | null = null;
   let reminder: AssistantReminder | null = null;
   let unanswered = false;
+  let degraded = false;
+  let notice: string | null = null;
+  let liveStayblzFacts = emptyLiveStayblzFacts();
   let migrationPending = !ready;
   let emittedDelta = false;
   let streamedReply = "";
@@ -1400,7 +1464,7 @@ export async function runGlobalChat(input: {
         ]),
       );
       const knowledge = settled[0].status === "fulfilled" ? settled[0].value : [];
-      const liveStayblzFacts = settled[1].status === "fulfilled" ? settled[1].value : emptyLiveStayblzFacts();
+      liveStayblzFacts = settled[1].status === "fulfilled" ? settled[1].value : emptyLiveStayblzFacts();
       const webSearchNotes = settled[2].status === "fulfilled" ? settled[2].value : null;
       const modeled = await raceAbort(stream?.signal, callGlobalModel({
         message,
@@ -1430,6 +1494,7 @@ export async function runGlobalChat(input: {
         chips = relevantAssistantChips(spoken, modeled.chips);
         unanswered = modeled.unanswered;
         reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
+        reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts);
       } else {
         const formatAsk = parseAssistantFormatAsk(spoken);
         const directoryRows = parseStallionAsk(spoken).directory ? (liveStayblzFacts.publicStallions.length ? liveStayblzFacts.publicStallions : liveStayblzFacts.stallions) : [];
@@ -1441,13 +1506,15 @@ export async function runGlobalChat(input: {
           navigateTo = howTo.navigateTo;
           highlight = howTo.highlight;
           chips = howTo.chips;
+        } else if (stakesQuestion(spoken) || stakesQuestion(message)) {
+          degraded = true;
+          notice = LIVE_SEARCH_UNAVAILABLE_NOTICE;
+          reply = degradedStakesReply(liveStayblzFacts, now.label, spoken);
+          unanswered = false;
         } else if (formatAsk.table && directoryRows.length) {
           const countMatch = spoken.match(/\brecommend\s+(\d{1,2})\b/i);
           const count = countMatch ? Math.min(directoryRows.length, Math.max(1, Number(countMatch[1]))) : Math.min(3, directoryRows.length);
-          reply = formatDirectoryTable(directoryRows.slice(0, count), formatAsk, (row) => {
-            const bits = [row.farm, row.location, parseStallionAsk(spoken).speed ? "speed / sprint fit" : null].filter(Boolean);
-            return bits.join(", ") || "Listed Quarter Horse stallion";
-          });
+          reply = formatDirectoryTable(directoryRows.slice(0, count), formatAsk, (row) => stallionWhy(row, spoken));
           navigateTo = "/stallions";
           highlight = "stallions";
         } else if (directory && !assistantQuestionNeedsWebSearch(spoken)) {
@@ -1473,6 +1540,7 @@ export async function runGlobalChat(input: {
   if (reply) reply = stripAssistantMarkdownFences(reply) || reply;
   if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
   if (reply) reply = applyAssistantFormat(reply, spoken) || reply;
+  if (reply) reply = enforceAskedStallionTable(reply, spoken, liveStayblzFacts) || reply;
   if (!askedToNavigate(spoken) && !askedToNavigate(message)) {
     navigateTo = null;
     highlight = null;
@@ -1534,6 +1602,8 @@ export async function runGlobalChat(input: {
     beta: true,
     unanswered,
     usage,
+    degraded,
+    notice,
   };
 }
 
