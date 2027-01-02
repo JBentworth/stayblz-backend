@@ -1091,7 +1091,7 @@ let horseCountCache: { at: number; value: number | null } | null = null;
 const HORSE_COUNT_MS = 30_000;
 
 export async function stayblzHorseCount() {
-  if (horseCountCache && Date.now() - horseCountCache.at < HORSE_COUNT_MS && process.env.NODE_ENV !== "test") {
+  if (horseCountCache && Date.now() - horseCountCache.at < HORSE_COUNT_MS && (process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on")) {
     return horseCountCache.value;
   }
   let value: number | null = null;
@@ -1105,7 +1105,7 @@ export async function stayblzHorseCount() {
     const counted = await quietRead<Row[]>(() => supabase.from("stayblz_horses").select("id").limit(1000));
     value = counted.failed || counted.data == null ? null : counted.data.length;
   }
-  if (process.env.NODE_ENV !== "test") horseCountCache = { at: Date.now(), value };
+  if (process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on") horseCountCache = { at: Date.now(), value };
   return value;
 }
 

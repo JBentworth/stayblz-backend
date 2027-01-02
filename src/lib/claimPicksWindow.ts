@@ -2,8 +2,8 @@ import { addDays } from "./claimGame";
 
 /**
  * Day windows and pool-relative value for Claim Game Top 20 picks.
- * Race dates are the stored card dates. "Today" is the America/Denver calendar
- * day already used by the rest of Claim Game (`utahToday`).
+ * Race dates are the stored card dates. "Today" is each track's local calendar
+ * day. The week window still starts on the America/Denver day (`utahToday`).
  */
 
 export const PICKS_WINDOWS = ["today", "tomorrow", "week"] as const;

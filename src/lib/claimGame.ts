@@ -371,18 +371,32 @@ export function isHistoricalRace(raceDate: string, today = utahToday()) {
   return raceDate < today;
 }
 
-/** True when the race date is before today on that track's local calendar. */
-export function claimTargetIsPast(raceDate: string | null | undefined, trackName?: string | null) {
-  const day = dayOf(raceDate);
-  if (!day) return false;
-  const zone = trackTimezone(trackName || "");
-  const todayLocal = new Intl.DateTimeFormat("en-CA", {
+/** Today on that track's local calendar. */
+export function trackLocalToday(trackName?: string | null, trackSlug?: string | null) {
+  const zone = trackTimezone(trackSlug || trackName || "");
+  return new Intl.DateTimeFormat("en-CA", {
     timeZone: zone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
   }).format(boardNow());
-  return day < todayLocal;
+}
+
+/** True when the race date is today on that track's local calendar. */
+export function claimRaceIsToday(raceDate: string | null | undefined, trackName?: string | null, trackSlug?: string | null) {
+  const day = dayOf(raceDate);
+  return !!day && day === trackLocalToday(trackName, trackSlug);
+}
+
+/** True when the race date is before today on that track's local calendar. */
+export function claimTargetIsPast(raceDate: string | null | undefined, trackName?: string | null, trackSlug?: string | null) {
+  const day = dayOf(raceDate);
+  if (!day) return false;
+  return day < trackLocalToday(trackName, trackSlug);
+}
+
+function claimRaceIsPastOnTrack(raceDate: string, trackName?: string | null, trackSlug?: string | null) {
+  return claimTargetIsPast(raceDate, trackName, trackSlug);
 }
 
 /** Path ids may still contain `%7C` when a proxy leaves the horse key encoded. */
@@ -3585,18 +3599,20 @@ async function buildSharedBoard(
   await new Promise<void>((resolve) => setImmediate(resolve));
   const { valueCacheGeneration } = await import("./claimGameValue.js");
   const emptyRead = { rows: [] as Row[], missing: false };
+  const loadFrom = addDays(today, -1);
+  const loadThrough = addDays(through, 1);
   const valuePromise = loadValueWindow(today, through, filters.reportId, userId);
   const pedigreePromise = ensurePedigreeCacheLoaded();
   const reportOnly = filters.reportId ? (await valuePromise).reportOnly === true : false;
   const [cards, entries, days, briefsResult, watchResult, aheadCards, imported] = await Promise.all([
-    reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select(CARD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000)),
-    reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select(ENTRY_COLUMNS).gte("race_date", today).lte("race_date", through).limit(8000)),
-    reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
-    reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
+    reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select(CARD_COLUMNS).gte("race_date", loadFrom).lte("race_date", loadThrough).limit(2000)),
+    reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select(ENTRY_COLUMNS).gte("race_date", loadFrom).lte("race_date", loadThrough).limit(8000)),
+    reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", loadFrom).lte("race_date", loadThrough).eq("status", "published").limit(400)),
+    reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", loadFrom).lte("race_date", loadThrough).limit(500)),
     userId
       ? readWatchRows(userId)
       : Promise.resolve(emptyRead),
-    reportOnly ? emptyRead : loadAheadCards(today, through),
+    reportOnly ? emptyRead : loadAheadCards(loadFrom, loadThrough),
     valuePromise,
     pedigreePromise.then(() => null),
   ]);
@@ -3766,9 +3782,10 @@ async function buildSharedBoard(
     if (++builtCount % 40 === 0) await yieldLoop();
     if (row.scratched === true) continue;
     const raceDate = dayOf(row.race_date);
-    if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
-    const card = cardByRace.get(`${row.code}|${raceDate}|${row.slug}|${row.race_number}`);
-    if (card && raceDate === today && closedStatus(card.status, card.abandoned)) continue;
+    const cardHint = cardByRace.get(`${row.code}|${raceDate}|${row.slug}|${row.race_number}`);
+    if (!raceDate || claimRaceIsPastOnTrack(raceDate, blank(cardHint?.track, 120), blank(row.slug, 100)) || raceDate > addDays(through, 1)) continue;
+    const card = cardHint;
+    if (card && claimRaceIsToday(raceDate, blank(card.track, 120), blank(row.slug, 100)) && closedStatus(card.status, card.abandoned)) continue;
     if (card?.abandoned === true) continue;
     const details = objectOf(row.details);
     const cardDetails = objectOf(card?.details);
@@ -3828,8 +3845,9 @@ async function buildSharedBoard(
     const race = raceById.get(String(runner.race_id));
     const day = race ? dayById.get(String(race.day_id)) : undefined;
     const raceDate = dayOf(day?.race_date);
-    if (!race || !day || !raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
-    if (raceDate === today && closedStatus(race.status, false)) continue;
+    const racingTrack = day ? trackById.get(String(day.track_id)) : undefined;
+    if (!race || !day || !raceDate || claimRaceIsPastOnTrack(raceDate, blank(racingTrack?.name, 120), blank(racingTrack?.code, 12)) || raceDate > addDays(through, 1)) continue;
+    if (claimRaceIsToday(raceDate, blank(racingTrack?.name, 120), blank(racingTrack?.code, 12)) && closedStatus(race.status, false)) continue;
     if (race.status === "cancelled") continue;
     const horse = horseById.get(String(runner.horse_id));
     const horseName = blank(horse?.name, 120);
@@ -3880,9 +3898,9 @@ async function buildSharedBoard(
 
   for (const card of aheadCards.rows) {
     const raceDate = dayOf(card.race_date);
-    if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
     const trackSlug = blank(card.track_slug, 100);
     const trackName = shownTrackName(blank(card.track_name, 120), trackSlug);
+    if (!raceDate || claimRaceIsPastOnTrack(raceDate, trackName, trackSlug) || raceDate > addDays(through, 1)) continue;
     const code = blank(card.code, 20);
     for (const race of aheadRaces(card.races)) {
       if (race.abandoned === true) continue;
@@ -3951,7 +3969,7 @@ async function buildSharedBoard(
     const raceDate = dayOf(brief.race_date);
     const price = wholePrice(brief.claiming_price);
     const horseName = blank(brief.horse_name, 120);
-    if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    if (!raceDate || !horseName || price == null || claimRaceIsPastOnTrack(raceDate, blank(brief.track_name, 120), null) || raceDate > addDays(through, 1)) continue;
     const horseKey = String(brief.horse_key);
     const computed = claimHorseKey(horseName, raceDate, String(brief.track_name ?? ""));
     const existing = built.get(horseKey) ?? built.get(computed);
@@ -3991,7 +4009,7 @@ async function buildSharedBoard(
     const raceDate = dayOf(row.race_date);
     const price = wholePrice(row.claiming_price);
     const horseName = blank(row.horse_name, 200);
-    if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    if (!raceDate || !horseName || price == null || claimRaceIsPastOnTrack(raceDate, blank(row.track_name, 120), blank(row.track_slug, 100)) || raceDate > addDays(through, 1)) continue;
     const entryKey = String(row.entry_key);
     const value = boardValueFromRow(row);
     const existing = built.get(entryKey);
@@ -5263,6 +5281,7 @@ export async function loadEntriesScan(query: Row) {
     meetings: scannedMeetings,
     races: scannedRaces,
     horses: scannedHorses,
+    todayClaimingRaces: scannedRaces.filter((row) => row.isClaiming === true && claimRaceIsToday(String(row.raceDate ?? ""), typeof row.trackName === "string" ? row.trackName : null, typeof row.trackSlug === "string" ? row.trackSlug : null)),
     counts: { meetings: scannedMeetings.length, races: scannedRaces.length, horses: scannedHorses.length },
     truncated,
     emptyReason: empty ? "No meetings, races, or horses are stored for this window." : null,

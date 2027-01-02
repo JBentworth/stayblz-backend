@@ -47,14 +47,18 @@ import {
   runnerConsiderations,
   salesTextFromHistory,
   spokenDistance,
+  labeledWeight,
   type Consideration,
 } from "./stayblzAiRaceNotes";
+import { noteBriefingError, noteBriefingOk } from "./stayblzAiHealth";
 import { formatUsRaceDistance } from "./usRaceDistance";
 
 export const RACE_DISCLOSURE =
   "For entertainment and informational purposes only — not financial, legal, or wagering advice. Verify official track odds, scratches, and program changes before wagering.";
 /** The model call stays inside the website's 45 second abort, after stored facts are loaded. */
 export const BRIEFING_MODEL_TIMEOUT_MS = 25_000;
+/** How long POST waits before answering 202 and letting the client poll. Generation keeps going. */
+export const BRIEFING_PENDING_WAIT_MS = 2_500;
 
 export type BriefingTimings = {
   storedRaceMs: number;
@@ -72,7 +76,7 @@ export type BriefingTimings = {
 
 let lastBriefingTimings: BriefingTimings | null = null;
 const BRIEFING_CACHE_MS = 5 * 60_000;
-export const BRIEFING_TOTAL_TIMEOUT_MS = 2_200;
+export const BRIEFING_TOTAL_TIMEOUT_MS = 2_500;
 export const BRIEFING_FALLBACK_TIMEOUT_MS = 700;
 const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
 
@@ -515,11 +519,11 @@ export async function buildRaceBriefing(user: User, input: {
     : modelHeadline;
   const briefing = fallback
     ? input.factsOnly
-      ? "This view uses the stored race facts. The full briefing can follow."
-      : "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
+      ? "This view uses the stored race facts."
+      : "Stayblz AI could not finish writing this briefing."
     : modelBriefing;
   const summary = fallback
-    ? briefing
+    ? raceOverviewFromFacts(storedRace, input.trackName, input.raceDate, input.raceNumber)
     : cleanBriefingText(text(json.summary, 2000) ?? briefing, storedRace);
   const modelOrder = parseOrder(json.projectedOrder, storedRace);
   const factOrder = rankRunners(storedRace).slice(0, 6).map((runner, index) => ({
@@ -530,7 +534,7 @@ export async function buildRaceBriefing(user: User, input: {
     why: "",
   }));
   const projectedBase = modelOrder.some((row) => thinModelText(row.why)) || !modelOrder.length ? factOrder : modelOrder;
-  const runners = (storedRace?.runners ?? []).map((runner) => {
+  const runners = [...(storedRace?.runners ?? [])].sort((left, right) => programOrder(left.program) - programOrder(right.program) || left.horseName.localeCompare(right.horseName)).map((runner) => {
     const history = historyFor(histories, runner.horseName);
     const connectionsRow = connectionsFor(connections, runner.horseName);
     const bloodstock = bloodstockByHorse.get(foldHorseName(runner.horseName)) ?? {
@@ -544,7 +548,8 @@ export async function buildRaceBriefing(user: User, input: {
       firstDamHistory: "Not on file",
       secondDamHistory: "Not on file",
     };
-    const considerations = runnerConsiderations(storedRace, runner, history, connectionsRow, bloodstock);
+    const carried = labeledWeight(runner, storedRace) ?? { weight: runner.weight, unit: runner.weightUnit, label: null as string | null };
+    const considerations = runnerConsiderations(storedRace, { ...runner, weight: carried.weight, weightUnit: carried.unit }, history, connectionsRow, bloodstock);
     const brief = runnerBriefFromFacts(considerations);
     const record = recordFromHistory(history);
     const starts = finishedStarts(history?.starts);
@@ -557,7 +562,9 @@ export async function buildRaceBriefing(user: User, input: {
       sire: runner.sire,
       dam: runner.dam,
       damSire: runner.damSire,
-      weight: runner.weight,
+      weight: carried.weight ?? runner.weight,
+      weightUnit: carried.unit ?? runner.weightUnit,
+      weightLabel: carried.label,
       runningStyle: runner.runningStyle,
       jockey: runner.jockey,
       trainer: runner.trainer,
@@ -706,8 +713,8 @@ export async function buildRaceBriefing(user: User, input: {
     source: fallback ? "stored_facts" : "model",
     fallbackNote: fallback
       ? input.factsOnly
-        ? "This view uses the stored race facts. The full briefing can follow."
-        : "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
+        ? "The full briefing can follow."
+        : "Stayblz AI could not finish writing this briefing."
       : null,
     factsOnly: !!input.factsOnly,
     cached: false,
@@ -716,5 +723,14 @@ export async function buildRaceBriefing(user: User, input: {
     const { usage: _usage, ...cached } = built;
     briefingCache.set(key, { at: Date.now(), built: cached });
   }
+  if (fallback && !input.factsOnly) noteBriefingError("stored_facts");
+  else if (!input.factsOnly) noteBriefingOk();
   return built;
+}
+
+function programOrder(program: string | null) {
+  const raw = String(program ?? "").trim();
+  const match = raw.match(/^(\d+)([A-Za-z]*)$/);
+  if (!match) return 999;
+  return Number(match[1]) + (match[2] ? (match[2].toUpperCase().charCodeAt(0) - 64) / 100 : 0);
 }

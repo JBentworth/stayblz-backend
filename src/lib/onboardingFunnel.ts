@@ -246,8 +246,10 @@ export async function recordOnboardingEvent(userId: string, event: OnboardingEve
   const horse = horseFollowed(event);
   const dismiss = flowDismissed(event);
   const complete = event.eventType === "onboarding_completed" || (event.completedCount !== null && event.completedCount >= 4);
-  const touched = await touchOnboardingState(userId, { share, alerts, horse, dismiss, complete });
-  if (alerts) await optInReturnNudges(userId);
+  const [touched] = await Promise.all([
+    touchOnboardingState(userId, { share, alerts, horse, dismiss, complete }),
+    alerts ? optInReturnNudges(userId) : Promise.resolve(),
+  ]);
   return { saved: true, shareCompleted: share && touched };
 }
 

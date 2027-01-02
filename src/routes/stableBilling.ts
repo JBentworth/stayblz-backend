@@ -140,40 +140,60 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const [data, name] = await Promise.all([
-      rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id }),
-      stableName(st(req).id),
-    ]);
-    const original = (data.balance ?? {}) as Record<string, unknown>;
-    let balance: Record<string, unknown> = original;
-    try {
-      balance = mergeOverviewBalance(original as never, await presentStableBalance(st(req).id)) as unknown as Record<string, unknown>;
-    } catch {
-      balance = original;
-    }
-    const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>) } : null;
-    if (invoices) {
-      const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-      try {
-        const payments = await rpc<Array<Record<string, unknown>>>(supabase, "billing_stable_payments", {
-          p_stable: st(req).id,
+    const stableId = st(req).id;
+    const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const body = await rememberBarn(stableId, "overview", async () => {
+      const [data, name, presented, paidRows] = await Promise.all([
+        rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: stableId }),
+        stableName(stableId),
+        presentStableBalance(stableId).catch(() => null),
+        rpc<Array<Record<string, unknown>>>(supabase, "billing_stable_payments", {
+          p_stable: stableId,
           p_limit: 5000,
           p_from: from,
           p_to: null,
-        });
-        invoices.paid30 = paid30NetCents(Array.isArray(payments) ? (payments as never) : [], from);
-      } catch {
-        const recent = Array.isArray(data.recentPayments) ? (data.recentPayments as never[]) : [];
-        invoices.paid30 = paid30NetCents(recent, from);
+        }).catch(() => null),
+      ]);
+      const original = (data.balance ?? {}) as Record<string, unknown>;
+      const balance = presented ? mergeOverviewBalance(original as never, presented) as unknown as Record<string, unknown> : original;
+      const invoices = data.invoices && typeof data.invoices === "object" ? { ...(data.invoices as Record<string, unknown>) } : null;
+      if (invoices) {
+        if (Array.isArray(paidRows)) invoices.paid30 = paid30NetCents(paidRows as never, from);
+        else {
+          const recent = Array.isArray(data.recentPayments) ? (data.recentPayments as never[]) : [];
+          invoices.paid30 = paid30NetCents(recent, from);
+        }
       }
-    }
-    res.json({ ...data, invoices: invoices ?? data.invoices, balance, role: st(req).role, stableName: name });
+      return { ...data, invoices: invoices ?? data.invoices, balance, role: st(req).role, stableName: name };
+    });
+    res.json(body);
   }),
 );
 
 async function stableName(stableId: string) {
   const { data } = await supabase.from("member_stables").select("name").eq("id", stableId).maybeSingle();
   return (data?.name as string) ?? "";
+}
+
+const barnReads = new Map<string, { at: number; value: unknown }>();
+const barnInflight = new Map<string, Promise<unknown>>();
+const BARN_READ_MS = 8_000;
+
+async function rememberBarn<T>(stableId: string, key: string, load: () => Promise<T>): Promise<T> {
+  if (process.env.NODE_ENV === "test" && process.env.BARN_CACHE !== "on") return load();
+  const slotKey = `${stableId}|${key}`;
+  const hit = barnReads.get(slotKey);
+  if (hit && Date.now() - hit.at < BARN_READ_MS) return hit.value as T;
+  const running = barnInflight.get(slotKey) as Promise<T> | undefined;
+  if (running) return running;
+  const work = load().then((value) => {
+    barnReads.set(slotKey, { at: Date.now(), value });
+    return value;
+  }).finally(() => {
+    if (barnInflight.get(slotKey) === work) barnInflight.delete(slotKey);
+  });
+  barnInflight.set(slotKey, work);
+  return work;
 }
 
 router.get(
@@ -1182,28 +1202,30 @@ router.get(
   handle(async (req, res) => {
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
-    const payments = await rpc<{ id: string; fee: number; net: number; createdAt?: string }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
-    let decorated = new Map<string, { breakdown?: import("../lib/billing/payoutBalance").FeeBreakdown; payoutStatus?: import("../lib/billing/payoutBalance").PayoutStatus; availableOn?: string | null; fee?: number; net?: number }>();
-    try {
-      const page = await presentPayoutsPage(st(req).id);
-      decorated = new Map(page.payments.map((payment) => [payment.id, payment]));
-    } catch {
-      decorated = new Map();
-    }
-    res.json({
-      payments: payments.map((payment) => {
-        const extra = addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id));
-        const breakdown = extra.breakdown;
-        return withFeeFields({
-          ...payment,
-          ...extra,
-          fee: payment.fee,
-          net: payment.net,
-          cardFee: breakdown?.cardFeePaid,
-          invoiceAmount: breakdown?.invoiceAmount,
-        });
-      }),
+    const stableId = st(req).id;
+    const cacheKey = `payments:${from ?? ""}:${to ?? ""}`;
+    const body = await rememberBarn(stableId, cacheKey, async () => {
+      const [payments, page] = await Promise.all([
+        rpc<{ id: string; fee: number; net: number; createdAt?: string }[]>(supabase, "billing_stable_payments", { p_stable: stableId, p_limit: 200, p_from: from, p_to: to }),
+        presentPayoutsPage(stableId).catch(() => null),
+      ]);
+      const decorated = new Map((page?.payments ?? []).map((payment) => [payment.id, payment]));
+      return {
+        payments: payments.map((payment) => {
+          const extra = addPaymentPayoutFields(payment as Record<string, unknown>, decorated.get(payment.id));
+          const breakdown = extra.breakdown;
+          return withFeeFields({
+            ...payment,
+            ...extra,
+            fee: payment.fee,
+            net: payment.net,
+            cardFee: breakdown?.cardFeePaid,
+            invoiceAmount: breakdown?.invoiceAmount,
+          });
+        }),
+      };
     });
+    res.json(body);
   }),
 );
 

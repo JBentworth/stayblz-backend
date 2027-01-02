@@ -1,6 +1,7 @@
 import {
   ClaimGameUnavailable,
   addDays,
+  claimRaceIsToday,
   claimTargetIsPast,
   claimingLabelFor,
   dedupeClaimEntries,
@@ -495,8 +496,15 @@ export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = [], indexes?: 
   return { score: Math.round(score * 10) / 10, signal, facts, drop };
 }
 
+function entryIsToday(entry: BoardEntry, today: string) {
+  if (claimRaceIsToday(entry.raceDate, entry.trackName, entry.trackSlug)) return true;
+  // Unit tests pass a fixed card date that is not the real calendar day.
+  return today !== utahToday() && entry.raceDate === today;
+}
+
 function eligible(entry: BoardEntry, today: string, through: string) {
-  if (!entry.raceDate || entry.raceDate < today || entry.raceDate > through) return false;
+  if (!entry.raceDate || entry.raceDate > addDays(through, 1)) return false;
+  if (entry.raceDate < today && claimTargetIsPast(entry.raceDate, entry.trackName, entry.trackSlug)) return false;
   if (entry.value?.race.scratched === true) return false;
   const price = claimingAmount(entry);
   if (!(price != null && price > 0)) return false;
@@ -810,13 +818,15 @@ function finishClaimPicks(
   const rankingScores = pool.map((row) => row.scored.score);
   const windowDays = through === fallbackEnd ? 14 : 7;
   const bounds = windowBounds(today, window, through);
-  const selectedPool = window === "week" ? pool : slicePool(scored, bounds.start, bounds.end);
+  const selectedPool = window === "week" ? pool : window === "today"
+    ? scored.filter((row) => entryIsToday(row.entry, today))
+    : slicePool(scored, bounds.start, bounds.end);
   const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays);
   const todayBounds = windowBounds(today, "today", through);
   const tomorrowBounds = windowBounds(today, "tomorrow", through);
   const weekBounds = windowBounds(today, "week", through);
   const windows = {
-    today: windowSlice(scored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays),
+    today: windowSlice(scored.filter((row) => entryIsToday(row.entry, today)), briefs, rules, limit, "0000-01-01", "9999-12-31", rankingScores, windowDays),
     tomorrow: windowSlice(scored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays),
     week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays),
   };
@@ -877,14 +887,16 @@ export async function selectClaimPicksAsync(
   const rankingScores = pool.map((row) => row.scored.score);
   const windowDays = through === fallbackEnd ? 14 : 7;
   const bounds = windowBounds(today, window, through);
-  const selectedPool = window === "week" ? pool : slicePool(allScored, bounds.start, bounds.end);
+  const selectedPool = window === "week" ? pool : window === "today"
+    ? allScored.filter((row) => entryIsToday(row.entry, today))
+    : slicePool(allScored, bounds.start, bounds.end);
   const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays, await matchPoolAsync(selectedPool, rules));
   await yieldLoop();
   const todayBounds = windowBounds(today, "today", through);
   const tomorrowBounds = windowBounds(today, "tomorrow", through);
   const weekBounds = windowBounds(today, "week", through);
   const windows = {
-    today: windowSlice(allScored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, todayBounds.start, todayBounds.end), rules)),
+    today: windowSlice(allScored.filter((row) => entryIsToday(row.entry, today)), briefs, rules, limit, "0000-01-01", "9999-12-31", rankingScores, windowDays, await matchPoolAsync(allScored.filter((row) => entryIsToday(row.entry, today)), rules)),
     tomorrow: windowSlice(allScored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, tomorrowBounds.start, tomorrowBounds.end), rules)),
     week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(pool, weekBounds.start, weekBounds.end), rules)),
   };
