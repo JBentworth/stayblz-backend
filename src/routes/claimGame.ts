@@ -35,7 +35,8 @@ import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { claimGameTrackTrainersOn } from "../lib/features";
 import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
-import { hydrateTargetsPage, persistTargetSnapshot } from "../lib/claimGameTargets";
+import { hydrateTargetsPage, loadTargetDetail, persistTargetSnapshot } from "../lib/claimGameTargets";
+import { slimTargetItem } from "../lib/claimGameFormat";
 import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
 
 const router = Router();
@@ -326,9 +327,15 @@ const sendTargets = asyncRoute(async (req, res) => {
       assertUnlocked(await statusPending);
       const loaded = await itemsPending;
       if (!loaded.ok) throw loaded.error;
-      const page = await hydrateTargetsPage(loaded.page);
+      const page = await Promise.race([
+        hydrateTargetsPage(loaded.page),
+        new Promise<typeof loaded.page>((resolve) => {
+          setTimeout(() => resolve(loaded.page), process.env.NODE_ENV === "test" ? 8_000 : 4_000);
+        }),
+      ]);
+      const items = Array.isArray(page.items) ? page.items.map((row) => slimTargetItem(row as Record<string, unknown>)) : page.items;
       res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
-      res.json({ ...page, targets: page.items });
+      res.json({ ...page, items, targets: items });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -337,6 +344,27 @@ const sendTargets = asyncRoute(async (req, res) => {
 
 router.get("/watchlist", sendTargets);
 router.get("/targets", sendTargets);
+
+router.get(
+  ["/watchlist/:id", "/targets/:id"],
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await statusFor(user));
+      const { listWatchlist } = await import("../lib/claimGame.js");
+      const item = await loadTargetDetail(user.id, String(req.params.id ?? ""), listWatchlist);
+      if (!item) {
+        res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+        return;
+      }
+      res.set("Cache-Control", "private, no-store");
+      res.json({ item });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
 
 router.post(
   ["/watchlist", "/targets"],

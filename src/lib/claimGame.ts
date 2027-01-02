@@ -40,6 +40,14 @@ import { yieldEvery, yieldLoop } from "./yieldLoop";
 import { runAsBackground, withDatabaseDeadline } from "./dbGate";
 import { boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
 import { collectClaimSaleComps, collectSireSaleComps, saleInputFromHistory, type ClaimSaleComp } from "./claimSaleComps";
+import {
+  blackTypeNotesWithoutDam,
+  cleanWatchOuts,
+  compsStatusFor,
+  firstDamLine,
+  formatSalesHistory,
+  salesHistoryTextFor as formattedSalesHistoryText,
+} from "./claimGameFormat";
 import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 
@@ -207,6 +215,8 @@ export interface BoardEntry {
   auctionSales?: unknown;
   verifiedPhoto?: import("./horseVerifiedPhoto").ClaimPickPhoto | null;
   firstDamText?: string | null;
+  firstDamLine?: string | null;
+  compsStatus?: "ready" | "none" | "pending";
   classDrop?: boolean;
   breedingUpside?: boolean;
   hotScore?: number;
@@ -2474,7 +2484,25 @@ function clipNote(value: string | null | undefined, max: number) {
   if (!value) return null;
   const text = value.trim();
   if (!text) return null;
-  return text.length <= max ? text : text.slice(0, max);
+  if (text.length <= max) return text;
+  const sliced = text.slice(0, max);
+  const cut = Math.max(sliced.lastIndexOf(" "), sliced.lastIndexOf("|"), sliced.lastIndexOf(";"));
+  return (cut >= Math.floor(max * 0.6) ? sliced.slice(0, cut) : sliced).replace(/[\s|,;:(-]+$/g, "").trim() || sliced.trim();
+}
+
+function presentWatchOuts(value: string | null | undefined) {
+  return cleanWatchOuts(value, 160);
+}
+
+function presentDamFields(entry: { firstDamText?: string | null; damBlackTypeText?: string | null; dam?: string | null; blackTypeNotes?: string | null }) {
+  const record = entry.firstDamText ?? entry.damBlackTypeText ?? null;
+  const line = firstDamLine(record, entry.dam);
+  return {
+    firstDamText: line ?? record,
+    firstDamLine: line,
+    damBlackTypeText: entry.damBlackTypeText ?? record,
+    blackTypeNotes: blackTypeNotesWithoutDam(entry.blackTypeNotes, record, entry.dam),
+  };
 }
 
 function compactBrief(entry: BoardEntry): Record<string, unknown> | null {
@@ -2484,7 +2512,7 @@ function compactBrief(entry: BoardEntry): Record<string, unknown> | null {
     id: entry.scoutBriefId ?? brief.id ?? null,
     summaryNotes: clipNote(entry.summaryNotes ?? (typeof brief.summaryNotes === "string" ? brief.summaryNotes : null), 180),
     blackTypeNotes: clipNote(entry.blackTypeNotes ?? (typeof brief.blackTypeNotes === "string" ? brief.blackTypeNotes : null), 220),
-    riskNotes: clipNote(entry.riskNotes ?? (typeof brief.riskNotes === "string" ? brief.riskNotes : null), 160),
+    riskNotes: presentWatchOuts(entry.riskNotes ?? (typeof brief.riskNotes === "string" ? brief.riskNotes : null)),
     crossNotes: clipNote(entry.crossNotes, 240),
     reEnteredNote: clipNote(entry.reEnteredNote, 240),
     sireBookNotes: clipNote(entry.sireBookNotes, 180),
@@ -2539,26 +2567,32 @@ const REQUIREMENT_FIELDS = new Set([
 ]);
 
 function salesHistoryTextFor(sales: ClaimValue["salesHistory"] | null | undefined) {
-  const lines = [sales?.salesPq, sales?.catalogSales]
-    .map((line) => (typeof line === "string" ? line.trim() : ""))
-    .filter((line, index, all) => !!line && all.indexOf(line) === index);
-  return lines.length ? lines.join(" · ") : null;
+  return formattedSalesHistoryText(sales);
 }
 
 function boardSaleFields(entry: BoardEntry) {
-  const sales = entry.salesHistory ?? entry.value?.salesHistory ?? null;
-  const own = collectClaimSaleComps(saleInputFromHistory(sales, entry.value?.whyValue));
+  const raw = entry.salesHistory ?? entry.value?.salesHistory ?? null;
+  const sales = formatSalesHistory(raw);
+  const own = collectClaimSaleComps(saleInputFromHistory(sales ?? raw, entry.value?.whyValue));
   const comps = own.length ? own : (entry.sireSaleComps ?? []);
   const earningsUsd = entry.earningsUsd ?? entry.value?.earningsUsd ?? null;
+  const commercialValueEstimate = entry.commercialValueEstimate ?? entry.pickCard?.commercialValueEstimate ?? null;
   return {
-    salesHistory: sales && (sales.salesPq || sales.catalogSales || sales.maxSalePriceUsd != null) ? sales : null,
-    salesHistoryText: salesHistoryTextFor(sales),
+    salesHistory: sales,
+    salesHistoryText: salesHistoryTextFor(sales ?? raw),
     earningsUsd: typeof earningsUsd === "number" ? earningsUsd : null,
     salePriceUsd: own.length ? own[0]!.priceUsd : null,
     comps,
     saleComps: comps,
     compCount: comps.length,
-    commercialValueEstimate: entry.commercialValueEstimate ?? entry.pickCard?.commercialValueEstimate ?? null,
+    commercialValueEstimate,
+    compsStatus: compsStatusFor({
+      compCount: comps.length,
+      comps,
+      commercialValueEstimate,
+      commercialResolved: entry.pickCard?.commercialResolved === true,
+      stayblzScore: entry.stayblzScore ?? entry.pickCard?.stayblzScore ?? null,
+    }),
   };
 }
 
@@ -2592,6 +2626,7 @@ function preserveBoardScoreFields(entry: BoardEntry, next: Row) {
   next.comps = fields.comps;
   next.saleComps = fields.saleComps;
   next.compCount = fields.compCount;
+  next.compsStatus = fields.compsStatus;
   if (entry.auctionSales != null) next.auctionSales = entry.auctionSales;
 }
 
@@ -2613,22 +2648,30 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   if (!keepValue || !entry.value) {
     next.value = null;
     next.summaryNotes = clipNote(entry.summaryNotes, 180);
-    next.blackTypeNotes = clipNote(entry.blackTypeNotes, 220);
-    next.riskNotes = clipNote(entry.riskNotes, 160);
+    const dam = presentDamFields(entry);
+    next.firstDamText = dam.firstDamText;
+    next.firstDamLine = dam.firstDamLine;
+    next.damBlackTypeText = dam.damBlackTypeText;
+    next.blackTypeNotes = clipNote(dam.blackTypeNotes, 220);
+    next.riskNotes = presentWatchOuts(entry.riskNotes);
     next.scoutBriefId = entry.scoutBriefId;
     next.scoutBrief = compactBrief(entry);
     preserveBoardScoreFields(entry, next);
     return next as BoardEntry;
   }
   next.summaryNotes = clipNote(entry.summaryNotes, 180);
-  next.blackTypeNotes = clipNote(entry.blackTypeNotes, 220);
-  next.riskNotes = clipNote(entry.riskNotes, 160);
+  const dam = presentDamFields(entry);
+  next.firstDamText = dam.firstDamText;
+  next.firstDamLine = dam.firstDamLine;
+  next.damBlackTypeText = dam.damBlackTypeText;
+  next.blackTypeNotes = clipNote(dam.blackTypeNotes, 220);
+  next.riskNotes = presentWatchOuts(entry.riskNotes);
   next.scoutBriefId = entry.scoutBriefId;
   next.valueEntryId = entry.valueEntryId;
   next.scoutBrief = compactBrief(entry);
   const value: Row = { ...(entry.value as Row) };
-  value.blackTypeNotes = clipNote(entry.value.blackTypeNotes, 220);
-  value.riskNotes = clipNote(entry.value.riskNotes, 160);
+  value.blackTypeNotes = clipNote(blackTypeNotesWithoutDam(entry.value.blackTypeNotes, entry.firstDamText ?? entry.damBlackTypeText, entry.dam), 220);
+  value.riskNotes = presentWatchOuts(entry.value.riskNotes);
   for (const [key, item] of Object.entries(value)) {
     if (item == null && key !== "earningsToTag" && key !== "saleToTag") delete value[key];
   }
@@ -2776,7 +2819,14 @@ async function readActions(userId: string) {
 type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
 const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
 const PRESENTED_TTL_MS = 20_000;
-const PRESENTED_STALE_MS = 60_000;
+const PRESENTED_STALE_MS = 10 * 60_000;
+const BOARD_READ_MS = process.env.NODE_ENV === "test" ? 8_000 : 4_000;
+let boardPresentHold: Promise<void> | null = null;
+
+/** Tests: hold board presentation so a read can prove it serves the last snapshot. */
+export function holdClaimBoardPresent(hold: Promise<void> | null) {
+  boardPresentHold = hold;
+}
 const presentedRefresh = new Map<string, Promise<PresentedBoard>>();
 type PicksBoardCache = {
   at: number;
@@ -2802,14 +2852,20 @@ function stampPresentedBoard(body: PresentedBoard) {
   return { ...body, generatedAt, updatedAt: generatedAt };
 }
 
-function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
+function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, allowStale = false) {
   if (!presentedCacheOn()) return null;
   const hit = presentedCache.get(presentedKey(userId, filters));
   if (!hit) return null;
-  if (hit.boardAt !== boardAt || hit.overlay !== claimOverlayGeneration(userId)) return null;
+  const overlayMatches = hit.overlay === claimOverlayGeneration(userId);
+  const boardMatches = hit.boardAt === boardAt;
+  if (!allowStale && (!boardMatches || !overlayMatches)) return null;
   const age = Date.now() - hit.at;
-  if (age > PRESENTED_STALE_MS) return null;
-  return { body: stampPresentedBoard(hit.body), fresh: age <= PRESENTED_TTL_MS };
+  if (age > PRESENTED_STALE_MS && !allowStale) return null;
+  return { body: stampPresentedBoard(hit.body), fresh: age <= PRESENTED_TTL_MS && boardMatches && overlayMatches };
+}
+
+function lastPresentedBoard(userId: string, filters: BoardFilters) {
+  return readPresentedBoard(userId, filters, 0, true);
 }
 
 function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, body: PresentedBoard) {
@@ -3270,6 +3326,7 @@ async function loadPresentedEntries(userId: string, days: number) {
 }
 
 async function presentLoadedBoard(userId: string, filters: BoardFilters) {
+  if (boardPresentHold) await boardPresentHold;
   const today = utahToday();
   const through = addDays(today, filters.days);
   const [shared, overlay] = await Promise.all([
@@ -3280,6 +3337,28 @@ async function presentLoadedBoard(userId: string, filters: BoardFilters) {
   ensureDamBlackTypeReady(windowed);
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
+  return body;
+}
+
+async function quickPresentedBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
+  if (!peeked) return null;
+  const overlay = await settleWithin(loadBoardOverlay(userId, today, through), Math.min(BOARD_READ_MS, 1_500), null);
+  const windowed = peeked.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  const body = await presentBoard(
+    userId,
+    filters,
+    windowed,
+    peeked.reportOnly,
+    overlay?.briefsResult ?? { rows: [], missing: false },
+    overlay?.watchResult ?? { rows: [], missing: false },
+    overlay?.actions ?? new Map(),
+    today,
+    through,
+  );
+  keepPresentedBoard(userId, filters, peeked.at, body);
   return body;
 }
 
@@ -3310,11 +3389,28 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       refreshPresentedBoard(userId, filters);
       return cached.body;
     }
+    if (boardPresentHold) {
+      const held = lastPresentedBoard(userId, filters);
+      if (held) {
+        void warmPostedResults(today, through);
+        refreshPresentedBoard(userId, filters);
+        return held.body;
+      }
+    }
     ensureDamBlackTypeReady(peeked.entries);
   }
   // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
   void warmPostedResults(today, through);
-  return presentLoadedBoard(userId, filters);
+  const pending = refreshPresentedBoard(userId, filters);
+  const fresh = await settleWithin(pending.then((body) => body, () => null), BOARD_READ_MS, null);
+  if (fresh) return fresh;
+  const stale = lastPresentedBoard(userId, filters);
+  if (stale) return stale.body;
+  const quick = await settleWithin(quickPresentedBoard(userId, filters), BOARD_READ_MS, null);
+  if (quick) return quick;
+  const lateStale = lastPresentedBoard(userId, filters);
+  if (lateStale) return lateStale.body;
+  return pending;
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -3946,8 +4042,8 @@ async function buildSharedBoard(
     }
     target.notChecked = value.notChecked;
     target.summaryNotes = clipNote(target.summaryNotes, 180);
-    target.blackTypeNotes = clipNote(target.blackTypeNotes, 220);
-    target.riskNotes = clipNote(target.riskNotes, 160);
+    target.blackTypeNotes = clipNote(blackTypeNotesWithoutDam(target.blackTypeNotes, target.firstDamText ?? target.damBlackTypeText, target.dam), 220);
+    target.riskNotes = presentWatchOuts(target.riskNotes);
     target.scoutBrief = compactBrief(target);
   }
 
@@ -4016,11 +4112,18 @@ async function stampBoardScores(entries: BoardEntry[]) {
     if (entry.value?.salesHistory) entry.salesHistory = entry.value.salesHistory;
     if (entry.value?.earningsUsd != null) entry.earningsUsd = entry.value.earningsUsd;
     const fields = boardSaleFields(entry);
+    entry.salesHistory = fields.salesHistory ?? entry.salesHistory;
     entry.salesHistoryText = fields.salesHistoryText;
     entry.salePriceUsd = fields.salePriceUsd;
     entry.comps = fields.comps;
     entry.saleComps = fields.saleComps;
     entry.compCount = fields.compCount;
+    entry.compsStatus = fields.compsStatus;
+    const dam = presentDamFields(entry);
+    entry.firstDamText = dam.firstDamText;
+    entry.firstDamLine = dam.firstDamLine;
+    entry.blackTypeNotes = dam.blackTypeNotes;
+    entry.riskNotes = presentWatchOuts(entry.riskNotes);
   }
 }
 

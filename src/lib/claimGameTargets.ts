@@ -18,6 +18,7 @@ import { applyStoredBlackType, readHorseBlackType } from "./claimGameBlackType";
 import { foldHorse, horseNameKey, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
 import { formfavShareId } from "./horseShare";
 import { horseSexAgeLabel, horseSexLabel } from "./claimGamePolish";
+import { firstDamLine, formatSalesHistory, salesHistoryTextFor, slimTargetItem } from "./claimGameFormat";
 import { shownTrackName } from "./trackNames";
 
 type Row = Record<string, any>;
@@ -203,18 +204,15 @@ function pedigreeLine(sire: string | null, dam: string | null, damSire: string |
 }
 
 function salesText(sales: Row | null) {
-  if (!sales) return null;
-  return [text(sales.salesPq ?? sales.sales_pq, 200), text(sales.catalogSales ?? sales.catalog_sales, 2000)]
-    .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
-    .join(" · ") || null;
+  return salesHistoryTextFor(sales);
 }
 
 function salesObject(raw: unknown) {
-  const sales = raw && typeof raw === "object" ? (raw as Row) : {};
-  return {
-    salesPq: text(sales.sales_pq ?? sales.salesPq, 200),
-    catalogSales: text(sales.catalog_sales ?? sales.catalogSales, 2000),
-    maxSalePriceUsd: whole(sales.max_sale_price_usd ?? sales.maxSalePriceUsd),
+  return formatSalesHistory(raw) ?? {
+    salesPq: null,
+    catalogSales: null,
+    catalogSale: null,
+    maxSalePriceUsd: null,
   };
 }
 
@@ -461,6 +459,8 @@ function snapshotFromEntry(item: Row, entry: BoardEntry) {
     ownBlackTypeText: pick.ownBlackTypeText,
     damBlackTypeText: pick.firstDamText,
     firstDamText: pick.firstDamText,
+    firstDamLine: pick.firstDamLine ?? firstDamLine(pick.firstDamText, dam),
+    compsStatus: pick.compsStatus,
     ownStakesWinner: entry.ownStakesWinner ?? null,
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
     damStakesWinner: entry.damStakesWinner ?? null,
@@ -614,8 +614,21 @@ export async function hydrateTargetsPage<T extends { items?: unknown; pastTarget
     const archivedTargets = Array.isArray(page.archivedTargets)
       ? (pastTargets === page.pastTargets ? await hydrateTargetRows(page.archivedTargets) : pastTargets)
       : page.archivedTargets;
-    return { ...page, items, pastTargets, archivedTargets };
+    const slim = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => slimTargetItem(row as Row)) : rows);
+    return {
+      ...page,
+      items: slim(items) as T["items"],
+      pastTargets: slim(pastTargets) as T["pastTargets"],
+      archivedTargets: slim(archivedTargets) as T["archivedTargets"],
+    };
   } catch {
     return page;
   }
+}
+
+export async function loadTargetDetail(userId: string, id: string, listWatchlist: (userId: string) => Promise<Row[]>) {
+  const items = await listWatchlist(userId);
+  const item = items.find((row) => String(row.id) === id || String(row.horseKey) === id || String(row.entryId) === id);
+  if (!item) return null;
+  return hydrateTargetItem(item);
 }
