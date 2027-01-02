@@ -4,7 +4,7 @@
  * Never downloads, clips, or re-hosts video. Search is not used.
  */
 import { supabase } from "./supabase";
-import { schemaMissing, warnOnce } from "./schemaGap";
+import { schemaMissing } from "./schemaGap";
 import { youtubeKey } from "./youtubeLive";
 import { VIDEO_ID, parseFeed, type YouTubeVideo } from "./youtubeFeed";
 import { parsePlaylistItems, playlistNextPageToken, uploadsPlaylistId } from "./youtubeWorkouts";
@@ -18,6 +18,7 @@ const DEFAULT_LOOKBACK_DAYS = 180;
 const DEFAULT_QUOTA_BUDGET = 1500;
 const DAILY_MS = 6 * 60 * 60_000;
 const FIRST_RUN_MS = 90_000;
+const SCHEMA_RETRY_MS = 5 * 60_000;
 
 export type IndexRunResult = {
   skipped: string | null;
@@ -39,6 +40,7 @@ type StoredRace = {
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
 let sourceOverride: ((channel: RaceVideoChannel, lookbackDays: number) => Promise<ChannelUpload[]>) | null = null;
 
@@ -307,9 +309,10 @@ export async function runRaceVideoIndex(opts: { lookbackDays?: number; now?: num
 
   const probe = await supabase.from("race_videos").select("id").limit(1);
   if (probe.error && schemaMissing(probe.error)) {
-    warnOnce("race-videos-schema", "Race video index tables are missing. Apply migrations/202701090023_race_videos.sql.");
+    console.error("[race-video-index] Race video index tables are missing. Apply migrations/202701090023_race_videos.sql.");
     return { ...empty, skipped: "schema_pending" };
   }
+  if (probe.error) throw probe.error;
 
   const uploads: ChannelUpload[] = [];
   for (let i = 0; i < channels.length; i += RSS_PARALLEL) {
@@ -358,15 +361,33 @@ export async function runRaceVideoIndex(opts: { lookbackDays?: number; now?: num
     videos_seen: uploads.length,
     matches_stored: stored,
   }).catch(() => undefined);
+  console.log(
+    `[race-video-index] stored ${stored} matches from ${uploads.length} uploads across ${channels.length} channels; quota ${budget.used}; youtube key ${key ? "set" : "unset"}`,
+  );
   return result;
+}
+
+function scheduleSchemaRetry() {
+  if (retryTimer || process.env.NODE_ENV === "test" || process.env.RACE_VIDEO_INDEX?.trim().toLowerCase() === "off") return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    void startRaceVideoIndexJob();
+  }, SCHEMA_RETRY_MS);
+  retryTimer.unref?.();
 }
 
 export async function startRaceVideoIndexJob() {
   if (running) return false;
   running = true;
   try {
-    await runRaceVideoIndex();
-    return true;
+    console.log("[race-video-index] starting one index pass");
+    const result = await runRaceVideoIndex();
+    if (result.skipped === "schema_pending") {
+      scheduleSchemaRetry();
+      return false;
+    }
+    if (result.skipped) console.log(`[race-video-index] skipped: ${result.skipped}`);
+    return result.skipped == null;
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";
     await stampState({ last_error: message.slice(0, 240), last_run_at: new Date().toISOString() }).catch(() => undefined);
@@ -377,13 +398,14 @@ export async function startRaceVideoIndexJob() {
   }
 }
 
-/** Daily index plus a startup backfill. One pm2 fork; skipped in tests. */
+/** Startup index after deploy, then every 6 hours. Retries every 5 minutes while the tables are missing. One pm2 fork; skipped in tests. */
 export function startRaceVideoIndex() {
   if (timer || process.env.NODE_ENV === "test" || process.env.RACE_VIDEO_INDEX?.trim().toLowerCase() === "off") return false;
   const run = () => {
     if (running) return;
     void startRaceVideoIndexJob();
   };
+  console.log("[race-video-index] scheduled startup pass in 90s, then every 6 hours");
   setTimeout(run, FIRST_RUN_MS).unref?.();
   timer = setInterval(run, DAILY_MS);
   timer.unref?.();
