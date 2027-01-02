@@ -32,6 +32,7 @@ import {
   useBarnWatchCallFetch,
 } from "./barnWatchCalls";
 import { barnWatchVapid, sendBarnWatchPush } from "./barnWatchPush";
+import { holdsJobLease } from "./jobSupervisor";
 import { startsEscalation, isWarnOnly } from "./barnWatchIngest";
 import {
   cameraAutomaticAlertsAllowed,
@@ -268,7 +269,29 @@ export function recordBarnWatchAlertFailure(event: { id: string; barnId: string;
   });
 }
 
+const standbyDeliveries: Array<{ event: BarnWatchEvent; cameraName: string }> = [];
+
+export function queueStandbyBarnWatchDelivery(event: BarnWatchEvent, cameraName: string) {
+  if (standbyDeliveries.some((item) => item.event.id === event.id)) return;
+  standbyDeliveries.push({ event, cameraName });
+}
+
+export async function flushStandbyBarnWatchDeliveries() {
+  if (!holdsJobLease()) return 0;
+  const pending = standbyDeliveries.splice(0, standbyDeliveries.length);
+  let flushed = 0;
+  for (const item of pending) {
+    await deliverBarnWatchAlert(item.event, item.cameraName);
+    flushed += 1;
+  }
+  return flushed;
+}
+
 export async function deliverBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  if (!holdsJobLease()) {
+    queueStandbyBarnWatchDelivery(event, cameraName);
+    return { ok: true as const, deferred: true as const };
+  }
   await hydrateBarnWatchEscalations();
   await hydrateAttempts(event.barnId, event.id);
   if (!(await claimBarnWatchDelivery(event.barnId, event.id))) {
@@ -902,6 +925,10 @@ export async function cancelCameraEscalationsForWatchMode(barnId: string, camera
 }
 
 export async function handleBarnWatchAlert(event: BarnWatchEvent, cameraName: string) {
+  if (!holdsJobLease()) {
+    queueStandbyBarnWatchDelivery(event, cameraName);
+    return { handled: true, escalated: false, deferred: true, reason: "standby" };
+  }
   return runAsBarnWatch(() => handleBarnWatchAlertInner(event, cameraName));
 }
 

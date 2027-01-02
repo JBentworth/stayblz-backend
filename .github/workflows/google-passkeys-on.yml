@@ -69,36 +69,36 @@ jobs:
             unset NEW_GOOGLE_CLIENT_ID NEW_GOOGLE_CLIENT_SECRET
             healthy() {
               for i in 1 2 3 4 5 6 7 8 9 10; do
-                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then return 0; fi
+                if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null 2>&1; then return 0; fi
                 sleep 3
               done
               return 1
             }
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             healthy
             # pm2 can keep an old copy of a setting that wins over .env; then start once with a clean environment.
             names="FEATURE_PASSKEYS FEATURE_GOOGLE_SIGNIN GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET"
             sleep 2
-            if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "FEATURE_PASSKEYS|FEATURE_GOOGLE_SIGNIN|GOOGLE_OAUTH"; then
+            if pm2 logs "$(bash scripts/active-api-name.sh)" --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "FEATURE_PASSKEYS|FEATURE_GOOGLE_SIGNIN|GOOGLE_OAUTH"; then
               echo "pm2 held old copies: starting the API once with a clean environment"
               clean=""
               for n in $names; do clean="$clean -u $n"; done
-              env $clean pm2 delete stayblz-api
-              env $clean pm2 start ecosystem.config.cjs
+              env $clean pm2 delete "$(bash scripts/active-api-name.sh)"
+              env $clean bash scripts/start-active-api.sh
               pm2 save
               healthy
             fi
-            curl -fsS localhost:4000/api/health
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health
             echo
-            features=$(curl -fsS localhost:4000/api/features)
+            features=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/features)
             echo "$features"
             if ! echo "$features" | grep -q '"passkeys":true'; then
-              echo "::error::Passkeys are still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+              echo "::error::Passkeys are still off after the reload. Check: pm2 logs "$(bash scripts/active-api-name.sh)" --lines 50"
               exit 1
             fi
             if [ "$want_google" = yes ] && ! echo "$features" | grep -q '"googleSignIn":true'; then
-              echo "::error::Google sign-in is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+              echo "::error::Google sign-in is still off after the reload. Check: pm2 logs "$(bash scripts/active-api-name.sh)" --lines 50"
               exit 1
             fi

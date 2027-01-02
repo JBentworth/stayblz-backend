@@ -34,7 +34,7 @@ jobs:
             expected=$(printf '%s' "$EXPECTED_SHA" | cut -c1-12)
             ready=0
             for i in $(seq 1 90); do
-              health=$(curl -fsS localhost:4000/api/health || true)
+              health=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health || true)
               case "$health" in
                 *"$expected"*) ready=1; break ;;
               esac

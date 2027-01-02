@@ -139,87 +139,6 @@ jobs:
             if [ -d dist ]; then mv dist dist-old; fi
             mv dist-next dist
             export RENDER_GIT_COMMIT="$NEW_SHA"
-            # Fork mode, 1 instance: reload restarts the single process. kill_timeout lets in-flight work finish.
-            run pm2 reload ecosystem.config.cjs --update-env
-            pm2 save
-
-            json_health_ok() {
-              node -e '
-                let s = "";
-                process.stdin.on("data", (d) => { s += d; });
-                process.stdin.on("end", () => {
-                  try {
-                    const body = JSON.parse(s);
-                    if (body && body.ok === true && body.version === process.argv[1]) process.exit(0);
-                  } catch {}
-                  process.exit(1);
-                });
-              ' "$1"
-            }
-            http_code() {
-              curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "$1" || echo "000"
-            }
-            non_5xx() {
-              code=$(http_code "$1")
-              case "$code" in
-                5*|000) echo "== $1 -> $code" >> "$LOG"; return 1 ;;
-                *) echo "== $1 -> $code" >> "$LOG"; return 0 ;;
-              esac
-            }
-            gate_once() {
-              want="$1"
-              local_body=$(curl -fsS --max-time 8 http://localhost:4000/api/health || true)
-              public_body=$(curl -fsS --max-time 12 "$PUBLIC_HEALTH" || true)
-              printf '%s' "$local_body" | json_health_ok "$want" || return 1
-              printf '%s' "$public_body" | json_health_ok "$want" || return 1
-              non_5xx http://localhost:4000/api/status || return 1
-              non_5xx http://localhost:4000/api/public/racing/meetings || return 1
-              non_5xx http://localhost:4000/api/pay/processor || return 1
-              non_5xx https://api.stayblz-app.com/api/status || return 1
-              non_5xx https://api.stayblz-app.com/api/public/racing/meetings || return 1
-              non_5xx https://api.stayblz-app.com/api/pay/processor || return 1
-              return 0
-            }
-            wait_for_gate() {
-              want="$1"
-              for i in $(seq 1 30); do
-                if gate_once "$want"; then
-                  echo "== health gate passed for $want on attempt $i" | tee -a "$LOG"
-                  return 0
-                fi
-                sleep 3
-              done
-              echo "== health gate failed for $want after ~90s" | tee -a "$LOG"
-              return 1
-            }
-            rollback_to_prev() {
-              echo "== ROLLBACK starting; restoring $PREV" | tee -a "$LOG"
-              run git checkout --force "$PREV"
-              if [ -d dist-old ]; then
-                rm -rf dist
-                mv dist-old dist
-                echo "== restored dist from dist-old" >> "$LOG"
-              fi
-              LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
-              if [ "$LOCK_HASH" != "$PREV_LOCK_HASH" ] || [ ! -d node_modules ]; then
-                echo "== package-lock changed or node_modules missing; reinstalling for PREV" | tee -a "$LOG"
-                run nice -n 15 npm ci
-                echo "$LOCK_HASH" > .deploy-lock-hash
-              else
-                echo "== rollback npm ci skipped; package-lock.json matches PREV" >> "$LOG"
-              fi
-              export RENDER_GIT_COMMIT="$PREV"
-              # User-requested rollback restart. Stay fork mode, 1 instance.
-              run pm2 restart stayblz-api --update-env
-              pm2 save
-              if wait_for_gate "$PREV_VER"; then
-                echo "== ROLLBACK restored health version $PREV_VER" | tee -a "$LOG"
-                return 0
-              fi
-              echo "== ROLLBACK finished but health did not show $PREV_VER" | tee -a "$LOG"
-              return 1
-            }
-
             # Uploads up to 100 MB (chat files, Marketplace/horse videos). nginx's default is 1 MB, which refused every
             # file over 1 MB after the move to EC2 (found 2026-12-09). Kept here so a rebuilt server gets it too.
             # Never fails the deploy; prints what to do when it can't change nginx.
@@ -246,78 +165,27 @@ jobs:
             else
               echo "WARNING: no passwordless sudo, so nginx's upload size was not checked. Set client_max_body_size 110m (docs/production-config.md)."
             fi
-            # The API needs a few seconds after a reload; wait up to a minute for it to answer.
-            for i in $(seq 1 20); do
-              if curl -fsS localhost:4000/api/health; then break; fi
-              sleep 3
-            done
-            if ! curl -fsS localhost:4000/api/health >/dev/null; then
-              echo "The API did not answer /api/health within a minute after the reload" | tee -a "$LOG"
-              echo "== BAD DEPLOY: $NEW_VER never answered /api/health; rolling back to $PREV_VER" | tee -a "$LOG"
-              if rollback_to_prev; then
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA never answered /api/health; rolled back to $PREV; live health restored" | tee -a "$LOG"
-              else
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA never answered /api/health AND rollback to $PREV did not restore health" | tee -a "$LOG"
-              fi
+            # Blue/green fork deploy: start the idle color, health-check it, switch nginx,
+            # hand over the job lease, then drain the old color. Never cluster mode.
+            export NEW_SHA PREV PREV_LOCK_HASH PUBLIC_HEALTH LOG
+            if ! bash scripts/blue-green-deploy.sh; then
+              echo "== BAD DEPLOY SUMMARY: blue/green deploy of $NEW_SHA failed; see /tmp/stayblz-deploy.log" | tee -a "$LOG"
               tail -n 40 "$LOG"
               exit 1
             fi
-            if ! wait_for_gate "$NEW_VER"; then
-              echo "== BAD DEPLOY: $NEW_VER failed the health gate; rolling back to $PREV_VER" | tee -a "$LOG"
-              if rollback_to_prev; then
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed health/version/critical GETs; rolled back to $PREV; live health restored" | tee -a "$LOG"
-              else
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed health gate AND rollback to $PREV did not restore health" | tee -a "$LOG"
-              fi
-              tail -n 40 "$LOG"
-              exit 1
-            fi
-            # Barn Watch dry-run: walk the alert pipeline against the live barn config and never send.
-            barn_watch_self_test() {
-              token=""
-              if [ -f .env ]; then
-                token=$(grep -E '^BARN_WATCH_SELF_TEST_TOKEN=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
-                if [ -z "$token" ]; then
-                  keys=$(grep -E '^BARN_WATCH_DEVICE_KEYS_JSON=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
-                  token=$(printf '%s' "$keys" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const parsed=JSON.parse(s||"{}");const first=parsed&&typeof parsed==="object"?Object.values(parsed).find(v=>typeof v==="string"&&v.trim()):"" ;process.stdout.write(first||"");}catch{process.stdout.write("");}})')
-                fi
-              fi
-              if [ -z "$token" ]; then
-                echo "== Barn Watch self-test skipped; no device key or self-test token is configured" | tee -a "$LOG"
-                return 0
-              fi
-              body=$(curl -sS --max-time 20 -X POST http://localhost:4000/api/barn-watch/self-test \
-                -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" -d '{}' || true)
-              printf '%s' "$body" | node -e '
-                let s = "";
-                process.stdin.on("data", (d) => { s += d; });
-                process.stdin.on("end", () => {
-                  try {
-                    const body = JSON.parse(s);
-                    if (body && body.ok === true && body.dryRun === true && body.sent === false) process.exit(0);
-                  } catch {}
-                  process.exit(1);
-                });
-              '
-            }
-            if ! barn_watch_self_test; then
-              echo "== BAD DEPLOY: $NEW_VER failed Barn Watch self-test; rolling back to $PREV_VER" | tee -a "$LOG"
-              if rollback_to_prev; then
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed Barn Watch self-test; rolled back to $PREV; live health restored" | tee -a "$LOG"
-              else
-                echo "== BAD DEPLOY SUMMARY: deployed $NEW_SHA failed Barn Watch self-test AND rollback to $PREV did not restore health" | tee -a "$LOG"
-              fi
-              tail -n 40 "$LOG"
-              exit 1
-            fi
-            echo "== Barn Watch self-test passed" | tee -a "$LOG"
+            API_PORT=$(bash scripts/active-api-port.sh)
             # Probe upload size only after the API is answering, so nginx does not log a 502 from connect() failed.
+            if ! curl -fsS "localhost:${API_PORT}/api/health" >/dev/null; then
+              echo "The API did not answer /api/health on the active port after the blue/green switch" | tee -a "$LOG"
+              tail -n 40 "$LOG"
+              exit 1
+            fi
             if sudo -n true 2>/dev/null; then
               code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
                 --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
               [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
             fi
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let api=null;for(const p of apps){const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(p.name==="stayblz-api")api=p;}if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}const env=api.pm2_env||{};if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2 stayblz-api is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2 stayblz-api is not 1 instance");process.exit(1);}}catch(e){console.log("PM2 unread")}})'
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let live=0;for(const p of apps){if(!/^stayblz-api/.test(p.name||""))continue;const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(env.status!=="online")continue;live+=1;if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2",p.name,"is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2",p.name,"is not 1 instance");process.exit(1);}}if(live!==1){console.log("PM2 live stayblz-api count",live);process.exit(1);}}catch(e){console.log("PM2 unread");process.exit(1)}})'
 
       - name: Explain a failed deploy
         if: failure()

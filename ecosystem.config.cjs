@@ -1,6 +1,8 @@
 // PM2 process config for the Stayblz API on EC2.
-// Start:  pm2 start ecosystem.config.cjs
-// Deploy: pm2 reload ecosystem.config.cjs --update-env
+// Fork mode only. Never cluster: the box has about 903 MB RAM, and foaling jobs
+// must run on exactly one process.
+// Blue listens on 4000, green on 4001. Deploy starts only the idle color.
+// Start one color:  pm2 start ecosystem.config.cjs --only stayblz-api-blue
 const { execSync } = require("child_process");
 
 function gitCommit() {
@@ -11,24 +13,30 @@ function gitCommit() {
   }
 }
 
-module.exports = {
-  apps: [
-    {
-      name: "stayblz-api",
-      script: "dist/index.js",
-      cwd: __dirname,            // so loadEnv finds ./.env
-      exec_mode: "fork",
-      instances: 1,              // keep at 1: scheduled jobs run in-process
-      max_memory_restart: "700M",
-      time: true,                // timestamps in pm2 logs
-      // Fork mode cannot roll a second instance. Give the old process time to
-      // finish in-flight requests, and give the new process time to bind :4000.
-      kill_timeout: 8000,
-      listen_timeout: 15000,
-      env: {
-        NODE_ENV: "production",
-        RENDER_GIT_COMMIT: gitCommit(),
-      },
+function apiApp(color, port) {
+  return {
+    name: `stayblz-api-${color}`,
+    script: "dist/index.js",
+    cwd: __dirname,
+    exec_mode: "fork",
+    instances: 1,
+    max_memory_restart: "700M",
+    time: true,
+    // Long enough for in-flight requests and Barn Watch playlist polls to drain.
+    kill_timeout: 22000,
+    listen_timeout: 15000,
+    env: {
+      NODE_ENV: "production",
+      PORT: String(port),
+      STAYBLZ_COLOR: color,
+      STAYBLZ_APP_NAME: `stayblz-api-${color}`,
+      STAYBLZ_JOB_LEASE: "on",
+      STAYBLZ_JOB_MODE: "active",
+      RENDER_GIT_COMMIT: gitCommit(),
     },
-  ],
+  };
+}
+
+module.exports = {
+  apps: [apiApp("blue", 4000), apiApp("green", 4001)],
 };

@@ -110,16 +110,16 @@ jobs:
             cd "$HOME/stayblz-backend"
             want=$(printf '%.12s' "${{ github.sha }}")
             for i in $(seq 1 60); do
-              health=$(curl -fsS localhost:4000/api/health || true)
+              health=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health || true)
               case "$health" in
                 *"$want"*) break ;;
               esac
               sleep 15
             done
             echo "Deployed code stays at $(git rev-parse --short HEAD)"
-            curl -fsS localhost:4000/api/health
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health
             echo
-            health=$(curl -fsS localhost:4000/api/health)
+            health=$(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health)
             case "$health" in
               *"$want"*) ;;
               *)
@@ -127,18 +127,18 @@ jobs:
                 exit 1
                 ;;
             esac
-            prefs=$(curl -s -o /dev/null -w "%{http_code}" localhost:4000/api/alerts/prefs)
+            prefs=$(curl -s -o /dev/null -w "%{http_code}" localhost:$(bash scripts/active-api-port.sh)/api/alerts/prefs)
             echo "prefs $prefs"
             if [ "$prefs" != "401" ]; then
               echo "Signed-out /api/alerts/prefs should answer 401."
               exit 1
             fi
-            started=$(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const apps=JSON.parse(s);const api=apps.find(p=>p.name==="stayblz-api");if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}console.log("PM2",api.name,api.pm2_env&&api.pm2_env.status,"restarts",api.pm2_env&&api.pm2_env.restart_time);if(!api.pm2_env||api.pm2_env.status!=="online")process.exit(1);const up=api.pm2_env.pm_uptime;if(!up)process.exit(1);console.error(new Date(up).toISOString());})' 2>/tmp/stayblz-alert-started)
+            started=$(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const apps=JSON.parse(s);const api=apps.find(p=>/^stayblz-api/.test(p.name||"")&&p.pm2_env&&p.pm2_env.status==="online");if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}console.log("PM2",api.name,api.pm2_env&&api.pm2_env.status,"restarts",api.pm2_env&&api.pm2_env.restart_time);if(!api.pm2_env||api.pm2_env.status!=="online")process.exit(1);const up=api.pm2_env.pm_uptime;if(!up)process.exit(1);console.error(new Date(up).toISOString());})' 2>/tmp/stayblz-alert-started)
             echo "$started"
             since=$(cat /tmp/stayblz-alert-started)
             rm -f /tmp/stayblz-alert-started
             echo "Process started $since"
-            pm2 logs stayblz-api --nostream --lines 400 --raw > "$log" || true
+            pm2 logs "$(bash scripts/active-api-name.sh)" --nostream --lines 400 --raw > "$log" || true
             if ! awk -v since="$since" 'index($0, "Engagement alerts on") && substr($0,1,19) >= substr(since,1,19) { found=1 } END { exit found ? 0 : 1 }' "$log"; then
               echo "Scheduler startup line is missing since this process started."
               exit 1

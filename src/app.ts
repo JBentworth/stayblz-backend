@@ -1,4 +1,5 @@
 import { remember } from "./lib/freshCache";
+import { jobLeaseState } from "./lib/jobSupervisor";
 import { probeTimedOut, statusResponse, type DatabaseState } from "./lib/apiStatus";
 import { pushConfig } from "./lib/push";
 import { deliveryReadiness } from "./lib/deliveryReadiness";
@@ -166,6 +167,9 @@ app.get("/api/health", (_req: Request, res: Response) => {
       .update(process.env.SUPABASE_URL ?? "")
       .digest("hex")
       .slice(0, 12),
+    color: process.env.STAYBLZ_COLOR ?? "single",
+    port: Number(process.env.PORT ?? 4000),
+    jobs: jobLeaseState(),
     time: new Date().toISOString(),
   });
 });

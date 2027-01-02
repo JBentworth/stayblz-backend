@@ -32,7 +32,7 @@ jobs:
             touch .env
             umask 077
             echo "BILLING_ROLLBACK commit $(git rev-parse HEAD)"
-            echo "BILLING_ROLLBACK health $(curl -fsS localhost:4000/api/health)"
+            echo "BILLING_ROLLBACK health $(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health)"
             before=$(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2- || true)
             if [ -z "${before}" ]; then
               echo "BILLING_ROLLBACK BILLING_PROVIDER unset"
@@ -71,15 +71,15 @@ jobs:
             grep -q '^BILLING_PROVIDER=stripe$' .env
             # Keys and webhook secrets stay as they were.
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
-            pm2 reload ecosystem.config.cjs --update-env
+            bash scripts/reload-active-api.sh
             pm2 save
             for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              if curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health >/dev/null; then break; fi
               sleep 3
             done
-            echo "BILLING_AFTER health $(curl -fsS localhost:4000/api/health)"
+            echo "BILLING_AFTER health $(curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/health)"
             echo "BILLING_AFTER BILLING_PROVIDER $(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2-)"
-            curl -fsS localhost:4000/api/pay/processor | node -e '
+            curl -fsS localhost:$(bash scripts/active-api-port.sh)/api/pay/processor | node -e '
               let body = "";
               process.stdin.on("data", (chunk) => { body += chunk; });
               process.stdin.on("end", () => {
@@ -94,6 +94,6 @@ jobs:
                 }
               });
             '
-            webhook_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST localhost:4000/api/billing/webhook/stripe || true)
+            webhook_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST localhost:$(bash scripts/active-api-port.sh)/api/billing/webhook/stripe || true)
             echo "BILLING_AFTER webhook_path /api/billing/webhook/stripe status ${webhook_code}"
-            pm2 logs stayblz-api --lines 80 --nostream 2>/dev/null | grep -E 'processor "stripe"|billing' | tail -n 20 || true
+            pm2 logs "$(bash scripts/active-api-name.sh)" --lines 80 --nostream 2>/dev/null | grep -E 'processor "stripe"|billing' | tail -n 20 || true

@@ -98,7 +98,7 @@ test("the flag workflow is manual, turns passkeys on, and does not print secrets
   assert.match(text, /FEATURE_PASSKEYS on/);
   assert.match(text, /FEATURE_GOOGLE_SIGNIN on/);
   assert.match(text, /GOOGLE_OAUTH_CLIENT_ID/);
-  assert.match(text, /pm2 reload ecosystem\.config\.cjs --update-env/);
+  assert.match(text, /bash scripts\/reload-active-api\.sh/);
   assert.doesNotMatch(text, /echo "\$NEW_GOOGLE/);
   assert.doesNotMatch(text, /echo "\$\{NEW_GOOGLE/);
   assert.doesNotMatch(text, /git reset/);

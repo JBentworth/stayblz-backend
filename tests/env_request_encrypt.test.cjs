@@ -57,6 +57,6 @@ test("the server env request workflow prints the public key markers and never ec
   assert.match(text, /-----STAYBLZ-ENV-PUBKEY-----/);
   assert.match(text, /secrets\.EC2_HOST/);
   assert.match(text, /\$HOST:\$REMOTE_TGZ/);
-  assert.match(text, /pm2 reload ecosystem\.config\.cjs --update-env/);
+  assert.match(text, /bash scripts\/reload-active-api\.sh/);
   assert.equal(text.includes("echo \"$DATABASE_URL\""), false);
 });

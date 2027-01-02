@@ -7,3 +7,6 @@ dist-old/
 !.env.example
 *.log
 .DS_Store
+.stayblz-job-lease/
+.stayblz-active-color
+.stayblz-job-handover
