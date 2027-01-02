@@ -770,8 +770,15 @@ export function hipSession(saleName: string | null, year: number | null, hip: st
 
 export async function loadBarnClients(stableIds: string[]): Promise<BarnClient[]> {
   if (!stableIds.length) return [];
-  const found = await rows(() => supabase.from("billing_clients").select("id,name,archived").in("stable_id", stableIds).limit(80));
+  const found = await rows(() => supabase.from("billing_clients").select("id,name,archived,stable_id").in("stable_id", stableIds).limit(200));
   return found.filter((row) => row.archived !== true && text(row.name, 120)).map((row) => ({ id: String(row.id), name: String(row.name).trim() }));
+}
+
+export function suggestedBillToName(note: string | null) {
+  const lead = String(note ?? "").split(/[:\n]/)[0]?.trim() ?? "";
+  if (lead.length < 3 || lead.length > 80) return null;
+  if (!/[A-Za-z]/.test(lead) || /\$|\d/.test(lead)) return null;
+  return lead;
 }
 
 export async function loadOpenInvoices(stableIds: string[]): Promise<BarnInvoice[]> {
