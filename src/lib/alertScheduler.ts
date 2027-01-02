@@ -3,6 +3,7 @@
  * dedupe key, so a restart does not repeat it. ALERT_SCHEDULER=off stops the timer.
  */
 import { alertSchedulerOn } from "./alertFlags";
+import { waitWhileRequestsRun } from "./dbGate";
 import { flushAlertBundles } from "./alertEngine";
 import { runPaywallWinback } from "./paywallWinback";
 import {
@@ -44,7 +45,7 @@ export async function runAlertPass(now = Date.now()) {
 
 export function startAlertScheduler(): boolean {
   if (timer || !alertSchedulerOn()) return false;
-  const tick = () => void runAlertPass().catch(() => undefined);
+  const tick = () => void waitWhileRequestsRun().then(() => runAlertPass()).catch(() => undefined);
   timer = setTimeout(() => {
     tick();
     timer = setInterval(tick, 5 * 60_000);

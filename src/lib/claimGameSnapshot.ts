@@ -5,8 +5,32 @@
  */
 import { statSync } from "node:fs";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { yieldLoop } from "./yieldLoop";
+
+const WORKER_PARSE_BYTES = 512 * 1024;
+
+/** Large snapshot files are parsed off the API thread so a board restore cannot stall other requests. */
+async function parseSnapshotJson(text: string): Promise<ClaimBoardSnapshot> {
+  if (text.length < WORKER_PARSE_BYTES || process.env.NODE_ENV === "test") {
+    return JSON.parse(text) as ClaimBoardSnapshot;
+  }
+  return new Promise<ClaimBoardSnapshot>((resolve, reject) => {
+    const worker = new Worker(join(__dirname, "jsonParseWorker.js"));
+    const finish = (error: Error | null, value?: ClaimBoardSnapshot) => {
+      void worker.terminate();
+      if (error) reject(error);
+      else resolve(value as ClaimBoardSnapshot);
+    };
+    worker.once("message", (message: { ok?: boolean; value?: ClaimBoardSnapshot; error?: string }) => {
+      if (message?.ok) finish(null, message.value);
+      else finish(new Error(message?.error || "parse_failed"));
+    });
+    worker.once("error", (error) => finish(error));
+    worker.postMessage(text);
+  }).catch(() => JSON.parse(text) as ClaimBoardSnapshot);
+}
 
 /** Written after a rebuild. Version 1 files are still restored so a deploy does not wait on a cold build. */
 export const CLAIM_BOARD_SNAPSHOT_VERSION = 2;
@@ -97,7 +121,8 @@ export async function loadClaimBoardSnapshot(): Promise<ClaimBoardSnapshot | nul
       }
       diskReads += 1;
       await yieldLoop();
-      const next = JSON.parse(await readFile(path, "utf8")) as ClaimBoardSnapshot;
+      const text = await readFile(path, "utf8");
+      const next = await parseSnapshotJson(text);
       await yieldLoop();
       if (!validSnapshot(next)) {
         parsed = null;

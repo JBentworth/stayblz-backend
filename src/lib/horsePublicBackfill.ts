@@ -8,7 +8,7 @@ import { supabase } from "./supabase";
 import { horsePublicLookupV2On } from "./features";
 import { enqueueHorseLookup, jobNeedsLookup, recentlyLookedUp, retryableLookupReason } from "./horseCareerStore";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { runAsBackground } from "./dbGate";
+import { runAsBackground, waitWhileRequestsRun } from "./dbGate";
 import { horseLookupBackfillDailyCap } from "./aiSpendGuard";
 import { lookupHealthCounts, lookupProvidersPaymentRequired, lookupRateLimitedUntil } from "./horsePublicLookup";
 
@@ -216,14 +216,14 @@ export function startHorsePublicBackfill() {
   const kick = () => {
     if (running) return;
     running = true;
-    void runAsBackground(() => backfillOwnerHorses()).finally(() => {
+    void waitWhileRequestsRun().then(() => runAsBackground(() => backfillOwnerHorses())).finally(() => {
       running = false;
     });
   };
   const retry = () => {
     if (retrying) return;
     retrying = true;
-    void runAsBackground(() => retryErroredLookupJobs()).finally(() => {
+    void waitWhileRequestsRun().then(() => runAsBackground(() => retryErroredLookupJobs())).finally(() => {
       retrying = false;
     });
   };

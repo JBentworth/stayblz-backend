@@ -3349,7 +3349,8 @@ async function presentLoadedBoard(userId: string, filters: BoardFilters) {
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  ensureDamBlackTypeReady(windowed);
+  await applyDamBlackTypeFromCacheAsync(windowed);
+  if (!pedigreeCacheIsLoaded()) void warmDamBlackTypeCache().catch(() => undefined);
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
   return body;
@@ -4846,9 +4847,11 @@ async function presentBoard(
     inferEntrySex(entry);
   }
   if (!options?.skipScore) await stampBoardScores(all);
+  await yieldLoop();
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
+  await yieldLoop();
   const trackNames = [...new Map(matched.flatMap((entry) => {
     const name = shownTrackName(entry.trackName, entry.trackSlug) ?? entry.trackName;
     if (!name) return [];
@@ -4876,13 +4879,21 @@ async function presentBoard(
     .filter((entry) => entry.value?.standout)
     .sort((a, b) => (a.value?.standoutRank ?? 999) - (b.value?.standoutRank ?? 999) || (a.value?.sortIndex ?? 0) - (b.value?.sortIndex ?? 0))
     .slice(0, 24);
-  const standouts = standoutRefs.map((entry) => leanBoardEntry(copy(entry), true));
+  const standouts: BoardEntry[] = [];
+  for (const entry of standoutRefs) {
+    standouts.push(leanBoardEntry(copy(entry), true));
+    if (standouts.length % 40 === 0) await yieldLoop();
+  }
   const pageRefs = filters.summaryOnly
     ? []
     : filters.limit == null
       ? matched
       : matched.slice(filters.offset, filters.offset + filters.limit);
-  const paged = pageRefs.map(copy);
+  const paged: BoardEntry[] = [];
+  for (const entry of pageRefs) {
+    paged.push(copy(entry));
+    if (paged.length % 40 === 0) await yieldLoop();
+  }
   const listed = paged.filter((entry) => !entry.value);
   const priced = listed.filter((entry) => entry.claimingPrice != null && entry.claimingPrice > 0);
   const unpricedClaiming = listed.filter((entry) => entry.isClaiming && !(entry.claimingPrice != null && entry.claimingPrice > 0));
@@ -4902,7 +4913,11 @@ async function presentBoard(
     ...tier,
     entries: tier.entries.map((entry) => leanBoardEntry(entry, true)),
   }));
-  const entries = paged.map((entry) => leanBoardEntry(entry, !!entry.value));
+  const entries: BoardEntry[] = [];
+  for (const entry of paged) {
+    entries.push(leanBoardEntry(entry, !!entry.value));
+    if (entries.length % 40 === 0) await yieldLoop();
+  }
   const filtered = all.length > 0 && matched.length === 0;
   const limit = filters.limit;
   const offset = filters.summaryOnly ? 0 : filters.offset;
