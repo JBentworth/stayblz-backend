@@ -1348,37 +1348,29 @@ async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
   const form = sanitizeForm(body.form ?? body.race);
   const factsOnly = body.factsOnly === true || body.facts_only === true;
   let preloadedRace: Awaited<ReturnType<typeof loadStoredRace>> | undefined;
+  let storedTimedOut = false;
   try {
     preloadedRace = await Promise.race([
       loadStoredRace(trackName, raceDate, raceNumber),
       briefingTimeout(BRIEFING_STORED_TIMEOUT_MS),
     ]);
   } catch {
-    const usage = await usageSnapshot(user, "race_briefing").catch(() => null);
-    const body = {
-      headline: `${trackName} race ${raceNumber} — stored-fact briefing`,
-      briefing: "Live briefing unavailable, and the stored race card could not be read in time.",
-      summary: "Live briefing unavailable, and the stored race card could not be read in time.",
-      markdown: "Live briefing unavailable, and the stored race card could not be read in time.",
-      fallback: true,
-      source: "stored_facts",
-      degraded: true,
-      notice: "Live search unavailable — showing Stayblz data",
-      factsOnly: true,
-    };
-    return usage ? withUsage(body, usage) : { status: 200, body };
+    preloadedRace = undefined;
+    storedTimedOut = true;
   }
   let horse: { name: string; source?: string; id: string } | null = null;
   let records: unknown[] = [];
-  try {
-    const bundle = horseName
-      ? await Promise.race([loadHorses(user.id), briefingTimeout(BRIEFING_STORED_TIMEOUT_MS)])
-      : { horses: [], stableHorses: [], stableIds: [] };
-    horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
-    records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
-  } catch {
-    horse = null;
-    records = [];
+  if (!storedTimedOut) {
+    try {
+      const bundle = horseName
+        ? await Promise.race([loadHorses(user.id), briefingTimeout(BRIEFING_STORED_TIMEOUT_MS)])
+        : { horses: [], stableHorses: [], stableIds: [] };
+      horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
+      records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
+    } catch {
+      horse = null;
+      records = [];
+    }
   }
   const briefingInput = {
     horseName,
@@ -1396,9 +1388,30 @@ async function raceBriefingWork(user: User, body: Row): Promise<Answer> {
   try {
     built = await Promise.race([
       buildRaceBriefing(user, briefingInput),
-      briefingTimeout(BRIEFING_TOTAL_TIMEOUT_MS),
+      briefingTimeout(storedTimedOut ? 1_500 : BRIEFING_TOTAL_TIMEOUT_MS),
     ]);
   } catch {
+    if (storedTimedOut) {
+      const usage = await Promise.race([
+        usageSnapshot(user, "race_briefing").catch(() => null),
+        new Promise<null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), 200);
+          if (typeof timer.unref === "function") timer.unref();
+        }),
+      ]);
+      const body = {
+        headline: `${trackName} race ${raceNumber} — stored-fact briefing`,
+        briefing: "Live briefing unavailable, and the stored race card could not be read in time.",
+        summary: "Live briefing unavailable, and the stored race card could not be read in time.",
+        markdown: "Live briefing unavailable, and the stored race card could not be read in time.",
+        fallback: true,
+        source: "stored_facts",
+        degraded: true,
+        notice: "Live search unavailable — showing Stayblz data",
+        factsOnly: true,
+      };
+      return usage ? withUsage(body, usage) : { status: 200, body };
+    }
     return storedBriefingAnswer(user, { horseName, trackName, raceDate, raceNumber, mode });
   }
   const storedRace = built.storedRace;

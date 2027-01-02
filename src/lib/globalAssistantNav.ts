@@ -267,6 +267,10 @@ export function destinationFromMessage(message: string) {
 
 export const FOALING_TRACKER_PATH = "/workspace/reproduction?tab=foaling";
 export const INVOICE_PATH = "/workspace/billing/invoices";
+export const ADD_HORSE_PATH = "/account/horses";
+export const CLIENTS_PATH = "/workspace/billing/clients";
+export const REPRODUCTION_PATH = "/workspace/reproduction";
+export const INVENTORY_PATH = "/inventory";
 
 export function foalingTrackerHowTo(message: string) {
   const strict = /\bexactly\s+3\s+bullet/i.test(message) || /\bno other text\b/i.test(message);
@@ -304,6 +308,79 @@ export function invoiceSendHowTo() {
   ].join("\n");
 }
 
+function howToAsk(text: string) {
+  return /\b(how do i|how can i|how to|where do i|show me how)\b/i.test(text);
+}
+
+export function addHorseHowTo() {
+  return [
+    "To add a horse:",
+    "",
+    "1. Open Account.",
+    "2. Open My horses.",
+    "3. Choose Add horse.",
+    "4. Enter the name and known facts, then save.",
+    "5. Save registry papers on the horse if you have them.",
+    "",
+    `[My horses](${ADD_HORSE_PATH})`,
+  ].join("\n");
+}
+
+export function addClientHowTo() {
+  return [
+    "To add an owner or client:",
+    "",
+    "1. Open MY BARN in the sidebar.",
+    "2. Open Barn office.",
+    "3. Open Clients.",
+    "4. Choose Add client.",
+    "5. Save the name, and an email or US phone if you have one.",
+    "",
+    "Saving a client does not email or text them. Invite is a separate step on the client page.",
+    "",
+    `[Clients](${CLIENTS_PATH})`,
+  ].join("\n");
+}
+
+export function recordBreedingHowTo() {
+  return [
+    "To record a breeding:",
+    "",
+    "1. Open MY BARN in the sidebar.",
+    "2. Open Reproduction.",
+    "3. Open the mare.",
+    "4. Save the stallion, breeding method, and breeding dates on that cycle.",
+    "",
+    `[Reproduction](${REPRODUCTION_PATH})`,
+  ].join("\n");
+}
+
+export function recordFoalingHowTo() {
+  return [
+    "To record a foaling:",
+    "",
+    "1. Open MY BARN in the sidebar.",
+    "2. Open Reproduction.",
+    `3. Open the Foaling tab: [Foaling Tracker](${FOALING_TRACKER_PATH}).`,
+    "4. Open the mare and save the foaling.",
+    "",
+    `[Foaling Tracker](${FOALING_TRACKER_PATH})`,
+  ].join("\n");
+}
+
+export function addTrainerHowTo() {
+  return [
+    "To add a trainer:",
+    "",
+    "1. Choose the stable.",
+    "2. Open Inventory.",
+    "3. Open the barn horse.",
+    "4. Save the trainer on that horse.",
+    "",
+    `[Inventory](${INVENTORY_PATH})`,
+  ].join("\n");
+}
+
 export function assistantNavHowTo(message: string) {
   const text = message.trim();
   if (/\bfoaling tracker\b/i.test(text) && /\b(how do i|how can i|how to|where do i|open|get to)\b/i.test(text)) {
@@ -314,12 +391,52 @@ export function assistantNavHowTo(message: string) {
       chips: [{ label: "Open Foaling Tracker", navigateTo: FOALING_TRACKER_PATH, highlight: "foaling" }],
     };
   }
-  if (/\b(how do i|how can i|how to|where do i)\b/i.test(text) && /\bsend (?:an |the )?invoice\b/i.test(text)) {
+  if (howToAsk(text) && /\bsend (?:an |the )?invoice\b/i.test(text)) {
     return {
       reply: invoiceSendHowTo(),
       navigateTo: INVOICE_PATH,
       highlight: "invoices",
       chips: [{ label: "Open Invoices", navigateTo: INVOICE_PATH, highlight: "invoices" }],
+    };
+  }
+  if (howToAsk(text) && /\badd (?:a |an )?(?:new )?horse\b/i.test(text)) {
+    return {
+      reply: addHorseHowTo(),
+      navigateTo: ADD_HORSE_PATH,
+      highlight: "add-horse",
+      chips: [{ label: "Add a horse", navigateTo: ADD_HORSE_PATH, highlight: "add-horse" }],
+    };
+  }
+  if (howToAsk(text) && /\badd (?:a |an )?(?:new )?(?:owner|client)\b/i.test(text)) {
+    return {
+      reply: addClientHowTo(),
+      navigateTo: CLIENTS_PATH,
+      highlight: "clients",
+      chips: [{ label: "Open clients", navigateTo: CLIENTS_PATH, highlight: "clients" }],
+    };
+  }
+  if (howToAsk(text) && /\brecord (?:a |the )?breeding\b/i.test(text)) {
+    return {
+      reply: recordBreedingHowTo(),
+      navigateTo: REPRODUCTION_PATH,
+      highlight: "reproduction",
+      chips: [{ label: "Open Reproduction", navigateTo: REPRODUCTION_PATH, highlight: "reproduction" }],
+    };
+  }
+  if (howToAsk(text) && /\b(?:record|add|log) (?:a |the )?foaling\b/i.test(text)) {
+    return {
+      reply: recordFoalingHowTo(),
+      navigateTo: FOALING_TRACKER_PATH,
+      highlight: "foaling",
+      chips: [{ label: "Open Foaling Tracker", navigateTo: FOALING_TRACKER_PATH, highlight: "foaling" }],
+    };
+  }
+  if (howToAsk(text) && /\badd (?:a |an )?(?:new )?trainer\b/i.test(text)) {
+    return {
+      reply: addTrainerHowTo(),
+      navigateTo: INVENTORY_PATH,
+      highlight: "inventory",
+      chips: [{ label: "Open Inventory", navigateTo: INVENTORY_PATH, highlight: "inventory" }],
     };
   }
   return null;

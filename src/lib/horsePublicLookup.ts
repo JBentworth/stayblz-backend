@@ -6,6 +6,7 @@
  * Tests stay offline unless a fetch stub is installed.
  */
 import { aiConnection } from "./stayblzAiEngine";
+import { aiProviderStatus, noteAiProviderOutcome, resetAiProviderOutcomesForTests } from "./aiProviderOutcomes";
 import { webSearchEnabled } from "./stayblzAiSearch";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
@@ -84,6 +85,7 @@ const lastProviderOutcome: Record<"gemini" | "xai", ProviderOutcome> = {
 
 function noteProviderOutcome(provider: "gemini" | "xai", status: ProviderOutcome["status"], httpStatus: number | null) {
   lastProviderOutcome[provider] = { status, at: new Date().toISOString(), httpStatus };
+  noteAiProviderOutcome(provider, status, httpStatus);
 }
 
 function outcomeFromHttp(status: number): ProviderOutcome["status"] {
@@ -122,6 +124,7 @@ export function resetHorsePublicLookupForTests() {
   sawPaymentRequired = null;
   lastProviderOutcome.gemini = { status: "unknown", at: null, httpStatus: null };
   lastProviderOutcome.xai = { status: "unknown", at: null, httpStatus: null };
+  resetAiProviderOutcomesForTests();
 }
 
 export function geminiCooloffMs() {
@@ -130,16 +133,26 @@ export function geminiCooloffMs() {
 }
 
 export function lookupProviderStatus() {
+  const shared = aiProviderStatus();
+  const pick = (provider: "gemini" | "xai") => {
+    const local = lastProviderOutcome[provider];
+    const remote = shared.last[provider];
+    if (!remote.at) return local;
+    if (!local.at) return remote;
+    return remote.at >= local.at ? remote : local;
+  };
+  const gemini = pick("gemini");
+  const xai = pick("xai");
   return {
-    gemini: lastProviderOutcome.gemini.status === "unknown" ? "unknown" : lastProviderOutcome.gemini.status,
-    geminiAt: lastProviderOutcome.gemini.at,
-    geminiHttpStatus: lastProviderOutcome.gemini.httpStatus,
-    xai: lastProviderOutcome.xai.status === "unknown" ? "unknown" : lastProviderOutcome.xai.status,
-    xaiAt: lastProviderOutcome.xai.at,
-    xaiHttpStatus: lastProviderOutcome.xai.httpStatus,
+    gemini: gemini.status === "unknown" ? "unknown" : gemini.status,
+    geminiAt: gemini.at,
+    geminiHttpStatus: gemini.httpStatus,
+    xai: xai.status === "unknown" ? "unknown" : xai.status,
+    xaiAt: xai.at,
+    xaiHttpStatus: xai.httpStatus,
     last: {
-      gemini: { ...lastProviderOutcome.gemini },
-      xai: { ...lastProviderOutcome.xai },
+      gemini: { ...gemini },
+      xai: { ...xai },
     },
   };
 }

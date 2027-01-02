@@ -6,6 +6,7 @@ import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
 import { noteStayblzAiProvider, outcomeFromHttp } from "./stayblzAiProviderStatus";
 import type { User } from "../types";
+import { noteAiProviderHttp, noteAiProviderOutcome } from "./aiProviderOutcomes";
 
 /**
  * Stayblz AI. $19/month, 100 included runs, and $0.25 per extra run are Stayblz prices.
@@ -382,6 +383,25 @@ function denverOffsetMinutes(date: Date) {
 }
 
 /** The current Stayblz billing month, America/Denver, as UTC instants. */
+const unloggedAssistantRuns = new Map<string, { period: string; count: number }>();
+
+export function resetAssistantChatUsageMemory() {
+  unloggedAssistantRuns.clear();
+}
+
+export function bumpUnloggedAssistantRun(userId: string) {
+  const period = billingPeriod().start;
+  const current = unloggedAssistantRuns.get(userId);
+  if (!current || current.period !== period) unloggedAssistantRuns.set(userId, { period, count: 1 });
+  else current.count += 1;
+}
+
+export function unloggedAssistantRunCount(userId: string) {
+  const current = unloggedAssistantRuns.get(userId);
+  if (!current || current.period !== billingPeriod().start) return 0;
+  return current.count;
+}
+
 export function billingPeriod(now = new Date()) {
   const label = new Intl.DateTimeFormat("en-CA", { timeZone: APP_ZONE, year: "numeric", month: "2-digit" }).format(now);
   const [year, month] = label.split("-").map(Number);
@@ -583,6 +603,9 @@ export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const paywallsOff = settings.enforcePaywalls !== true;
   const free = complimentary || paywallsOff;
   const periodUsage = usageFrom(usage.rows, free, pricing.includedCredits);
+  const extra = unloggedAssistantRunCount(user.id);
+  periodUsage.creditsUsed += extra;
+  if (!free) periodUsage.creditsRemaining = Math.max(0, pricing.includedCredits - periodUsage.creditsUsed);
   const { aiPaidRunsOn } = await import("./aiPaidRunsConfig.js");
   if (aiPaidRunsOn() && !complimentary) {
     try {
@@ -848,9 +871,11 @@ async function geminiJson(
       if (response.status === 404 && model !== DEFAULT_GEMINI_TIER1_MODEL) continue;
       if (!response.ok) {
         noteStayblzAiProvider("gemini", outcomeFromHttp(response.status), response.status);
+        noteAiProviderHttp("gemini", response.status);
         logModelFailure({ host: GEMINI_HOST_NAME, model, status: response.status, errorType: "http", feature });
         return { ok: false, status: response.status, timeout: false };
       }
+      noteAiProviderHttp("gemini", response.status);
       const body = (await response.json()) as Record<string, unknown>;
       const content = geminiTexts(body).join("\n");
       if (!content) {
@@ -878,6 +903,7 @@ async function geminiJson(
       const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
       const timeout = name === "AbortError";
       noteStayblzAiProvider("gemini", timeout ? "timeout" : "error", lastStatus);
+      noteAiProviderOutcome("gemini", timeout ? "timeout" : "error", lastStatus);
       logModelFailure({
         host: GEMINI_HOST_NAME,
         model,
@@ -920,8 +946,14 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
     });
     if (!response.ok) {
       noteStayblzAiProvider(provider, outcomeFromHttp(response.status), response.status);
+      if (provider === "xai" || host === "generativelanguage.googleapis.com") {
+        noteAiProviderHttp(host === "generativelanguage.googleapis.com" ? "gemini" : "xai", response.status);
+      }
       logModelFailure({ host, model: connection.model, status: response.status, errorType: "http", feature });
       throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+    if (provider === "xai" || host === "generativelanguage.googleapis.com") {
+      noteAiProviderHttp(host === "generativelanguage.googleapis.com" ? "gemini" : "xai", response.status);
     }
     const body = (await response.json()) as {
       choices?: { message?: { content?: string } }[];
@@ -942,6 +974,9 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
   } catch (error) {
     if (error instanceof StayblzAiUnavailable) throw error;
     const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name ?? "") : "";
+    if (name === "AbortError" && (provider === "xai" || host === "generativelanguage.googleapis.com")) {
+      noteAiProviderOutcome(host === "generativelanguage.googleapis.com" ? "gemini" : "xai", "timeout", 408);
+    }
     const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code ?? "") : "";
     if (error instanceof SyntaxError) {
       noteStayblzAiProvider(provider, "error", null);
