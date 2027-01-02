@@ -120,6 +120,10 @@ export type BarnWatchEvent = {
   rollupSince?: string | null;
   rollupParentId?: string | null;
   feedbackReason?: string | null;
+  feedbackNote?: string | null;
+  feedbackAction?: string | null;
+  feedbackBy?: string | null;
+  feedbackAt?: string | null;
 };
 
 type ProbeCache = { at: number; ok: boolean };
@@ -456,6 +460,16 @@ export async function barnWatchCanConfigure(user: User, barnId: string) {
   try {
     const role = await barnMembershipRole(user.id, barnId);
     return role === "owner" || role === "manager";
+  } catch {
+    return false;
+  }
+}
+
+/** Barn membership owner only. Managers and platform admins are not included. */
+export async function barnWatchIsMembershipOwner(user: User, barnId: string) {
+  if (user.passwordSetupRequired) return false;
+  try {
+    return (await barnMembershipRole(user.id, barnId)) === "owner";
   } catch {
     return false;
   }
@@ -1082,12 +1096,13 @@ export function storeBarnWatchEvent(event: BarnWatchEvent) {
   events.push(event);
   if (events.length > EVENT_CAP) events.splice(0, events.length - EVENT_CAP);
   void persistBarnWatchEvent(event);
+  const ingestSnap = (event as BarnWatchEvent & { snapshot?: unknown }).snapshot;
   logBarnWatch("event accepted", {
     barnId: event.barnId,
     cameraId: event.cameraId,
     type: event.type,
     confidence: event.confidence,
     at: event.at,
-    hasSnapshot: Boolean(event.snapshotUrl),
+    hasSnapshot: typeof ingestSnap === "string" && ingestSnap.startsWith("memory:"),
   });
 }

@@ -107,7 +107,15 @@ async function call(path, { method = "GET", token, body, headers } = {}) {
   } catch {
     data = text;
   }
-  return { status: response.status, data, text, buf, type: response.headers.get("content-type") };
+  return {
+    status: response.status,
+    data,
+    text,
+    buf,
+    type: response.headers.get("content-type"),
+    cacheControl: response.headers.get("cache-control"),
+    nosniff: response.headers.get("x-content-type-options"),
+  };
 }
 
 async function postEvent({ id, ts, type, severity = "warning", snapshot = true }) {
@@ -156,10 +164,13 @@ test("alert history includes local time fields, severity, and an authorized snap
   assert.equal(row.at, "2027-01-01T13:12:00.000Z");
   assert.equal(row.timezone, "America/Denver");
   assert.equal(row.hasSnapshot, true);
+  assert.equal(row.snapshotStatus, "available");
   assert.equal(row.snapshotPath, `/api/barns/${barnId}/watch-events/${created.data.eventId}/snapshot.jpg`);
   const shot = await call(row.snapshotPath, { token: memberToken });
   assert.equal(shot.status, 200);
   assert.match(String(shot.type), /image\/jpeg/);
+  assert.equal(shot.cacheControl, "private, no-store");
+  assert.equal(shot.nosniff, "nosniff");
   assert.equal(shot.buf[0], 0xff);
   assert.equal(shot.buf[1], 0xd8);
   assert.equal((await call(row.snapshotPath, { token: strangerToken })).status, 403);
@@ -409,4 +420,168 @@ test("owner can read learned lines and reset training; manager cannot", async ()
   });
   assert.equal(tuning.data.cameras[0].restless.windows.length, 0);
   assert.equal((await call("/api/barn-watch/device/tuning")).status, 401);
+});
+
+async function simulateSnapshotMemoryLoss() {
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchIngest.resetBarnWatchIngest();
+  barnWatchIngest.forgetBarnWatchIngestSnapshots();
+  barnWatchFeedback.forgetBarnWatchFeedbackMemory();
+}
+
+test("alert history lists stored snapshots after restart and after the 6h memory TTL", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  const armed = await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  assert.equal(armed.status, 200, JSON.stringify(armed.data));
+  const created = await postEvent({ id: "evt-restart-snap", ts: "2027-01-01T13:12:00.000Z", type: "restless" });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const stored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [created.data.eventId]);
+  assert.equal(stored.rows.length, 1);
+
+  await simulateSnapshotMemoryLoss();
+  const afterRestart = await call(`/api/barns/${barnId}/watch-events`, { token: memberToken });
+  assert.equal(afterRestart.status, 200, JSON.stringify(afterRestart.data));
+  const restarted = afterRestart.data.find((event) => event.id === created.data.eventId);
+  assert.equal(restarted.hasSnapshot, true);
+  assert.equal(restarted.snapshotStatus, "available");
+  assert.equal(restarted.snapshotPath, `/api/barns/${barnId}/watch-events/${created.data.eventId}/snapshot.jpg`);
+  const shot = await call(restarted.snapshotPath, { token: memberToken });
+  assert.equal(shot.status, 200);
+  assert.equal(shot.buf[0], 0xff);
+
+  barnWatchFeedback.pruneBarnWatchFeedbackSnapshots(Date.now() + 7 * 60 * 60 * 1000);
+  barnWatchIngest.forgetBarnWatchIngestSnapshots();
+  const afterTtl = await call(`/api/barns/${barnId}/watch-events`, { token: memberToken });
+  const expired = afterTtl.data.find((event) => event.id === created.data.eventId);
+  assert.equal(expired.hasSnapshot, true);
+  assert.equal(expired.snapshotStatus, "available");
+  assert.equal(expired.snapshotUrl, restarted.snapshotPath);
+});
+
+test("event snapshots stay barn scoped and honor invite access", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  const otherBarnId = (await db.query("insert into member_stables(name, owner_id) values ('Other Watch Barn', $1) returning id", [stranger])).rows[0].id;
+  await db.query(
+    "insert into stable_memberships(stable_id, user_id, display_name, role) values ($1,$2,'Stranger','owner')",
+    [otherBarnId, stranger],
+  );
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+    [otherBarnId]: [{ id: "otherstall", name: "Other stall" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({
+    [barnId]: "device-secret-1",
+    [otherBarnId]: "device-secret-2",
+  });
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  await call(`/api/barns/${otherBarnId}/cameras/otherstall/monitoring`, {
+    method: "PUT",
+    token: strangerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  const created = await postEvent({ id: "evt-scope-snap", ts: "2027-01-01T14:00:00.000Z", type: "restless" });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const other = await call("/api/barn-watch/device/events", {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-2", "Idempotency-Key": "evt-other-snap" },
+    body: {
+      id: "evt-other-snap",
+      ts: "2027-01-01T14:01:00.000Z",
+      camera: "otherstall",
+      type: "restless",
+      severity: "warning",
+      details: {},
+      snapshot: TINY_JPEG.toString("base64"),
+    },
+  });
+  assert.equal(other.status, 200, JSON.stringify(other.data));
+
+  const ownPath = `/api/barns/${barnId}/watch-events/${created.data.eventId}/snapshot.jpg`;
+  assert.equal((await call(ownPath, { token: memberToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/watch-events/${other.data.eventId}/snapshot.jpg`, { token: memberToken })).status, 404);
+  assert.equal((await call(`/api/barns/${otherBarnId}/watch-events/${created.data.eventId}/snapshot.jpg`, { token: strangerToken })).status, 404);
+  assert.equal((await call(ownPath, { token: strangerToken })).status, 403);
+  assert.equal((await call(ownPath)).status, 401);
+
+  const invited = await call(`/api/barns/${barnId}/watch-invites`, {
+    method: "POST",
+    token: ownerToken,
+    body: { email: "stranger-feedback@example.test", name: "Vet" },
+  });
+  assert.equal(invited.status, 201, JSON.stringify(invited.data));
+  const token = invited.data.copyableLink.split("/").pop();
+  assert.equal((await call(`/api/barns/watch-invites/${token}/accept`, { method: "POST", token: strangerToken })).status, 200);
+  assert.equal((await call(ownPath, { token: strangerToken })).status, 200);
+  assert.equal((await call(`/api/barns/${barnId}/watch-invites/${invited.data.id}`, { method: "DELETE", token: ownerToken })).status, 200);
+  assert.equal((await call(ownPath, { token: strangerToken })).status, 403);
+
+  barnWatch.forgetBarnWatchEventRuntime();
+  barnWatchFeedback.forgetBarnWatchFeedbackMemory();
+  barnWatchIngest.forgetBarnWatchIngestSnapshots();
+  const orphanId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  await db.query(
+    "insert into barn_watch_event_snapshots(event_id, stable_id, camera_id, jpeg_base64) values ($1,$2,$3,$4)",
+    [orphanId, barnId, "foalingstall1", TINY_JPEG.toString("base64")],
+  );
+  const orphan = await call(`/api/barns/${barnId}/watch-events/${orphanId}/snapshot.jpg`, { token: memberToken });
+  assert.equal(orphan.status, 200);
+  assert.equal(orphan.cacheControl, "private, no-store");
+});
+
+test("offline events without a JPEG report snapshotStatus offline", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  const created = await postEvent({
+    id: "evt-offline-snap",
+    ts: new Date().toISOString(),
+    type: "no_video",
+    severity: "critical",
+    snapshot: false,
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const listed = await call(`/api/barns/${barnId}/watch-events`, { token: memberToken });
+  const row = listed.data.find((event) => event.id === created.data.eventId);
+  assert.equal(row.hasSnapshot, false);
+  assert.equal(row.snapshotStatus, "offline");
+  assert.equal(row.snapshotPath, null);
+});
+
+test("a failed watcher JPEG write is retried once", async () => {
+  process.env.FEATURE_BARN_WATCH = "on";
+  await camerasJson({
+    [barnId]: [{ id: "foalingstall1", name: "Foaling Stall 1" }],
+  });
+  process.env.BARN_WATCH_DEVICE_KEYS_JSON = JSON.stringify({ [barnId]: "device-secret-1" });
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { mode: "foaling", sensitivity: "high" },
+  });
+  barnWatchFeedback.forceBarnWatchSnapshotWriteError({ code: "57014", message: "forced snapshot write error" }, 1);
+  const created = await postEvent({ id: "evt-retry-snap", ts: "2027-01-01T15:00:00.000Z", type: "restless" });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(barnWatchFeedback.barnWatchSnapshotWriteAttempts() >= 2, true);
+  const stored = await db.query("select event_id from barn_watch_event_snapshots where event_id=$1", [created.data.eventId]);
+  assert.equal(stored.rows.length, 1);
+  barnWatchFeedback.forceBarnWatchSnapshotWriteError(null);
 });

@@ -1,6 +1,6 @@
 # Claim Game Jan 1 live QA
 
-Pre-merge `main` is `7e4d05c4ae1602c971abde6d2c43d424dc810026`. Board, picks, and watchlist reads serve the last snapshot within a short budget. Catalog sales, comps status, watch-outs, and first-dam labels are formatted at the API. Claim Game stays free. No migration. To roll back, redeploy `7e4d05c4ae1602c971abde6d2c43d424dc810026`.
+Pre-merge `main` is `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`. Board, picks, and watchlist reads serve the last snapshot within a short budget. Catalog sales, comps status, watch-outs, and first-dam labels are formatted at the API. Claim Game stays free. No migration. To roll back, redeploy `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`.
 
 # Add Horse AI Fill regression fallback
 
