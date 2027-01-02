@@ -497,6 +497,11 @@ function runnerFromEntry(row: Record<string, unknown>) {
     barrier: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
     age: Number.isInteger(Number(row.age)) ? Number(row.age) : null,
     sex: text(row.sex, 40),
+    foalYear: Number.isInteger(Number((row.details as { foalYear?: unknown } | null)?.foalYear))
+      ? Number((row.details as { foalYear?: unknown }).foalYear)
+      : Number.isInteger(Number(row.foaled_year))
+        ? Number(row.foaled_year)
+        : null,
     sire: text(row.sire, 120),
     dam: text(row.dam, 120),
     careerPrizeMoney: null,

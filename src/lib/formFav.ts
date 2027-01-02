@@ -23,6 +23,9 @@ import { isDatabaseBusy, withBusyBackoff } from "./dbBusy";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
 import { utahToday } from "./appTime";
+import { presentRaceCardAges } from "./raceRunnerAge";
+import { ppFilesState } from "./ppFiles";
+import { supabase } from "./supabase";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -1377,8 +1380,9 @@ function form(w: RaceWhere) {
       claim: num(r?.claim),
       claimingPrice: money.perRunner[index] ?? null,
       barrier: num(r?.barrier),
-      age: num(r?.age),
+      age: num(r?.age) ?? (typeof r?.age === "string" && /^\d{1,2}$/.test(r.age.trim()) ? Number(r.age) : null),
       sex: str(r?.sex),
+      foalYear: num(r?.foalYear) ?? num(r?.foaledYear) ?? num(r?.foaled) ?? num(r?.foalingYear),
       sire: str(r?.sire),
       dam: str(r?.dam),
       careerPrizeMoney: str(r?.careerPrizeMoney),
@@ -1612,7 +1616,12 @@ export async function race(input: RaceWhere) {
     void startRaceLoad(w, key).catch(() => undefined);
     return hit.value;
   }
-  return startRaceLoad(w, key);
+  try {
+    return await startRaceLoad(w, key);
+  } catch (error) {
+    if (hit) return hit.value;
+    throw error;
+  }
 }
 
 async function enrichRaceCard<T extends { form: Record<string, unknown>; predictions?: unknown; results?: unknown }>(
@@ -1632,7 +1641,8 @@ async function enrichRaceCard<T extends { form: Record<string, unknown>; predict
     );
     const marked = await attachStoredCardFields(withHrn as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
     const enriched = await attachAheadDetails(marked, w);
-    return { ...enriched, ...stamp };
+    const aged = await withRaceAges(enriched, w.date);
+    return { ...aged, ...stamp, ppFiles: ppFilesState(Array.isArray(aged.form?.runners) ? aged.form.runners as Array<{ form?: unknown; last20Starts?: unknown }> : []) };
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timed = await Promise.race([
@@ -1647,13 +1657,45 @@ async function enrichRaceCard<T extends { form: Record<string, unknown>; predict
   void work.then((value) => {
     if (raceCacheOn()) rememberRace(raceAnswerKey(w), value);
   }).catch(() => undefined);
-  return { ...body, ...stamp };
+  const aged = await withRaceAges(body, w.date);
+  return { ...aged, ...stamp, ppFiles: ppFilesState(Array.isArray(aged.form?.runners) ? aged.form.runners as Array<{ form?: unknown; last20Starts?: unknown }> : []) };
+}
+
+async function foalYearsForRunners(runners: unknown): Promise<Map<string, number>> {
+  const names = Array.isArray(runners)
+    ? [...new Set(runners.map((row) => (row && typeof row === "object" && typeof (row as { name?: unknown }).name === "string" ? String((row as { name: string }).name).trim() : "")).filter(Boolean))]
+    : [];
+  const found = new Map<string, number>();
+  if (!names.length) return found;
+  try {
+    const { data } = await supabase.from("racing_horses").select("name,foaled_year").in("name", names.slice(0, 40)).limit(40);
+    for (const row of data ?? []) {
+      const name = typeof row.name === "string" ? row.name.trim().toLowerCase() : "";
+      const year = Number(row.foaled_year);
+      if (name && Number.isInteger(year) && year >= 1980 && year <= 2100) found.set(name, year);
+    }
+  } catch {
+    /* Age still falls back to the source card. */
+  }
+  return found;
+}
+
+async function withRaceAges<T extends { form?: Record<string, unknown> | null }>(body: T, raceDate: string): Promise<T> {
+  const runners = body.form && Array.isArray(body.form.runners) ? body.form.runners : [];
+  const years = await Promise.race([
+    foalYearsForRunners(runners),
+    new Promise<Map<string, number>>((resolve) => {
+      const timer = setTimeout(() => resolve(new Map()), 400);
+      timer.unref?.();
+    }),
+  ]);
+  return presentRaceCardAges(body, raceDate, years);
 }
 
 async function raceUncached(w: RaceWhere) {
   const racingP = racingRace(w).catch(() => null);
   const storedP = storedCatalogCard(w).catch(() => null);
-  const own = await racingP;
+  const [own, storedReady] = await Promise.all([racingP, storedP]);
   if (own?.form) {
     const today = nyDay(Date.now());
     const tomorrow = shiftDay(today, 1);
@@ -1667,7 +1709,7 @@ async function raceUncached(w: RaceWhere) {
       );
     }
   }
-  const stored = await storedP;
+  const stored = storedReady;
   if (stored) {
     return enrichRaceCard(
       { form: stored.form, predictions: stored.predictions, results: stored.results },

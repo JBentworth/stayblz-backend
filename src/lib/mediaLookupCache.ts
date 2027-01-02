@@ -57,6 +57,10 @@ export async function rememberMediaLookup<T>(key: string, load: () => Promise<T>
   inflight.set(key, work);
   try {
     return await work;
+  } catch (error) {
+    const kept = slots.get(key) as Slot<T> | undefined;
+    if (kept) return kept.value;
+    throw error;
   } finally {
     if (inflight.get(key) === work) inflight.delete(key);
   }

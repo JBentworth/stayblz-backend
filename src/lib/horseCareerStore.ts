@@ -9,6 +9,7 @@ import { auctionNameKey, hostAllowed } from "./auction/facts";
 import { lookupHorsePublic, type HorsePublicLookupResult } from "./horsePublicLookup";
 import { emptyFacts, type HorseLookupFacts, type LookupStatus } from "./horsePublicLookupParse";
 import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { pickLifetimeRecord } from "./lifetimeRecord";
 
 type Row = Record<string, any>;
 
@@ -133,6 +134,39 @@ export async function mergeCareerStarts(horse: { name?: string | null; formfav_n
   };
 }
 
+async function alignCareerSummaryRecord(
+  horse: { name?: string | null; formfav_name?: string | null; formfav_code?: string | null },
+  summary: CareerSummaryView,
+): Promise<CareerSummaryView> {
+  const name = String(horse.formfav_name || horse.name || "").trim();
+  if (!name) return summary;
+  try {
+    const { careerStatsFor } = await import("./publicHorseHistory.js");
+    const code = horse.formfav_code === "harness" ? "harness" : "gallops";
+    const stats = await careerStatsFor(code, name);
+    const picked = pickLifetimeRecord([
+      stats,
+      summary.starts != null
+        ? { starts: summary.starts, wins: summary.wins ?? 0, places: summary.seconds ?? 0, shows: summary.thirds ?? 0, earnings: summary.earningsCents != null ? summary.earningsCents / 100 : null, source: summary.source }
+        : null,
+    ]);
+    if (!picked) return summary;
+    return {
+      ...summary,
+      starts: picked.starts,
+      wins: picked.wins,
+      seconds: picked.places,
+      thirds: picked.shows,
+      earningsCents: picked.earnings != null ? Math.round(picked.earnings * 100) : summary.earningsCents,
+      peakFigure: summary.peakFigure,
+      source: picked.source ?? summary.source,
+      status: "found",
+    };
+  } catch {
+    return summary;
+  }
+}
+
 export function applySummaryToStats(
   stats: { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null },
   summary: CareerSummaryView | null,
@@ -198,6 +232,7 @@ export async function horsePageExtras(horseId: string, horse: Row): Promise<Hors
   ]);
   let summary = summaryView(summaries.get(horseId), "unknown");
   summary = await mergeCareerStarts(horse, summary);
+  summary = await alignCareerSummaryRecord(horse, summary);
   const profile = profiles.get(horseId);
   const pending = job.data?.status === "pending" || job.data?.status === "running";
   if (summary.starts == null && pending) summary = { ...summary, status: "pending" };

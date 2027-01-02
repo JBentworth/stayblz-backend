@@ -62,6 +62,10 @@ export async function rememberHorseMedia(
   inflight.set(path, work);
   try {
     return await work;
+  } catch (error) {
+    const kept = slots.get(path);
+    if (kept) return kept;
+    throw error;
   } finally {
     if (inflight.get(path) === work) inflight.delete(path);
   }

@@ -4,6 +4,7 @@ import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/fo
 import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { remember } from '../lib/freshCache';
+import { PP_FILES_EMPTY } from '../lib/ppFiles';
 import { loadRacingOverviewFast } from '../lib/racingOverviewLoad';
 import { withDatabaseDeadline } from '../lib/dbGate';
 import { supabase } from '../lib/supabase';
@@ -178,12 +179,23 @@ async function racingOverviewFromSections() {
   return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
 }
 
+let overviewInflight: Promise<Record<string, unknown>> | null = null;
+
 async function racingOverviewBody() {
-  try {
-    return await loadRacingOverviewFast();
-  } catch {
-    return racingOverviewFromSections();
-  }
+  if (overviewInflight) return overviewInflight;
+  const work = (async () => {
+    try {
+      const body = await loadRacingOverviewFast();
+      return { ...body, ppFiles: PP_FILES_EMPTY };
+    } catch {
+      const body = await racingOverviewFromSections();
+      return { ...body, ppFiles: PP_FILES_EMPTY };
+    }
+  })().finally(() => {
+    if (overviewInflight === work) overviewInflight = null;
+  });
+  overviewInflight = work;
+  return work;
 }
 
 /** Fill the dashboard racing overview after boot so the first visitor is not the cold path. */

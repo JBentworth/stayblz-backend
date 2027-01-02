@@ -39,6 +39,8 @@ import { prefetchClaimScoreInputs, scoreHorseLikeClaimGame, type ClaimScorePrefe
 import { entryClassDrop, peekCachedClaimPickCard } from "./claimGame";
 import { stayblzPublicPayload } from "./claimPickScore";
 import { utahToday } from "./appTime";
+import { historyTrackName, peakFigureFromAbout } from "./historyTrack";
+import { pickLifetimeRecord } from "./lifetimeRecord";
 import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
 import { inferPublicBreed, namedBreed } from "./publicHorseBreed";
 import { directoryBreedForParent, pedigreeLinksFor, peekStallionNameIndex, type PedigreeLinks } from "./stallionNameIndex";
@@ -330,7 +332,7 @@ export function mergeHistoryRows(rows: HistoryRace[]): HistoryRace[] {
 export function careerStartToRace(start: CachedCareerStart, breed: string | null): HistoryRace {
   return emptyRace({
     date: start.raceDate,
-    track: start.trackName,
+    track: historyTrackName(start.trackName) ?? start.trackName,
     raceNumber: publishedCareerRaceNumber(start),
     race: start.raceType,
     status: "finished",
@@ -390,7 +392,7 @@ async function formfavHistory(code: string, name: string): Promise<HistoryRace[]
     out.push(
       emptyRace({
         date,
-        track: text(race.track) ?? text(race.slug),
+        track: historyTrackName(text(race.track), race.slug) ?? text(race.track) ?? text(race.slug),
         raceNumber: int(race.race_number),
         race: text(race.race_name, 80) ?? text(race.race_class, 80),
         status: "finished",
@@ -450,7 +452,7 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
     out.push(
       emptyRace({
         date,
-        track: text(card?.track) ?? text(entry.slug),
+        track: historyTrackName(text(card?.track), entry.slug) ?? text(card?.track) ?? text(entry.slug),
         raceNumber: int(entry.race_number),
         race: text(card?.race_name, 80) ?? text(card?.race_class, 80),
         status,
@@ -882,7 +884,7 @@ function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
   return notes.length ? notes.join(" ") : null;
 }
 
-const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true };
+const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 6_000, keepLast: true };
 const ENTRIES_AHEAD_CACHE = { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 4_000, keepLast: true };
 const ENTRIES_AHEAD_LIMIT = 80;
 
@@ -964,10 +966,14 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     race.video = indexedVideos.get(historyVideoKey(race)) ?? matchVideo(race, name, clips);
     race.replayUrl = race.video?.embedUrl ?? null;
     race.finish = race.finishPosition;
+    race.track = historyTrackName(race.track) ?? race.track;
     race.race = race.race ?? race.raceClass ?? race.raceType;
     race.raceType = race.raceType ?? race.raceClass;
+    race.distance = race.distance ?? race.condition ?? null;
+    race.surface = race.surface ?? race.condition ?? null;
     if (!race.breed) race.breed = text(racing.horse?.breed);
   }
+  fillHistoryRaceGaps(races);
   const fromStarts = statsFromRaces(races);
   const storedStats = statsFromRaces(stored);
   const claim = claims[0];
@@ -1007,6 +1013,8 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     webBackfillPriceCents: webPrice,
   };
   applyStoredPublicFacts(body, facts);
+  applyLifetimeRecord(body);
+  applyPeakFigure(body);
   const racingIdentity = { sire: facts.sire ?? text(racing.horse?.sire) ?? text(profile?.sire), dam: facts.dam ?? text(racing.horse?.dam) ?? text(profile?.dam) };
   applyInferredBreed(body, code, facts, racing.horse?.breed, horseProfile);
   if (horseProfile) {
@@ -1154,20 +1162,76 @@ function applyInferredBreed(
  * keep profile.career on that fuller record. yearStats stay counted from the
  * stored race rows only; no race rows are added.
  */
-function alignProfileCareer(body: PublicHorseHistory) {
-  const profile = body.profile;
-  const stats = body.careerStats;
-  if (!profile || !stats || !stats.starts) return;
-  const current = profile.career;
-  profile.career = {
-    year: "career",
-    starts: stats.starts,
-    wins: stats.wins,
-    places: stats.places,
-    shows: stats.shows ?? 0,
-    earnings: stats.earnings ?? current?.earnings ?? null,
-    bestFigure: current?.bestFigure ?? null,
+function fillHistoryRaceGaps(races: HistoryRace[]) {
+  const byDay = new Map<string, HistoryRace>();
+  for (const race of races) {
+    const key = `${race.date}|${race.raceNumber ?? ""}`;
+    const current = byDay.get(key);
+    if (!current) {
+      byDay.set(key, race);
+      continue;
+    }
+    if (!current.race && race.race) current.race = race.race;
+    if (!current.distance && race.distance) current.distance = race.distance;
+    if (!current.surface && race.surface) current.surface = race.surface;
+    if (!race.race && current.race) race.race = current.race;
+    if (!race.distance && current.distance) race.distance = current.distance;
+    if (!race.surface && current.surface) race.surface = current.surface;
+  }
+}
+
+function applyLifetimeRecord(body: PublicHorseHistory) {
+  const listed = statsFromRaces(body.races);
+  const picked = pickLifetimeRecord([
+    body.careerStats,
+    body.profile?.career ? { ...body.profile.career, source: body.profile.sources?.[0] ?? "profile" } : null,
+    listed,
+  ]);
+  if (!picked) return;
+  body.careerStats = {
+    starts: picked.starts,
+    wins: picked.wins,
+    places: picked.places,
+    shows: picked.shows,
+    earnings: picked.earnings ?? body.careerStats?.earnings ?? body.profile?.career?.earnings ?? null,
+    source: picked.source ?? body.careerStats?.source ?? "career",
   };
+  if (body.profile) {
+    body.profile.career = {
+      year: "career",
+      starts: body.careerStats.starts,
+      wins: body.careerStats.wins,
+      places: body.careerStats.places,
+      shows: body.careerStats.shows ?? 0,
+      earnings: body.careerStats.earnings ?? body.profile.career?.earnings ?? null,
+      bestFigure: body.profile.career?.bestFigure ?? null,
+    };
+  }
+}
+
+function applyPeakFigure(body: PublicHorseHistory) {
+  const fromRaces = body.races.reduce<number | null>((best, race) => {
+    const figure = race.speedFigure ?? race.rating;
+    return figure != null ? Math.max(best ?? 0, figure) : best;
+  }, null);
+  const peak = body.profile?.career?.bestFigure ?? fromRaces ?? peakFigureFromAbout(body.about) ?? peakFigureFromAbout(body.facts?.about);
+  if (peak == null) return;
+  if (body.profile) {
+    body.profile.career = {
+      year: "career",
+      starts: body.profile.career?.starts ?? body.careerStats?.starts ?? null,
+      wins: body.profile.career?.wins ?? body.careerStats?.wins ?? null,
+      places: body.profile.career?.places ?? body.careerStats?.places ?? null,
+      shows: body.profile.career?.shows ?? body.careerStats?.shows ?? null,
+      earnings: body.profile.career?.earnings ?? body.careerStats?.earnings ?? null,
+      bestFigure: peak,
+    };
+  }
+}
+
+function alignProfileCareer(body: PublicHorseHistory) {
+  applyLifetimeRecord(body);
+  applyPeakFigure(body);
 }
 
 function attachPedigreeLinks(body: PublicHorseHistory) {
@@ -1265,7 +1329,43 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
-  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  try {
+    return await remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  } catch (error) {
+    const stored = await loadStoredHorseHistory(code, name).catch(() => null);
+    if (stored) return stored;
+    throw error;
+  }
+}
+
+async function loadStoredHorseHistory(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
+  const [history, entries, racing] = await Promise.all([
+    formfavHistory(code, name),
+    formfavEntries(code, name),
+    racingHistory(name),
+  ]);
+  const races = mergeHistoryRows([...history, ...entries, ...racing.races]).sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
+  for (const race of races) {
+    race.track = historyTrackName(race.track) ?? race.track;
+    race.race = race.race ?? race.raceClass ?? race.raceType;
+  }
+  fillHistoryRaceGaps(races);
+  const listed = statsFromRaces(races);
+  const body: PublicHorseHistory = {
+    code,
+    name,
+    races,
+    careerStats: listed,
+    videoCoverageNote: coverageNote(races, []),
+    photo: null,
+    historyRefreshing: true,
+    sources: [...new Set(races.map((row) => row.source).filter((value): value is string => !!value))],
+    canBackfillWithWeb: false,
+    webBackfillPriceCents: 10,
+  };
+  applyLifetimeRecord(body);
+  applyPeakFigure(body);
+  return body;
 }
 
 function storedEquibaseEarnings(details: unknown): number | null {

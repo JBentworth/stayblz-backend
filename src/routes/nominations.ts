@@ -2,6 +2,8 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
+import { isDatabaseBusy } from "../lib/dbBusy";
+import { dueFields } from "../lib/dueStatus";
 import { nominationsHubOn, nominationsOn, stakesUpcomingPastOn, trackPhotoUploadOn } from "../lib/features";
 import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
 import {
@@ -38,6 +40,14 @@ function fail(res: Response, err: unknown) {
   if (err instanceof TrackPhotoError) return res.status(err.status).json({ error: err.message, code: err.code });
   console.error("[nominations] database error");
   return res.status(503).json({ error: "Nominations are unavailable.", code: "unavailable" });
+}
+
+const lastSchedule = new Map<string, Record<string, unknown>>();
+
+function scheduleFallback(key: string) {
+  const kept = lastSchedule.get(key);
+  if (!kept) return null;
+  return { ...kept, stale: true, degraded: true };
 }
 
 function headerText(value: unknown) {
@@ -230,11 +240,36 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
     // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
     const started = Date.now();
-    const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000, keepLast: true }, () =>
-      nominations.scheduleFor(me(req).id, null, window, types, month),
-    );
-    res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
-    res.json(body);
+    try {
+      const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 6_000, keepLast: true }, () =>
+        nominations.scheduleFor(me(req).id, null, window, types, month),
+      );
+      if (body && typeof body === "object") lastSchedule.set(key, body as Record<string, unknown>);
+      res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch (err) {
+      const kept = scheduleFallback(key);
+      if (kept) {
+        res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
+        res.json(kept);
+        return;
+      }
+      if (isDatabaseBusy(err) || (err instanceof Error && err.name === "FreshTimeout")) {
+        res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
+        res.json({
+          schedule: [],
+          items: [],
+          nominations: [],
+          nominationSummary: { pointedCount: 0, nominatedCount: 0 },
+          skipped: { unsetBreed: 0, unsetFoalYear: 0 },
+          prompts: [],
+          stale: true,
+          degraded: true,
+        });
+        return;
+      }
+      throw err;
+    }
   } catch (err) {
     fail(res, err);
   }

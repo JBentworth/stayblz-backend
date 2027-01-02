@@ -1,3 +1,9 @@
+# Jan 2 2 AM MT live sweep
+
+Pre-merge `main` is `2c3b9add`. Nominations schedule, Claim Game picks, and community media degrade to the last good answer or a 200 empty body when the database is busy. Race-card age is foaling year against the race date. Horse history uses one lifetime record, maps track slugs, and fills a blank peak figure. Admin racing lists default to US tracks. Nomination due status is computed against today. No migration.
+
+To roll this back, revert the squash-merge, or deploy `2c3b9add0cf22590e7fcd600f099e3373d39fcb9`. Rollback SHA: `2c3b9add0cf22590e7fcd600f099e3373d39fcb9`.
+
 # AI Fill live lookup unavailable
 
 Pre-merge `main` is `0b58b790`. Gemini and xAI 401/402/403, 429, 5xx, and timeouts are classified on AI Fill and lookup-public. Stored Stayblz records still fill when live lookup is down. A miss with no stored data returns `code: "live_lookup_unavailable"`. Health probe 402 is `payment_required`. No migration.

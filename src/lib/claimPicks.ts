@@ -1267,6 +1267,50 @@ function stalePicksFor(userId: string, limit: number, rules: ScoutRules | null |
   return null;
 }
 
+function lastPicksEvenIfOld() {
+  return lastSharedPicks ? currentPicksBody(lastSharedPicks) : null;
+}
+
+function emptyPicksBody(window: PicksWindow): PicksBody {
+  const generatedAt = new Date().toISOString();
+  const emptySlice = { start: "", end: "", pickCount: 0, poolSize: 0, dates: [] as string[] };
+  return {
+    window,
+    windowStart: "",
+    windowEnd: "",
+    weekStart: "",
+    weekEnd: "",
+    windowDays: window === "week" ? 7 : 1,
+    poolSize: 0,
+    windowPoolSize: 0,
+    generatedAt,
+    updatedAt: generatedAt,
+    count: 0,
+    exactMatchCount: 0,
+    totalEvaluated: 0,
+    evaluatedDates: [],
+    nextActiveRacingDate: null,
+    windows: { today: emptySlice, tomorrow: emptySlice, week: emptySlice },
+    todayPickCount: 0,
+    tomorrowPickCount: 0,
+    weekPickCount: 0,
+    emptyReason: EMPTY_COMPILING,
+    picks: [],
+    nearMisses: [],
+    rulesSummary: {
+      activeRules: DEFAULT_SCOUT_RULES,
+      hasActiveRules: false,
+      exactMatchCount: 0,
+      closestMatchCount: 0,
+      totalPoolCount: 0,
+      minPicks: 0,
+      needsAdjustment: false,
+      mostRestrictiveRule: null,
+      ruleBreakdown: [],
+    },
+  };
+}
+
 async function withPicksDeadline<T>(work: Promise<T>, fallback: () => T | null): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1308,15 +1352,15 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
   try {
     const body = await withPicksDeadline(
       computeClaimPicks(userId, limit, rulesOverride, window, started),
-      () => stalePicksFor(userId, limit, peekedRules, window),
+      () => stalePicksFor(userId, limit, peekedRules, window) ?? lastPicksEvenIfOld(),
     );
     return notePicksOk(body);
   } catch (error) {
     lastPicksErrorAt = Date.now();
-    const kept = stalePicksFor(userId, limit, peekedRules, window);
+    const kept = stalePicksFor(userId, limit, peekedRules, window) ?? lastPicksEvenIfOld();
     if (kept) return kept;
-    if (error instanceof ClaimGameUnavailable) throw error;
-    throw new ClaimGameUnavailable("Top 20 picks aren't available right now. Try again.");
+    console.error("[claim-game] picks degraded", error instanceof Error ? error.message : error);
+    return emptyPicksBody(window);
   }
 }
 

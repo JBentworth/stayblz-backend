@@ -14,6 +14,7 @@ import {
   type RegistryCode,
   type RegistryEvent,
 } from "./careNetwork";
+import { evidenceRecordConfidence } from "./evidenceConfidence";
 
 export { OWNERSHIP_DISCLAIMER };
 
@@ -262,7 +263,7 @@ export function evidenceView(row: any) {
     ownerNameOnRecord: row.owner_name_on_record as string,
     event: row.event as string,
     source: row.source as string,
-    matchConfidence: Number(row.match_confidence),
+    matchConfidence: evidenceRecordConfidence(row),
     matchedAt: (row.matched_at as string | null) ?? null,
     ownerHorseId: (row.owner_horse_id as string | null) ?? null,
   };
@@ -297,8 +298,10 @@ export async function ingestRegistryEvidence(body: Record<string, unknown>) {
   }
   const rawReference = typeof body.messageId === "string" ? body.messageId.trim().slice(0, 200) : "";
   const input: EvidenceInput = { registry, registrationNumber, ownerNameOnRecord, event, source, rawReference, parsed, reviewer: null };
-  const scored = event === "transfer" ? [] : await scoreClaims(input);
-  const best = scored.reduce((max, row) => Math.max(max, row.confidence), 0);
+  const scored = event === "transfer" ? await scoreClaims(input) : await scoreClaims(input);
+  const matched = scored.reduce((max, row) => Math.max(max, row.confidence), 0);
+  const complete = input.registry && input.registrationNumber && input.ownerNameOnRecord ? 0.7 : input.registry && input.registrationNumber ? 0.5 : 0;
+  const best = Math.max(matched, complete);
   const row = await insertEvidence(input, best);
   const outcome = event === "transfer" ? await autoApproveFromEvidence(row.id, input) : await autoDocument(row.id, input);
   const { data: fresh } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id").eq("id", row.id).maybeSingle();

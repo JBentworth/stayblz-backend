@@ -2765,12 +2765,20 @@ router.get(
   "/media/post/:image",
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
-    const { data: image, error } = await supabase
-      .from("community_post_images")
-      .select("path,content_type,post_id,author_id")
-      .eq("id", req.params.image)
-      .maybeSingle();
-    if (error) return unavailable(res, error);
+    let image: { path: string; content_type: string; post_id: string | null; author_id: string } | null = null;
+    try {
+      image = await rememberMediaLookup(`post-media:${viewer}:${req.params.image}`, async () => {
+        const { data, error } = await supabase
+          .from("community_post_images")
+          .select("path,content_type,post_id,author_id")
+          .eq("id", req.params.image)
+          .maybeSingle();
+        if (error) throw error;
+        return data;
+      });
+    } catch (error) {
+      return unavailable(res, error as DbError);
+    }
     if (!image) return notFound(res, "That photo");
     if (!image.post_id) {
       // Not published yet: only the person who uploaded it.

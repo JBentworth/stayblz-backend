@@ -5,6 +5,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { rememberAuctionMatch } from "../lib/auction/match";
+import { adminRacingCountry, filterUsDays, filterUsTracks } from "../lib/adminRacingCountry";
 import { accountStore } from "../lib/accounts";
 import { notifyRacing } from "../lib/racingAlerts";
 import { cardsFromFile, importCards } from "../lib/racingFeed/importCards";
@@ -89,16 +90,17 @@ async function dayOfRace(raceId: string): Promise<string | null> {
 // ----- Tracks -----
 router.get(
   "/tracks",
-  asyncRoute(async (_req, res) => {
+  asyncRoute(async (req, res) => {
     const started = Date.now();
     try {
+      const scope = adminRacingCountry(req.query.country);
       const tracks = await rememberAdminRead("racing:tracks", async () => {
         const { data, error } = await supabase.from("racing_tracks").select("*").order("name", { ascending: true }).limit(500);
         if (error) throw error;
         return data ?? [];
       });
       res.set("Server-Timing", `admin-racing-tracks;dur=${Date.now() - started}`);
-      res.json({ tracks });
+      res.json({ tracks: filterUsTracks(tracks, scope), country: scope });
     } catch (error) {
       return sendDbError(res, error as { code?: string; message?: string });
     }
@@ -188,13 +190,14 @@ router.get(
     if (!range) return res.status(400).json({ error: "Choose a valid date range (up to about two years)." });
     const started = Date.now();
     try {
+      const scope = adminRacingCountry(req.query.country);
       const days = await rememberAdminRead(`racing:days:${range.from}:${range.to}`, async () => {
         const { data, error } = await supabase.rpc("racing_admin_days", { p_from: range.from, p_to: range.to });
         if (error) throw error;
         return data ?? [];
       });
       res.set("Server-Timing", `admin-racing-days;dur=${Date.now() - started}`);
-      res.json({ days, ...range });
+      res.json({ days: filterUsDays(Array.isArray(days) ? days : [], scope), country: scope, ...range });
     } catch (error) {
       return sendDbError(res, error as { code?: string; message?: string });
     }
