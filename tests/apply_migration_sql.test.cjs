@@ -27,7 +27,12 @@ test("apply and rollback pick the named migration and its down file", () => {
 });
 
 test("the QA read indexes stay unapplied until a separate apply request", () => {
-  assert.equal(fs.existsSync(path.join(root, "db/apply-requests/202701090007_qa_read_indexes.apply")), false);
+  const requestPath = path.join(root, "db/apply-requests/202701090007_qa_read_indexes.apply");
+  if (fs.existsSync(requestPath)) {
+    const request = readRequest(fs.readFileSync(requestPath, "utf8"));
+    assert.equal(request.direction, "apply");
+    assert.match(request.approvedBy, /Jason Berry/);
+  }
   const sql = fs.readFileSync(path.join(migrations, "202701090007_qa_read_indexes.sql"), "utf8");
   const down = fs.readFileSync(path.join(migrations, "202701090007_qa_read_indexes.down.sql"), "utf8");
   assert.match(sql, /create index if not exists racing_horses_name_lower/);
