@@ -10,6 +10,7 @@ import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { isDatabaseBusy } from "../lib/dbBusy";
 import {
   HandoffError,
   acceptHandoff,
@@ -82,7 +83,7 @@ router.get("/", asyncRoute(async (req, res) => {
     }
     res.json({ handoffs: [], stale: true });
   } catch (error) {
-    if (cached && !isSchemaPending(error)) {
+    if (cached && !isSchemaPending(error) && !isDatabaseBusy(error)) {
       res.json({ handoffs: cached.handoffs, stale: true });
       return;
     }
