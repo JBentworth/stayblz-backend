@@ -25,6 +25,7 @@ export const FEATURES = [
 ] as const;
 
 export type StayblzAiFeature = (typeof FEATURES)[number];
+export type StayblzAiUsageFeature = StayblzAiFeature | "global_assistant";
 
 export const BILLING_RETURN_PATH = "/billing/methods?returnTo=/ai";
 export const PAYMENT_REQUIRED_BODY = {
@@ -262,8 +263,9 @@ export function assistantQuestionNeedsWebSearch(message: string) {
   if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
   if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
   // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
-  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text)) return false;
-  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|thoroughbred|stallion|horse)\b/.test(text);
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text) && !/\b(cite|sources?)\b/.test(text)) return false;
+  if (/\b(cite sources?|sources?)\b/.test(text) && /\b(stakes|schedule|purse|race|graded|weekend|days?)\b/.test(text)) return true;
+  return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|schedule|cite|thoroughbred|quarter horse|qh|tb|stallion|horse)\b/.test(text);
 }
 
 function geminiTierModel(tier: GeminiRouteTier) {

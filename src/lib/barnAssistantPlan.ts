@@ -138,7 +138,18 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   if (/\b(bill all|bill owners|bill my owners|send (?:the )?bills)\b/.test(text)) {
     return { kind: "bill_owners" };
   }
-  if (/\b(remind|reminder|chase|late|overdue)\b/.test(text) && /\b(send|everyone|owners?|clients?|late|overdue|\d)/.test(text)) {
+  if (/\blate fees?\b/.test(text)) {
+    return {
+      kind: "late_fee",
+      apply: /\b(apply|charge|bill|add)\b/.test(text) || /\binvoice\b/.test(text),
+      amountCents: moneyCents(text),
+      graceDays: lateDays(text),
+    };
+  }
+  if (/\b(remind|reminder|chase|overdue)\b/.test(text) && /\b(send|everyone|owners?|clients?|late|overdue|\d)/.test(text)) {
+    return { kind: "remind_late", minDays: lateDays(text) };
+  }
+  if (/\blate\b/.test(text) && /\b(remind|reminder|send|everyone|clients?|owners?)\b/.test(text) && !/\blate fees?\b/.test(text)) {
     return { kind: "remind_late", minDays: lateDays(text) };
   }
   if (/\b(who owes|owed|receivable|aging|open balance|unpaid|past due|invoice summary|open invoices?|balances?|statements?)\b/.test(text)) {
@@ -149,14 +160,6 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   }
   if (/\b(vet bill|farrier bill|shipping bill|pass-through|pass through|receipt)\b/.test(text)) {
     return { kind: "pass_through", text: raw };
-  }
-  if (/\blate fees?\b/.test(text)) {
-    return {
-      kind: "late_fee",
-      apply: /\b(apply|charge|bill)\b/.test(text),
-      amountCents: moneyCents(text),
-      graceDays: lateDays(text),
-    };
   }
   if (/\b(day rate|day-rate|laid up|layup|shipped out|claimed|sold|returned)\b/.test(text)) {
     const amounts = [...text.matchAll(/\$\s*(\d+(?:\.\d{1,2})?)/g)].map((match) => Math.round(Number(match[1]) * 100));

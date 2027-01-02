@@ -188,20 +188,26 @@ async function openaiSpeech(text: string, key: string): Promise<AssistantSpeechA
   return null;
 }
 
+function looksLikeGoogleApiKey(value: string) {
+  return /^AIza[0-9A-Za-z_-]{20,}$/.test(value);
+}
+
 function xaiSpeechKey() {
   const xai = envValue("XAI_API_KEY");
   if (xai) return xai;
   const stayblz = envValue("STAYBLZ_AI_API_KEY");
-  if (!stayblz) return null;
+  if (!stayblz || looksLikeGoogleApiKey(stayblz)) return null;
   const base = envValue("STAYBLZ_AI_BASE_URL");
   if (!base) return stayblz;
   try {
     const host = new URL(base).hostname.toLowerCase();
     if (host === "api.x.ai" || host === "api.grok.com") return stayblz;
+    // Chat may have moved to Gemini while the older Stayblz AI key is still xAI.
+    if (host === "generativelanguage.googleapis.com") return stayblz;
   } catch {
-    return null;
+    return stayblz;
   }
-  return null;
+  return stayblz;
 }
 
 async function xaiSpeech(text: string, key: string): Promise<AssistantSpeechAudio | null> {

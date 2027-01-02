@@ -757,7 +757,9 @@ export async function runAssistantTurn(input: {
   } else if (intent.kind === "teach") {
     const article = findAnnaArticle(intent.topic);
     if (article) {
-      reply = `${article.title}. ${article.body}`;
+      reply = article.id === "invoices" && /\bsend\b/i.test(intent.topic)
+        ? `${article.body}`
+        : `${article.title}. ${article.body}`;
       navigateTo = article.path;
       highlight = article.highlight;
       facts = { articleId: article.id, path: article.path };
@@ -785,18 +787,33 @@ export async function runAssistantTurn(input: {
     }
   } else if (intent.kind === "late_fee") {
     if (intent.apply) {
-      const preview = await previewLateFees(input.stableId);
-      pending = await pendingAction({
-        stableId: input.stableId,
-        userId: input.userId,
-        threadId,
-        kind: "apply_late_fees",
-        title: "Apply late fees",
-        summary: `${preview.rows.length} late fee${preview.rows.length === 1 ? "" : "s"} ready. Nothing is invoiced until you confirm.`,
-        payload: {},
-        confirmLabel: "Apply late fees",
-      });
-      reply = "I can apply the late fees. Confirm the card before any invoice is created.";
+      try {
+        const preview = await previewLateFees(input.stableId);
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "apply_late_fees",
+          title: "Apply late fees",
+          summary: `${preview.rows.length} late fee${preview.rows.length === 1 ? "" : "s"} ready. Nothing is invoiced until you confirm.`,
+          payload: {},
+          confirmLabel: "Apply late fees",
+        });
+        reply = "I can apply the late fees. Confirm the card before any invoice is created.";
+      } catch (error) {
+        if (!(error instanceof BillingError) || error.code !== "late_fee_missing" || !intent.amountCents) throw error;
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "save_late_fee_rule",
+          title: "Save the late-fee rule",
+          summary: `Flat late fee of ${money(intent.amountCents)} after ${intent.graceDays} days. Saving the rule does not apply fees.`,
+          payload: { kind: "flat", amountCents: intent.amountCents, graceDays: intent.graceDays, standingRule: false },
+          confirmLabel: "Save late-fee rule",
+        });
+        reply = "I can save that late-fee rule. Confirm the card first. Applying fees is a separate confirm.";
+      }
     } else if (!intent.amountCents) {
       reply = "Tell me the late fee, such as $25 after 5 days.";
     } else {

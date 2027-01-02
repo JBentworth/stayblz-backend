@@ -50,7 +50,7 @@ export const ANNA_ARTICLES: AnnaArticle[] = [
     title: "Invoices",
     path: "/workspace/billing/invoices",
     highlight: "invoices",
-    body: "Invoices start as drafts. Send gives the invoice a number and a pay link. Email goes out only when you press Send. Texting an invoice needs texting turned on for the barn. You can send a bill before card payments are set up. The client can still pay cash or check. The invoice lists each horse and line.",
+    body: "To send an invoice: 1. Open MY BARN in the sidebar. 2. Open Barn office. 3. Open Invoices. 4. Choose New invoice. 5. Fill in Bill to, the due date, and the invoice lines. 6. Choose Save and send, or Save draft. Texting is under Send invoice by text. A saved draft is sent from Invoices, then Drafts, then Send.",
     keywords: ["invoice", "draft", "send", "bill"],
   },
   {

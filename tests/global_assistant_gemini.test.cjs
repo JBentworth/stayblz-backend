@@ -435,7 +435,7 @@ test("Google Search grounding stays off for Stayblz directory questions and on f
     });
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.deepEqual(seen[0].tools, [{ google_search: {} }]);
-    assert.equal(seen[0].generationConfig.thinkingConfig.thinkingLevel, "minimal");
+    assert.equal(seen[0].generationConfig.thinkingConfig, undefined);
   } finally {
     global.fetch = originalFetch;
     if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
