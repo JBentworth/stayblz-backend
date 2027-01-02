@@ -53,17 +53,27 @@ export function horseWebComplimentary(actor: HorseWebActor) {
 
 const DEFAULT_BILLING_EXEMPT_EMAIL = "jason.berry208@mail.grokbot.com";
 
+/** A full mailbox only. Domain-only or substring entries never match. */
+function exactAllowlistEmail(value: string) {
+  const email = value.trim().toLowerCase();
+  const at = email.indexOf("@");
+  if (at < 1 || at !== email.lastIndexOf("@") || at === email.length - 1) return "";
+  if (email.includes(" ") || email.startsWith("@") || email.endsWith("@")) return "";
+  return email;
+}
+
 /** Comma-separated allowlist. Unset defaults to the live AI Fill smoke account. An empty value exempts nobody. */
 export function billingExemptEmails() {
   if (process.env.BILLING_EXEMPT_EMAILS === undefined) return [DEFAULT_BILLING_EXEMPT_EMAIL];
   return process.env.BILLING_EXEMPT_EMAILS.split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter((email) => email.includes("@"));
+    .map((email) => exactAllowlistEmail(email))
+    .filter((email) => email.length > 0);
 }
 
 export function horseWebBillingExempt(actor: HorseWebActor) {
-  const email = (actor.email ?? "").trim().toLowerCase();
-  return !!email && billingExemptEmails().includes(email);
+  const email = exactAllowlistEmail(actor.email ?? "");
+  if (!email) return false;
+  return billingExemptEmails().some((allowed) => allowed === email);
 }
 
 /** Complimentary staff and the billing-exempt smoke account skip the card gate and are not charged. */

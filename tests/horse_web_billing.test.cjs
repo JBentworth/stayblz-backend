@@ -335,6 +335,18 @@ describe("horse web lookup billing", { concurrency: 1 }, () => {
     const blocked = await post("/api/horses/lookup-public", empty, { name: "Empty Allowlist Colt" });
     auth.destroySession(empty);
     assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
+
+    process.env.BILLING_EXEMPT_EMAILS = "@mail.grokbot.com,mail.grokbot.com,jason.berry208";
+    const domain = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "jason.berry208@mail.grokbot.com",
+    });
+    const domainBlocked = await post("/api/horses/lookup-public", domain, { name: "Domain Allowlist Colt" });
+    auth.destroySession(domain);
+    assert.equal(domainBlocked.status, 402, JSON.stringify(domainBlocked.data));
     delete process.env.BILLING_EXEMPT_EMAILS;
   });
 });

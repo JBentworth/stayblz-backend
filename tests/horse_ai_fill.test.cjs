@@ -1872,4 +1872,29 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
     delete process.env.BILLING_EXEMPT_EMAILS;
   });
+
+  test("billing exemption is an exact email match and ignores substring or domain entries", async () => {
+    resetAuthLimits();
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    resetHorseAiFillSpendForTests();
+    process.env.BILLING_EXEMPT_EMAILS = "ann@example.test";
+    const substring = auth.createSession({
+      id: ann,
+      username: "ann@example.test",
+      displayName: "Ann Archer",
+      role: "member",
+      email: "ann@example.test.extra",
+    });
+    const substringFill = await post("/api/horses/ai-fill", substring, { name: "Substring Allowlist Horse", sire: "One Famous Eagle" });
+    auth.destroySession(substring);
+    assert.equal(substringFill.status, 402, JSON.stringify(substringFill.data));
+    assert.equal(substringFill.data.code, "PAYMENT_METHOD_REQUIRED");
+
+    process.env.BILLING_EXEMPT_EMAILS = "@example.test,example.test,ann@";
+    resetHorseAiFillSpendForTests();
+    const domainFill = await post("/api/horses/ai-fill", unpaid, { name: "Domain Allowlist Horse", sire: "One Famous Eagle" });
+    assert.equal(domainFill.status, 402, JSON.stringify(domainFill.data));
+    assert.equal(domainFill.data.code, "PAYMENT_METHOD_REQUIRED");
+    delete process.env.BILLING_EXEMPT_EMAILS;
+  });
 });
