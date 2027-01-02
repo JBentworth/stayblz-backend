@@ -14,7 +14,7 @@ import { communityStorage } from "../lib/communityStorage";
 import { bumpPeople } from "../lib/chatLive";
 import { stableAlerts } from "../lib/stableAlerts";
 import { forgetUserKey, rememberUser } from "../lib/userCache";
-import { runAsAuth, withDatabaseDeadline } from "../lib/dbGate";
+import { runAsPriorityRead, withDatabaseDeadline } from "../lib/dbGate";
 import { remember, dropFreshPrefix } from "../lib/freshCache";
 import { forgetStableMembership } from "../middleware/stable";
 
@@ -39,7 +39,7 @@ router.get(
     const user = (req as AuthenticatedRequest).user;
     try {
       res.json(await rememberUser(user.id, "workspaces", async () => {
-        const { data, error } = await runAsAuth(() =>
+        const { data, error } = await runAsPriorityRead(() =>
           withDatabaseDeadline(2_500, async () =>
             supabase
               .from("stable_memberships")

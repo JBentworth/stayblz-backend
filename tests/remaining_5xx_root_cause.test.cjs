@@ -18,7 +18,7 @@ const auth = require("../dist/middleware/auth");
 const { identity } = require("../dist/lib/identity");
 const { supabase } = require("../dist/lib/supabase");
 const { accountStore } = require("../dist/lib/accounts");
-const { DatabaseBusyError, databaseFetch, resetDatabaseGate, runAsAuth, runAsHttp } = require("../dist/lib/dbGate");
+const { DatabaseBusyError, databaseFetch, resetDatabaseGate, runAsPriorityRead, runAsHttp } = require("../dist/lib/dbGate");
 const { isTransientDbFailure } = require("../dist/lib/dbBusy");
 const trainers = require("../dist/lib/claimGameTrackTrainers");
 const card = require("../dist/lib/claimGameTrainerCard");
@@ -105,7 +105,7 @@ test("a waiting auth read takes the next free PostgREST slot before a page read"
     const occupying = runAsHttp(() => gated("http://db.example/rest/v1/member_horses"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     const page = runAsHttp(() => gated("http://db.example/rest/v1/billing_merchants")).then(() => order.push("page"));
-    const account = runAsAuth(() => gated("http://db.example/rest/v1/accounts")).then(() => order.push("auth"));
+    const account = runAsPriorityRead(() => gated("http://db.example/rest/v1/accounts")).then(() => order.push("auth"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     releaseHold();
     await Promise.all([occupying, page, account]);

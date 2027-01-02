@@ -72,11 +72,11 @@ export function runAsBarnWatch<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** Account and membership checks that every signed-in request needs before route work. */
-export function runAsAuth<T>(work: () => Promise<T>): Promise<T> {
+export function runAsPriorityRead<T>(work: () => Promise<T>): Promise<T> {
   return authJobs.run(true, work);
 }
 
-export function authTagged() {
+export function priorityReadTagged() {
   return !!authJobs.getStore();
 }
 

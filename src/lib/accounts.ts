@@ -1,5 +1,5 @@
 import { securityAlert } from "./securityAlerts";
-import { DatabaseBusyError, runAsAuth } from "./dbGate";
+import { DatabaseBusyError, runAsPriorityRead } from "./dbGate";
 import { supabase } from "./supabase";
 
 /** Database role names. The API reports `customer` as `member` for older clients. */
@@ -134,7 +134,7 @@ async function readAccount(userId: string): Promise<AccountRow | null> {
   const waiting = pendingReads.get(userId);
   if (waiting) return waiting;
   const work = (async () => {
-    const existing = await runAsAuth(async () => supabase.from("accounts").select("*").eq("id", userId).maybeSingle());
+    const existing = await runAsPriorityRead(async () => supabase.from("accounts").select("*").eq("id", userId).maybeSingle());
     if (existing.error) {
       if (/database_busy/i.test(String(existing.error.message ?? ""))) throw new DatabaseBusyError();
       throw new AccountError("unavailable");
