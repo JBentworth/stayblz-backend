@@ -183,6 +183,11 @@ export function isNeverGatedEventType(type: string) {
   return (NEVER_GATED_EVENT_TYPES as readonly string[]).includes(type);
 }
 
+export function legacyFoalingBypassesSchedule(type: string, mode: MonitorMode) {
+  if (isFoalingAlertType(type)) return true;
+  return type === "down_long" && mode === "foaling";
+}
+
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string") return null;
@@ -824,7 +829,7 @@ export function gateDeviceEvent(input: {
   barnId: string;
   cameraId: string;
   type: string;
-  confidence: number;
+  confidence: number | null;
   at: string;
   point?: { x: number; y: number } | null;
 }) {
@@ -837,8 +842,11 @@ export function gateDeviceEvent(input: {
   if (!MODE_EVENT_TYPES[config.mode].includes(canonical) && !MODE_EVENT_TYPES[config.mode].includes(input.type) && !isFoalingAlertType(input.type)) {
     return { ok: false as const, reason: "wrong_mode" };
   }
-  if (!isNeverGatedEventType(input.type) && input.confidence < config.threshold) return { ok: false as const, reason: "below_threshold" };
-  if (!inSchedule(config, new Date(input.at))) return { ok: false as const, reason: "outside_schedule" };
+  const bypassProfile = legacyFoalingBypassesSchedule(input.type, config.mode);
+  if (!bypassProfile && !isNeverGatedEventType(input.type) && input.confidence != null && input.confidence < config.threshold) {
+    return { ok: false as const, reason: "below_threshold" };
+  }
+  if (!bypassProfile && !inSchedule(config, new Date(input.at))) return { ok: false as const, reason: "outside_schedule" };
   if (!isNeverGatedEventType(input.type) && !inZones(config, input.point ?? null)) return { ok: false as const, reason: "outside_zone" };
   return { ok: true as const, config, severity: eventSeverityFor(config.mode, input.type) };
 }

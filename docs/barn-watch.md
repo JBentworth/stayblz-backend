@@ -89,7 +89,7 @@ Voice webhook path: `POST /api/barns/watch-calls/webhook`. Production Call Contr
 
 `GET /api/barns/:barnId/cameras/:cameraId/hls/*` session or `?t=`
 
-`POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`
+`POST /api/barns/:barnId/cameras/:cameraId/events` device key header `X-Barn-Watch-Device-Key`, body `{type, confidence, snapshotUrl?, at}` → `202 {accepted, eventId}`. A missing or malformed `confidence` (`false`, `[]`, whitespace, `null`, `NaN`, or a non-numeric string) is stored as `null` and does not 400 or suppress. `foaling`, `foaling_suspected`, and `mare_down_prolonged` bypass threshold, zone, schedule, and profile gating on this path. `down_long` on a foaling-mode camera bypasses schedule and profile gating.
 
 `POST /api/barns/:barnId/watch-invites` owner only. `{invitedUserId}` invites a Stayblz member and writes an in-app notification. `{name}` with no email or phone creates a link and sends nothing. `{email or phone, name?}` sends email/SMS only on this call. `{channel:"link"}` creates a link without sending.
 

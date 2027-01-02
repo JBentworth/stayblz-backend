@@ -728,9 +728,9 @@ test("camera monitoring can be saved, gated, and trained from feedback", async (
     body: { type: "foaling_suspected", confidence: 0.9, at: "2027-01-01T18:00:00.000Z", point: { x: 0.5, y: 0.5 } },
     headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
   });
-  assert.equal(outside.status, 202);
-  assert.equal(outside.data.dropped, true);
-  assert.equal(outside.data.reason, "outside_schedule");
+  assert.equal(outside.status, 202, JSON.stringify(outside.data));
+  assert.equal(outside.data.accepted, true);
+  assert.equal(outside.data.dropped, undefined);
 
   await call(`/api/barns/${barnId}/cameras/stall-1/monitoring`, {
     method: "PUT",

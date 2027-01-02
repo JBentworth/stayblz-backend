@@ -663,6 +663,68 @@ test("legacy foaling alerts are not dropped below threshold or outside a zone", 
   assert.equal(barnWatch.barnWatchEventById(outside.data.eventId).type, "mare_down_prolonged");
 });
 
+test("legacy foaling alerts bypass schedule and profile gating", async () => {
+  await armBarn();
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: {
+      schedule: { windows: [{ weekday: 1, start: "00:00", end: "00:01" }] },
+      profile: { daySensitivity: "low", nightSensitivity: "low" },
+    },
+  });
+  for (const [index, type] of ["foaling", "foaling_suspected", "mare_down_prolonged", "down_long"].entries()) {
+    const created = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { type, confidence: 0.2, at: "2027-01-01T18:0" + index + ":00.000Z" },
+    });
+    assert.equal(created.status, 202, JSON.stringify(created.data));
+    assert.equal(created.data.accepted, true, type);
+    assert.equal(barnWatch.barnWatchEventById(created.data.eventId).type, type);
+  }
+  const restless = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "restless", confidence: 0.9, at: "2027-01-01T18:10:00.000Z" },
+  });
+  assert.equal(restless.status, 202, JSON.stringify(restless.data));
+  assert.equal(restless.data.dropped, true);
+  assert.equal(restless.data.reason, "outside_schedule");
+});
+
+test("legacy malformed confidence is accepted and not suppressed", async () => {
+  await armBarn();
+  await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
+    method: "PUT",
+    token: ownerToken,
+    body: { sensitivity: "low", schedule: "always" },
+  });
+  const cases = [false, [], "  ", null, "nope"];
+  for (const [index, confidence] of cases.entries()) {
+    const created = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+      method: "POST",
+      headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+      body: { type: "restless", confidence, at: "2027-01-01T19:0" + index + ":00.000Z" },
+    });
+    assert.equal(created.status, 202, JSON.stringify({ confidence, data: created.data }));
+    assert.equal(created.data.accepted, true);
+    assert.equal(created.data.dropped, undefined);
+    const stored = barnWatch.barnWatchEventById(created.data.eventId);
+    assert.equal(stored.confidence, null);
+  }
+  const missing = await call(`/api/barns/${barnId}/cameras/foalingstall1/events`, {
+    method: "POST",
+    headers: { "X-Barn-Watch-Device-Key": "device-secret-1" },
+    body: { type: "restless", at: "2027-01-01T19:10:00.000Z" },
+  });
+  assert.equal(missing.status, 202, JSON.stringify(missing.data));
+  assert.equal(missing.data.accepted, true);
+  assert.equal(barnWatch.barnWatchEventById(missing.data.eventId).confidence, null);
+  assert.equal(barnWatch.parseBarnWatchEvent({ type: "restless", confidence: Number.NaN }).ok, true);
+  assert.equal(barnWatch.parseBarnWatchEvent({ type: "restless", confidence: Number.NaN }).event.confidence, null);
+});
+
 test("malformed confidence and points fail toward alerting", async () => {
   await armBarn();
   await call(`/api/barns/${barnId}/cameras/foalingstall1/monitoring`, {
