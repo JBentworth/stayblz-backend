@@ -15,6 +15,7 @@ import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { canSeeHorse, careVisitOpen, coOwnedIds, horseAccess, horseRole, ownerContext, type HorseAccess } from "../lib/communityHorses";
 import { isMareSex, isPlaceholderHorseName, toInventoryMare, uniqueByIdAndName } from "../lib/inventoryMares";
 import { racingAge, utahToday } from "../lib/appTime";
+import { evidenceRecordConfidence } from "../lib/evidenceConfidence";
 import {
   HOLD_MS,
   OWNERSHIP_DISCLAIMER,
@@ -1520,7 +1521,7 @@ careAdmin.get(
           ownerNameOnRecord: row.owner_name_on_record,
           event: row.event,
           source: row.source,
-          matchConfidence: Number(row.match_confidence),
+          matchConfidence: evidenceRecordConfidence(row),
           ownerHorseId: row.owner_horse_id,
           needsReview: row.needs_review === true,
           ownerMismatch: row.owner_mismatch === true,

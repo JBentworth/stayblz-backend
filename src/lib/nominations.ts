@@ -3,6 +3,7 @@
  * Members only receive published races and verified, published deadlines.
  */
 import { utahToday } from "./appTime";
+import { dueFields } from "./dueStatus";
 import { eventDate, eventLabel, eventType, eventsFor, inRaceIdChunks, loadPublishedEvents, parseTypes, presentEvent } from "./nominationEvents";
 import { careVisitOpen, horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
 import { isProduction } from "./site";
@@ -512,6 +513,7 @@ export function presentDeadline(row: Record<string, unknown>, payee: Record<stri
     amountCents,
     amountNote,
     amountLabel: amountLabel(amountCents, amountNote),
+    ...dueFields(String(row.kind ?? row.label ?? "Payment"), dueOn),
     dateStatus: deadlineDateStatus(dueOn),
     isToday: deadlineDateStatus(dueOn) === "today",
     passed: deadlineDateStatus(dueOn) === "passed",
@@ -785,15 +787,17 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     nextDueOn: day(next?.due_on),
     nextLabel: next?.label ?? "",
     nextAmountCents: next?.amount_cents ?? null,
+    ...dueFields(String(next?.kind ?? next?.label ?? "Payment"), day(next?.due_on), today),
     deadlines: deadlines.map((row) => ({
       dueOn: day(row.due_on),
       label: row.label ?? "",
       amountCents: row.amount_cents == null ? null : Number(row.amount_cents),
       kind: orNull(text(row.kind)),
       dueNote: orNull(text(row.due_note)),
+      ...dueFields(String(row.kind ?? row.label ?? "Payment"), day(row.due_on), today),
     })),
     nextDeadline: next
-      ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
+      ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null, ...dueFields(String(next.kind ?? next.label ?? "Payment"), day(next.due_on), today) }
       : null,
     deadlineCount: deadlines.length,
     seedOnly: race.seed === true,
@@ -1862,7 +1866,7 @@ function suggestionRow(
     formUrl: orNull(text(race.form_url)),
     ...seasonFields(race, deadlines, today),
     nextDeadline: next
-      ? { id: next.id, label: next.label ?? "", dueOn: day(next.due_on), daysUntil: day(next.due_on) ? Math.max(0, Math.round((Date.parse(`${day(next.due_on)}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000)) : null }
+      ? { id: next.id, label: next.label ?? "", dueOn: day(next.due_on), ...dueFields(String(next.kind ?? next.label ?? "Payment"), day(next.due_on), today) }
       : null,
   };
 }
@@ -2278,6 +2282,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       nominatedHorses: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid"),
       count: horsesOn.length,
       nominatedCount: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid").length,
+      ...dueFields(String(group.deadline.kind ?? group.deadline.label ?? "Payment"), group.date, today),
       ...(itemStatus ? { status: itemStatus } : {}),
       ...(foalHorse ? { expectedFoal: true, damName: foalHorse.damName ?? "", foalYear: foalHorse.foalYear ?? null } : {}),
       paymentStatus: horsesOn.some((horse) => horse.status === "nominated" || horse.status === "paid")

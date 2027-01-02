@@ -13,6 +13,7 @@ import { TRACK_TIMEZONES } from "../lib/trackTimezone";
 import { noteTrackView } from "../lib/alertTriggers";
 import { remember } from "../lib/freshCache";
 import { utahToday } from "../lib/appTime";
+import { PP_FILES_EMPTY } from "../lib/ppFiles";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -406,7 +407,7 @@ router.get(
       const load = async () => {
         const body = idx.overview(q);
         if (!body.building && body.loadError && !idx.hasIndexedDays()) throw new ff.FormFavError(503);
-        return body;
+        return { ...body, ppFiles: PP_FILES_EMPTY };
       };
       // A first build answers at once with whatever days are already in memory. The page polls while building.
       if (idx.indexStatus().building) return load();
