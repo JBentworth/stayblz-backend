@@ -1,8 +1,12 @@
 # AI Fill stored records and provider health
 
-Pre-merge `main` is `012edfa0`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
+Pre-merge `main` is `2e8685df`. Stored AI Fill and lookup-public matching now reads the signed-in member's own horses, community-visible horses, and registry evidence before Gemini or xAI. `GET /api/horses/ai-fill/health` reports provider status to an admin or `HORSE_AI_FILL_HEALTH_TOKEN`. No migration.
 
-To roll this back, revert the squash-merge, or deploy `012edfa0`. Rollback SHA: `012edfa0`.
+To roll this back, revert the squash-merge, or deploy `2e8685df`. Rollback SHA: `2e8685df`.
+
+# Claim Game Jan 1 live QA
+
+Pre-merge `main` is `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`. Board, picks, and watchlist reads serve the last snapshot within a short budget. Catalog sales, comps status, watch-outs, and first-dam labels are formatted at the API. Claim Game stays free. No migration. To roll back, redeploy `012edfa0c8fb655a95b53dc4fea46092b68a7a8e`.
 
 # Add Horse AI Fill regression fallback
 

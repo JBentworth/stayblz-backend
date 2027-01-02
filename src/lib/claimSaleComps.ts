@@ -102,7 +102,11 @@ export function collectClaimSaleComps(input: {
       pushComp(comps, parseClaimSaleUsd(salesPq), salesPq, "sales_pq");
     }
   }
-  const catalog = typeof input.catalogSales === "string" ? input.catalogSales.trim() : "";
+  const catalog = typeof input.catalogSales === "string"
+    ? input.catalogSales.trim()
+    : input.catalogSales && typeof input.catalogSales === "object"
+      ? String((input.catalogSales as { sale?: unknown }).sale ?? "")
+      : "";
   if (catalog) {
     const hits = saleHitsInText(catalog);
     if (hits.length) {
